@@ -12,7 +12,7 @@ thing VNCLASS ID
 thing VNSUBCLASS ID
 thing THEMROLE type
 thing MEMBER name
-thing FRAME .
+thing FRAME DESCRIPTION/primary
 part grouping by space
 part wn by space
 type grouping pbroleset node
@@ -56,10 +56,10 @@ value - SELRESTRS.logic SELRESTR.Value SELRESTR.type
 # generalizable across classes. ... The downloadable .xml files of the classes include the old primary and secondary
 # names in the "secondary" feature"
 relation "primary frame name" DESCRIPTION.primary
-relation "old primary and secondary names" DESCRIPTION.secondary
+relation "secondary frame name" DESCRIPTION.secondary
 # Guidelines: "The Frames section consists of syntactic constructions, example sentences, and the semantic roles mapped
 # to syntactic arguments."
-relation "example sentence" EXAMPLE
+relation "example" EXAMPLE
 # an NP's value is the thematic role mapped to that syntactic argument: a value of the highway's thematic roles
 value vnrole NP.value
 # Guidelines: "Semantic predicates such as CAUSE and MOTION are applied to reveal the core meaning of the construction.

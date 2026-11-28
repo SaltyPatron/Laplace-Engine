@@ -140,6 +140,11 @@ static Ref tree_ordinal(uint32_t value){
 }
 
 static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t root, Ref *part, uint32_t cap){
+    if (!t->n[root].nlen && !t->n[root].capture) {
+        int32_t only = record_field_first(&t->n[root]);
+        if (only >= 0 && record_field_next(&t->n[only]) < 0 && t->n[only].kind == S_GROUP)
+            root = only;
+    }
     const Say *s = k->s; uint32_t np = record_surface_parts(k,t,root,part,cap), nrow = 0;
     int lay=-1,tree=s->tree_row[0] && record_field_matches(&t->n[root],s->tree_tier);
     for(int i=0;i<s->nlayers;i++)if(record_field_matches(&t->n[root],s->layers[i].tier)){lay=i;break;}
@@ -165,9 +170,25 @@ static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t ro
         const char *key = s->tree_key_index ? s->key[s->tree_key_index - 1].name : NULL;
         TNode *tn = scratch_alloc(sizeof(TNode) * nrow); memset(tn, 0, sizeof(TNode) * nrow);
         int32_t *id = scratch_alloc(sizeof(int32_t) * nrow); int nw = 0, *at = scratch_alloc(sizeof(int) * nrow);
+        Ref *wref = scratch_alloc(sizeof(Ref) * nrow), *rref = scratch_alloc(sizeof(Ref) * nrow);
         for (uint32_t r = 0; r < nrow; r++) { int ok; int32_t x = key ? text_int(t, rows[r], key, &ok) : 0; if (!key || !ok) continue;   /* a range or an empty node: no word of the tree */
             Ref w, rel; if (!record_thing(k, t, rows[r], &w, 0)) continue; if (!field_of(k, t, rows[r], s->tree_rel, &rel)) rel = empty;
-            w.said = 0; rel.said = 0; Ref head[3] = { rel, w, tree_ordinal((uint32_t)nw + 1) }; tn[nw].head = said_tuple(compose(head, 3, ref_above(head, 3))); tn[nw].first = tn[nw].last = -1; tn[nw].next = -1; id[nw] = x; at[nw] = (int)r; nw++; }
+            w.said = 0; rel.said = 0; wref[nw] = w; rref[nw] = rel; id[nw] = x; at[nw] = (int)r; nw++; }
+        /* Unique words omit the positional ordinal so [deprel, word] deduplicates
+         * globally across the corpus; repeated equal words keep a 1-based
+         * occurrence ordinal [deprel, word, occ] so distinct attachments never collapse. */
+        for (int i = 0; i < nw; i++) {
+            uint32_t total = 0, occ = 0;
+            for (int j = 0; j < nw; j++) if (lp_id_eq(&wref[j].id, &wref[i].id)) { total++; if (j <= i) occ++; }
+            if (total > 1) {
+                Ref head[3] = { rref[i], wref[i], tree_ordinal(occ) };
+                tn[i].head = said_tuple(compose(head, 3, ref_above(head, 3)));
+            } else {
+                Ref head[2] = { rref[i], wref[i] };
+                tn[i].head = said_tuple(compose(head, 2, ref_above(head, 2)));
+            }
+            tn[i].first = tn[i].last = -1; tn[i].next = -1;
+        }
         int nroot = 0, *roots = scratch_alloc(sizeof(int) * nrow);
         for (int i = 0; i < nw; i++) { int ok; int32_t h = text_int(t, rows[at[i]], s->tree_head, &ok); tn[i].parent = -2;
             if (ok && h == 0) { tn[i].parent = -1; roots[nroot++] = i; continue; }
@@ -181,7 +202,7 @@ static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t ro
 
 void record_emit_layers(RecordWorker *worker, const SemanticRecord *record, int32_t root){
     const Say *program=worker->s;
-    int selected=program->tree_row[0] && record_field_matches(&record->n[root],program->tree_tier);
+    int selected=0;
     for(int i=0;i<program->nlayers && !selected;i++) selected=record_field_matches(&record->n[root],program->layers[i].tier);
     if(!selected)return;
     Ref subject;

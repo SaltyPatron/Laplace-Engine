@@ -12,9 +12,8 @@ tier field by \t
 empty \\N
 
 thing row Text
-content Text Lang
+content Text
+type Lang language node
 key row "Sentence id"
-# "Each sentence is associated with a unique id and an ISO 639-3 language code." (sentences.csv; the other files
-# name the same field Lang): the sentence's language code
-relation "ISO 639-3 language code" Lang
+relation "language" Lang
 attest row Lang

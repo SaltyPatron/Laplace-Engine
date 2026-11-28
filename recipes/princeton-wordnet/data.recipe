@@ -99,12 +99,12 @@ always
 type f_num wnframe matching ^0?([0-9]+)$ as \1
 when w_num is 00
 omit w_num
-relation "generic verb sentence frames for words in the synset" f_num
+relation "verb frame" f_num
 attest frame f_num
 always
 when w_num is-not 00
 refer w_num sense under ^row/synset_offset radix 16
-relation "generic verb sentence frames for words in the synset" f_num
+relation "verb frame" f_num
 attest frame f_num of w_num
 always
 # the counts are how many groups follow: the file's layout, read by nothing

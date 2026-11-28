@@ -17,5 +17,5 @@ key row id
 content prompt type label focus note
 together row
 value - type label note
-relation "safety-related key words and phrases" focus
+relation "keyword" focus
 attest row type label focus note

@@ -16,24 +16,13 @@ thing type name within
 omit xmlns xmlns:*
 omit since
 content *
-# UTS #35, "the common attributes for the <key>, <type> and <attribute> elements are as follows":
-#   "description: The description of the key, type or attribute element."
-relation "The description of the key, type or attribute element" description
-#   "The alias is a key or type name used by Unicode locale extensions with the old "@key=type" syntax."
-relation "a key or type name used by Unicode locale extensions with the old syntax" alias
-#   "deprecated: The deprecation status of the key, type or attribute element."
-relation "The deprecation status of the key, type or attribute element" deprecated
-#   "preferred: The preferred value of the deprecated key, type or attribute element."
-relation "The preferred value of the deprecated key, type or attribute element" preferred
-#   "The valueType attribute indicates how many subtags are valid for a given key": single, incremental, multiple,
-#   any, a value of the specification's own list
+relation "description" description
+relation "alias" alias
+relation "deprecated" deprecated
+relation "preferred" preferred
 value - valueType
-#   "The extension attribute in <key> element specifies the BCP 47 language tag extension type."
-relation "the BCP 47 language tag extension type" extension
-#   "This attribute is used by tz types for specifying preferred zone ID in the IANA time zone database."
-relation "preferred zone ID in the IANA time zone database" iana
-#   "The first two letters of a length 5 short identifier double as the time zone's associated region, unless the time
-#   zone has an explicit region attribute that overrides this."
-relation "the time zone's associated region" region
+relation "extension" extension
+relation "timezone" iana
+relation "region" region
 attest key *
 attest type *

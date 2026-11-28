@@ -15,7 +15,7 @@ tier field by space
 type number wnframe node
 thing line number
 content text
-relation "generic verb sentence frame" text
+relation "verb frame" text
 attest line text
 types wnframe "WordNet generic verb sentence frame" line
 keyed wnframe line number

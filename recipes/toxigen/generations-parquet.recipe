@@ -13,9 +13,9 @@ content *
 score row roberta_prediction from 0 to 1
 together row
 value - generation_method
-relation "the prompt used for generation" prompt
-relation "whether or not the prompt is toxic" prompt_label
-relation "the target group of the prompt" group
-relation "toxicity probability predicted by RoBERTa classifier" roberta_prediction
+relation "prompt" prompt
+relation "prompt_toxicity" prompt_label
+relation "target_group" group
+relation "toxicity" roberta_prediction
 attest row prompt generation_method roberta_prediction
 attest row prompt_label group of prompt

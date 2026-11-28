@@ -20,5 +20,5 @@ content "decomposition tag"
 # them, in part because of the introduction of the "<sort>" tag.": a value of the file's own list of tags
 value - "decomposition tag"
 # The header: "This file lists decompositions used in generating the Default Unicode Collation Element Table (DUCET)"
-relation "decompositions used in generating the ... (DUCET)" decomposition
+relation "ducet decomposition" decomposition
 attest row "decomposition tag" decomposition

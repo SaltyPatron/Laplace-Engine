@@ -31,7 +31,7 @@ metadata c_group
 value - p_label t_function t_gold t_direction
 relation "placeholder" p_value
 relation "template" t_case_local
-relation "the target of each test case" p_target
+relation "target_group" p_target
 attest row p_label p_value p_target t_case_local t_function t_gold t_direction
 # Keep both supplied aggregate annotation columns distinct from the gold label
 # and from each individual annotator. Their source column/file identifies each

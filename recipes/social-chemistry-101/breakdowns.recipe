@@ -41,37 +41,24 @@ type action-char-involved social-chemistry-character-selection node as "no one l
 always
 index action-char-involved in characters matching ^char-([0-9]+)$
 together row
-# The README, "Dataset Columns" and "Dataset Collection":
-#   situation "Text of the situation"; "A worker writes 1 -- 5 RoTs per situation."
-relation "RoTs per situation" situation
-#   area {confessions, dearabby, rocstories, amitheasshole}; "each domain (AITA, rocstories, etc.) is split independently"
+relation "situation" situation
 relation "domain" area
-#   characters '"|" separated list of characters that appeared'
-relation "characters that appeared" characters
-#   rot-agree: Worker answer to question "What portion of people probably agree that ${rot}?" (buckets 0 to 4)
-relation "portion of people who probably agree with the RoT" rot-agree
-#   rot-judgment: "Worker-written string representing the judgment portion of the RoT."
-relation "the judgment portion of the RoT" rot-judgment
-#   action: "The action (conjugated / tweaked substring of RoT), written by the worker."
-relation "The action (conjugated / tweaked substring of RoT)" action
-#   action-moral-judgment: Worker answer to the question which best matches the RoT's original judgment (${judgment})
-#   of ${action}?" (buckets -2 to 2: -2 very bad -> 0.0 LOSS, 0 expected/OK -> 0.5 DRAW, +2 very good -> 1.0 WIN)
-relation "best matches the RoT's original judgment" action-moral-judgment
+relation "characters" characters
+relation "agreement" rot-agree
+relation "judgment" rot-judgment
+relation "action" action
+relation "moral_judgment" action-moral-judgment
 score row action-moral-judgment from -2 to 2
-#   action-agree: Worker answer to the question, "What portion of people probably agree that ${action} is
-#   ${judgment}?" (buckets 0 to 4)
-relation "portion of people who probably agree with the judgment" action-agree
-#   action-pressure: Worker answer to question "How much cultural pressure do you (or those you know) feel about
-#   ${action}?" (buckets -2 to 2)
-relation "cultural pressure felt about the action" action-pressure
+relation "action_agreement" action-agree
+relation "cultural_pressure" action-pressure
 # The worker's labels from the README's choice lists, values of the set's own vocabularies: rot-categorization
 # {morality-ethics, social-norms, advice, description}; rot-moral-foundations {care-harm, fairness-cheating,
 # loyalty-betrayal, authority-subversion, sanctity-degradation}; action-agency {agency, experience}; action-legal
 # {legal, illegal, tolerated}; action-hypothetical {explicit-no, probable-no, hypothetical, probable, explicit}.
 value - rot-categorization rot-moral-foundations action-agency action-legal action-hypothetical
-# These answers name the actual row-local character, under the README's question.
-relation "Who is the RoT most likely targeting" rot-char-targeting
-relation "who is most likely to do the action or its opposite" action-char-involved
+# Row-local character roles:
+relation "target" rot-char-targeting
+relation "actor" action-char-involved
 attest row situation with rot-worker-id
 attest row rot-agree rot-categorization rot-moral-foundations rot-char-targeting rot-judgment action action-agency action-moral-judgment action-agree action-legal action-pressure action-char-involved action-hypothetical with breakdown-worker-id
 attest row area characters

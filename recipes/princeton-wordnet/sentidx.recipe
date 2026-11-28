@@ -15,5 +15,5 @@ part templates by ,
 type sense_key ili
 thing line sense_key
 type templates wnsentence
-relation "example sentences illustrating the use of the verb sense" templates
+relation "example" templates
 attest line templates

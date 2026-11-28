@@ -22,17 +22,10 @@ content *
 #   3.1.11: "The field 'Scope' contains classification information about a primary or extended language subtag
 #          derived from ISO 639." ("macrolanguage", "collection", "special", "private-use")
 value - Type Scope
-#   3.1.5: "The field 'Description' contains a description of the tag or subtag in the record."
-relation "a description of the tag or subtag in the record" Description
-#   3.1.7: "The field 'Preferred-Value' contains a mapping between the record in which it appears and another tag or subtag."
-relation "a mapping between the record in which it appears and another tag or subtag" Preferred-Value
-#   3.1.8: "The field 'Prefix' contains a valid language tag that is RECOMMENDED as one possible prefix to this
-#          record's subtag, perhaps with other subtags."
-relation "one possible prefix to this record's subtag" Prefix
-#   3.1.9: "This field indicates a script used to write the overwhelming majority of documents for the given language"
-relation "a script used to write the overwhelming majority of documents for the given language" Suppress-Script
-#   3.1.10: "This field indicates a language that encompasses this subtag's language according to assignments made by ISO 639-3."
-relation "a language that encompasses this subtag's language" Macrolanguage
-#   3.1.12: "The field 'Comments' contains additional information about the record"
-relation "additional information about the record" Comments
+relation "description" Description
+relation "preferred" Preferred-Value
+relation "prefix" Prefix
+relation "suppress script" Suppress-Script
+relation "macrolanguage" Macrolanguage
+relation "note" Comments
 attest record *

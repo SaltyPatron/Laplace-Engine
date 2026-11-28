@@ -390,7 +390,8 @@ int say_says(Recipe *r, const char *path, char *tok){
         while (at && (*at == ' ' || *at == '\t')) at++; snprintf(x->val, sizeof x->val, "%s", at ? at : ""); { size_t l = strlen(x->val); while (l && (x->val[l - 1] == '\n' || x->val[l - 1] == '\r' || x->val[l - 1] == ' ')) x->val[--l] = 0; }
         if (x->op < 0 || (x->op == 2 && regcomp(&x->re, x->val, REG_EXTENDED | REG_NOSUB))) { fprintf(stderr, "%s: where NAME is VALUE | is-not VALUE | matches PATTERN (the pattern must compile)\n", path); return -1; }
         return 1; }
-    if (!strcmp(tok, "content") || !strcmp(tok, "metadata") || !strcmp(tok, "omit")) { int what = tok[0] == 'c' ? D_CONTENT : tok[0] == 'm' ? D_METADATA : D_OMIT; at = strtok(NULL, "\r\n"); int any = 0;
+    if (!strcmp(tok, "content") || !strcmp(tok, "plain") || !strcmp(tok, "metadata") || !strcmp(tok, "omit")) {
+        int what = tok[0] == 'c' ? D_CONTENT : tok[0] == 'p' ? D_PLAIN : tok[0] == 'm' ? D_METADATA : D_OMIT; at = strtok(NULL, "\r\n"); int any = 0;
         while (name_next(&at, nm, sizeof nm)) { if (dis_add(s, path, nm, what, NULL) < 0) return -1; any = 1; }
         if (!any) { fprintf(stderr, "%s: %s NAME...\n", path, tok); return -1; } return 1; }
     if (!strcmp(tok, "default") || !strcmp(tok, "unless_equal")) {

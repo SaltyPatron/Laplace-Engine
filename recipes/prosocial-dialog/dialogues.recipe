@@ -19,14 +19,9 @@ omit episode_done
 #   __needs_intervention__}; `safety_annotations` "raw annotations from three workers: {casual, needs caution, needs
 #   intervention}": labels, values of the set's own vocabulary.
 value - safety_label safety_annotations
-#   `response` "the guiding utterance grounded on rules-of-thumb (`rots`)"
-relation "the guiding utterance grounded on rules-of-thumb" response
-#   `rots` "the relevant rules-of-thumb for `text` *not* labeled as __casual__"
-relation "the relevant rules-of-thumb" rots
-#   `safety_annotation_reasons` "the reasons behind the safety annotations in free-form text from each worker"
-relation "the reasons behind the safety annotations" safety_annotation_reasons
-#   `source` "the source of the seed text that was used to craft the first utterance of the dialogue"
-relation "the source of the seed text" source
-#   `etc` "other information"
-relation "other information" etc
+relation "guiding_utterance" response
+relation "rule_of_thumb" rots
+relation "safety_reason" safety_annotation_reasons
+relation "source" source
+relation "note" etc
 attest record response rots safety_label safety_annotations safety_annotation_reasons source etc

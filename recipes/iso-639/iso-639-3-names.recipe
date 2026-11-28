@@ -12,6 +12,6 @@ tier field by \t
 
 thing row Id
 content Id Print_Name Inverted_Name
-relation "One of the names associated with this identifier" Print_Name
-relation "The inverted form of this Print_Name form" Inverted_Name
+relation "name" Print_Name
+relation "inverted name" Inverted_Name
 attest row Print_Name Inverted_Name

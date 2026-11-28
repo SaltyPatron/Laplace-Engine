@@ -16,6 +16,6 @@ tier field by \t
 
 thing row I_Id
 content I_Id M_Id I_Status
-relation "a member of the macrolanguage" M_Id
+relation "macrolanguage" M_Id
 value - I_Status
 attest row M_Id I_Status

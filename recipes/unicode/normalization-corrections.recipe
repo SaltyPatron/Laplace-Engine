@@ -20,8 +20,6 @@ tier field by ;
 thing row 0
 codepoints 0 1 2
 omit 3
-# "Field 1: Original (erroneous) decomposition"
-relation "Original (erroneous) decomposition" 1
-# "Field 2: Corrected decomposition"
-relation "Corrected decomposition" 2
+relation "original decomposition" 1
+relation "corrected decomposition" 2
 attest row 1 2

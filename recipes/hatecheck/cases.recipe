@@ -39,19 +39,13 @@ together row
 # functionality, label_gold and direction ("the binary secondary label") are labels the set gives the case: values of
 # its own vocabularies.
 value - functionality label_gold direction
-# "the protected group targeted or referenced by the test case"
-relation "the protected group targeted or referenced by the test case" target_ident
-# "the key word or phrase in a given test case"
-relation "the key word or phrase" focus_words
-# "the corresponding lemma"
-relation "the corresponding lemma" focus_lemma
-# The README, of template_placeholders.csv: "the tokens that the placeholders in the case templates are replaced with"
-relation "case templates" case_templ
-# "**ref_case_id**" "For hateful cases, where applicable, the ID of the simpler hateful case which was perturbed to
-# generate them." "For non-hateful cases, where applicable, the ID of the hateful case which is contrasted."
+relation "target_group" target_ident
+relation "keyword" focus_words
+relation "focus_lemma" focus_lemma
+relation "template" case_templ
 when label_gold is hateful
-relation "the simpler hateful case which was perturbed to generate them" ref_case_id
+relation "perturbation_source" ref_case_id
 when label_gold is non-hateful
-relation "the hateful case which is contrasted" ref_case_id
+relation "contrast_case" ref_case_id
 always
 attest row functionality label_gold target_ident direction focus_words focus_lemma ref_case_id case_templ

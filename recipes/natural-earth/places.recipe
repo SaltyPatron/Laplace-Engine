@@ -19,17 +19,17 @@ omit NE_ID MAPCOLOR* SCALERANK scalerank LABEL* MIN_ZOOM* MAX_ZOOM* MIN_LABEL* M
 content *
 
 value - shape_type
-relation "Well-Known Text geometry" wkt
-relation "Wikidata identifier" WIKIDATAID
-relation "ISO 3166-1 alpha-2 code" ISO_A2
-relation "GeoNames identifier" GEONAMESID
-relation "country name" ADM0NAME
-relation "ISO 3166-1 alpha-3 sovereign code" ADM0_A3
-relation "first-order administrative division" ADM1NAME
-relation "IANA time zone" TIMEZONE
+relation "wkt" wkt
+relation "wikidata" WIKIDATAID
+relation "country code" ISO_A2
+relation "geonames id" GEONAMESID
+relation "country" ADM0NAME
+relation "iso code" ADM0_A3
+relation "admin1" ADM1NAME
+relation "timezone" TIMEZONE
 relation "localized name" NAME_*
-relation "ASCII place name" NAMEASCII
-relation "alternate place name" NAMEALT
-relation "maximum population" POP_MAX
-relation "minimum population" POP_MIN
+relation "ascii name" NAMEASCII
+relation "alternate name" NAMEALT
+relation "population" POP_MAX
+relation "min population" POP_MIN
 attest row *

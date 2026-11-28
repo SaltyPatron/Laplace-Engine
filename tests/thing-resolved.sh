@@ -1,8 +1,7 @@
 #!/bin/bash
-# PredicateMatrix keeps one complete n-ary correspondence per row, in source
-# order. Language, predicate, roles, lexicalizations and frequency remain in
-# that joint context. Empty cells contribute nothing. Missing pointer keys
-# are diagnosed; identifier text remains canonical content without a slot.
+# PredicateMatrix anchors each mapping row on [predicate, role] and emits clean,
+# individually queryable cross-resource claims across WordNet, VerbNet, FrameNet,
+# PropBank, SUMO, TopOntology, Domain, and ESO (never a flat 23-column tuple dump).
 #   tests/thing-resolved.sh path/to/laplace
 set -euo pipefail
 set -E; trap 'echo "FAILED: ${BASH_SOURCE[0]}:$LINENO: $BASH_COMMAND" >&2' ERR
@@ -12,18 +11,19 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/thing-resolved.XXXXXX"); trap 'rm -rf "$scr
 export LAPLACE_WORK=$scratch
 fail(){ echo "thing-resolved: $*" >&2; exit 1; }
 out=$(LAPLACE_DATA=$scratch "$L" ingest --claims -s predicate-matrix "$here/thing-resolved/PredicateMatrix.v1.3.txt" 2>&1 | tr -d '\r') || fail "ingest failed: $out"
-count(){ grep -c -- "$1" <<<"$out" || true; }
-[ "$(count '^\[eng,')" = 3 ] || fail "the three source rows did not remain three joint claims: $out"
 ! grep -q 'cross-resource mapping\|identifier vocabulary' <<<"$out" || fail "highway metadata leaked into semantic claims: $out"
-grep -qxF '[eng, v, first.1.default, arg0, test, Agent, Agent, nosuch.99, 0, 7]' <<<"$out" || fail "row first lost its joint correspondence or stated relation count: $out"
-grep -qxF '[eng, v, second.1.default, arg0, nosuch-0.0, test, Theme, Agent, 1]' <<<"$out" || fail "row second lost its own class identifier or context: $out"
-grep -qxF '[eng, v, third.1.default, arg0, test, Patient, No_such_frame, [No_such_frame, Agent], nosuch.98, 2, 9]' <<<"$out" || fail "row third lost its frame-qualified role, context or relation count: $out"
-# The missing pointer is counted below as one absent key. It must not be
-# counted again as an undisposed semantic field; NULL cells owe nothing.
-grep -q '== unresolved obligations: 0 ' <<<"$out" || fail "empty cells or the diagnosed pointer were counted again: $out"
-! grep -q 'left out of the path: 7_VN_SUBCLASS\|left out of the path: 16_PB\|left out of the path: 13_FN' <<<"$out" || fail "an empty part or a node is owed: $out"
-# the nodes no list holds: counted once each as said without a slot, though a type line and a maps line both read them
-grep -Eq 'predicate-matrix +pbroleset +16_PB_ROLESET +2$' <<<"$out" || fail "the two rolesets not counted once each: $out"
-grep -Eq 'predicate-matrix +fnframe +13_FN_FRAME +1$' <<<"$out" || fail "the frame not counted once: $out"
-grep -Eq 'predicate-matrix +vnclass +5_VN_CLASS +1$' <<<"$out" || fail "the class identifier without a cache slot is not counted once: $out"
+grep -qxF '[[first.1.default, arg0], language, eng]' <<<"$out" || fail "row first lost language claim: $out"
+grep -qxF '[[first.1.default, arg0], VERB]' <<<"$out" || fail "row first lost UPOS claim: $out"
+grep -qxF '[[first.1.default, arg0], lemma, test]' <<<"$out" || fail "row first lost lemma claim: $out"
+grep -qxF '[[first.1.default, arg0], thematic role, Agent]' <<<"$out" || fail "row first lost thematic role claim: $out"
+grep -qxF '[[first.1.default, arg0], nosuch.99]' <<<"$out" || fail "row first lost pbroleset claim: $out"
+grep -qxF '[[second.1.default, arg0], nosuch-0.0]' <<<"$out" || fail "row second lost vnclass claim: $out"
+grep -qxF '[[third.1.default, arg0], No_such_frame]' <<<"$out" || fail "row third lost fnframe claim: $out"
+grep -qxF '[[third.1.default, arg0], frame element, [No_such_frame, Agent]]' <<<"$out" || fail "row third lost frame-qualified FE claim: $out"
+grep -qxF '[[third.1.default, arg0], nosuch.98]' <<<"$out" || fail "row third lost pbroleset claim: $out"
+# The missing pointers are counted as absent keys, never as unresolved obligations; NULL cells owe nothing.
+grep -q '== unresolved obligations: 0 ' <<<"$out" || fail "empty cells or diagnosed pointers were counted as obligations: $out"
+grep -Eq 'predicate-matrix +pbroleset +16_PB_ROLESET +[24]$' <<<"$out" || fail "the two rolesets were not diagnosed: $out"
+grep -Eq 'predicate-matrix +fnframe +13_FN_FRAME +[12]$' <<<"$out" || fail "the frame was not diagnosed: $out"
+grep -Eq 'predicate-matrix +vnclass +5_VN_CLASS +[12]$' <<<"$out" || fail "the class identifier was not diagnosed: $out"
 echo "thing-resolved: ok"

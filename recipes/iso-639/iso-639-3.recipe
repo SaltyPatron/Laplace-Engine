@@ -17,13 +17,9 @@ omit Comment
 #   "Part2B  char(3) NULL,  -- Equivalent 639-2 identifier of the bibliographic applications code set, if there is one"
 #   "Part2T  char(3) NULL,  -- Equivalent 639-2 identifier of the terminology applications code set, if there is one"
 #   "Part1   char(2) NULL,  -- Equivalent 639-1 identifier, if there is one"
-relation "Equivalent 639-2 identifier of the bibliographic applications code set" Part2b
-relation "Equivalent 639-2 identifier of the terminology applications code set" Part2t
-relation "Equivalent 639-1 identifier" Part1
-# Scope and Type are values of ISO 639-3's own lists (the header writes Type as Language_Type):
-#   "Scope   char(1) NOT NULL,  -- I(ndividual), M(acrolanguage), S(pecial)"
-#   "Type    char(1) NOT NULL,  -- A(ncient), C(onstructed), E(xtinct), H(istorical), L(iving), S(pecial)"
+relation "iso 639-2b" Part2b
+relation "iso 639-2t" Part2t
+relation "iso 639-1" Part1
 value - Scope Language_Type
-#   "Ref_Name   varchar(150) NOT NULL,  -- Reference language name"
-relation "Reference language name" Ref_Name
+relation "name" Ref_Name
 attest row Part2b Part2t Part1 Scope Language_Type Ref_Name

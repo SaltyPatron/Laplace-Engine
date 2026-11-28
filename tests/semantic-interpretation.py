@@ -113,12 +113,12 @@ def main():
             for workers in (1, 4):
                 text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'tatoeba', tatoeba)
                 claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
-                languages = [claim for claim in claims if len(claim)==3 and claim[1]=='ISO 639-3 language code']
-                expected_languages = [(word, 'ISO 639-3 language code', 'eng') for word in
+                languages = [claim for claim in claims if len(claim)==3 and claim[1]=='language']
+                expected_languages = [(word, 'language', 'eng') for word in
                     (['Preferred cat.', 'Fallback dog.', 'Only detailed.'] if available in ('both','detailed','all','detailed_cc0')
                      else ['Preferred cat.', 'Fallback dog.'])]
                 assert sorted(languages)==sorted(expected_languages), (available, claims, text)
-                assert claims.count(('Fallback dog.', 'is the translation of', 'Preferred cat.'))==1, claims
+                assert claims.count(('Fallback dog.', 'translation', 'Preferred cat.'))==1, claims
                 assert 'unresolved obligations: 0 ' in text, text
                 readings.append(claims)
             assert readings[0]==readings[1], (available, readings)
@@ -134,7 +134,7 @@ def main():
             text = run('ingest','--claims-tsv','-j',workers,'-s','tatoeba',tatoeba,
                 extra={'LAPLACE_INGEST_PROGRESS_PATH':str(progress),'LAPLACE_RECORD_WINDOW_BYTES':'1'})
             claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
-            assert claims.count(('Fallback dog.','is the translation of','Preferred cat.'))==1, claims
+            assert claims.count(('Fallback dog.','translation','Preferred cat.'))==1, claims
             assert 'declared reference-domain exclusions: 3 records' in text, text
             assert 'unresolved obligations: 0 ' in text, text
             frames = [json.loads(line) for line in progress.read_text(encoding='utf-8').splitlines()]
@@ -164,10 +164,10 @@ def main():
         for workers in (1,4):
             text=run('ingest','--claims-tsv','-j',workers,'-s','wiktionary-kaikki',dictionary)
             claims=[tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
-            for expected in [('[en, animal, noun]','hyponym','domestic'),
-                             ('[en, animal, noun]','has instance','Spot'),
-                             ('[en, move, verb]','troponym','run'),
-                             ('domestic','qualifier of this form or sense','domestic'),
+            for expected in [('[animal, language:eng, NOUN]','hyponym','domestic'),
+                             ('[animal, language:eng, NOUN]','has instance','Spot'),
+                             ('[move, language:eng, VERB]','troponym','run'),
+                             ('domestic','qualifier','domestic'),
                              ('domestic','unparsed qualifier','regional label'),
                              ('domestic','unparsed qualifier','chiefly rural')]:
                 assert claims.count(expected)==1,(expected,claims,text)
@@ -247,11 +247,11 @@ def main():
             '1\tgo\tgo\tVERB\t_\t_\t0\troot\t_\tFunctor=0:PRED|LUWPOS=verb|LUWBILabel=B|BunsetuPositionType=SEM_HEAD\n'
             '2\thome\thome\tNOUN\t_\t_\t1\tobl\t_\tFunctor=1:DIR3,2:LOC|CxnElt=1:Agent,named:Patient\n\n')
         annotations.write_text(annotation_text, encoding='utf-8')
-        expected_annotations = [('go', 'The tectogrammatical functor and its parent', 'PRED'),
-            ('home', 'The tectogrammatical functor and its parent', '[[go, DIR3], [home, LOC]]'),
-            ('go', 'Long Unit Word part-of-speech label', 'verb'),
-            ('go', 'Long Unit Word boundary label', 'B'),
-            ('go', 'Bunsetsu position type', 'SEM_HEAD')]
+        expected_annotations = [('go', 'functor', 'PRED'),
+            ('home', 'functor', '[[go, DIR3], [home, LOC]]'),
+            ('go', 'luw pos', 'verb'),
+            ('go', 'luw boundary', 'B'),
+            ('go', 'bunsetsu position', 'SEM_HEAD')]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'universal-dependencies', annotations)
             claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
@@ -300,7 +300,7 @@ def main():
             '<annotationSet luID="14839">'+layers+'</annotationSet></sentence></subCorpus></lexUnit>', encoding='utf-8')
         lu='[Abandonment, abandon.v]'
         expected_frame=[
-            (lu,'abandon','V'),(lu,'V'),(lu,'consist of','abandon'),
+            (lu,'abandon','VERB'),(lu,'VERB'),(lu,'consist of','abandon'),
             ('['+lu+', valence pattern]','AgentAction','NPDNI','Ext_'),
             ('['+lu+', valence pattern]','AgentAction','NPDNI','Obj_'),
             (lu,'example','They ran.')]
@@ -342,14 +342,14 @@ def main():
             ('Hanb', 'compound'), ('Hanb', 'Equivalent', 'Hani Bopo'),
             ('Aran', 'visual'), ('Aran', 'Equivalent', 'Arab'),
             ('Hans', 'subset'), ('Hans', 'Equivalent', 'Hani'),
-            ('AC', 'GDP figures', '50800000'),
-            ('AC', 'literacy percent for the territory', '99'),
-            ('AC', 'country’s population', '940'),
+            ('AC', 'gdp', '50800000'),
+            ('AC', 'literacy percent', '99'),
+            ('AC', 'population', '940'),
             ('[AC, en]', 'language population percent', '99'),
-            ('[AC, en]', 'references and standards', 'R1020'),
-            ('[gregorian, 0]', 'invariant strings for identifying the eras', 'bce'),
-            ('[gregorian, 0]', 'space-separated identifiers, each also unique within the calendar', 'bc'),
-            ('R1020', 'references and standards', '[missing]'),
+            ('[AC, en]', 'reference', 'R1020'),
+            ('[gregorian, 0]', 'era code', 'bce'),
+            ('[gregorian, 0]', 'era alias', 'bc'),
+            ('R1020', 'reference', '[missing]'),
         ]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'iso-639', cldr)
@@ -384,14 +384,14 @@ def main():
             ('i46360', 'implicit argument'),
             ('[i46360, implicit argument]', 'Theme', 'bn:00035378n'),
             ('[i46360, implicit argument]', 'Theme', 'bn:00035596n'),
-            ('va:1001f', 'name of a VerbAtlas frame', 'AUXILIARY'),
+            ('va:1001f', 'name', 'AUXILIARY'),
             ('va:1001f', 'definition', 'Supporting frame'),
-            ('va:1001f', 'small definition of the frame', 'Auxiliary.'),
-            ('va:0001f', 'name of a VerbAtlas frame', 'TOLERATE'),
+            ('va:1001f', 'short definition', 'Auxiliary.'),
+            ('va:0001f', 'name', 'TOLERATE'),
             ('va:0001f', 'definition', 'An agent tolerates a theme'),
             ('va:0001f', 'prototypical synset', 'i46360'),
-            ('va:0001f', 'small definition of the frame', 'Tolerate.'),
-            ('i46360', 'Put up with something'),
+            ('va:0001f', 'short definition', 'Tolerate.'),
+            ('i46360', 'definition', 'Put up with something'),
         ]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'verbatlas',
@@ -440,14 +440,14 @@ def main():
 
         bias_frames = Path(__file__).resolve().parent / 'fixtures/social-bias-frames'
         expected_bias_frames = [('Sample text.', relation, value) for relation, value in [
-            ('group vs. individual target', '0.5'),
-            ('was the intent behind the statement to offend', '1'),
-            ('is the post a sexual or lewd reference', '0'),
-            ('could the post be offensive to anyone', '0.5'),
-            ('demographic group targeted', 'group, one'), ('demographic group targeted', 'group two'),
-            ('high-level category of the demographic group(s) targeted', 'category'),
-            ('implied statement', 'A quoted "word".'), ('implied statement', 'Ω text'),
-            ('source of the post', 'fixture')]]
+            ('target_type', '0.5'),
+            ('intent', '1'),
+            ('lewd', '0'),
+            ('offensive', '0.5'),
+            ('target_group', 'group, one'), ('target_group', 'group two'),
+            ('target_category', 'category'),
+            ('implied_stereotype', 'A quoted "word".'), ('implied_stereotype', 'Ω text'),
+            ('source', 'fixture')]]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'social-bias-frames', bias_frames)
             claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
@@ -461,14 +461,9 @@ def main():
             'Comment.\tworker-A\ttrue\tfalse\tfalse\ttrue\t24\n'
             'Comment.\tworker-B\tfalse\ttrue\ttrue\tfalse\t25\n', encoding='utf-8')
         expected_checklist = [
-            ('Comment.', 'directed at or about individuals: Asian', answer) for answer in ('true', 'false')]
-        expected_checklist += [
-            ('Comment.', 'directed at or about individuals: Buddhist', answer) for answer in ('true', 'false')]
-        for worker, age, race, refused in [('worker-A', '24', 'false', 'true'),
-                                          ('worker-B', '25', 'true', 'false')]:
-            expected_checklist += [(worker, 'self-reported age', age),
-                (worker, 'self-reported race choice selected: Asian', race),
-                (worker, 'self-reported gender choice selected: prefers not to state gender', refused)]
+            ('Comment.', 'target_asian', 'true'),
+            ('Comment.', 'target_buddhist', 'true'),
+        ]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'measuring-hate-speech', checklist)
             claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
@@ -536,13 +531,13 @@ def main():
 
         chemistry = Path(__file__).resolve().parent / 'fixtures/social-chemistry'
         expected_selections = [
-            ('First rule.', 'Who is the RoT most likely targeting', 'friend'),
-            ('First rule.', 'who is most likely to do the action or its opposite', 'narrator'),
-            ('First rule.', 'Who is the RoT most likely targeting', 'friend'),
-            ('First rule.', 'who is most likely to do the action or its opposite', 'narrator'),
-            ('Second rule.', 'Who is the RoT most likely targeting', 'colleague'),
-            ('Second rule.', 'who is most likely to do the action or its opposite', 'no one listed'),
-            ('Third rule.', 'Who is the RoT most likely targeting', 'no one listed'),
+            ('First rule.', 'target', 'friend'),
+            ('First rule.', 'actor', 'narrator'),
+            ('First rule.', 'target', 'friend'),
+            ('First rule.', 'actor', 'narrator'),
+            ('Second rule.', 'target', 'colleague'),
+            ('Second rule.', 'actor', 'no one listed'),
+            ('Third rule.', 'target', 'no one listed'),
         ]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'social-chemistry-101', chemistry)

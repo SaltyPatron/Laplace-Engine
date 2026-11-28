@@ -62,14 +62,13 @@ key Lemma id
 key LexemeEntry id
 key WordForm id
 omit lexemeentryids wordformids lexemeid
+plain definition
+type POS upos vocabulary framenet-pos
 content *
 
-# What each part a claim is made of means (Laplace-Engine#32), never an attribute's, an element's or a layer's name:
-# POS a value of FrameNet's part-of-speech list (N, V, A, ADV, PREP, ...): [lexical unit, N]; coreType a value of
-# FrameNet's coreness ("core, peripheral, and extra-thematic"): [frame element, Core]; a frame relation's type
-# (frameRelationType's name, Inheritance, Using, Subframe, ...; a frame file's "Inherits from") a relation of FrameNet's
-# own frame-relation inventory. A lexeme's POS is said of its lexical unit, as before (POS, everywhere it stands).
-value - POS coreType frameRelationType.name frameRelation.type
+# POS resolves through framenet-pos onto the shared highway UPOS bank (NOUN, VERB, ADJ, ...).
+value upos POS
+value - coreType frameRelationType.name frameRelation.type
 # a semantic type is a value of FrameNet's semantic-type hierarchy, said of the frame, frame element or lexical unit it
 # is on: [frame, Container]. The FrameNet book (6.2.1): "These semantic types are used to classify the denotation of
 # lexical units, frames, and frame elements."

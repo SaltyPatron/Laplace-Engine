@@ -24,7 +24,7 @@ content test_case functionality label_gold label_annot_maj label_*
 # standard label (hateful/non-hateful) of the test case." (README, "See above"): values of the set's own vocabularies.
 value - functionality label_gold
 # "**label_annot_maj** The majority label."
-relation "The majority label" label_annot_maj
+relation "majority_label" label_annot_maj
 attest row functionality label_gold label_annot_maj
 value - label_1 label_2 label_3 label_4 label_5 label_6 label_7 label_8 label_9 label_10
 attest row label_1 label_2 label_3 label_4 label_5 label_6 label_7 label_8 label_9 label_10 with {field}

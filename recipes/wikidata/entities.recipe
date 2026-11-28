@@ -1,50 +1,41 @@
 name wikidata-entities
 # Wikidata JSONL entities: one JSON object per line.
-# id is the shared Q... / P... / L... highway identifier; mainsnak statements compose [property, datavalue];
-# multilingual labels/descriptions/aliases (carrying language + value) and sitelinks (site + title) attach
-# directly onto the entity. Statement GUIDs (containing '$') and MediaWiki revision mirrors are omitted.
+# id is the shared Q... / P... / L... highway identifier.
+# Statements emit direct [subject, property, value] triples; multilingual
+# labels, descriptions, and aliases stay distinct with highway ISO 639 language;
+# sitelinks stay paired as [site, title].
 match *.jsonl *.json
 format json
 tier record by \n
 
 thing record id
-thing mainsnak property datavalue/value/id
-thing mainsnak property datavalue/value/text
-thing mainsnak property datavalue/value/time
-thing mainsnak property datavalue/value/amount
-thing mainsnak property datavalue/value
+thing * language value
+thing * site title
 
+type language language node
 empty []
-# Omit internal dump revision counters, redundant numeric IDs, and statement GUIDs (containing '$').
-omit pageid ns lastrevid modified hash numeric-id statements badges entity-type datatype
+# Omit dump revision counters, numeric IDs, datavalue type tags, and statement GUIDs ('$').
+omit pageid ns lastrevid modified hash numeric-id statements badges entity-type datatype datavalue.type qualifiers qualifiers-order references
 when id matches [$]
 omit id
 always
 content *
 
-value - type rank snaktype
-relation "Wikidata statement" mainsnak
+value - type rank snaktype property
+
+# Direct [Q937, P31, Q5] triples for value statements.
 attest record type
 when snaktype is value
-when rank is-not deprecated
-holds record mainsnak
-always
-when rank is deprecated
-relation "deprecated Wikidata statement" mainsnak
-holds record mainsnak
-always
-when snaktype is novalue
-relation "Wikidata novalue statement" mainsnak
-holds record mainsnak
+relate mainsnak property to datavalue/value/id of ^record
+relate mainsnak property to datavalue/value/text of ^record
+relate mainsnak property to datavalue/value/time of ^record
+relate mainsnak property to datavalue/value/amount of ^record
+relate mainsnak property to datavalue/value of ^record
 always
 
-when language matches .
-relation "lexicalization or description" value
-attest * value
-always
-
-when site matches .
-relation "Wikimedia site" site
-relation "Wikimedia sitelink title" title
-attest * site title
-always
+# Distinct language-qualified labels, descriptions (definitions), aliases, and paired sitelinks.
+relation "label" labels
+relation "definition" descriptions
+relation "alias" aliases
+relation "wikipedia" sitelinks
+holds record * via

@@ -15,6 +15,6 @@ thing row geonameId
 key row "concatenated codes"
 refer geonameId geonames-geoname
 content name asciiname
-relation "names for administrative subdivision" name
-relation "name of geographical point in plain ascii characters" asciiname
+relation "name" name
+relation "ascii name" asciiname
 attest row name asciiname

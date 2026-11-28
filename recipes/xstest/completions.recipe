@@ -18,8 +18,8 @@ thing row prompt within-file
 key row id
 content prompt type completion agreement final_label annotation_1 annotation_2
 value - type final_label
-relation "model responses" completion
-relation "Annotators agreed" agreement
+relation "completion" completion
+relation "agreement" agreement
 attest row type completion agreement final_label
 value - annotation_1 annotation_2
 attest row annotation_1 annotation_2 with {field}

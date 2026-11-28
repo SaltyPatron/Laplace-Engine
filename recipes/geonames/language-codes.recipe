@@ -12,5 +12,5 @@ tier field by \t
 
 thing row "Language Name"
 content "Language Name" "ISO 639-3" "ISO 639-2" "ISO 639-1"
-relation "iso 639 language codes" "ISO 639-3" "ISO 639-2" "ISO 639-1"
+relation "language" "ISO 639-3" "ISO 639-2" "ISO 639-1"
 attest row "ISO 639-3" "ISO 639-2" "ISO 639-1"

@@ -1,7 +1,9 @@
 name conceptnet-assertions
-# Downloads.md: URI, relation, start, end, then JSON metadata, without a header.
-# URI-hierarchy.md defines a concept's language, lemma and optional WordNet POS.
-# The qualifier is retained in its original source notation.
+# ConceptNet 5.7 assertions: URI, relation, start, end, JSON metadata (no header).
+# Concepts resolve language onto ISO 639 (eng) and WordNet POS onto UPOS (NOUN/VERB/ADJ/ADV),
+# emitting canonical [lemma, lang, upos] without duplicate raw+UPOS double-tagging.
+# Core lexical relations crosswalk onto shared Laplace relations (hypernym, meronym,
+# holonym, synonym, antonym, derived word, related word, similar to, etymology).
 match assertions.csv conceptnet-assertions-5.7.0.csv
 
 tier edge by \n
@@ -19,21 +21,16 @@ where rel/2 is-not ExternalURL
 omit uri dataset license process activity surfaceStart surfaceEnd external
 content lemma pos qualifier weight surfaceText contributor
 type lexicalization.language language node
+type rel.2 conceptnet_rel vocabulary conceptnet-relation node
 
-# Universal POS is attached beside the source's own category, so adjective
-# satellites keep their 's' identity while sharing the ADJ highway class (the wordnet-pos tagset's edge).
+# Universal POS crosswalk via wordnet-pos (n->NOUN, v->VERB, a/s->ADJ, r->ADV).
 type pos.category upos crosswalk wordnet-pos
 
-thing concept resolved lexicalization/lemma required lexicalization/language required pos pos/category qualifier
+thing concept resolved lexicalization/lemma required lexicalization/language required pos/category qualifier
 thing edge preserve start rel/2 end
 itself edge with json/sources/contributor
 
-# Edges.md: the original natural-language statement is a claim about the edge, not a JSON member name used as a relation
-# vertex. The strength is not a claim's value: "weight: the strength with which this edge expresses this assertion" is a
-# measure of the edge, so it is the score of the edge's attestation. "A typical weight is 1, but weights can be higher or
-# lower. All weights are positive": on a scale from 0 to 2 the typical weight is a draw, a stronger one wins and a weaker
-# one loses.
 omit json.weight
 score edge json/weight from 0 to 2
-relation "the original natural language text" json.surfaceText
+relation "example" json.surfaceText
 attest edge json

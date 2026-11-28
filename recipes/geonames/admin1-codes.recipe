@@ -15,6 +15,6 @@ thing row geonameid
 key row code
 refer geonameid geonames-geoname
 content name "name ascii"
-relation "names in English for admin divisions" name
-relation "name of geographical point in plain ascii characters" "name ascii"
+relation "name" name
+relation "ascii name" "name ascii"
 attest row name "name ascii"

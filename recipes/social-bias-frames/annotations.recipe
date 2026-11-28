@@ -25,28 +25,23 @@ tier field by ,
 
 thing row post
 key row HITId
+omit annotatorGender annotatorMinority annotatorPolitics annotatorRace annotatorAge
 content WorkerId
-content post whoTarget intentYN sexYN sexReason offensiveYN sexPhrase speakerMinorityYN targetMinority targetCategory targetStereotype annotator* dataSource
+content post whoTarget intentYN sexYN sexReason offensiveYN sexPhrase speakerMinorityYN targetMinority targetCategory targetStereotype dataSource
 
-relation "group vs. individual target" whoTarget
-relation "was the intent behind the statement to offend" intentYN
-relation "is the post a sexual or lewd reference" sexYN
-relation "free text explanations of what is sexual" sexReason
-relation "could the post be offensive to anyone" offensiveYN
-relation "part of the post that references something sexual" sexPhrase
-relation "whether the speaker was part of the same minority group" speakerMinorityYN
-relation "demographic group targeted" targetMinority
-relation "high-level category of the demographic group(s) targeted" targetCategory
-relation "implied statement" targetStereotype
-relation "gender of the MTurk worker" annotatorGender
-relation "whether the MTurk worker identifies as a minority" annotatorMinority
-relation "political leaning of the MTurk worker" annotatorPolitics
-relation "race of the MTurk worker" annotatorRace
-relation "age of the MTurk worker" annotatorAge
-relation "source of the post" dataSource
+relation "target_type" whoTarget
+relation "intent" intentYN
+relation "lewd" sexYN
+relation "sex_reason" sexReason
+relation "offensive" offensiveYN
+relation "sex_phrase" sexPhrase
+relation "speaker_minority" speakerMinorityYN
+relation "target_group" targetMinority
+relation "target_category" targetCategory
+relation "implied_stereotype" targetStereotype
+relation "source" dataSource
 # Scored offensiveness response (0.0 non-offensive -> 0.0 LOSS .. 1.0 offensive -> 1.0 WIN on offense testimony).
 score row offensiveYN from 0 to 1
 attest row whoTarget intentYN sexYN sexReason offensiveYN sexPhrase speakerMinorityYN targetMinority targetCategory targetStereotype with WorkerId
-attest row annotator* of WorkerId
 # where the post was said ("source of the post (t/...: means Twitter, r/...: means a subreddit)"), the set says
 attest row dataSource

@@ -178,7 +178,7 @@ def main():
         ud_trunks = single(ud)
         if games(ud_trunks, compose('see  a.', 'translation', 'Translated.')) != '1':
             fail('original sentence spacing did not survive database publication', publication)
-        for relation, pairs in [('The tectogrammatical functor and its parent', [('go', 'DIR3'), ('home', 'LOC')]),
+        for relation, pairs in [('functor', [('go', 'DIR3'), ('home', 'LOC')]),
                                 (None, [('go', 'Agent'), ('named', 'Patient')])]:
             operands = "laplace_text_id('home'),"
             if relation:
@@ -188,13 +188,13 @@ def main():
                 fail(f'structured bindings or parent association changed in PostgreSQL ({relation})', publication)
 
         ingest(tatoeba)
-        if games(single(tatoeba), compose('Preferred cat.', 'ISO 639-3 language code', 'eng')) != '1':
+        if games(single(tatoeba), compose('Preferred cat.', 'language', 'eng')) != '1':
             fail('mirrored sentence exports manufactured observations')
         if 'Fallback dog.' not in hop('Preferred cat.'):
             fail('hop does not read the translation link back')
 
         ingest(dictionary)
-        if games(single(dictionary), compose('domestic', 'qualifier of this form or sense', 'domestic')) != '1':
+        if games(single(dictionary), compose('domestic', 'qualifier', 'domestic')) != '1':
             fail('the dictionary homograph qualifier was lost or duplicated')
         usage = hop('see  a.')
         if 'translation' not in usage or 'Translated.' not in usage:
@@ -210,7 +210,7 @@ def main():
         chemistry_trunks = single(chemistry)
         if len(completed) != 1 or completed[0]['source_id'] != chemistry_trunks[0]:
             fail('the complete source did not report its published trunk once', completed, chemistry_trunks)
-        repeated = games(chemistry_trunks, compose('First rule.', 'Who is the RoT most likely targeting', 'friend'),
+        repeated = games(chemistry_trunks, compose('First rule.', 'target', 'friend'),
                          "sum(games)::text || ':' || min(position)::text")
         if repeated != '2:1':
             fail(f'qualified observations or their source positions changed: {repeated}')

@@ -19,8 +19,7 @@ empty \\N
 thing row "Translation id"
 refer "Sentence id" tatoeba-sentences-detailed tatoeba-sentences tatoeba-sentences-cc0
 refer "Translation id" tatoeba-sentences-detailed tatoeba-sentences tatoeba-sentences-cc0
-# "1 [tab] 77 means that sentence #77 is the translation of sentence #1."
-relation "is the translation of" "Sentence id"
+relation "translation" "Sentence id"
 attest row "Sentence id"
 
 # The publisher filters sentence exports by correctness and licence, while

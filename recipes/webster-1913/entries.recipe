@@ -21,11 +21,8 @@ content form note usage text other etymology_text etymology_fragment headword do
 # the dictionary's own.
 type pos upos crosswalk webster-pos
 value upos pos
-# A domain label is the dictionary's own, (Gram.), (Med.), (Zoöl.), as written with its brackets.
 value - domain
-# The list a Syn. gives, a synonym each.
-value - synonym
-# What "See X" names is a cross-reference to another entry of the dictionary; said as a relation so it stays distinct
-# from synonyms/domains and handles entries whose cross-reference text repeats the headword.
+relation "definition" text
+relation "synonym" synonym
 relation "see also" See see
-attest entry pos domain synonym crossref
+attest entry pos domain text synonym crossref

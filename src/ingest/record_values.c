@@ -291,7 +291,7 @@ int record_value(RecordWorker *k, const SemanticRecord *t, int32_t c, Ref *out, 
 int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned product, Ref *out, int depth){
     const SemanticValue *x = &t->n[c], *named = x; const Say *s = k->s; const Dis *d = record_field_disposition(s, x);
     int typed_payload=x->kind==S_GROUP && x->scalar && d &&
-        (d->what==D_CONTENT || d->what==D_TYPE || d->what==D_REFER || d->what==D_CODEPOINTS || d->what==D_RANGE);
+        (d->what==D_CONTENT || d->what==D_PLAIN || d->what==D_TYPE || d->what==D_REFER || d->what==D_CODEPOINTS || d->what==D_RANGE);
     SemanticValue payload;
     if (product && (!d || d->what != D_CONTENT)) return 0;                 /* a product is read of content a native grammar parts */
     /* An injected list may have a recipe-defined identity made from its
@@ -324,6 +324,35 @@ int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned
             for (uint32_t i = 0; i < x->vlen; i++) { if (x->val[i] == (uint8_t)s->selfmark) { memcpy(o + j, hex, hl); j += hl; } else o[j++] = x->val[i]; }
             *out = record_text(o, j); scratch_restore(mark); return 1; }
         *out = semantic_text_ref(k, typed_payload ? &t->n[c] : x); return 1; }
+    if (d->what == D_PLAIN) {
+        if (product) return 0;
+        size_t mark = scratch_mark();
+        uint8_t *buf = scratch_alloc((size_t)x->vlen + 1);
+        size_t o = 0; int sp = 1;
+        for (uint32_t i = 0; i < x->vlen; ) {
+            if (x->val[i] == '<' && i + 1 < x->vlen &&
+                ((x->val[i + 1] >= 'A' && x->val[i + 1] <= 'Z') ||
+                 (x->val[i + 1] >= 'a' && x->val[i + 1] <= 'z') ||
+                 x->val[i + 1] == '/' || x->val[i + 1] == '!')) {
+                uint32_t j = i + 1;
+                while (j < x->vlen && x->val[j] != '>') j++;
+                if (j < x->vlen) {
+                    if (o && !sp && (x->val[i + 1] == 'e' || x->val[i + 1] == 'p' || x->val[i + 1] == '/')) {
+                        /* Keep word separation if closing/opening block tags touch adjacent words */
+                    }
+                    i = j + 1; continue;
+                }
+            }
+            uint8_t ch = x->val[i++];
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                if (!sp) { buf[o++] = ' '; sp = 1; }
+            } else {
+                buf[o++] = ch; sp = 0;
+            }
+        }
+        while (o && buf[o - 1] == ' ') o--;
+        if (!o) { scratch_restore(mark); return 0; }
+        *out = record_text(buf, o); scratch_restore(mark); return 1; }
     if (d->what == D_TYPE) return type_value(k,t,c,x,d,out);
     if (d->what == D_CODEPOINTS || d->what == D_RANGE) {
         self_cp = k->selfcp; self_mark = s->selfmark;

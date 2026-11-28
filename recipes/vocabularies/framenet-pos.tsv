@@ -1,0 +1,16 @@
+# FrameNet 1.7 lexical unit and lexeme part-of-speech codes mapped to Universal Dependencies UPOS.
+list upos
+N NOUN
+V VERB
+A ADJ
+ADV ADV
+PREP ADP
+ART DET
+CONJ CCONJ
+SCON SCONJ
+INTJ INTJ
+NUM NUM
+PRON PRON
+AVP ADV
+C CCONJ
+IDIO X

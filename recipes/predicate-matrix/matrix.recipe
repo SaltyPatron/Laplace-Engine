@@ -1,22 +1,20 @@
 name predicate-matrix
-# PredicateMatrix v1.3 README: each row maps one role over all the resources.
-# The first four columns identify that row. Preserve its language, predicate,
-# role, lexicalizations, ontology values and stated frequency in that joint
-# correspondence; a stated frequency is content, never a number of games.
+# PredicateMatrix v1.3: maps each predicate-role pair across WordNet (ILI),
+# VerbNet, FrameNet, PropBank, SUMO, TopOntology, Domain, and ESO.
+# Each row anchors cleanly on [3_ID_PRED, 4_ID_ROLE] and attests individual
+# cross-resource claims so every ILI, vnclass, fnframe, fnlu, fnfe, and
+# pbroleset collides directly with its primary corpus instead of being buried
+# inside an unlabeled 23-column flat row tuple.
 match PredicateMatrix.v*.txt
 tier row by \n
 header
 tier field by \t
 empty NULL id:NULL vn:NULL wn:NULL mcr:NULL fn:NULL pb:NULL eso:NULL mcr:ili-30-NULL-v
 
-# Resource-qualified references resolve through the cache. A class identifier
-# absent from that cache remains the source's own identifier content, as frames
-# and rolesets do. Unresolved WordNet offsets remain pointers, never new ILIs.
+# Resource-qualified references resolve through the highway cache.
 type 5_VN_CLASS vnclass matching ^vn:(.*)$ node
 type 7_VN_SUBCLASS vnclass matching ^vn:(.*)$ node
-# A sense key carries lexical facts as well as an ILI pointer. Its English
-# lexicalization is shared with WordNet's [lemma, language, concept] identity;
-# the packaging prefix and numeric sense key never become that identity.
+# WordNet sense key shares [lemma, eng, ili] identity with WordNet recipes.
 part 11_WN_SENSE grammar wn_sense_key
 thing 11_WN_SENSE of sense
 thing sense lemma space _ literal eng reference
@@ -30,9 +28,8 @@ type 23_MCR_BLC ili matching ^mcr:ili-30-([0-9]+-[a-z])$ optional
 type 13_FN_FRAME fnframe matching ^fn:(.*)$ node
 type 16_PB_ROLESET pbroleset matching ^pb:(.*)$ node
 
-# The other cells contain a literal value after one packaging namespace.
-# Compiled chained field grammars select that value; no C corpus scanner.
-part 1_ID_LANG by : pieces 2
+# Strip single packaging namespace prefixes via chained field grammars.
+type 1_ID_LANG language matching ^id:(.*)$ node
 type 2_ID_POS upos matching ^id:(.*)$ crosswalk wordnet-pos
 part 3_ID_PRED by : pieces 2
 part 4_ID_ROLE by : pieces 2
@@ -41,50 +38,59 @@ part 10_VN_ROLE by : pieces 2
 part 14_FN_LE by : pieces 2
 part 15_FN_FRAME_ELEMENT by : pieces 2
 part 17_PB_ARG by : pieces 2
-part 18_MCR_BC by : pieces 2
 part 19_MCR_DOMAIN by : pieces 2
 part 20_MCR_SUMO by : pieces 2
 part 21_MCR_TO by : pieces 2
+part 21_MCR_TO.2 by ;
 part 22_MCR_LEXNAME by : pieces 2
-part 24_WN_SENSEFREC by : pieces 2
-part 25_WN_SYNSET_REL_NUM by : pieces 2
 part 26_ESO_CLASS by : pieces 2
 part 27_ESO_ROLE by : pieces 2
 
-# These repeat the class identifiers already held by columns 5 and 7.
-omit 6_VN_CLASS_NUMBER 8_VN_SUBCLASS_NUMBER
+# Omit redundant numeric duplicates and corpus bookkeeping counts.
+omit 6_VN_CLASS_NUMBER 8_VN_SUBCLASS_NUMBER 18_MCR_BC 24_WN_SENSEFREC 25_WN_SYNSET_REL_NUM
 content *
-# All nonempty semantic cells, in source order, form ONE n-ary strand. A role
-# pair's complete context stays together instead of playing its repeated
-# role-independent column pairs as separate games.
-thing 1_ID_LANG 2
+
 thing 3_ID_PRED 2
 thing 4_ID_ROLE 2
 thing 9_VN_LEMA 2
 thing 10_VN_ROLE 2
-# FrameNet qualifies LU/FE identifiers by their frame. A bare drop.v or Agent
-# is not the highway identity [Body_movement, drop.v] or [Body_movement, Agent].
-# Where the row supplies no frame, retain its unqualified source value.
+# FrameNet qualifies LU/FE identifiers by their frame ([frame, lu] / [frame, fe]).
 thing 14_FN_LE ^/13_FN_FRAME 2
 thing 14_FN_LE 2
 thing 15_FN_FRAME_ELEMENT ^/13_FN_FRAME 2
 thing 15_FN_FRAME_ELEMENT 2
 thing 17_PB_ARG 2
-thing 18_MCR_BC 2
 thing 19_MCR_DOMAIN 2
 thing 20_MCR_SUMO 2
-thing 21_MCR_TO 2
 thing 22_MCR_LEXNAME 2
-thing 24_WN_SENSEFREC 2
-# README: "25_WN_SYNSET_REL_NUM: this column contains the information of the
-# number of relations of the WordNet 3.0 verb sense." This is stated content.
-thing 25_WN_SYNSET_REL_NUM 2
 thing 26_ESO_CLASS 2
 thing 27_ESO_ROLE 2
-thing row of *
-itself row
 
-# The cache builder may index crosswalk edges; these are not extra claims.
+# Anchor each mapping row on its [predicate, role] pair and emit clean,
+# individually queryable cross-resource claims.
+thing row 3_ID_PRED/2 4_ID_ROLE/2
+relation "language" 1_ID_LANG
+value upos 2_ID_POS
+value vnclass 5_VN_CLASS 7_VN_SUBCLASS
+relation "lemma" 9_VN_LEMA
+relation "thematic role" 10_VN_ROLE
+value - 11_WN_SENSE
+value ili 12_MCR_iliOffset
+relation "base concept" 23_MCR_BLC
+value fnframe 13_FN_FRAME
+relation "lexical unit" 14_FN_LE
+relation "frame element" 15_FN_FRAME_ELEMENT
+value pbroleset 16_PB_ROLESET
+relation "argument" 17_PB_ARG
+relation "domain" 19_MCR_DOMAIN
+relation "sumo" 20_MCR_SUMO
+relation "ontology" 21_MCR_TO
+relation "lexname" 22_MCR_LEXNAME
+relation "eso class" 26_ESO_CLASS
+relation "eso role" 27_ESO_ROLE
+attest row 1_ID_LANG 2_ID_POS 5_VN_CLASS 7_VN_SUBCLASS 9_VN_LEMA 10_VN_ROLE 11_WN_SENSE 12_MCR_iliOffset 13_FN_FRAME 14_FN_LE 15_FN_FRAME_ELEMENT 16_PB_ROLESET 17_PB_ARG 19_MCR_DOMAIN 20_MCR_SUMO 21_MCR_TO 22_MCR_LEXNAME 23_MCR_BLC 26_ESO_CLASS 27_ESO_ROLE
+
+# Highway crosswalk edges across resources.
 maps row 12_MCR_iliOffset ili matching ^mcr:ili-30-([0-9]+-[a-z])$ to 5_VN_CLASS vnclass matching ^vn:(.*)$
 maps row 12_MCR_iliOffset ili matching ^mcr:ili-30-([0-9]+-[a-z])$ to 13_FN_FRAME fnframe matching ^fn:(.*)$
 maps row 12_MCR_iliOffset ili matching ^mcr:ili-30-([0-9]+-[a-z])$ to 16_PB_ROLESET pbroleset matching ^pb:(.*)$

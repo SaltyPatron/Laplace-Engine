@@ -1,0 +1,61 @@
+# ConceptNet 5.7 relation names mapped onto Laplace's shared canonical semantic relations.
+list conceptnet_rel
+IsA hypernym
+InstanceOf "instance hypernym"
+PartOf meronym
+HasA holonym
+Synonym synonym
+Antonym antonym
+DistinctFrom antonym
+DerivedFrom "derived word"
+RelatedTo "related word"
+SimilarTo "similar to"
+FormOf "inflected form of"
+EtymologicallyDerivedFrom etymology
+EtymologicallyRelatedTo etymology
+DefinedAs definition
+ExternalURL ExternalURL
+UsedFor UsedFor
+CapableOf CapableOf
+AtLocation AtLocation
+Causes Causes
+HasPrerequisite HasPrerequisite
+MotivatedByGoal MotivatedByGoal
+Desires Desires
+CreatedBy CreatedBy
+ReceivesAction ReceivesAction
+MadeOf MadeOf
+HasProperty HasProperty
+MannerOf MannerOf
+LocatedNear LocatedNear
+HasContext HasContext
+HasSubevent HasSubevent
+HasFirstSubevent HasFirstSubevent
+HasLastSubevent HasLastSubevent
+CausesDesire CausesDesire
+ObstructedBy ObstructedBy
+SymbolOf SymbolOf
+Entails Entails
+NotDesires NotDesires
+NotUsedFor NotUsedFor
+NotCapableOf NotCapableOf
+NotHasProperty NotHasProperty
+Capital Capital
+Field Field
+Genus Genus
+InfluencedBy InfluencedBy
+KnownFor KnownFor
+Language Language
+Leader Leader
+Occupation Occupation
+Product Product
+dbpediacategory dbpediacategory
+dbpedia/capital dbpedia/capital
+dbpedia/field dbpedia/field
+dbpedia/genus dbpedia/genus
+dbpedia/influencedBy dbpedia/influencedBy
+dbpedia/knownFor dbpedia/knownFor
+dbpedia/language dbpedia/language
+dbpedia/leader dbpedia/leader
+dbpedia/occupation dbpedia/occupation
+dbpedia/product dbpedia/product
