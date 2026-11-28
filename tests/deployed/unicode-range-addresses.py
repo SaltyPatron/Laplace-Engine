@@ -59,10 +59,10 @@ SELECT 'lost|'||count(*) FROM (VALUES (0,44),(55296,64013),(55296,57343)) r(a,b)
 -- the index pair, the block's start, or the IDNA row, among the claims under the trunk.
 SELECT 'hex|'||EXISTS (SELECT FROM laplace_contained_series({ids(trunks)}) s WHERE s.claim=ANY(ARRAY[
    laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('D800')]),
-   laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('Start Code'),laplace_id('D800')]),
+   laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('start code'),laplace_id('D800')]),
    laplace_compose(ARRAY[laplace_id('D800'),laplace_id('DISALLOWED')])]));
 SELECT 'boundary|'||EXISTS (SELECT FROM laplace_contained_series({ids(trunks)})
- WHERE claim=laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('Start Code'),laplace_cp_id(55296)]));
+ WHERE claim=laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('start code'),laplace_cp_id(55296)]));
 SELECT 'index|'||EXISTS (SELECT FROM physicality
  WHERE entity=laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_cp_id(55296)]) AND entity=ANY({under}));
 """)
@@ -73,7 +73,7 @@ SELECT 'index|'||EXISTS (SELECT FROM physicality
             said = sql(f"""SELECT string_agg(c.which||'='||c.id::text||' '||coalesce(laplace_text(c.id),'?'),' | ')
  FROM laplace_contained_series({ids(trunks)}) s JOIN (VALUES
    ('pair',laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('D800')])),
-   ('start',laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('Start Code'),laplace_id('D800')])),
+   ('start',laplace_compose(ARRAY[laplace_id('High Surrogates'),laplace_id('start code'),laplace_id('D800')])),
    ('idna',laplace_compose(ARRAY[laplace_id('D800'),laplace_id('DISALLOWED')]))) c(which,id) ON s.claim=c.id""")
             raise SystemExit('unicode-range-addresses: a surrogate codepoint was replaced by its hex spelling: ' + said)
         if seen.get('boundary') != 't':
