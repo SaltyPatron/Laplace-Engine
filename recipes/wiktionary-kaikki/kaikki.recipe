@@ -64,13 +64,13 @@ relation "hypernym" hypernyms
 # particular manner of its action. Wiktextract maps Instances/Archetypes to
 # its instances linkage list (extractor/en/section_titles.py).
 # https://en.wiktionary.org/wiki/Wiktionary:Semantic_relations
-relation "more specific term" hyponyms
-relation "particular manner of this action" troponyms
+relation "hyponym" hyponyms
+relation "troponym" troponyms
 relation "has instance" instances
 #   "holonyms - non-disambiguated linkages indicating being part of something"
-relation "being part of something" holonyms
+relation "holonym" holonyms
 #   "meronyms - non-disambiguated linkages indicating having a part"
-relation "having a part" meronyms
+relation "meronym" meronyms
 #   "derived - non-disambiguated derived word linkages for the word"
 relation "derived word" derived
 #   "related - non-disambiguated related word linkages for the word"
@@ -80,7 +80,7 @@ relation "coordinate term" coordinate_terms
 #   "descendants - descendants of the word"
 relation "descendant" descendants
 #   "examples - list of usage examples"
-relation "usage example" examples
+relation "example" examples
 # README, Pronunciation: each sounds object carries a pronunciation and its
 # own regional/context tags. The transcription is content, not a JSON key.
 relation "pronunciation" sounds
@@ -108,7 +108,7 @@ relation "name of the language" lang
 #   "etymology_text - etymology section as cleaned text"
 relation "etymology section" etymology_text
 #   "raw_glosses - list of gloss strings for the word sense, with less cleaning than glosses"
-relation "gloss string with less cleaning" raw_glosses
+relation "definition" raw_glosses
 #   "roman - optional romanization of the translation (when in non-Latin characters)"; of a linkage, "optional
 #   romanization of a linked word in a non-Latin script"; of an example, "romanization"
 relation "romanization" roman

@@ -251,7 +251,11 @@ static int type_value(RecordWorker *k, const SemanticRecord *t, int32_t c, const
             if (kn && (*kp == ' ' || *kp == '\t')) { kp++; kn--; more = 1; } else if (kn >= 2 && kp[0] == 0xC2 && kp[1] == 0xA0) { kp += 2; kn -= 2; more = 1; }
             if (kn && (kp[kn - 1] == ' ' || kp[kn - 1] == '\t' || kp[kn - 1] == '\r')) { kn--; more = 1; } else if (kn >= 2 && kp[kn - 2] == 0xC2 && kp[kn - 1] == 0xA0) { kn -= 2; more = 1; } }
         Keys kf; kf.n = 0; if (d->k.has_re || d->k.nas) { record_key_forms(&d->k, kp, kn, &kf, t, c); if (!kf.n) { record_unknown_key(k,t,c,x); return 0; } }
-        if (d->k.crosswalk[0]) return crosswalk_value(k, t, c, x, d, kp, kn, out);
+        if (d->k.crosswalk[0]) {
+            const uint8_t *ckp = kf.n ? (const uint8_t *)kf.k[0] : kp;
+            size_t ckn = kf.n ? strlen(kf.k[0]) : kn;
+            return crosswalk_value(k, t, c, x, d, ckp, ckn, out);
+        }
         if (d->k.vocabulary) {
             const VocabularyValue *value=lp_strmap_lookup(d->k.vocabulary,kp,kn);
             if (!value) { record_unknown_key(k,t,c,x); return 0; }
@@ -366,8 +370,10 @@ invalid_index:
         size_t raw_length=key_length;
         const uint8_t *key=scoped_key(k,t,c,d->under,d->key_radix,raw,&key_length,depth);
         if (!key) { if (k->binding_phase) k->blocked++; else record_unknown_key(k,t,c,x); return 0; }
+        int any_global = 0;
         for (uint8_t i = 0; i < d->ntargets; i++) {
             const TargetCode *target = &d->targets[i];
+            if (!target->scope_key) any_global = 1;
             /* Published keys obey source-order rank, including duplicate
              * declarations outside this record. Local bindings also bootstrap
              * products while their declarations are still being evaluated. */
@@ -401,7 +407,7 @@ invalid_index:
                 *out=said_tuple(compose(parts,2,ref_above(parts,2))); return 1;
             }
         }
-        if (k->binding_phase) { k->blocked++; return 0; }
+        if (k->binding_phase && any_global) { k->blocked++; return 0; }
         record_unknown_key(k, t, c, x);
         return 0; }
     return 0;

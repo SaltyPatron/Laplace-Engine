@@ -352,9 +352,9 @@ static size_t resolve_relation_predicates(lp_text *tx, const char *subtype, lp_i
     static const struct { const char *alias; const char *preds[4]; } MAP[] = {
         { "IS_A",           { "hypernym", "instance_hypernym", "IS_A", NULL } },
         { "HYPERNYM",       { "hypernym", "instance_hypernym", NULL, NULL } },
-        { "IS_SYNONYM_OF",  { "similar", "also", "IS_SYNONYM_OF", NULL } },
-        { "HAS_PART",       { "mero_part", "holo_part", "mero_member", "HAS_PART" } },
-        { "HAS_DEFINITION", { "definition of the synset", "English definition", "standard definition of the synset", "HAS_DEFINITION" } },
+        { "IS_SYNONYM_OF",  { "synonym", "similar", "also", "IS_SYNONYM_OF" } },
+        { "HAS_PART",       { "meronym", "holonym", "mero_part", "holo_part" } },
+        { "HAS_DEFINITION", { "definition", "skos:definition", "definition of the synset", "HAS_DEFINITION" } },
         { "ANTONYM",        { "antonym", "opposite", "excludes", NULL } },
         { "IS_ANTONYM_OF",  { "antonym", "opposite", "excludes", NULL } }
     };

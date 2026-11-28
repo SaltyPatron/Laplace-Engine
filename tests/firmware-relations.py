@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
 
     result = policy()
     assert result["up"][0]["entity"] == entity("lexical sense"), result
-    assert result["chains"][0][1]["entity"] == entity("definition of the synset"), result
-    assert result["chains"][1][0]["entity"] == entity("Lemma or stem of word form"), result
+    assert result["chains"][0][1]["entity"] == entity("definition"), result
+    assert result["chains"][1][0]["entity"] == entity("lemma"), result
     assert result["chains"][0][0] == result["up"][0], result
 
     producer = recipes / "wn-lmf.recipe"

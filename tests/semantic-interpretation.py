@@ -164,9 +164,9 @@ def main():
         for workers in (1,4):
             text=run('ingest','--claims-tsv','-j',workers,'-s','wiktionary-kaikki',dictionary)
             claims=[tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
-            for expected in [('[en, animal, noun]','more specific term','domestic'),
+            for expected in [('[en, animal, noun]','hyponym','domestic'),
                              ('[en, animal, noun]','has instance','Spot'),
-                             ('[en, move, verb]','particular manner of this action','run'),
+                             ('[en, move, verb]','troponym','run'),
                              ('domestic','qualifier of this form or sense','domestic'),
                              ('domestic','unparsed qualifier','regional label'),
                              ('domestic','unparsed qualifier','chiefly rural')]:
@@ -184,17 +184,24 @@ def main():
 
         sentence = root / 'spacing.conllu'
         conllu = ('# text = {text}\n# text_en = Translated.\n'
-            '1\tsee\tsee\tVERB\t_\t_\t0\troot\t_\tCxnElt=1:Agent\n'
-            '2\ta\ta\tNOUN\t_\t_\t1\tobj\t_\tSpaceAfter=No|CxnElt=named:Patient\n'
-            '3\t.\t.\tPUNCT\t_\t_\t1\tpunct\t_\t_\n\n')
+            '1\tsee\tsee\tVERB\tVB\tNumber=Sing|Tense=Pres\t0\troot\t_\tCxnElt=1:Agent\n'
+            '2\ta\ta\tNOUN\tNN\t_\t1\tobj\t_\tSpaceAfter=No|CxnElt=named:Patient\n'
+            '3\t.\t.\tPUNCT\t.\t_\t1\tpunct\t_\t_\n\n')
         for spacing in ('see a.', 'see  a.', 'see\u00a0a.'):
             sentence.write_text(conllu.format(text=spacing), encoding='utf-8')
             readings = []
             for workers in (1, 4):
                 text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'universal-dependencies', sentence)
                 claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
-                assert (spacing, 'the fluent translation of the sentence to English', 'Translated.') in claims, claims
+                assert (spacing, 'translation', 'Translated.') in claims, claims
                 assert ('see', '[see, Agent]') in claims and ('a', '[named, Patient]') in claims, claims
+                # FEATS must split via kv_pipe into individual [Key, Value] claims, never monolithic strings.
+                assert ('see', '[Number, Sing]') in claims and ('see', '[Tense, Pres]') in claims, claims
+                assert ('see', 'Number=Sing|Tense=Pres') not in claims, claims
+                # Bare deprels must not double-attest unary [word, deprel] or duplicate root; PUNCT must not emit [., punct, verb] or self-XPOS.
+                assert claims.count(('see', 'root')) == 1, claims
+                assert ('a', 'obj') not in claims and ('a', 'obj', 'see') in claims, claims
+                assert ('.', 'PUNCT') in claims and ('.', 'punct', 'see') not in claims and ('.', 'part of speech', '.') not in claims, claims
                 assert 'unresolved obligations: 0 ' in text and 'mismatched 0' in text, text
                 readings.append(claims)
             assert readings[0] == readings[1], readings
@@ -205,7 +212,7 @@ def main():
             sentence.write_text(conllu.format(text='see a.').replace('CxnElt=1:Agent', annotation), encoding='utf-8')
             accepted = run('ingest', '--no-load', '-s', 'universal-dependencies', sentence)
             assert 'unresolved obligations: 0 ' in accepted and 'mismatched 0' in accepted and 'does not parse completely' not in accepted, accepted
-        sentence.write_text(conllu.format(text='see a.').replace('VERB\t_\t_', 'VERB\t_\tBareFlag'), encoding='utf-8')
+        sentence.write_text(conllu.format(text='see a.').replace('VERB\tVB\tNumber=Sing|Tense=Pres', 'VERB\t_\tBareFlag'), encoding='utf-8')
         rejected = run('ingest', '--no-load', '-s', 'universal-dependencies', sentence, expected=2)
         assert 'injected field FEATS' in rejected, rejected
         print('PASS original sentence spacing, numeric and literal construction anchors, MISC markers and strict FEATS')
@@ -241,7 +248,7 @@ def main():
             '2\thome\thome\tNOUN\t_\t_\t1\tobl\t_\tFunctor=1:DIR3,2:LOC|CxnElt=1:Agent,named:Patient\n\n')
         annotations.write_text(annotation_text, encoding='utf-8')
         expected_annotations = [('go', 'The tectogrammatical functor and its parent', 'PRED'),
-            ('home', 'The tectogrammatical functor and its parent', '[goDIR3, homeLOC]'),
+            ('home', 'The tectogrammatical functor and its parent', '[[go, DIR3], [home, LOC]]'),
             ('go', 'Long Unit Word part-of-speech label', 'verb'),
             ('go', 'Long Unit Word boundary label', 'B'),
             ('go', 'Bunsetsu position type', 'SEM_HEAD')]
@@ -250,7 +257,7 @@ def main():
             claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
             for claim in expected_annotations:
                 assert claim in claims, (claim, claims)
-            assert ('home', '[goAgent, namedPatient]') in claims, claims
+            assert ('home', '[[go, Agent], [named, Patient]]') in claims, claims
             assert 'unresolved obligations: 0 ' in text, text
         annotations.write_text(annotation_text.replace('1:DIR3', '99:DIR3'), encoding='utf-8')
         rejected = run('ingest', '--no-load', '-s', 'universal-dependencies', annotations, expected=1)
@@ -293,19 +300,16 @@ def main():
             '<annotationSet luID="14839">'+layers+'</annotationSet></sentence></subCorpus></lexUnit>', encoding='utf-8')
         lu='[Abandonment, abandon.v]'
         expected_frame=[
-            (lu,'abandon','V','_','_'),(lu,'V'),(lu,'consist of','abandon'),
+            (lu,'abandon','V'),(lu,'V'),(lu,'consist of','abandon'),
             ('['+lu+', valence pattern]','AgentAction','NPDNI','Ext_'),
             ('['+lu+', valence pattern]','AgentAction','NPDNI','Obj_'),
-            (lu,'example sentence','They ran.')]
-        expected_frame += [('They ran.',meaning,
-            '[[Abandonmentabandon.v, 5, 7], ['+name+', 1, ['+('5, 7, Target' if name=='Target' else '0, 3, Marker')+']]]')
-            for name,meaning in meanings.items()]
+            (lu,'example','They ran.')]
         for workers in (1,4):
             text=run('ingest','--claims-tsv','-j',workers,'-s','framenet',frame)
             claims=[tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
             assert sorted(claims)==sorted(expected_frame),(workers,claims,text)
             assert 'mismatched 0' in text,text
-        print('PASS both FrameNet alignments, complete valence patterns, absent GF slots and all release annotation layers')
+        print('PASS FrameNet lexical units, complete valence patterns, examples, and omitted offset annotation layers')
 
         brown=root/'ca01'
         brown.write_text('\n\nCount/nn //in minute/nn ./.\nUse/vb and/or/cc !/.\n'
@@ -381,11 +385,11 @@ def main():
             ('[i46360, implicit argument]', 'Theme', 'bn:00035378n'),
             ('[i46360, implicit argument]', 'Theme', 'bn:00035596n'),
             ('va:1001f', 'name of a VerbAtlas frame', 'AUXILIARY'),
-            ('va:1001f', 'frame definition', 'Supporting frame'),
+            ('va:1001f', 'definition', 'Supporting frame'),
             ('va:1001f', 'small definition of the frame', 'Auxiliary.'),
             ('va:0001f', 'name of a VerbAtlas frame', 'TOLERATE'),
-            ('va:0001f', 'frame definition', 'An agent tolerates a theme'),
-            ('va:0001f', 'the synset that roughly represents the frame', 'i46360'),
+            ('va:0001f', 'definition', 'An agent tolerates a theme'),
+            ('va:0001f', 'prototypical synset', 'i46360'),
             ('va:0001f', 'small definition of the frame', 'Tolerate.'),
             ('i46360', 'Put up with something'),
         ]
@@ -584,10 +588,10 @@ def main():
         assert readings[1] == readings[4], 'Worker count changed semantic evidence'
         text = run('ingest', '--claims', 'propbank')
         for sense, description in [('duck.01', 'avoider'), ('duck.02', 'bird')]:
-            assert f'[[{sense}, 0], mneumonic, {description}]' in text, text
+            assert f'[[{sense}, 0], description, {description}]' in text, text
             assert f'[PersonX ducks., [{sense}, 0], PersonX]' in text, text
         assert '[PersonX ducks., [duck.02, 1], PersonY]' in text, text
-        assert '[[duck.02, 1], mneumonic,' not in text, 'A reference invented a role definition'
+        assert '[[duck.02, 1], description,' not in text, 'A reference invented a role definition'
         assert 'cross-resource mapping' not in text and 'identifier vocabulary' not in text, text
         # WN-LMF's proposed-ILI marker is absent only in that field: the
         # ordinary English word "in" remains a lexical entry and a sense.

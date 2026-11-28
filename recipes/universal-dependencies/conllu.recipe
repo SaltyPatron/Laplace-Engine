@@ -14,8 +14,6 @@ empty _
 # while verifying every surface form, including multiword tokens, in order.
 surface record row ID FORM separator " " unless MISC.SpaceAfter No verify text spacing
 thing row FORM
-layers record row FORM LEMMA UPOS XPOS FEATS DEPREL DEPS MISC
-tree record row HEAD DEPREL
 content text FORM LEMMA XPOS FEATS MISC
 type UPOS upos
 content DEPREL relation
@@ -24,13 +22,15 @@ content subtype
 # A subtype preserves its full identifier. Its membership of the core relation
 # family is a calculated observation, not a second curated source assertion
 # (UD format, "Syntactic Annotation": a subtype extends a universal relation).
+# Emit base-family membership ONLY when a subtype is actually present, never
+# duplicating bare deprels (advmod, nsubj, root).
 value deprel base
 when subtype matches .
 dependence DEPREL DerivedCalculation
 dependence relation DerivedCalculation
-always
 attest DEPREL base of ^
 attest relation base of ^/^/^
+always
 # ID numbers the rows of one record and HEAD points at a row by it. Source key
 # values are written nowhere; tree heads retain canonical occurrence ordinals
 # so references to repeated equal words remain distinct within this record.
@@ -108,12 +108,11 @@ metadata MISC.*
 # [forces, [Number, Plur]]; DEPREL a value of the dependency relations the highway lists, the relation to the HEAD.
 value upos UPOS
 value - FEATS
-# XPOS: the format page, "XPOS: Language-specific part-of-speech tag; underscore if not available." Said as that relation:
-# a treebank's tag can be the token itself (EWT's XPOS of "." is "."), and a value equal to its thing is no claim
-relation "Language-specific part-of-speech tag" XPOS
-# LEMMA: the format page, "LEMMA: Lemma or stem of word form". Said as that relation, so a word that is its own lemma
-# (the, the) is still said: [the, Lemma or stem of word form, the]
-relation "Lemma or stem of word form" LEMMA
+# XPOS: language-specific part-of-speech tag; skip when identical to surface form (e.g. "." -> ".").
+unless_equal XPOS FORM
+relation "part of speech" XPOS
+# LEMMA: canonical lemma relation (shared across corpora; firmware resolves @conllu/LEMMA).
+relation "lemma" LEMMA
 value - DEPREL
 
 # What MISC's keys and the sentence's notes say, where UD's documentation or the treebank's own README says it
@@ -260,13 +259,16 @@ omit MISC.ManuallyChecked MISC.TODO
 relation "the transliteration of the entire sentence" note:translit
 #   "the fluent translation of the sentence to English or another language. Use # text_en = ... for English (and a
 #   similar comment with the corresponding language code for other languages)"
-relation "the fluent translation of the sentence to English" note:text_en
+relation "translation" note:text_en
 relation "orthographic form" note:text_ortho note:text_orth
 relation "phonetic or morphological transcription" note:text_transcription
 relation "original text" note:text_orig
 
-attest row LEMMA UPOS XPOS FEATS
-attest row MISC
-attest record note:translit note:text_en note:text_ortho note:text_orth note:text_transcription note:text_orig
+attest row UPOS
+when UPOS is-not PUNCT
+attest row LEMMA XPOS FEATS
 # a HEAD that numbers no row (0, the root) names nothing: the word's relation alone
 relate row DEPREL to HEAD alone
+always
+attest row MISC
+attest record note:translit note:text_en note:text_ortho note:text_orth note:text_transcription note:text_orig

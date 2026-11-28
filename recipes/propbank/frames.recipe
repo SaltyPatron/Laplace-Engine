@@ -47,7 +47,7 @@ omit usagenotes inuse version confidence src start end relloc note
 # frameset.dtd: "Each predicate will contain a set of roles in an entity called a roleset. ... Multiple rolesets per
 # predicate are necessary for the accomodation of different senses of the predicate."
 relation "sense" predicate.roleset
-relation "sense description" roleset.name
+relation "definition" roleset.name
 # frameset.dtd: "pos = Part of Speech / Can take the following values: r = Adverb, p = Preposition, v = Verb, n = Noun,
 # j = Adjective ...": the source category is retained beside its explicit UPOS interpretation.
 value upos alias.pos
@@ -70,10 +70,7 @@ relation "target representation" target
 # and f attributes corresponds to those of the roles described above")
 relation "number" role.n
 value - f
-# frameset.dtd: "The rolesets give mneumonics of the argument labels for each different set of arguments."
-relation "mneumonic" role.descr
-# frameset.dtd: "The examples usually have names which are often space delimited descriptions of the annotation."
-relation "description of the annotation" example.name
+relation "description" role.descr example.name
 # frameset.dtd: "The examples contain plain text sentences and then assign arguments to segments of the sentence."
 # An arg's type (ARG0, ARGM-TMP, ...: the DTD's list) is a value of PropBank's argument labels, the relation of the
 # example to the segment it is assigned to: [example, ARG0, the Big Board].

@@ -59,13 +59,24 @@ static void page_about(RecordPipeline *pipeline, const SRecords *records){
     s_records_close(&view);
     if(!pipeline->has_about && pipeline->say->about_file){pipeline->about=pipeline->stem;pipeline->has_about=1;}
 }
+static int has_cross_record_keys(const Say *s){
+    if (s->nadmission) return 1;
+    for (int i = 0; i < s->nkey; i++) if (!s->key[i].scope[0]) return 1;
+    for (int i = 0; i < s->ndis; i++) {
+        if (s->dis[i].what != D_REFER) continue;
+        for (uint8_t j = 0; j < s->dis[i].ntargets; j++)
+            if (!s->dis[i].targets[j].scope_key) return 1;
+    }
+    return 0;
+}
 static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint64_t byte_at){
     int prof = getenv("LAPLACE_PROFILE_INGEST") != NULL;
     double tp_next = 0, tp_collect = 0, tp_bind = 0, tp_dbind = 0, tp_exec = 0, tp_merge = 0, tp_dfin = 0;
     uint64_t n_recs = 0, n_wins = 0, n_bind_iters = 0;
     SRecord batch[RECORD_WINDOW];
     struct { SayScratch arena; PreparedRecord *record; uint32_t count; } prepared[MAX_RECORD_LANES] = {0};
-    int bind_keys = pipeline->say->nkey != 0 || records->stream != NULL;
+    int cross_record = has_cross_record_keys(pipeline->say);
+    int bind_keys = cross_record || records->stream != NULL;
     while (!pipeline->failed) {
         double t0 = prof ? now() : 0;
         uint32_t count = 0;
@@ -154,7 +165,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
                 for (uint32_t i = 0; i < prepared[lane].count; i++) {
                     PreparedRecord *record = &prepared[lane].record[i];
                     if (!record->record.count || record->reserve || pipeline->key_gaps) continue;
-                    reset_record_worker(pipeline, evaluation); evaluation->defer_missing = 1;
+                    reset_record_worker(pipeline, evaluation); evaluation->defer_missing = (uint8_t)cross_record;
                     evaluation->kr = record->rank; evaluation->bindings = record->bindings;
                     record_execute(evaluation, &record->record, 0, record->ordinal, 0);
                     record->ready = evaluation->blocked == 0;
@@ -335,7 +346,7 @@ static void read_records(RecordPipeline *pipeline){
         }
         s_records_close(&records);
         double td0 = rprof ? now() : 0;
-        if (!pipeline->failed && ended && consumed == buffer.n) deferred_finish(pipeline, !source_active || pipeline->result->hw != NULL);
+        if (!pipeline->failed && ended && consumed == buffer.n) deferred_finish(pipeline, !source_active || !has_cross_record_keys(pipeline->say) || pipeline->result->hw != NULL);
         if (rprof) rt_eof_dfin += now() - td0;
         if (pipeline->file->emit && !pipeline->failed) {
             RecordWorker *result = pipeline->result;

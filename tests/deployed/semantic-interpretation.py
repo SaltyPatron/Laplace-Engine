@@ -176,7 +176,7 @@ def main():
 
         publication = ingest(ud)
         ud_trunks = single(ud)
-        if games(ud_trunks, compose('see  a.', 'the fluent translation of the sentence to English', 'Translated.')) != '1':
+        if games(ud_trunks, compose('see  a.', 'translation', 'Translated.')) != '1':
             fail('original sentence spacing did not survive database publication', publication)
         for relation, pairs in [('The tectogrammatical functor and its parent', [('go', 'DIR3'), ('home', 'LOC')]),
                                 (None, [('go', 'Agent'), ('named', 'Patient')])]:
@@ -197,8 +197,7 @@ def main():
         if games(single(dictionary), compose('domestic', 'qualifier of this form or sense', 'domestic')) != '1':
             fail('the dictionary homograph qualifier was lost or duplicated')
         usage = hop('see  a.')
-        # The CLI shortens long display labels; the whole relation and the spacing were read in SQL above.
-        if 'the fluent translation of the sentence to' not in usage or 'Translated.' not in usage:
+        if 'translation' not in usage or 'Translated.' not in usage:
             fail('hop does not read the treebank translation back', usage)
 
         ingest(identifiers)

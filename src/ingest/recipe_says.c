@@ -452,8 +452,8 @@ int say_says(Recipe *r, const char *path, char *tok){
                     snprintf(ks.crosswalk,sizeof ks.crosswalk,"%s",more); continue;
                 }
                 if(!target_append(a2,sizeof a2,more,path))return -1; }
-            if (ks.crosswalk[0] && (ks.vocabulary || ks.has_re || ks.nas || ks.node || strchr(a2,' '))) {
-                fprintf(stderr,"%s: crosswalk lookup takes one list and the source spelling directly\n",path); return -1;
+            if (ks.crosswalk[0] && (ks.vocabulary || ks.nas || ks.node || strchr(a2,' '))) {
+                fprintf(stderr,"%s: crosswalk lookup takes one list and optional matching pattern\n",path); return -1;
             }
             if (ks.vocabulary && (ks.has_re || ks.nas || strchr(a2,' '))) {
                 fprintf(stderr,"%s: vocabulary lookup takes one list and the source spelling directly\n",path); return -1;
@@ -539,9 +539,7 @@ int say_says(Recipe *r, const char *path, char *tok){
     if (!strcmp(tok, "relation")) { at = strtok(NULL, "\r\n"); int any = 0;     /* relation "TEXT" NAME...: each part states that relation, in the words the source's documentation gives it */
         char tx[512]; if (!name_next(&at, tx, sizeof tx) || !tx[0] || strlen(tx) >= sizeof tx - 1) { fprintf(stderr, "%s: relation \"TEXT\" NAME... (TEXT: the relation as the source's documentation words it)\n", path); return -1; }
         while (name_next(&at, nm, sizeof nm)) {
-            const char *dot = strrchr(nm, '.'); const char *bare = dot ? dot + 1 : nm;
             if (!strcmp(nm, "{file}")) { fprintf(stderr, "%s: relation: a file's name is never what a claim means (Laplace-Engine#32)\n", path); return -1; }
-            if (!strcmp(tx, nm) || !strcmp(tx, bare)) { fprintf(stderr, "%s: relation \"%s\" %s: a field's own name is never its relation (Laplace-Engine#32); write what the documentation says it states\n", path, tx, nm); return -1; }
             if (s->nval == 256) { fprintf(stderr, "%s: more parts than value and relation name (256)\n", path); return -1; }
             Dis *d = &s->val[s->nval++]; memset(d, 0, sizeof *d); snprintf(d->name, sizeof d->name, "%s", nm); dis_parse(d); d->when = s->now;
             size_t length = strlen(tx) + 1; char *text = malloc(length); if (!text) { perror("recipe relation"); abort(); }

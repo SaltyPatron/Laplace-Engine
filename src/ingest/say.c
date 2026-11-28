@@ -128,6 +128,15 @@ static int children_metadata_wildcard(const Say *s, const SemanticValue *y){
     return 0;
 }
 
+static int has_kv_children(const SemanticRecord *t, const SemanticValue *y){
+    for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) {
+        const SemanticValue *w = &t->n[q];
+        if (w->vlen && w->kind == S_VALUE && w->nlen && !record_field_named(w, (const char *)y->name, y->nlen))
+            return 1;
+    }
+    return 0;
+}
+
 /* Execute statement instructions in the record's source order. */
 static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, uint32_t g1, int speaks, Pend *pend, int *npp){
     const Say *s = k->s; int np_ = *npp;
@@ -203,9 +212,10 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     const Dis *meaning=record_value_meaning(s,y); Ref value;
                     if (meaning && record_thing(k,t,c,&value,0)) { said_as(k,meaning,S,value); continue; }
                 }
-                /* A declared meaning attests a structured scalar as one value.
-                 * Otherwise its named parts retain their own scoped meanings. */
-                if (y->kind == S_GROUP && (!y->scalar || !record_value_meaning(s, y))) {
+                /* A declared meaning attests a structured scalar as one value unless
+                 * its sub-grammar parsed explicit key=value S_VALUE children (e.g.
+                 * CoNLL-U FEATS via kv_pipe), which emit individual [KEY, VALUE] claims. */
+                if (y->kind == S_GROUP && (!y->scalar || !record_value_meaning(s, y) || has_kv_children(t, y))) {
                     const Dis *my = record_value_meaning(s, y);
                     for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) { const SemanticValue *w = &t->n[q]; if (!w->vlen) continue; Ref v;
                         if (w->kind == S_VALUE && w->nlen && !record_field_named(w, (const char *)y->name, y->nlen)) { const Dis *dw = record_field_disposition(s, w); if (dw && (dw->what == D_OMIT || dw->what == D_METADATA)) continue;      /* the file's bookkeeping says nothing */

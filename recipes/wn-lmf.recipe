@@ -110,15 +110,13 @@ relation "syntactic behaviour" subcat
 relation "applies to" senses
 # wn-lemon-1.3.ttl, wn:pronunciation: "Indicates the pronunciation of a form" (the format page: "the <Pronunciation>
 # element, which gives the IPA text")
-relation "pronunciation of a form" Pronunciation
+relation "pronunciation" Pronunciation
 # wn-lemon-1.3.ttl, wn:count: "The count of usages of a sense in some corpus": a number the lexicon states of the sense,
 # an observation
 relation "count of usages" Count
-# wn-lemon-1.3.ttl, wn:definition: "A definition of the synset"; wn:iliDefinition: "The English standard definition of
-# the synset in the ILI"; wn:example: "An example usage of a sense or synset"
-relation "definition of the synset" Definition
-relation "standard definition of the synset in the ILI" ILIDefinition
-relation "example usage" Example
+# Canonical lexical relations shared across WordNet, CILI, FrameNet, PropBank, Wiktionary, and VerbAtlas.
+relation "definition" Definition ILIDefinition
+relation "example" Example
 # Wn's Sense.lexicalized() and Synset.lexicalized() documentation:
 # "Return True if the sense is lexicalized" / "Return True if the synset is lexicalized".
 # https://wn.readthedocs.io/en/latest/api/wn.html

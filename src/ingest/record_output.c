@@ -152,8 +152,15 @@ static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t ro
         if (nrow < rcap) rows[nrow++] = c; }
     Ref empty = empty_ref(s), *v = scratch_alloc(sizeof(Ref) * (nrow ? nrow : 1));
     for (int L = 0; lay>=0 && L < s->layers[lay].count && nrow && np < cap; L++) {           /* each layer down the rows */
-        for (uint32_t r = 0; r < nrow; r++) if (!field_of(k, t, rows[r], s->layers[lay].field[L], &v[r])) v[r] = empty;
-        Ref x = nrow == 1 ? v[0] : compose(v, nrow, ref_above(v, nrow)); x.said = 0; part[np++] = x; }
+        int any_value = 0;
+        for (uint32_t r = 0; r < nrow; r++) {
+            if (field_of(k, t, rows[r], s->layers[lay].field[L], &v[r])) any_value = 1;
+            else v[r] = empty;
+        }
+        if (!any_value) continue;                                             /* skip all-empty placeholder layers ("____") */
+        Ref x = nrow == 1 ? v[0] : compose(v, nrow, ref_above(v, nrow)); x.said = 0;
+        int dup = 0; for (uint32_t p = 0; p < np && !dup; p++) dup = lp_id_eq(&part[p].id, &x.id);
+        if (!dup) part[np++] = x; }
     if (tree && nrow && np < cap) {                                           /* the tree by head: pointers resolved, written nowhere */
         const char *key = s->tree_key_index ? s->key[s->tree_key_index - 1].name : NULL;
         TNode *tn = scratch_alloc(sizeof(TNode) * nrow); memset(tn, 0, sizeof(TNode) * nrow);
@@ -174,8 +181,7 @@ static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t ro
 
 void record_emit_layers(RecordWorker *worker, const SemanticRecord *record, int32_t root){
     const Say *program=worker->s;
-    int selected=(program->surface.thing && record_field_matches(&record->n[root],program->surface.tier)) ||
-        (program->tree_row[0] && record_field_matches(&record->n[root],program->tree_tier));
+    int selected=program->tree_row[0] && record_field_matches(&record->n[root],program->tree_tier);
     for(int i=0;i<program->nlayers && !selected;i++) selected=record_field_matches(&record->n[root],program->layers[i].tier);
     if(!selected)return;
     Ref subject;

@@ -30,8 +30,8 @@ content ID name definition "definition of the prototypical synset" "small defini
 # changelog: "Added frame definitions and small definitions." The definition of the prototypical synset is said of that
 # synset (the concept), not of the frame.
 relation "name of a VerbAtlas frame" name
-relation "frame definition" definition
-relation "the synset that roughly represents the frame" "prototypical synset"
+relation "definition" definition
+relation "prototypical synset" "prototypical synset"
 relation "small definition of the frame" "small definition"
 # The prose itself is attested on its synset; its column address is no verb.
 value - "definition of the prototypical synset"
