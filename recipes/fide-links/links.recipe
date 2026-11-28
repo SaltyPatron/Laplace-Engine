@@ -1,0 +1,19 @@
+name fide-player-links
+# Admin-curated online-handle <-> FIDE identity link JSON object:
+#   {"Links": [{"FideId": "1503014", "ChessCom": "MagnusCarlsen",
+#               "Lichess": "DrNykterstein", "Alias": "Carlsen,M"}]}
+# Each entry in Links[] shares the exact ["FIDE", FideId] highway node used by
+# recipes/fide/players.recipe and src/chess/chess.c. Optional ChessCom, Lichess,
+# and Alias fields are omitted automatically when absent, null, or empty ("").
+match *.json
+format json
+
+thing Links literal FIDE FideId
+metadata UpdatedAt CuratedBy
+omit Notes
+content FideId ChessCom Lichess Alias
+
+relation "Chess.com username" ChessCom
+relation "Lichess username" Lichess
+relation "FIDE registered player name" Alias
+attest Links ChessCom Lichess Alias

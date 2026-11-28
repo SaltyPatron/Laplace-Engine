@@ -12,6 +12,7 @@ RecordValueFrame record_values_enter(void);
 void record_values_leave(const RecordValueFrame *);
 Ref record_text(const uint8_t *p, size_t n);
 int record_value(RecordWorker *k, const SemanticRecord *t, int32_t c, Ref *out, int depth);
+int record_typed_value(RecordWorker *k, const SemanticRecord *t, int32_t c, const SemanticValue *x, const Dis *d, Ref *out);
 int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned product, Ref *out, int depth);     /* a native grammar's product of a part (NativeGrammar.field); 0 is record_value */
 int record_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out, int depth);
 int record_subject(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out);

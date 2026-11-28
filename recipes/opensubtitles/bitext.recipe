@@ -1,6 +1,8 @@
 name opensubtitles-bitext
 # OPUS Moses aligned subtitle bitext: any OpenSubtitles.<l1>-<l2>.<side> pair
-# (including extracted/), mapping 2/3-letter or regional codes onto [sent, iso3].
+# (including extracted/), aligning sentences at bare text altitude (matching
+# Tatoeba and Universal Dependencies), attesting each sentence's ISO 639-3
+# language highway node and the partner->lead "translation" relation.
 # Aligned line numbers resolve strictly pair-locally to the lead file's sentence
 # and are never recorded as content.
 match OpenSubtitles.*-*.*
@@ -11,8 +13,11 @@ numbered aligned
 names text
 tier field by \t
 
-thing sentence text literal {iso3}
+thing sentence text
 content text
+type {iso3} language node
+relation "language" {iso3}
+attest sentence {iso3}
 
 when {role} is lead
 key sentence aligned within-pair
@@ -20,6 +25,6 @@ always
 
 when {role} is partner
 refer aligned opensubtitles-bitext within-pair
-relation "translated" aligned
+relation "translation" aligned
 attest sentence aligned
 always

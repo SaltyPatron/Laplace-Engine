@@ -5,4 +5,5 @@ name fide
 witness FIDE
 class StandardsDerived
 root $LAPLACE_DATA/Games/Chess/fide
+except */links/*
 after unicode iso-639

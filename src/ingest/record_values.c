@@ -286,6 +286,7 @@ static int type_value(RecordWorker *k, const SemanticRecord *t, int32_t c, const
         return 0;
 }
 
+int record_typed_value(RecordWorker *k, const SemanticRecord *t, int32_t c, const SemanticValue *x, const Dis *d, Ref *out){ return type_value(k, t, c, x, d, out); }
 int record_value(RecordWorker *k, const SemanticRecord *t, int32_t c, Ref *out, int depth){ return record_product(k, t, c, 0, out, depth); }
 /* What a part is (product 0), or, for a part a grammar of the engine's own parts, that grammar's product of its text. */
 int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned product, Ref *out, int depth){

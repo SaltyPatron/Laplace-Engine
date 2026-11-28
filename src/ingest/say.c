@@ -187,7 +187,29 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
             else { if (has < 0) has = record_subject(k, t, (int32_t)g, &S); if (!has) break; }
             int32_t who[RECORD_REFERENCE_CAPACITY]; int nw = qualifiers(s, t, (int32_t)g, s->att[a].with, who);
             for (int wi = 0; wi < (nw ? nw : 1); wi++) { if (nw && !qualifier_of(k, t, who[wi])) continue;
-            for (int z = 0; z < s->att[a].n; z++) for (int32_t c = record_field_first(x); c >= 0; c = record_field_next(&t->n[c])) { const SemanticValue *y = &t->n[c];
+            for (int z = 0; z < s->att[a].n; z++) {
+            if (lp_pair_is_token(s->att[a].name[z])) {
+                const char *pv = lp_pair_token_value(&k->pair, s->att[a].name[z]);
+                if (pv && *pv) {
+                    SemanticValue synth = {0};
+                    synth.kind = S_VALUE;
+                    synth.name = (const uint8_t *)s->att[a].name[z];
+                    synth.nlen = (uint32_t)strlen(s->att[a].name[z]);
+                    synth.val = (const uint8_t *)pv;
+                    synth.vlen = (uint32_t)strlen(pv);
+                    synth.parent = (int32_t)g;
+                    const Dis *m = record_value_meaning(s, &synth);
+                    if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], &synth); continue; }
+                    const Dis *d = record_field_disposition(s, &synth);
+                    Ref v;
+                    int ok = 0;
+                    if (d && d->what == D_TYPE) ok = record_typed_value(k, t, -1, &synth, d, &v);
+                    else if (!d || d->what == D_CONTENT) { v = record_text(synth.val, synth.vlen); ok = 1; }
+                    if (ok) said_as(k, m, S, v);
+                }
+                continue;
+            }
+            for (int32_t c = record_field_first(x); c >= 0; c = record_field_next(&t->n[c])) { const SemanticValue *y = &t->n[c];
                 if (record_selector_code(s->att[a].name[z])->special == SELECT_ELEMENTS) {                      /* each element inside it that is a value: its own text, or its one attribute (rdf:resource), as the element's name means it */
                     if (y->kind != S_GROUP || !y->nlen || y->join == S_PIECES) continue; int32_t only = -1, nk = 0;
                     for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) { const Dis *dq = t->n[q].nlen && t->n[q].kind == S_VALUE ? record_field_disposition(s, &t->n[q]) : NULL; if (dq && dq->what == D_OMIT) continue; nk++; only = q; }   /* what is omitted does not count */
@@ -238,7 +260,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     if ((!m || !m->parent_slot) && recipe_property_cached(s, (const char *)y->name, y->nlen)) continue;
                     Ref v; if (!record_value(k, t, c, &v, 0)) continue;
                     if (!m) { if (!children_metadata_wildcard(s, y) && !wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], y); continue; }
-                    said_as(k, m, S, v); } }
+                    said_as(k, m, S, v); } } }
             }
             if (s->att[a].of[0]) { S = S0; has = had; }
             k->qualified = was; k->qualifier = wv; }

@@ -1,0 +1,8 @@
+name fide-links
+# Admin-curated online-handle <-> FIDE identity links, kept separate from FIDE's
+# own StandardsDerived rating snapshots so provenance stays epistemically pure
+# and survives clean database rebuilds.
+witness Laplace Curated Chess
+class AcademicCurated
+root $LAPLACE_DATA/Games/Chess/fide/links
+after fide
