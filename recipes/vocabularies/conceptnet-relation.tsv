@@ -43,6 +43,7 @@ NotHasProperty NotHasProperty
 Capital Capital
 Field Field
 Genus Genus
+Genre Genre
 InfluencedBy InfluencedBy
 KnownFor KnownFor
 Language Language
@@ -53,6 +54,7 @@ dbpediacategory dbpediacategory
 dbpedia/capital dbpedia/capital
 dbpedia/field dbpedia/field
 dbpedia/genus dbpedia/genus
+dbpedia/genre dbpedia/genre
 dbpedia/influencedBy dbpedia/influencedBy
 dbpedia/knownFor dbpedia/knownFor
 dbpedia/language dbpedia/language
