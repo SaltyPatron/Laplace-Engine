@@ -53,7 +53,7 @@ grep -Pq '\t8$' <<<"$vt" || fail "frame 8 did not resolve to its canonical ident
 ! grep -q 'left open' <<<"$v" || fail "data.verb leaves a part open: $v"
 
 x=$(fx sentidx.vrb) || fail "sentidx.vrb did not read: $x"
-[ "$(grep -c '^\[<ili>, example, 12[67]\]$' <<<"$x")" = 2 ] || fail "abash's templates 126 and 127 did not resolve: $x"
+[ "$(grep -c '^\[<ili>, example sentence template, 12[67]\]$' <<<"$x")" = 2 ] || fail "abash's templates 126 and 127 did not resolve: $x"
 grep -q 'unresolved obligations: 0 ' <<<"$x" || fail "sentidx.vrb leaves obligations: $x"
 xt=$(LAPLACE_HIGHWAY=$scratch/highway.bin LAPLACE_DATA=$scratch/nothing "$L" ingest --claims-tsv -s princeton-wordnet "$here/wordnet/sentidx.vrb" 2>&1 | tr -d '\r') || fail "sentidx.vrb TSV did not read: $xt"
 for key in 126 127; do

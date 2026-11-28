@@ -117,6 +117,7 @@ relation "count of usages" Count
 # Canonical lexical relations shared across WordNet, CILI, FrameNet, PropBank, Wiktionary, and VerbAtlas.
 relation "definition" Definition ILIDefinition
 relation "example" Example
+relation "language" language
 # Wn's Sense.lexicalized() and Synset.lexicalized() documentation:
 # "Return True if the sense is lexicalized" / "Return True if the synset is lexicalized".
 # https://wn.readthedocs.io/en/latest/api/wn.html
@@ -146,6 +147,9 @@ attest Count .
 relate SenseRelation relType to target
 # an ili written "in" is WN-LMF's mark for a concept proposed to CILI and not yet in it: it names no concept, and is said so
 attest Synset partOfSpeech lexfile lexicalized Definition ILIDefinition
+relate Definition ^Lexicon/language to ^Lexicon/language of .
+relate ILIDefinition ^Lexicon/language to ^Lexicon/language of .
 attest Example .
+relate Example ^Lexicon/language to ^Lexicon/language of .
 relate SynsetRelation relType to target
 attest SyntacticBehaviour senses
