@@ -400,7 +400,8 @@ invalid_index:
         size_t raw_length=key_length;
         const uint8_t *key=scoped_key(k,t,c,d->under,d->key_radix,raw,&key_length,depth);
         if (!key) { if (k->binding_phase) k->blocked++; else record_unknown_key(k,t,c,x); return 0; }
-        int any_global = 0;
+        int any_global = 0, found_local = 0;
+        uint64_t local_blocked = k->blocked;
         for (uint8_t i = 0; i < d->ntargets; i++) {
             const TargetCode *target = &d->targets[i];
             if (!target->scope_key) any_global = 1;
@@ -416,11 +417,17 @@ invalid_index:
             if (target->local && !d->under[0]) {
                 int32_t g = keyed(k, t, target, c, key, key_length);
                 if (g >= 0) {
+                    found_local = 1;
                     if (target->within) { for (int32_t up = t->n[g].parent; up >= 0; up = t->n[up].parent) if (record_thing(k, t, up, out, depth + 1)) return 1; }
                     else if (record_thing(k, t, g, out, depth + 1)) return 1;
                 }
             }
         }
+        /* A record-local target that exists in the record (e.g. an elided,
+         * covert multiword subtoken, or literal-empty-marker CoNLL-U row) is
+         * not an unknown/dangling key; returning 0 lets `relate ... alone`
+         * keep the relation without fabricating a broken-reference error. */
+        if (found_local && k->blocked == local_blocked) return 0;
         if (!k->binding_phase && d->ntargets==1) for (uint8_t i=0; i<d->ntargets; i++) {
             const TargetCode *target=&d->targets[i];
             Ref value;

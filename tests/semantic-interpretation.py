@@ -264,6 +264,22 @@ def main():
         assert 'unresolved identifier references' in rejected, rejected
         print('PASS documented treebank annotations retain independent layers, root functors and resolved t-tree parents; dangling parents fail')
 
+        # Existing record-local rows whose surface form is '_' (literal underscore SYM
+        # or covert multiword subtoken) must not raise unknown-key errors when another
+        # token's HEAD points to them, while genuinely dangling HEADs still fail.
+        empty_head = root / 'empty-head.conllu'
+        empty_head_text = ('# text = _ (\n'
+            '1\t_\t_\tSYM\tSYM\t_\t0\troot\t0:root\t_\n'
+            '2\t(\t(\tSYM\tSYM\t_\t1\tparataxis\t1:parataxis\t_\n\n')
+        empty_head.write_text(empty_head_text, encoding='utf-8')
+        text = run('ingest', '--claims-tsv', '-s', 'universal-dependencies', empty_head)
+        claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
+        assert ('(', 'parataxis') in claims and 'unresolved obligations: 0 ' in text, (claims, text)
+        empty_head.write_text(empty_head_text.replace('\t1\tparataxis\t1:parataxis', '\t99\tparataxis\t99:parataxis'), encoding='utf-8')
+        rejected = run('ingest', '--no-load', '-s', 'universal-dependencies', empty_head, expected=1)
+        assert 'unresolved identifier references' in rejected, rejected
+        print('PASS existing empty-form CoNLL-U heads fall back cleanly without hiding dangling HEADs')
+
         pages = root / 'ud-pages'
         pages.mkdir()
         for feature,definition,value in [('Poss','possessive','it is possessive'),('Abbr','abbreviation','it is abbreviated')]:
