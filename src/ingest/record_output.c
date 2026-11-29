@@ -270,13 +270,27 @@ void record_build_provenance(RecordWorker *k, const SemanticRecord *t, int32_t r
                 int ok; Ref v=ref_of_id(&x->qualifier,&ok);
                 if (!ok) { fputs("content qualifier is missing from its record\n",stderr); abort(); }
                 v.said=v.outcome=v.position=v.spare=0;
-                if (c.position) {
+                if (c.position || c.outcome != LP_OUTCOME_WIN || c.spare) {
                     /* The same worker can state the same claim at different
-                     * places in different records. Its occurrence position
-                     * must be content of this qualified judgment as well as M;
-                     * otherwise one content ID would require conflicting M. */
-                    Ref context[]={v,tree_ordinal(c.position)};
-                    v=compose(context,2,ref_above(context,2)); v.said=0;
+                     * places or with different scores across records/HITs.
+                     * Encode non-default (outcome, spare) in a single flat tuple
+                     * with a non-digit score tag so e.g. worker "1" at pos 2 +
+                     * DRAW never collides with worker "12" at pos 2 + WIN. */
+                    if (c.outcome != LP_OUTCOME_WIN || c.spare) {
+                        uint32_t score_key = ((uint32_t)c.spare << 2) | (uint32_t)c.outcome;
+                        uint8_t sbuf[16]; int sl = snprintf((char *)sbuf, sizeof sbuf, "s%u", score_key);
+                        Ref stag = record_text(sbuf, (size_t)sl); stag.said = 0;
+                        if (c.position) {
+                            Ref context[3]={v,tree_ordinal(c.position),stag};
+                            v=compose(context,3,ref_above(context,3)); v.said=0;
+                        } else {
+                            Ref context[2]={v,stag};
+                            v=compose(context,2,ref_above(context,2)); v.said=0;
+                        }
+                    } else {
+                        Ref context[2]={v,tree_ordinal(c.position)};
+                        v=compose(context,2,ref_above(context,2)); v.said=0;
+                    }
                 }
                 part[np++]=v;
             }
@@ -295,7 +309,27 @@ void record_build_provenance(RecordWorker *k, const SemanticRecord *t, int32_t r
         Ref R;
         if (np == 1 && nclaims == 1 && ones == 1) { R = part[0]; R.said = LP_SAID_RECORD; }      /* one claim said once: the claim, its own record */
         else if (np == 1 && !nclaims) { R = part[0]; R.said = 0; }                               /* only its thing: content that says nothing */
-        else { R = compose(part, np, ref_above(part, np)); R.said = nclaims ? LP_SAID_RECORD : 0; R.outcome = 0; R.position = 0; R.spare = 0; }
+        else {
+            /* Two records can attest the exact same unqualified claims with
+             * different row scores; disambiguate non-default claim vertex
+             * outcome/spare in the record composition so one content ID never
+             * carries conflicting M/spare metadata. */
+            uint32_t nondef = 0, h = 2166136261u;
+            for (uint32_t pi = 0; pi < np; pi++) {
+                if (part[pi].said == LP_SAID_CLAIM && (part[pi].outcome != LP_OUTCOME_WIN || part[pi].spare)) {
+                    nondef = 1;
+                    uint32_t sk = ((uint32_t)part[pi].spare << 2) | (uint32_t)part[pi].outcome;
+                    h = (h ^ (pi + 1u)) * 16777619u;
+                    h = (h ^ sk) * 16777619u;
+                }
+            }
+            if (nondef) {
+                Ref tag = tree_ordinal((h & 0x7fffffffu) + 1u);
+                tag.said = 0;
+                part[np++] = tag;
+            }
+            R = compose(part, np, ref_above(part, np)); R.said = nclaims ? LP_SAID_RECORD : 0; R.outcome = 0; R.position = 0; R.spare = 0;
+        }
         record_refs_push(&k->things, &R); }
     scratch_restore(mark);
 }
