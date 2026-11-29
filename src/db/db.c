@@ -568,6 +568,12 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     if(db_stage_drop(writer.series,drops,ndrop)!=0){free(drops);return 1;}
     free(drops);
     db_tx(writer.series,LP_SQL_TX_COMMIT);
+    if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
+        /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables; keep
+         * parent-level planner stats fresh so cross-partition joins stay indexed. */
+        char analyze_err[256];
+        db_exec_contract_try(writer.series,LP_SQL_ANALYZE_SUBSTRATE,NULL,analyze_err,sizeof analyze_err);
+    }
     if(stats){stats->attestations+=admitted;stats->attestations_measured=1;}
     PQfinish(writer.series);for(int i=0;i<writer.ncopy;i++)PQfinish(writer.copy[i]);
     free(writer.copy);free(writer.entity);free(writer.path);lp_idmap_free(writer.known);
