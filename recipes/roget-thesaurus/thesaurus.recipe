@@ -7,4 +7,4 @@ thing head title
 thing item word
 content number title label word bracket reference other
 relation "related word" item
-holds head item via
+holds head item

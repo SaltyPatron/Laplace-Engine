@@ -158,6 +158,7 @@ static void layout_hash(const Layout *layout, const Layout **ancestors, unsigned
         uint8_t dependency[32]; grammar_program_hash(layout->g.grammar_id, dependency);
         blake3_hasher_update(&hash, dependency, sizeof dependency);
         blake3_hasher_update(&hash, layout->g.format_hash, sizeof layout->g.format_hash);
+        blake3_hasher_update(&hash, &layout->g.scope_multiroot, sizeof layout->g.scope_multiroot);
         for (unsigned i = 0; i < depth; i++) if (ancestors[i] == layout) {
             uint32_t distance = depth - i;
             uint8_t back[4] = {(uint8_t)distance, (uint8_t)(distance >> 8), (uint8_t)(distance >> 16), (uint8_t)(distance >> 24)};

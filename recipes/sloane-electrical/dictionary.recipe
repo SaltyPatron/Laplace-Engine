@@ -9,5 +9,6 @@ thing entry term
 # A reference is "See"/"see" and the term it names: parted so that only the name is said.
 part crossref by | is space
 content term qualifier text other synonym See see
-value - synonym See see
+relation "synonym" synonym
+relation "see also" See see
 attest entry synonym crossref

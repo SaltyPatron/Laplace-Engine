@@ -6,6 +6,9 @@ name wsd-data
 # not read.
 match *.data.xml
 format xml
+# Upstream SemCor+OMSTI (semcor+omsti.data.xml) concatenates two top-level <corpus>
+# documents (<corpus source="semcor"> followed by <corpus source="mun">).
+scope-multiroot
 
 thing wf wf
 thing instance instance

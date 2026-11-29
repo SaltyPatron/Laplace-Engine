@@ -280,6 +280,31 @@ def main():
         assert 'unresolved identifier references' in rejected, rejected
         print('PASS existing empty-form CoNLL-U heads fall back cleanly without hiding dangling HEADs')
 
+        # Concatenated multi-root WSD XML (e.g. semcor+omsti.data.xml) must ingest
+        # all top-level <corpus> scopes cleanly when scope-multiroot is declared,
+        # while ordinary single-root XML recipes still reject a second root element.
+        wsd_multi = root / 'multi.data.xml'
+        wsd_multi.write_text(
+            '<?xml version="1.0" encoding="UTF-8" ?>\n'
+            '<corpus lang="en" source="semcor">\n'
+            '<text id="d0"><sentence id="d0.s0"><wf lemma="run" pos="VERB">runs</wf></sentence></text>\n'
+            '</corpus>\n'
+            '<corpus lang="en" source="mun">\n'
+            '<text id="d1"><sentence id="d1.s0"><wf lemma="walk" pos="VERB">walks</wf></sentence></text>\n'
+            '</corpus>\n', encoding='utf-8')
+        text = run('ingest', '--claims-tsv', '-s', 'wsd-evaluation-framework', wsd_multi)
+        claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
+        assert ('runs', 'lemma', 'run') in claims and ('walks', 'lemma', 'walk') in claims, claims
+        assert 'unresolved obligations: 0 ' in text and 'mismatched 0' in text, text
+        two_roots = root / 'ucd.all.flat.xml'
+        two_roots.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<ucd xmlns="http://www.unicode.org/ns/2003/ucd/1.0"><blocks/></ucd>\n'
+            '<ucd xmlns="http://www.unicode.org/ns/2003/ucd/1.0"><blocks/></ucd>\n', encoding='utf-8')
+        rejected = run('ingest', '--no-load', '-s', 'unicode', two_roots, expected=2)
+        assert 'invalid packaging scope' in rejected, rejected
+        print('PASS multi-root WSD XML ingests all corpora while strict single-root XML still rejects a second root')
+
         pages = root / 'ud-pages'
         pages.mkdir()
         for feature,definition,value in [('Poss','possessive','it is possessive'),('Abbr','abbreviation','it is abbreviated')]:

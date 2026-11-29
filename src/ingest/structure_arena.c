@@ -124,6 +124,10 @@ int layout_says(Layout *l, const char *path, char *tok){
         }
         return added ? 1 : -1;
     }
+    if (!strcmp(tok, "scope-multiroot")) {
+        if (strtok(NULL, " \t\r\n")) { fprintf(stderr, "%s: scope-multiroot takes no arguments\n", path); return -1; }
+        l->g.scope_multiroot = 1; return 1;
+    }
     if (!strcmp(tok, "framing")) {
         char *name = strtok(NULL, " \t\r\n");
         if (!name || strlen(name) >= sizeof l->g.framing || strtok(NULL, " \t\r\n")) {

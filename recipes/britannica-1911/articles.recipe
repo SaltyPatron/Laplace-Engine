@@ -9,5 +9,5 @@ thing article headword
 # A reference is "See"/"see" and the headword it names: parted so that only the name is said.
 part crossref by | is space
 content headword lead text other See see
-value - See see
+relation "see also" See see
 attest article crossref

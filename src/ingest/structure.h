@@ -164,7 +164,7 @@ typedef struct {
     uint8_t has_context, context_stream;
     GScope scopes[8]; uint8_t scope_count, scope_space_count, scope_misc_count;
     char scope_space[8][48], scope_misc[16][48];
-    char scope_prefix[8][48], scope_first[4][48]; uint8_t scope_prefix_count, scope_first_count;
+    char scope_prefix[8][48], scope_first[4][48]; uint8_t scope_prefix_count, scope_first_count, scope_multiroot;
     uint8_t *scope_roles;
     char language[64];
     uint8_t format_hash[32];

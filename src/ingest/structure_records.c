@@ -694,7 +694,7 @@ static int scope_stream_next(SRecords *records, SRecord *record){
                 (role == 252 && stream->offset + ts_node_start_byte(node) != stream->first_offset)) return scope_stream_error(records, node);
             stream->prefix_seen[symbol] = 1;
         } else if ((role && role <= 8) || (role >= 17 && role <= 24)) {
-            if (!stream->top && stream->roots) return scope_stream_error(records, node);
+            if (!stream->top && stream->roots && !grammar->scope_multiroot) return scope_stream_error(records, node);
             int selected = record_matches(records, node);
             const GRule *rule = rule_at(&worker, node, 0, ts_node_symbol(ts_node_parent(node)));
             int header = !selected && rule && rule->what == G_GROUP && rule->ncontext;
@@ -798,6 +798,6 @@ static int scope_stream_next(SRecords *records, SRecord *record){
         advanced = scope_stream_step(records);
     }
     stream->consumed = records->limit; records->done = 1;
-    if (stream->final && (stream->top || stream->roots != 1)) return scope_stream_error(records, ts_tree_root_node(records->tree));
+    if (stream->final && (stream->top || (grammar->scope_multiroot ? stream->roots < 1 : stream->roots != 1))) return scope_stream_error(records, ts_tree_root_node(records->tree));
     return 0;
 }
