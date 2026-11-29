@@ -283,10 +283,14 @@ def main():
         chain_fw.write_text(
             firmware.read_text(encoding='utf-8').rstrip() + '\n  take chain 1 @wn-lmf/Sense @wn-lmf/Definition\n',
             encoding='utf-8', newline='\n')
-        result = fixture.run('pull', '--firmware', chain_fw, '--seed', '0', 'dog', check=False)
+        result = fixture.run('pull', '--firmware', chain_fw, '--seed', '0', 'unnumbered concept', check=False)
         answers = [l for l in result.stdout.splitlines() if l.startswith('answer ')]
-        if result.returncode or not any(DOG in a for a in answers):
+        if result.returncode or not any('a concept proposed to CILI and not yet numbered' in a for a in answers):
             fail('pull: the shared recipe chain did not read the stored definition', result.stdout + result.stderr)
+        dog_pull = fixture.run('pull', '--firmware', chain_fw, '--seed', '0', 'dog', check=False)
+        dog_answers = [l for l in dog_pull.stdout.splitlines() if l.startswith('answer ')]
+        if dog_pull.returncode or not dog_answers or '@wn-lmf/Sense @wn-lmf/Definition' not in dog_pull.stdout:
+            fail('pull: the shared recipe chain did not resolve a stored definition for dog', dog_pull.stdout + dog_pull.stderr)
         print('query navigation: pull follows the producer-declared sense and canonical concept definition')
     return 0
 

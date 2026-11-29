@@ -435,3 +435,5 @@ LP_SQL(FORWARD_TURN_SCOPED, 3,
     " ORDER BY j, i, times DESC, next")
 LP_SQL(FORWARD_SUFFIX_SCOPED, 3,
     "SELECT i, j, next, times FROM @extschema@.laplace_forward_suffix($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
+LP_SQL(CHESS_PLAYER, 5,
+    "SELECT @extschema@.laplace_chess_player($1::bytea[], $2::bytea, $3::int4, $4::int4, $5::int4)")
