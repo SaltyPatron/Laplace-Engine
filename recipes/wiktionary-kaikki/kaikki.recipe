@@ -23,9 +23,9 @@ thing * word
 thing redirect title
 # Omit page-layout keys, media URLs, template rendering machinery, raw_glosses (duplicates glosses),
 # and redundant language code mirror.
-omit etymology_number id senseid raw_glosses
+omit etymology_number head_nr id senseid raw_glosses
 omit head_templates etymology_templates inflection_templates categories _dis _dis1 topics source bold_text_offsets italic_text_offsets
-omit audio ogg_url mp3_url ref wav_url oga_url opus_url info_templates
+omit audio ogg_url mp3_url ref wav_url oga_url opus_url urls info_templates
 omit bold_roman_offsets bold_translation_offsets bold_literal_offsets code
 content wikidata
 content *

@@ -249,6 +249,11 @@ LP_SQL(DROP_SECONDARY_INDEXES, 0,
     "DROP INDEX IF EXISTS @extschema@.entity_tier_hilbert, @extschema@.entity_coord, @extschema@.entity_mask, @extschema@.physicality_paths, @extschema@.physicality_assertions")
 LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
+LP_SQL(PARENTS_NEED_ANALYZE, 0,
+    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_user_tables"
+    " WHERE schemaname = '@extschema@'"
+    " AND relname IN ('entity', 'physicality', 'attestation', 'consensus')"
+    " AND last_analyze IS NULL)")
 LP_SQL(STATUS_META, 0,
     "SELECT (SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'laplace'),"
     " @extschema@.laplace_isa(),"

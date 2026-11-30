@@ -635,10 +635,23 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     free(drops);
     db_tx(writer.series,LP_SQL_TX_COMMIT);
     if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
-        /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables; keep
-         * parent-level planner stats fresh so cross-partition joins stay indexed. */
-        char analyze_err[256];
-        db_exec_contract_try(writer.series,LP_SQL_ANALYZE_SUBSTRATE,NULL,analyze_err,sizeof analyze_err);
+        /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables;
+         * refresh stats after substantial ingests (>= 100k rows) or whenever
+         * any parent table has never been analyzed, avoiding an 18s full
+         * ANALYZE tax on tiny single-file ingests. */
+        int need_analyze = (stats->ent_rows + stats->phy_rows + admitted >= 100000u);
+        if(!need_analyze){
+            char check_err[256];
+            PGresult *aq=db_call_try(writer.series,LP_SQL_PARENTS_NEED_ANALYZE,NULL,check_err,sizeof check_err);
+            if(aq){
+                if(PQntuples(aq)==1 && !PQgetisnull(aq,0,0) && col_bool(aq,0,0)) need_analyze=1;
+                PQclear(aq);
+            }
+        }
+        if(need_analyze){
+            char analyze_err[256];
+            db_exec_contract_try(writer.series,LP_SQL_ANALYZE_SUBSTRATE,NULL,analyze_err,sizeof analyze_err);
+        }
     }
     if(stats){stats->attestations+=admitted;stats->attestations_measured=1;}
     PQfinish(writer.series);for(int i=0;i<writer.ncopy;i++)PQfinish(writer.copy[i]);

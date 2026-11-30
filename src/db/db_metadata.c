@@ -21,7 +21,14 @@ void start_loader(const char *conninfo, int requested){
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
     const char *pool = getenv("LAPLACE_DB_POOL_SIZE");
-    if (pool && atoi(pool) > 0 && requested > atoi(pool)) requested = atoi(pool);
+    if (pool && atoi(pool) > 0) {
+        if (requested > atoi(pool)) requested = atoi(pool);
+    } else if (requested > 8) {
+        /* Default writer pool caps at 8 concurrent PG backends so parallel
+         * ingest does not stampede shared GiST/GIN index page locks on 24-32
+         * thread hosts; explicit LAPLACE_DB_POOL_SIZE overrides this. */
+        requested = 8;
+    }
     writer.ncopy = requested < available ? requested : available;
     if (writer.ncopy < 1) writer.ncopy = 1;
     writer.copy = calloc((size_t)writer.ncopy, sizeof *writer.copy);
