@@ -1,4 +1,7 @@
-/* Bounded coarse C chess search: legal gen + Syzygy + batched trajectory/standing/4D-Fréchet COUPLE + PVS/alpha-beta. */
+/* Bounded native C chess search inside Forward (Sequence 27.6 & 27.8, Conflicts C5 & K2):
+ * legal gen + Syzygy tablebases + batched root COUPLE (FORWARD_SUFFIX + game-altitude [P0..Pn] GIN standings +
+ * out-of-book 4D GiST KNN4D nomination + unpacked 4D entity.coord Fréchet/DTW trajectory field) + zero-DB-round-trip
+ * multi-ply lookahead over TrajField with optional chess.firmware tactical/structural ablation plane (eval_scale). */
 #include "chess_search.h"
 #include "chess_tablebase.h"
 #include "laplace/os.h"
@@ -7,7 +10,16 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { SCORE_INF = 300000, SCORE_MATE = 200000 };
+enum {
+    SCORE_INF = 300000,
+    SCORE_MATE = 200000,
+    TRAJ_MAX_CURVES = 48,
+    TRAJ_MAX_LEN = 8,
+    TRAJ_POS_CAP = 512,
+    MAX_SEARCH_LINE = 32
+};
+
+/* Optional ablation-ladder A0..A2 piece values (active strictly when pol.eval_scale > 0.0). */
 static const int MAT[7] = { 0, 100, 320, 330, 500, 900, 0 };
 
 static uint64_t splitmix64(uint64_t x){
@@ -71,7 +83,9 @@ static int cheb_dist(int a, int b){
     return df > dr ? df : dr;
 }
 
+/* Optional deterministic A0..A2 tactical/structural plane; returns exact 0 when scale <= 0.0 (pure substrate mode). */
 static int evaluate(const Bd *b, double scale){
+    if (scale <= 0.0) return 0;
     const LpChessLaw *w = b->law;
     int score = 0;
     int kw = -1, kb = -1;
@@ -104,7 +118,6 @@ static int evaluate(const Bd *b, double scale){
         score += sg * (MAT[ap <= KING ? ap : PAWN] + psq);
     }
 
-    /* Deterministic structural planes: bishop pair, doubled/isolated/passed pawns, rook files, king shield */
     if (wbish >= 2) score += 30;
     if (bbish >= 2) score -= 30;
     for (int f = 0; f < 8; f++) {
@@ -178,7 +191,6 @@ static int evaluate(const Bd *b, double scale){
     }
     if (w && w->unroyal && w->forced) score = -score;
     int pov = b->side ? -score : score;
-    if (scale <= 0.0) return 0;
     return (int)((double)pov * scale);
 }
 
@@ -194,45 +206,135 @@ typedef struct {
     double rating;
 } RootMove;
 
+/* In-memory 4D substrate trajectory field populated once during root COUPLE (zero per-node DB round trips in search). */
 typedef struct {
-    lp_id  pos_id;
-    int    valid;
-    int    eval_bonus;
-    lp_id  best_child;
-    int    has_best;
-} SubPosCache;
+    lp_id   vids[TRAJ_MAX_LEN];
+    double  pts[TRAJ_MAX_LEN * 4];
+    int     vlen;
+    int     plen;
+    double  white_ev;
+    double  weight;
+    double  anchor_dist;
+    int     from_knn;
+} TrajCurve;
 
-enum { SUB_CACHE_SIZE = 256 };
+typedef struct {
+    lp_id   id;
+    uint8_t used;
+    double  w_sum;
+    double  ev_w_sum;
+    int64_t matches;
+} TrajPosEntry;
+
+typedef struct {
+    TrajCurve    curves[TRAJ_MAX_CURVES];
+    int          ncurves;
+    TrajPosEntry pos[TRAJ_POS_CAP];
+    int          knn_hits;
+    int          exact_hits;
+} TrajField;
 
 typedef struct {
     LpChessSearchPolicy pol;
     LpTablebase        *tb;
-    PGconn             *pg;
-    const lp_id        *witnesses;
-    int                 nwitnesses;
-    int                 scoped;
-    uint64_t           *db_probes;
-    uint64_t            max_db_probes;
-    double              root_coord[4];
-    int                 has_root_coord;
-    SubPosCache        *sub_cache;
-    lp_id               line_ids[16];
-    int                 line_len;
+    const TrajField    *tf;
+    double              line_coords[MAX_SEARCH_LINE * 4];
+    int                 has_line_coords;
     uint64_t            nodes;
     double              start_s;
     int                 aborted;
     TTEntry            *tt;
 } SearchCtx;
 
+static void traj_pos_add(TrajField *tf, const lp_id *id, double white_ev, double weight, int64_t matches){
+    if (!tf || !id || weight <= 0.0) return;
+    uint64_t h = 0;
+    memcpy(&h, id->b, sizeof h);
+    uint32_t mask = TRAJ_POS_CAP - 1;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t step = 0; step < TRAJ_POS_CAP; step++) {
+        TrajPosEntry *e = &tf->pos[(slot + step) & mask];
+        if (!e->used) {
+            e->id = *id;
+            e->used = 1;
+            e->w_sum = weight;
+            e->ev_w_sum = weight * white_ev;
+            e->matches = matches;
+            return;
+        }
+        if (lp_id_eq(&e->id, id)) {
+            e->w_sum += weight;
+            e->ev_w_sum += weight * white_ev;
+            e->matches += matches;
+            return;
+        }
+    }
+}
+
+static int traj_pos_lookup(const TrajField *tf, const lp_id *id, double *white_ev_out, double *w_out){
+    if (!tf || !id) return 0;
+    uint64_t h = 0;
+    memcpy(&h, id->b, sizeof h);
+    uint32_t mask = TRAJ_POS_CAP - 1;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t step = 0; step < TRAJ_POS_CAP; step++) {
+        const TrajPosEntry *e = &tf->pos[(slot + step) & mask];
+        if (!e->used) return 0;
+        if (lp_id_eq(&e->id, id)) {
+            if (e->w_sum <= 0.0) return 0;
+            if (white_ev_out) *white_ev_out = e->ev_w_sum / e->w_sum;
+            if (w_out) *w_out = e->w_sum;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void traj_field_add_curve(TrajField *tf, const lp_vertex *vx, size_t total_v, size_t start_k,
+                                 double white_rating, double weight, int64_t matches, double anchor_dist, int from_knn){
+    if (!tf || !vx || start_k >= total_v || weight <= 0.0) return;
+    double white_ev = (white_rating - 1500.0) * 0.14;
+    int seg_len = (int)(total_v - start_k);
+    if (seg_len > TRAJ_MAX_LEN) seg_len = TRAJ_MAX_LEN;
+    if (seg_len < 1) return;
+
+    double pos_scale = 1.0 / (1.0 + 6.0 * anchor_dist);
+    for (int j = 0; j < seg_len; j++) {
+        traj_pos_add(tf, &vx[start_k + (size_t)j].id, white_ev, weight * pos_scale, matches);
+    }
+
+    double rank_score = weight / (1.0 + 4.0 * anchor_dist);
+    int dst = -1;
+    if (tf->ncurves < TRAJ_MAX_CURVES) {
+        dst = tf->ncurves++;
+    } else {
+        double worst = rank_score;
+        for (int i = 0; i < tf->ncurves; i++) {
+            double s = tf->curves[i].weight / (1.0 + 4.0 * tf->curves[i].anchor_dist);
+            if (s < worst) { worst = s; dst = i; }
+        }
+    }
+    if (dst < 0) return;
+
+    TrajCurve *c = &tf->curves[dst];
+    memset(c, 0, sizeof *c);
+    c->vlen = seg_len;
+    for (int j = 0; j < seg_len; j++) c->vids[j] = vx[start_k + (size_t)j].id;
+    c->white_ev = white_ev;
+    c->weight = weight;
+    c->anchor_dist = anchor_dist;
+    c->from_knn = from_knn;
+}
+
 /* Wave 2B game-altitude trajectory standing probe:
- * Uses one batched GIN set-intersection query (LP_SQL_HOLDERS_WITH_STANDINGS[_SCOPED])
- * with parts=child_ids and required=[pid] to find attested game trajectories [P0..Pn]
- * containing the consecutive board-state transition pid -> child_ids[i], and aggregates
- * their game-altitude Glicko-2 standings signed for the side to move (White: +1, Black: -1). */
+ * One batched GIN set-intersection query (LP_SQL_HOLDERS_WITH_STANDINGS[_SCOPED]) finding attested [P0..Pn] game
+ * trajectories containing the consecutive transition pid -> child_ids[i], aggregating game-altitude Glicko-2
+ * standings and capturing future continuation segments [P_k .. P_{k+7}] into TrajField. */
 static void probe_game_altitude_standings(
     PGconn *pg, const lp_id *pid, int side, const lp_id *child_ids, int nm,
     const lp_id *witnesses, int nwitnesses, int scoped,
-    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out)
+    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out,
+    TrajField *tf)
 {
     if (!pg || !pid || !child_ids || nm <= 0) return;
     if (scoped && (!witnesses || nwitnesses <= 0)) return;
@@ -262,21 +364,21 @@ static void probe_game_altitude_standings(
         if (ord < 1 || ord > nm) continue;
         int idx = (int)(ord - 1);
 
-        /* Confirm consecutive state transition pid -> child_ids[idx] in the game trajectory. */
         lp_path p = col_path(q, r, 2);
         if (p.n < 2 || p.n > 1024) continue;
         lp_vertex *vx = malloc(sizeof(lp_vertex) * p.n);
         if (!vx) continue;
         lp_path_decode(p, vx, p.n);
         int adjacent = 0;
+        size_t match_k = 0;
         for (size_t k = 0; k + 1 < p.n; k++) {
             if (lp_id_eq(&vx[k].id, pid) && lp_id_eq(&vx[k + 1].id, &child_ids[idx])) {
                 adjacent = 1;
+                match_k = k;
                 break;
             }
         }
-        free(vx);
-        if (!adjacent) continue;
+        if (!adjacent) { free(vx); continue; }
 
         lp_rating rat = col_rating(q, r, 7);
         int64_t m = PQgetisnull(q, r, 10) ? 1 : col_i64(q, r, 10);
@@ -288,12 +390,17 @@ static void probe_game_altitude_standings(
         rsum[idx] += w * rat.rating;
         matches_out[idx] += m;
         has_out[idx] = 1;
+
+        if (tf) {
+            tf->exact_hits++;
+            traj_field_add_curve(tf, vx, p.n, match_k, rat.rating, w, m, 0.0, 0);
+        }
+        free(vx);
     }
 
     for (int i = 0; i < nm; i++) {
         if (has_out[i] && wsum[i] > 0.0) {
             double avg_white_rating = rsum[i] / wsum[i];
-            /* Express rating from side-to-move perspective centered at 1500. */
             double pov_rating = 1500.0 + side_sign * (avg_white_rating - 1500.0);
             if (rating_out) rating_out[i] = pov_rating;
             if (ev_out) ev_out[i] = (pov_rating - 1500.0) * 0.14;
@@ -306,122 +413,179 @@ static void probe_game_altitude_standings(
     args_free(&a);
 }
 
-/* Multi-ply batched substrate probe for inner search nodes (ply 1..2):
- * queries game-altitude [P0..Pn] Glicko-2 standings + physicality.path FORWARD_SUFFIX continuations + 4D Fréchet curve
- * continuity from root, cached by position ID so transpositions never re-hit PostgreSQL. */
-static int probe_substrate_node(SearchCtx *ctx, const Bd *b, const Mv *moves, int nm, int *move_priors){
-    if (!ctx->pg || !ctx->sub_cache || ctx->pol.book_weight <= 0 || nm <= 0) return 0;
-    if (ctx->scoped && (!ctx->witnesses || ctx->nwitnesses <= 0)) return 0;
+/* Out-of-book & sparse-coverage 4D GiST nomination (LP_SQL_KNN4D -> batched LP_SQL_HOLDERS_WITH_STANDINGS[_SCOPED]):
+ * computes exact 4D entity.coord of root in C via tier0.bin, nominates K nearest canonical positions via the 4D GiST
+ * index in O(log N) + O(K), and populates TrajField with their attested [P0..Pn] game trajectories & standings. */
+static void probe_knn4d_trajectories(
+    PGconn *pg, const lp_coord *root_coord, int16_t root_tier, int knn_k,
+    const lp_id *witnesses, int nwitnesses, int scoped,
+    TrajField *tf, uint64_t *db_probes)
+{
+    if (!pg || !root_coord || !tf || knn_k <= 0) return;
+    if (scoped && (!witnesses || nwitnesses <= 0)) return;
+
+    uint8_t ewkb[64];
+    size_t ewkb_len = lp_ewkb_coord(root_coord, ewkb, sizeof ewkb);
+    if (!ewkb_len) return;
+
+    Args a = { 0 };
+    arg_raw(&a, ewkb, ewkb_len);
+    arg_i32(&a, knn_k);
+    arg_bool(&a, 0);           /* Euclidean 4D distance in the 4-ball */
+    arg_i16(&a, root_tier);    /* prune tiers below position tier */
+    PGresult *kq = db_call_try(pg, LP_SQL_KNN4D, &a, NULL, 0);
+    args_free(&a);
+    if (db_probes) (*db_probes)++;
+    if (!kq) return;
+
+    int nk = PQntuples(kq);
+    if (nk <= 0) { PQclear(kq); return; }
+
+    lp_id *knn_ids = malloc(sizeof(lp_id) * (size_t)nk);
+    double *knn_dist = malloc(sizeof(double) * (size_t)nk);
+    int n_use = 0;
+    for (int r = 0; r < nk; r++) {
+        int16_t t = col_i16(kq, r, 2);
+        if (t != root_tier) continue;
+        knn_ids[n_use] = *col_id(kq, r, 1);
+        double d = col_f64(kq, r, 4);
+        knn_dist[n_use] = (isfinite(d) && d >= 0.0) ? d : 1.0;
+        n_use++;
+    }
+    PQclear(kq);
+    if (n_use <= 0) { free(knn_ids); free(knn_dist); return; }
+
+    Args ha = { 0 };
+    arg_ids(&ha, knn_ids, (size_t)n_use);
+    arg_ids(&ha, NULL, 0);     /* required = {} */
+    arg_bool(&ha, 1);          /* per_part = true */
+    arg_i16(&ha, root_tier);   /* floor = root_tier (game trajectories sit strictly above position tier) */
+    arg_i64(&ha, 8);           /* up to 8 attested game trajectories per 4D neighbor */
+    arg_i16(&ha, 1);           /* kinds = 1 (claims: attested trajectories) */
+    arg_null(&ha);             /* bits = NULL */
+    arg_i16(&ha, 0);           /* endpoint = 0 */
+    if (scoped) arg_ids(&ha, witnesses, (size_t)nwitnesses);
+
+    PGresult *hq = db_call_try(pg, scoped ? LP_SQL_HOLDERS_WITH_STANDINGS_SCOPED : LP_SQL_HOLDERS_WITH_STANDINGS, &ha, NULL, 0);
+    args_free(&ha);
+    if (db_probes) (*db_probes)++;
+    if (!hq) { free(knn_ids); free(knn_dist); return; }
+
+    int nr = PQntuples(hq);
+    for (int r = 0; r < nr; r++) {
+        if (col_bool(hq, r, 6) || PQgetisnull(hq, r, 7)) continue;
+        int64_t ord = col_i64(hq, r, 0);
+        if (ord < 1 || ord > n_use) continue;
+        int idx = (int)(ord - 1);
+
+        lp_path p = col_path(hq, r, 2);
+        if (p.n < 2 || p.n > 1024) continue;
+        lp_vertex *vx = malloc(sizeof(lp_vertex) * p.n);
+        if (!vx) continue;
+        lp_path_decode(p, vx, p.n);
+
+        size_t match_k = p.n;
+        for (size_t k = 0; k < p.n; k++) {
+            if (lp_id_eq(&vx[k].id, &knn_ids[idx])) { match_k = k; break; }
+        }
+        if (match_k >= p.n) { free(vx); continue; }
+
+        lp_rating rat = col_rating(hq, r, 7);
+        int64_t m = PQgetisnull(hq, r, 10) ? 1 : col_i64(hq, r, 10);
+        if (m <= 0) m = 1;
+        double conf = lp_confidence(&rat, 2.0);
+        if (conf <= 0.0) conf = 0.5;
+        double w = conf * log1p((double)m);
+        tf->knn_hits++;
+        traj_field_add_curve(tf, vx, p.n, match_k, rat.rating, w, m, knn_dist[idx], 1);
+        free(vx);
+    }
+
+    PQclear(hq);
+    free(knn_ids);
+    free(knn_dist);
+}
+
+/* Batch-unpack real 4D entity.coord for every vertex of every TrajField curve in ONE DB round trip. */
+static void traj_field_resolve_coords(PGconn *pg, TrajField *tf, uint64_t *db_probes){
+    if (!pg || !tf || tf->ncurves <= 0) return;
+    lp_idmap *uniq = lp_idmap_new();
+    for (int i = 0; i < tf->ncurves; i++) {
+        for (int j = 0; j < tf->curves[i].vlen; j++) {
+            lp_idmap_put(uniq, &tf->curves[i].vids[j], NULL);
+        }
+    }
+    size_t nu = lp_idmap_count(uniq);
+    if (nu == 0) { lp_idmap_free(uniq); return; }
+
+    double *coords = calloc(nu * 4u, sizeof(double));
+    uint8_t *has = calloc(nu, 1);
+    coords_of(pg, lp_idmap_keys(uniq), (int)nu, coords, has);
+    if (db_probes) (*db_probes)++;
+
+    for (int i = 0; i < tf->ncurves; i++) {
+        TrajCurve *c = &tf->curves[i];
+        int plen = 0;
+        for (int j = 0; j < c->vlen; j++) {
+            int64_t idx = lp_idmap_find(uniq, &c->vids[j]);
+            if (idx >= 0 && has[idx]) {
+                memcpy(c->pts + (size_t)plen * 4u, coords + (size_t)idx * 4u, sizeof(double) * 4u);
+                plen++;
+            }
+        }
+        c->plen = plen;
+    }
+
+    free(coords);
+    free(has);
+    lp_idmap_free(uniq);
+}
+
+/* Zero-DB-round-trip multi-ply substrate evaluation at any search node or leaf:
+ * combines exact O(1) TrajPosHash transposition standing + 4D Fréchet trajectory similarity over unpacked
+ * real 4D entity.coord curves in TrajField against the live search path ctx->line_coords[0..ply]. */
+static int substrate_eval_leaf(const SearchCtx *ctx, const Bd *b, int ply){
+    if (!ctx || !ctx->tf || ctx->pol.frechet_weight <= 0 || ctx->pol.book_weight <= 0) return 0;
+    const TrajField *tf = ctx->tf;
+    if (tf->ncurves <= 0 && tf->exact_hits <= 0 && tf->knn_hits <= 0) return 0;
+
+    double w_sum = 0.0;
+    double ev_w_sum = 0.0;
+
     lp_id pid;
     lp_chess_id_position(b, &pid);
-    uint64_t h = 0;
-    memcpy(&h, pid.b, sizeof h);
-    SubPosCache *slot = &ctx->sub_cache[h & (SUB_CACHE_SIZE - 1)];
-    if (slot->valid && lp_id_eq(&slot->pos_id, &pid)) {
-        if (move_priors && slot->has_best) {
-            for (int i = 0; i < nm; i++) {
-                Bd nb = *b; lp_chess_make(&nb, &moves[i]);
-                lp_id cid; lp_chess_id_position(&nb, &cid);
-                if (lp_id_eq(&cid, &slot->best_child)) { move_priors[i] += 2500; break; }
-            }
+    double exact_ev = 0.0, exact_w = 0.0;
+    if (traj_pos_lookup(tf, &pid, &exact_ev, &exact_w)) {
+        double boost = 4.0 * exact_w;
+        w_sum += boost;
+        ev_w_sum += boost * exact_ev;
+    }
+
+    if (ctx->has_line_coords && tf->ncurves > 0 && ply >= 1) {
+        int plen = ply + 1;
+        if (plen > TRAJ_MAX_LEN) plen = TRAJ_MAX_LEN;
+        int start = (ply + 1) - plen;
+        const double *path_pts = ctx->line_coords + (size_t)start * 4u;
+
+        for (int i = 0; i < tf->ncurves; i++) {
+            const TrajCurve *c = &tf->curves[i];
+            if (c->plen < 2) continue;
+            int clen = c->plen < plen ? c->plen : plen;
+            double fd = lp_frechet4(path_pts, (size_t)plen, c->pts, (size_t)clen);
+            if (!isfinite(fd) || fd < 0.0) continue;
+            double kern = c->weight / (1.0 + 16.0 * fd + 4.0 * c->anchor_dist);
+            w_sum += kern;
+            ev_w_sum += kern * c->white_ev;
         }
-        return slot->eval_bonus;
-    }
-    if (ctx->db_probes && *ctx->db_probes >= ctx->max_db_probes) return 0;
-
-    lp_id *child_ids = malloc(sizeof(lp_id) * (size_t)nm);
-    for (int i = 0; i < nm; i++) {
-        Bd nb = *b;
-        lp_chess_make(&nb, &moves[i]);
-        lp_chess_id_position(&nb, &child_ids[i]);
     }
 
-    double *alt_ev = calloc((size_t)nm, sizeof(double));
-    int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
-    uint8_t *has = calloc((size_t)nm, 1);
-    probe_game_altitude_standings(ctx->pg, &pid, b->side, child_ids, nm,
-                                  ctx->witnesses, ctx->nwitnesses, ctx->scoped,
-                                  alt_ev, matches, NULL, has);
-    if (ctx->db_probes) (*ctx->db_probes)++;
-
-    int64_t *traj = calloc((size_t)nm, sizeof(int64_t));
-    if (!ctx->db_probes || *ctx->db_probes < ctx->max_db_probes) {
-        Args a = { 0 };
-        arg_ids(&a, &pid, 1);
-        arg_i64(&a, 128);
-        if (ctx->scoped) arg_ids(&a, ctx->witnesses, (size_t)ctx->nwitnesses);
-        PGresult *q = db_call_try(ctx->pg, ctx->scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a, NULL, 0);
-        if (q) {
-            int nr = PQntuples(q);
-            for (int r = 0; r < nr; r++) {
-                const lp_id *nid = col_id(q, r, 2);
-                int64_t times = col_i64(q, r, 3);
-                if (times <= 0) continue;
-                for (int i = 0; i < nm; i++) {
-                    if (lp_id_eq(nid, &child_ids[i])) { traj[i] += times; break; }
-                }
-            }
-            PQclear(q);
-        }
-        args_free(&a);
-        if (ctx->db_probes) (*ctx->db_probes)++;
-    }
-
-    double bw = (double)ctx->pol.book_weight / 100.0;
-    int best_bonus = 0;
-    int best_idx = -1;
-    for (int i = 0; i < nm; i++) {
-        double ev = 0.0;
-        if (has[i] && matches[i] > 0) ev += alt_ev[i];
-        if (traj[i] > 0) ev += log1p((double)traj[i]) * 30.0;
-        int pr = (int)(ev * bw);
-        if (move_priors) move_priors[i] = pr;
-        if (pr > best_bonus) { best_bonus = pr; best_idx = i; }
-    }
-
-    /* Multi-ply unpacked 4D entity.coord Fréchet curve affinity over [P_0 .. P_k, P_{k+1}] */
-    if (best_idx >= 0 && ctx->line_len >= 1 && (!ctx->db_probes || *ctx->db_probes < ctx->max_db_probes)) {
-        int plen = ctx->line_len < 15 ? ctx->line_len : 15;
-        int total_q = plen + nm;
-        lp_id *qids = malloc(sizeof(lp_id) * (size_t)total_q);
-        for (int k = 0; k < plen; k++) qids[k] = ctx->line_ids[k];
-        for (int i = 0; i < nm; i++) qids[plen + i] = child_ids[i];
-        double *coords = calloc((size_t)total_q * 4u, sizeof(double));
-        uint8_t *has_c = calloc((size_t)total_q, 1);
-        coords_of(ctx->pg, qids, total_q, coords, has_c);
-        if (ctx->db_probes) (*ctx->db_probes)++;
-
-        double ref_c[16 * 4];
-        size_t rn = 0;
-        for (int k = 0; k < plen; k++) {
-            if (has_c[k]) { memcpy(ref_c + rn * 4u, coords + (size_t)k * 4u, 32); rn++; }
-        }
-        if (rn >= 1u && has_c[plen + best_idx]) {
-            memcpy(ref_c + rn * 4u, coords + (size_t)(plen + best_idx) * 4u, 32);
-            size_t ref_len = rn + 1u;
-            double cand_c[16 * 4];
-            memcpy(cand_c, ref_c, rn * 32u);
-            for (int i = 0; i < nm; i++) {
-                if (!has_c[plen + i]) continue;
-                memcpy(cand_c + rn * 4u, coords + (size_t)(plen + i) * 4u, 32);
-                double fd = lp_frechet4(cand_c, ref_len, ref_c, ref_len);
-                double d = (isfinite(fd) && fd >= 0.0) ? fd : 10.0;
-                int bonus = (int)((18.0 / (1.0 + d)) * bw);
-                if (move_priors) move_priors[i] += bonus;
-                if (move_priors && move_priors[i] > best_bonus) best_bonus = move_priors[i];
-            }
-        }
-        free(qids); free(coords); free(has_c);
-    }
-
-    slot->pos_id = pid;
-    slot->valid = 1;
-    slot->eval_bonus = best_bonus;
-    slot->has_best = (best_idx >= 0);
-    if (best_idx >= 0) slot->best_child = child_ids[best_idx];
-
-    free(child_ids); free(alt_ev); free(matches); free(has); free(traj);
-    return best_bonus;
+    if (w_sum <= 0.0) return 0;
+    double white_ev = ev_w_sum / w_sum;
+    double pov_ev = b->side ? -white_ev : white_ev;
+    double scaled = pov_ev * ((double)ctx->pol.frechet_weight / 100.0) * ((double)ctx->pol.book_weight / 100.0);
+    if (scaled > 8000.0) scaled = 8000.0;
+    if (scaled < -8000.0) scaled = -8000.0;
+    return (int)scaled;
 }
 
 static int time_or_node_limit(SearchCtx *ctx){
@@ -433,22 +597,28 @@ static int time_or_node_limit(SearchCtx *ctx){
     return 0;
 }
 
-static int move_order_key(const Bd *b, const Mv *m, const Mv *ttm, int prior){
+static int move_order_key(const Bd *b, const Mv *m, const Mv *ttm, int prior, double eval_scale){
     if (ttm && memcmp(m, ttm, sizeof *m) == 0) return 10000000;
     int k = prior;
-    if (is_capture(b, m)) {
-        int cap = abs(b->sq[m->to] ? b->sq[m->to] : PAWN);
-        int atk = abs(b->sq[m->from]);
-        k += 100000 + MAT[cap <= KING ? cap : PAWN] * 16 - MAT[atk <= KING ? atk : PAWN];
+    if (eval_scale > 0.0) {
+        if (is_capture(b, m)) {
+            int cap = abs(b->sq[m->to] ? b->sq[m->to] : PAWN);
+            int atk = abs(b->sq[m->from]);
+            k += 100000 + MAT[cap <= KING ? cap : PAWN] * 16 - MAT[atk <= KING ? atk : PAWN];
+        }
+        if (m->promo) k += 80000 + MAT[m->promo <= KING ? m->promo : QUEEN];
+        if (m->drop) k += 5000 + MAT[m->drop <= KING ? m->drop : PAWN];
+    } else {
+        /* Pure substrate mode: zero MAT[7] leakage into move ordering; keep only uniform tactical forcing hints. */
+        if (m->promo) k += 4000;
+        if (is_capture(b, m)) k += 2000;
     }
-    if (m->promo) k += 80000 + MAT[m->promo <= KING ? m->promo : QUEEN];
-    if (m->drop) k += 5000 + MAT[m->drop <= KING ? m->drop : PAWN];
     return k;
 }
 
-static void sort_moves(const Bd *b, Mv *moves, const int *priors, int n, const Mv *ttm){
+static void sort_moves(const Bd *b, Mv *moves, const int *priors, int n, const Mv *ttm, double eval_scale){
     int keys[LP_CHESS_MOVES];
-    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &moves[i], ttm, priors ? priors[i] : 0);
+    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &moves[i], ttm, priors ? priors[i] : 0, eval_scale);
     for (int i = 1; i < n; i++) {
         Mv mv = moves[i]; int ky = keys[i]; int j = i - 1;
         while (j >= 0 && keys[j] < ky) { moves[j + 1] = moves[j]; keys[j + 1] = keys[j]; j--; }
@@ -456,9 +626,9 @@ static void sort_moves(const Bd *b, Mv *moves, const int *priors, int n, const M
     }
 }
 
-static void sort_root_moves(const Bd *b, RootMove *rm, int n){
+static void sort_root_moves(const Bd *b, RootMove *rm, int n, double eval_scale){
     int keys[LP_CHESS_MOVES];
-    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &rm[i].mv, NULL, rm[i].prior);
+    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &rm[i].mv, NULL, rm[i].prior, eval_scale);
     for (int i = 1; i < n; i++) {
         RootMove cur = rm[i]; int ky = keys[i]; int j = i - 1;
         while (j >= 0 && keys[j] < ky) { rm[j + 1] = rm[j]; keys[j + 1] = keys[j]; j--; }
@@ -466,7 +636,7 @@ static void sort_root_moves(const Bd *b, RootMove *rm, int n){
     }
 }
 
-static int quiesce(SearchCtx *ctx, const Bd *b, int alpha, int beta, int qply){
+static int quiesce(SearchCtx *ctx, const Bd *b, int alpha, int beta, int ply, int qply){
     ctx->nodes++;
     if (time_or_node_limit(ctx)) return 0;
 
@@ -474,23 +644,30 @@ static int quiesce(SearchCtx *ctx, const Bd *b, int alpha, int beta, int qply){
     if (term != LP_CHESS_ON) {
         if (term == LP_CHESS_DRAW) return 0;
         int winner = (term == LP_CHESS_WHITE) ? 0 : 1;
-        return (winner == b->side) ? (SCORE_MATE - qply) : -(SCORE_MATE - qply);
+        return (winner == b->side) ? (SCORE_MATE - ply - qply) : -(SCORE_MATE - ply - qply);
     }
 
-    int stand = evaluate(b, ctx->pol.eval_scale);
+    int total_ply = ply + qply;
+    if (ctx->has_line_coords && total_ply < MAX_SEARCH_LINE) {
+        lp_coord cc;
+        if (lp_chess_coord_position(b, &cc, NULL)) lp_coord_xyzm(&cc, ctx->line_coords + (size_t)total_ply * 4u);
+    }
+
+    int stand = substrate_eval_leaf(ctx, b, total_ply < MAX_SEARCH_LINE ? total_ply : MAX_SEARCH_LINE - 1)
+              + evaluate(b, ctx->pol.eval_scale);
     if (qply >= ctx->pol.quiesce_depth) return stand;
     if (stand >= beta) return beta;
     if (stand > alpha) alpha = stand;
 
     Mv moves[LP_CHESS_MOVES];
     int nm = lp_chess_gen(b, moves);
-    sort_moves(b, moves, NULL, nm, NULL);
+    sort_moves(b, moves, NULL, nm, NULL, ctx->pol.eval_scale);
 
     for (int i = 0; i < nm; i++) {
         if (!is_capture(b, &moves[i]) && !moves[i].promo) continue;
         Bd next = *b;
         lp_chess_make(&next, &moves[i]);
-        int score = -quiesce(ctx, &next, -beta, -alpha, qply + 1);
+        int score = -quiesce(ctx, &next, -beta, -alpha, ply, qply + 1);
         if (ctx->aborted) return 0;
         if (score >= beta) return beta;
         if (score > alpha) alpha = score;
@@ -509,7 +686,12 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
         return (winner == b->side) ? (SCORE_MATE - ply) : -(SCORE_MATE - ply);
     }
 
-    if (depth <= 0) return quiesce(ctx, b, alpha, beta, 0);
+    if (ctx->has_line_coords && ply < MAX_SEARCH_LINE) {
+        lp_coord cc;
+        if (lp_chess_coord_position(b, &cc, NULL)) lp_coord_xyzm(&cc, ctx->line_coords + (size_t)ply * 4u);
+    }
+
+    if (depth <= 0) return quiesce(ctx, b, alpha, beta, ply, 0);
 
     if (ctx->tb && ctx->pol.syzygy_pieces > 0 && ply > 0 &&
         (!b->law || (!b->law->drops && !b->law->explodes && !b->law->checks && !b->law->goal && !b->law->unroyal)) &&
@@ -536,27 +718,31 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
 
     Mv moves[LP_CHESS_MOVES];
     int nm = lp_chess_gen(b, moves);
-    if (nm <= 0) return evaluate(b, ctx->pol.eval_scale);
+    if (nm <= 0) {
+        return substrate_eval_leaf(ctx, b, ply < MAX_SEARCH_LINE ? ply : MAX_SEARCH_LINE - 1)
+             + evaluate(b, ctx->pol.eval_scale);
+    }
+
+    /* Zero-DB in-memory ordering from TrajField position table for inner plies. */
     int sub_priors[LP_CHESS_MOVES];
     int *priors_ptr = NULL;
-    int sub_eval_bonus = 0;
-    if (ctx->pg && ply <= 2 && depth >= 2 && ctx->pol.book_weight > 0) {
-        memset(sub_priors, 0, sizeof(int) * (size_t)nm);
-        sub_eval_bonus = probe_substrate_node(ctx, b, moves, nm, sub_priors);
+    if (ctx->tf && ply <= 3 && (ctx->tf->exact_hits > 0 || ctx->tf->knn_hits > 0)) {
+        double side_sign = (b->side == 0) ? 1.0 : -1.0;
+        for (int i = 0; i < nm; i++) {
+            Bd nb = *b;
+            lp_chess_make(&nb, &moves[i]);
+            lp_id cid;
+            lp_chess_id_position(&nb, &cid);
+            double wev = 0.0, w = 0.0;
+            sub_priors[i] = traj_pos_lookup(ctx->tf, &cid, &wev, &w) ? (int)(side_sign * wev * 8.0) : 0;
+        }
         priors_ptr = sub_priors;
     }
-    sort_moves(b, moves, priors_ptr, nm, has_ttm ? &ttm : NULL);
+    sort_moves(b, moves, priors_ptr, nm, has_ttm ? &ttm : NULL, ctx->pol.eval_scale);
 
     int orig_alpha = alpha;
     int best_score = -SCORE_INF;
     Mv best_mv = moves[0];
-
-    int pushed_line = 0;
-    if (ctx->pg && ply > 0 && ctx->line_len < 15) {
-        lp_chess_id_position(b, &ctx->line_ids[ctx->line_len]);
-        ctx->line_len++;
-        pushed_line = 1;
-    }
 
     for (int i = 0; i < nm; i++) {
         Bd next = *b;
@@ -569,20 +755,18 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
             if (!ctx->aborted && score > alpha && score < beta)
                 score = -pvs(ctx, &next, depth - 1, -beta, -alpha, ply + 1);
         }
-        if (ctx->aborted) { if (pushed_line) ctx->line_len--; return 0; }
+        if (ctx->aborted) return 0;
         if (score > best_score) { best_score = score; best_mv = moves[i]; }
         if (score > alpha) alpha = score;
         if (alpha >= beta) break;
     }
-    if (pushed_line) ctx->line_len--;
 
     te->key = key;
     te->depth = (int16_t)depth;
-    int final_score = best_score + (sub_eval_bonus / 4);
-    te->score = (int16_t)(final_score > 30000 ? 30000 : final_score < -30000 ? -30000 : final_score);
-    te->flag = (final_score <= orig_alpha) ? TT_ALPHA : (final_score >= beta) ? TT_BETA : TT_EXACT;
+    te->score = (int16_t)(best_score > 30000 ? 30000 : best_score < -30000 ? -30000 : best_score);
+    te->flag = (best_score <= orig_alpha) ? TT_ALPHA : (best_score >= beta) ? TT_BETA : TT_EXACT;
     te->best = best_mv;
-    return final_score;
+    return best_score;
 }
 
 int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
@@ -594,7 +778,9 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
 
     LpChessSearchPolicy pol = policy_override ? *policy_override : lp_chess_search_policy();
     if (pol.max_depth <= 0) pol.max_depth = 6;
-    if (pol.eval_scale < 0.0) pol.eval_scale = 1.0;
+    if (pol.eval_scale < 0.0) pol.eval_scale = 0.0;
+    if (pol.knn_k == 0 && pol.book_weight > 0) pol.knn_k = 12;
+    if (pol.frechet_weight == 0 && pol.book_weight > 0) pol.frechet_weight = 100;
 
     const LpChessLaw *law = lp_chess_law_named(variant, variant ? strlen(variant) : 0);
     if (!law) return 2;
@@ -641,13 +827,28 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         rm[i] = (RootMove){ .mv = legal[i], .prior = 0, .traj = 0, .stood = 0, .rating = 0.0 };
     }
 
-    /* Up to 3 batched Substrate COUPLE probes at root: trajectory suffixes + game-altitude standings + 4D Fréchet curves. */
+    lp_coord root_coord = { { 0, 0, 0, 0 } };
+    int16_t root_tier = 4;
+    double root_xyzm[4] = { 0, 0, 0, 0 };
+    int has_root_coord = lp_chess_coord_position(&root, &root_coord, &root_tier);
+    if (has_root_coord) lp_coord_xyzm(&root_coord, root_xyzm);
+
+    TrajField *tf = calloc(1, sizeof(TrajField));
+
+    /* Bounded batched root COUPLE probes (fail-closed on empty scoped witness sets; zero DB round trips in search). */
     if (pg && pol.book_weight > 0 && !(scoped && (!witnesses || nwitnesses <= 0))) {
         lp_id *child_ids = malloc(sizeof(lp_id) * (size_t)nm);
+        double *child_xyzm = calloc((size_t)nm * 4u, sizeof(double));
+        uint8_t *child_has_c = calloc((size_t)nm, 1);
         for (int i = 0; i < nm; i++) {
             Bd nb = root;
             lp_chess_make(&nb, &rm[i].mv);
             lp_chess_id_position(&nb, &child_ids[i]);
+            lp_coord cc;
+            if (lp_chess_coord_position(&nb, &cc, NULL)) {
+                lp_coord_xyzm(&cc, child_xyzm + (size_t)i * 4u);
+                child_has_c[i] = 1;
+            }
         }
 
         /* Probe 1: FORWARD_SUFFIX(_SCOPED) trajectory continuations */
@@ -655,7 +856,7 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         arg_ids(&a, &out->position_id, 1);
         arg_i64(&a, 256);
         if (scoped) arg_ids(&a, witnesses, (size_t)nwitnesses);
-        PGresult *q = db_call(pg, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a);
+        PGresult *q = db_call_try(pg, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a, NULL, 0);
         if (q) {
             int nr = PQntuples(q);
             for (int r = 0; r < nr; r++) {
@@ -674,19 +875,37 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         args_free(&a);
         out->db_probes++;
 
-        /* Probe 2: Wave 2B game-altitude [P0..Pn] trajectory standings via GIN intersection */
+        /* Probe 2: Wave 2B game-altitude [P0..Pn] trajectory standings via GIN intersection + suffix capture */
         double *alt_ev = calloc((size_t)nm, sizeof(double));
         double *pov_rats = calloc((size_t)nm, sizeof(double));
         int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
         uint8_t *has = calloc((size_t)nm, 1);
         probe_game_altitude_standings(pg, &out->position_id, root.side, child_ids, nm,
                                       witnesses, nwitnesses, scoped,
-                                      alt_ev, matches, pov_rats, has);
+                                      alt_ev, matches, pov_rats, has, tf);
         out->db_probes++;
 
+        int covered_moves = 0;
+        for (int i = 0; i < nm; i++) {
+            if (has[i] && matches[i] > 0) covered_moves++;
+        }
+
+        /* Probe 3: Out-of-book / sparse-coverage 4D GiST KNN4D nomination + nearby attested game trajectories */
+        int target_cov = nm < 4 ? nm : 4;
+        if (has_root_coord && pol.knn_k > 0 && covered_moves < target_cov) {
+            probe_knn4d_trajectories(pg, &root_coord, root_tier, pol.knn_k,
+                                     witnesses, nwitnesses, scoped, tf, &out->db_probes);
+        }
+
+        /* Probe 4: ONE batched coords_of unpacking real 4D entity.coord curves for all TrajField trajectories */
+        if (tf->ncurves > 0) {
+            traj_field_resolve_coords(pg, tf, &out->db_probes);
+        }
+
         double bw = (double)pol.book_weight / 100.0;
-        int best_ref_idx = -1;
-        double best_ref_ev = 0.0;
+        double fw = (double)pol.frechet_weight / 100.0;
+        double side_sign = (root.side == 0) ? 1.0 : -1.0;
+
         for (int i = 0; i < nm; i++) {
             double ev = 0.0;
             if (has[i] && matches[i] > 0) {
@@ -697,59 +916,54 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
             if (rm[i].traj > 0) {
                 ev += log1p((double)rm[i].traj) * 35.0;
             }
-            rm[i].prior = (int)(ev * bw);
-            if ((rm[i].traj > 0 || (rm[i].stood && rm[i].rating >= 1500.0)) && ev > best_ref_ev) {
-                best_ref_ev = ev;
-                best_ref_idx = i;
+            /* Direct TrajPosHash hit (covers transpositions & kNN-nominated continuations) */
+            double pos_wev = 0.0, pos_w = 0.0;
+            if (!rm[i].stood && traj_pos_lookup(tf, &child_ids[i], &pos_wev, &pos_w)) {
+                ev += side_sign * pos_wev * 0.6;
             }
-        }
-
-        /* Probe 3: real 4D entity.coord Fréchet curve affinity against strongest attested trajectory branch */
-        if (best_ref_idx >= 0) {
-            lp_id *all_ids = malloc(sizeof(lp_id) * (size_t)(nm + 1));
-            all_ids[0] = out->position_id;
-            for (int i = 0; i < nm; i++) all_ids[i + 1] = child_ids[i];
-            double *coords = calloc((size_t)(nm + 1) * 4u, sizeof(double));
-            uint8_t *has_c = calloc((size_t)(nm + 1), 1);
-            coords_of(pg, all_ids, nm + 1, coords, has_c);
-            out->db_probes++;
-
-            if (has_c[0] && has_c[best_ref_idx + 1]) {
-                double ref_c[8];
-                memcpy(ref_c, coords, sizeof(double) * 4u);
-                memcpy(ref_c + 4, coords + (size_t)(best_ref_idx + 1) * 4u, sizeof(double) * 4u);
-                for (int i = 0; i < nm; i++) {
-                    if (!has_c[i + 1]) continue;
-                    double cand_c[8];
-                    memcpy(cand_c, coords, sizeof(double) * 4u);
-                    memcpy(cand_c + 4, coords + (size_t)(i + 1) * 4u, sizeof(double) * 4u);
-                    double fd = lp_frechet4(cand_c, 2u, ref_c, 2u);
-                    double d = (isfinite(fd) && fd >= 0.0) ? fd : 10.0;
-                    rm[i].prior += (int)((15.0 / (1.0 + d)) * bw);
+            /* 4D Fréchet + DTW curve affinity over unpacked real entity.coord trajectories */
+            if (has_root_coord && child_has_c[i] && tf->ncurves > 0 && fw > 0.0) {
+                double step_c[8];
+                memcpy(step_c, root_xyzm, sizeof(double) * 4u);
+                memcpy(step_c + 4, child_xyzm + (size_t)i * 4u, sizeof(double) * 4u);
+                double w_sum = 0.0, ev_w_sum = 0.0;
+                for (int ci = 0; ci < tf->ncurves; ci++) {
+                    const TrajCurve *c = &tf->curves[ci];
+                    if (c->plen < 2) continue;
+                    size_t clen = c->plen < 3 ? (size_t)c->plen : 3u;
+                    double fd = lp_frechet4(step_c, 2u, c->pts, clen);
+                    size_t dtw_steps = 0;
+                    double dd = lp_dtw4(step_c, 2u, c->pts, clen, &dtw_steps);
+                    double dtw_avg = (dtw_steps > 0 && isfinite(dd) && dd >= 0.0) ? (dd / (double)dtw_steps) : fd;
+                    if (!isfinite(fd) || fd < 0.0) continue;
+                    double kern = c->weight / (1.0 + 16.0 * fd + 8.0 * dtw_avg + 4.0 * c->anchor_dist);
+                    w_sum += kern;
+                    ev_w_sum += kern * c->white_ev;
+                }
+                if (w_sum > 0.0) {
+                    ev += side_sign * (ev_w_sum / w_sum) * fw;
                 }
             }
-            free(all_ids); free(coords); free(has_c);
+            rm[i].prior = (int)(ev * bw);
         }
 
-        free(child_ids); free(alt_ev); free(pov_rats); free(matches); free(has);
+        free(child_ids); free(child_xyzm); free(child_has_c);
+        free(alt_ev); free(pov_rats); free(matches); free(has);
     }
 
     SearchCtx ctx = {
-        .pol = pol, .tb = tb, .pg = pg,
-        .witnesses = witnesses, .nwitnesses = nwitnesses, .scoped = scoped,
-        .db_probes = &out->db_probes, .max_db_probes = 24u,
-        .sub_cache = pg ? calloc(SUB_CACHE_SIZE, sizeof(SubPosCache)) : NULL,
-        .line_len = 1,
+        .pol = pol, .tb = tb, .tf = tf,
+        .has_line_coords = has_root_coord,
         .nodes = 0, .start_s = t0, .aborted = 0,
         .tt = calloc(TT_SIZE, sizeof(TTEntry))
     };
-    ctx.line_ids[0] = out->position_id;
+    if (has_root_coord) memcpy(ctx.line_coords, root_xyzm, sizeof(double) * 4u);
 
     RootMove best_root = rm[0];
     int best_score = 0;
     int depth_done = 0;
 
-    sort_root_moves(&root, rm, nm);
+    sort_root_moves(&root, rm, nm, pol.eval_scale);
 
     for (int d = 1; d <= pol.max_depth; d++) {
         int alpha = -SCORE_INF, beta = SCORE_INF;
@@ -758,7 +972,6 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         for (int i = 0; i < nm; i++) {
             Bd next = root;
             lp_chess_make(&next, &rm[i].mv);
-            /* Shift PVS window by -prior so fail-hard cutoffs account for the substrate prior exactly. */
             int pr = rm[i].prior;
             int adj_alpha = alpha > -SCORE_INF + 5000 ? alpha - pr : -SCORE_INF;
             int adj_beta  = beta  <  SCORE_INF - 5000 ? beta  - pr :  SCORE_INF;
@@ -785,7 +998,9 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         if (abs(best_score) >= SCORE_MATE - 100) break;
     }
 
-    free(ctx.sub_cache);
+    int knn_hits = tf ? tf->knn_hits : 0;
+    int traj_curves = tf ? tf->ncurves : 0;
+    free(tf);
     free(ctx.tt);
 
     Bd nb = root; lp_chess_make(&nb, &best_root.mv);
@@ -799,9 +1014,15 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
     out->depth_reached = depth_done;
     out->nodes_searched = ctx.nodes;
     out->wall_us = (uint64_t)((now() - t0) * 1e6);
-    if (best_root.traj > 0) {
+    out->knn_hits = knn_hits;
+    out->traj_curves = traj_curves;
+
+    if (best_root.traj > 0 || (best_root.stood && traj_curves > 0)) {
         out->from_book = 1;
-        snprintf(out->source, sizeof out->source, "trajectory+search");
+        snprintf(out->source, sizeof out->source, "trajectory+frechet");
+    } else if (knn_hits > 0 && traj_curves > 0) {
+        out->from_book = 0;
+        snprintf(out->source, sizeof out->source, "knn4d+frechet");
     } else if (best_root.stood && best_root.rating >= 1500.0) {
         out->from_book = 1;
         snprintf(out->source, sizeof out->source, "book+search");

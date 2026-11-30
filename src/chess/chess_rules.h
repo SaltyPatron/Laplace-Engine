@@ -77,6 +77,10 @@ unsigned lp_chess_castle_mask(const Bd *b, int c);
 int lp_chess_ep_square(const Bd *b);
 void lp_chess_id_position(const Bd *b, lp_id *out);
 void lp_chess_id_move(const Bd *b, const Mv *m, lp_id *out);
+/* Exact deterministic 4D coordinate and compositional tier of a position, computed in C directly from tier0.bin via
+ * exact __int128 centroids matching chess.c byte-for-byte with zero database round trips. Returns 1 on success, 0 if
+ * tier0.bin could not be mapped. */
+int lp_chess_coord_position(const Bd *b, lp_coord *out_coord, int16_t *out_tier);
 /* A position's parts: a square [file, rank]; a castling mask's number, its decimal digits; a piece on a square
  * [piece, square]; the castling [White's mask, Black's mask]; the en passant field, a square or - (ep < 0); the board,
  * its [piece, square]s in square order. id_position is [board, side, castling, en passant] of these. */
@@ -100,6 +104,8 @@ typedef struct LpChessSearchPolicy {
     int32_t  syzygy_pieces;
     int32_t  book_weight;
     double   eval_scale;
+    int32_t  knn_k;
+    int32_t  frechet_weight;
 } LpChessSearchPolicy;
 LpChessSearchPolicy lp_chess_search_policy(void);
 /* Whether colour c's king is attacked where it stands. */

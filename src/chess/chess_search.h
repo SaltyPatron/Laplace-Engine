@@ -19,6 +19,8 @@ typedef struct LpChessSearchResult {
     int32_t  syzygy_wdl;
     int      from_syzygy;
     int      from_book;
+    int32_t  knn_hits;
+    int32_t  traj_curves;
     char     source[24];
 } LpChessSearchResult;
 

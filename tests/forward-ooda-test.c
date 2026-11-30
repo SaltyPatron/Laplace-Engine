@@ -64,7 +64,9 @@ static void test_firmware_suite(void){
     assert(lp_chess_laws_load(chess_fw) >= 2);
     LpChessSearchPolicy pol = lp_chess_search_policy();
     assert(pol.max_depth > 0 && pol.max_nodes > 0 && pol.max_wall_us > 0);
-    printf("[PASS] Shipped 10-firmware suite & chess search policy validated offline\n");
+    assert(pol.eval_scale == 0.0 && pol.knn_k == 12 && pol.frechet_weight == 100);
+    printf("[PASS] Shipped 10-firmware suite & chess search policy validated offline (eval_scale=%.1f, knn_k=%d, frechet=%d)\n",
+           pol.eval_scale, pol.knn_k, pol.frechet_weight);
 }
 
 typedef struct { lp_id id; double pt[4]; } StarNode;
@@ -378,6 +380,72 @@ static int test_resolve_exe(const char *exe, char *out, size_t cap){
         p = q ? q + 1 : p + dlen;
     }
     return 0;
+}
+
+static void test_live_chess_block(PGconn *pg, const char *conninfo){
+    /* Seed one Wave 2B game-altitude chess trajectory [P0..P4] via real cmd_witness so this test is 100% self-contained even on an empty DB. */
+    extern int cmd_witness(int argc, char **argv);
+    char pgn_path[512];
+    const char *tmp = getenv("TEMP"); if (!tmp || !*tmp) tmp = getenv("TMPDIR"); if (!tmp || !*tmp) tmp = "/tmp";
+    snprintf(pgn_path, sizeof pgn_path, "%s/laplace_test_2c_chess.pgn", tmp);
+    FILE *pf = fopen(pgn_path, "wb");
+    assert(pf != NULL);
+    fputs("[Event \"Test2C\"]\n[Site \"Local\"]\n[Date \"2026.11.27\"]\n[Round \"1\"]\n[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n", pf);
+    fclose(pf);
+    char *wav[10] = { "witness", "-d", (char *)conninfo, "--as", "test-2c-chess", "--class", "StructuredCorpus", pgn_path, NULL };
+    assert(cmd_witness(8, wav) == 0);
+    remove(pgn_path);
+
+    const char *start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    /* Verify bit-exact 4D coord & tier parity between lp_chess_coord_position() in C and PostgreSQL entity.coord */
+    {
+        Bd sb;
+        assert(lp_chess_board_law_fen(&sb, start_fen, strlen(start_fen), lp_chess_law_named("Standard", 8)));
+        lp_id spid; lp_chess_id_position(&sb, &spid);
+        lp_coord c_local = { { 0, 0, 0, 0 } };
+        int16_t t_local = 0;
+        assert(lp_chess_coord_position(&sb, &c_local, &t_local) == 1 && t_local == 4);
+        double xyzm_local[4], xyzm_db[4] = { 0 };
+        uint8_t has_db = 0;
+        lp_coord_xyzm(&c_local, xyzm_local);
+        coords_of(pg, &spid, 1, xyzm_db, &has_db);
+        assert(has_db == 1);
+        for (int d = 0; d < 4; d++) assert(fabs(xyzm_local[d] - xyzm_db[d]) < 1e-15);
+        printf("[PASS] Chess 4D position coordinate bit-exact parity with PostgreSQL entity.coord (tier=%d)\n", (int)t_local);
+    }
+
+    LpChessSearchPolicy spol = {
+        .max_depth = 3, .quiesce_depth = 2, .max_nodes = 20000,
+        .max_wall_us = 250000, .syzygy_pieces = 0, .book_weight = 100, .eval_scale = 1.0,
+        .knn_k = 12, .frechet_weight = 100
+    };
+    LpChessSearchResult sres = { 0 };
+    assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 0, &spol, &sres) == 0);
+    assert(sres.best_uci[0] != 0 && sres.db_probes >= 2);
+    printf("[PASS] Live substrate chess search (probes=%llu, best=%s, src=%s, curves=%d, nodes=%llu)\n",
+           (unsigned long long)sres.db_probes, sres.best_uci, sres.source, sres.traj_curves, (unsigned long long)sres.nodes_searched);
+
+    LpChessSearchPolicy spol_pure = spol;
+    spol_pure.eval_scale = 0.0;
+    LpChessSearchResult sres_pure = { 0 };
+    assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 0, &spol_pure, &sres_pure) == 0);
+    assert(sres_pure.best_uci[0] != 0 && sres_pure.db_probes >= 2 && sres_pure.from_book == 1 && sres_pure.score_cp != 0);
+    printf("[PASS] Live PURE substrate chess search (eval_scale=0.0, zero MAT[7]: probes=%llu, best=%s, cp=%d, curves=%d, src=%s)\n",
+           (unsigned long long)sres_pure.db_probes, sres_pure.best_uci, sres_pure.score_cp, sres_pure.traj_curves, sres_pure.source);
+
+    /* Out-of-book novel position (1. d4 — never ingested): verify 4D GiST KNN4D + Fréchet trajectory field drives pure substrate search */
+    const char *novel_fen = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1";
+    LpChessSearchResult sres_oob = { 0 };
+    assert(lp_chess_search(pg, novel_fen, "Standard", NULL, 0, 0, &spol_pure, &sres_oob) == 0);
+    assert(sres_oob.best_uci[0] != 0 && sres_oob.from_book == 0 && sres_oob.knn_hits > 0 && sres_oob.traj_curves > 0);
+    assert(strcmp(sres_oob.source, "knn4d+frechet") == 0 && sres_oob.score_cp != 0);
+    printf("[PASS] Live OUT-OF-BOOK pure substrate search (4D GiST KNN4D + Fréchet, zero MAT[7]: knn=%d, curves=%d, best=%s, cp=%d, src=%s)\n",
+           sres_oob.knn_hits, sres_oob.traj_curves, sres_oob.best_uci, sres_oob.score_cp, sres_oob.source);
+
+    LpChessSearchResult scoped_empty = { 0 };
+    assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 1, &spol, &scoped_empty) == 0);
+    assert(scoped_empty.best_uci[0] != 0 && scoped_empty.db_probes == 0);
+    printf("[PASS] Live substrate chess search fail-closed on empty scope (db_probes=0)\n");
 }
 
 static void test_live_db(const AbiVtable *abi){
@@ -716,45 +784,8 @@ static void test_live_db(const AbiVtable *abi){
         remove(tmp_c);
     }
 
-    /* Live substrate chess trajectory + game-altitude standings COUPLE probe, pure substrate mode (eval_scale=0), & fail-closed empty scope check */
-    {
-        /* Seed one Wave 2B game-altitude chess trajectory [P0..P4] via real cmd_witness so this test is 100% self-contained even on an empty DB. */
-        extern int cmd_witness(int argc, char **argv);
-        char pgn_path[512];
-        const char *tmp = getenv("TEMP"); if (!tmp || !*tmp) tmp = getenv("TMPDIR"); if (!tmp || !*tmp) tmp = "/tmp";
-        snprintf(pgn_path, sizeof pgn_path, "%s/laplace_test_2c_chess.pgn", tmp);
-        FILE *pf = fopen(pgn_path, "wb");
-        assert(pf != NULL);
-        fputs("[Event \"Test2C\"]\n[Site \"Local\"]\n[Date \"2026.11.27\"]\n[Round \"1\"]\n[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n", pf);
-        fclose(pf);
-        char *wav[10] = { "witness", "-d", (char *)conninfo, "--as", "test-2c-chess", "--class", "StructuredCorpus", pgn_path, NULL };
-        assert(cmd_witness(8, wav) == 0);
-        remove(pgn_path);
-
-        const char *start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        LpChessSearchPolicy spol = {
-            .max_depth = 3, .quiesce_depth = 2, .max_nodes = 20000,
-            .max_wall_us = 250000, .syzygy_pieces = 0, .book_weight = 100, .eval_scale = 1.0
-        };
-        LpChessSearchResult sres = { 0 };
-        assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 0, &spol, &sres) == 0);
-        assert(sres.best_uci[0] != 0 && sres.db_probes >= 2);
-        printf("[PASS] Live substrate chess search (probes=%llu, best=%s, src=%s, nodes=%llu)\n",
-               (unsigned long long)sres.db_probes, sres.best_uci, sres.source, (unsigned long long)sres.nodes_searched);
-
-        LpChessSearchPolicy spol_pure = spol;
-        spol_pure.eval_scale = 0.0;
-        LpChessSearchResult sres_pure = { 0 };
-        assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 0, &spol_pure, &sres_pure) == 0);
-        assert(sres_pure.best_uci[0] != 0 && sres_pure.db_probes >= 2 && sres_pure.from_book == 1 && sres_pure.score_cp != 0);
-        printf("[PASS] Live PURE substrate chess search (eval_scale=0.0, zero MAT[7]: probes=%llu, best=%s, cp=%d, src=%s)\n",
-               (unsigned long long)sres_pure.db_probes, sres_pure.best_uci, sres_pure.score_cp, sres_pure.source);
-
-        LpChessSearchResult scoped_empty = { 0 };
-        assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 1, &spol, &scoped_empty) == 0);
-        assert(scoped_empty.best_uci[0] != 0 && scoped_empty.db_probes == 0);
-        printf("[PASS] Live substrate chess search fail-closed on empty scope (db_probes=0)\n");
-    }
+    /* Live substrate chess trajectory + game-altitude standings COUPLE probe, pure substrate mode (eval_scale=0), out-of-book KNN4D+Fréchet, & fail-closed empty scope check */
+    test_live_chess_block(pg, conninfo);
 
     /* Live np >= 4 N-ary interior/endpoint traversal under red_scope ([lightning, transfers, charge, atmosphere]) */
     {
@@ -980,7 +1011,9 @@ static void test_forward_unicode_and_multiclause(void){
     printf("[PASS] Language-agnostic Unicode realization/echo, firmware lateral, & multi-clause RECOUPLE verified\n");
 }
 
-int main(void){
+int main(int argc, char **argv){
+    int chess_only = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--chess-only")) chess_only = 1;
     setvbuf(stdout, NULL, _IONBF, 0);
     db_conninfo_default(LAPLACE_CONNINFO_DEFAULT);
     tier0_open(NULL);
@@ -996,6 +1029,17 @@ int main(void){
 
     AbiVtable abi = load_abi_dll();
     test_abi_dll_offline(&abi);
+    if (chess_only) {
+        const char *conninfo = laplace_db();
+        PGconn *pg = db_try(conninfo);
+        assert(pg != NULL);
+        static const char *const CLEAN_NAMES[5] = { "test-2c-red", "test-2c-blue", "test-2c-ooda", "test-2c-chess", "operator-test" };
+        cleanup_test_witnesses(pg, CLEAN_NAMES, 5);
+        test_live_chess_block(pg, conninfo);
+        cleanup_test_witnesses(pg, CLEAN_NAMES, 5);
+        PQfinish(pg);
+        return 0;
+    }
     test_live_db(&abi);
     return 0;
 }

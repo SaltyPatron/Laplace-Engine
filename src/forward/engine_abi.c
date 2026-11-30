@@ -389,9 +389,9 @@ int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req,
     out->move_id = sr.move_id;
     out->next_position_id = sr.next_position_id;
     out->claim_id = sr.claim_id;
-    memcpy(out->best_uci, sr.best_uci, sizeof out->best_uci);
-    memcpy(out->best_san, sr.best_san, sizeof out->best_san);
-    memcpy(out->source, sr.source, sizeof out->source);
+    snprintf(out->best_uci, sizeof out->best_uci, "%s", sr.best_uci);
+    snprintf(out->best_san, sizeof out->best_san, "%s", sr.best_san);
+    snprintf(out->source, sizeof out->source, "%s", sr.source);
     if (rc) snprintf(out->error, sizeof out->error, "chess search failed (rc=%d)", rc);
     return rc;
 }

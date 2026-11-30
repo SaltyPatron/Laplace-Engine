@@ -6,6 +6,7 @@
  * One implementation of every law firmware/chess.firmware declares: a law is its axes (chess_rules.h LpChessLaw), never
  * a name this code branches on. Standard is the law of all axes off but castling; a NULL law is Standard. */
 #include "chess_rules.h"
+#include "laplace/tier0.h"
 #include <stdio.h>
 #include <string.h>
 #include <tree_sitter/api.h>
@@ -283,7 +284,9 @@ static LpChessSearchPolicy LSEARCH = {
     .max_wall_us = 250000ULL,
     .syzygy_pieces = 7,
     .book_weight = 100,
-    .eval_scale = 1.0
+    .eval_scale = 0.0,
+    .knn_k = 12,
+    .frechet_weight = 100
 };
 /* Every name a law goes by, as each source writes it (a PGN Variant tag, Lichess's API key, a UCI_Variant value), the
  * law's own name first: name i is the law at NAME_LAW[i]. */
@@ -326,7 +329,9 @@ int lp_chess_laws_load(const char *path){
                 else if (!strcmp(k_, "wall_us")) { unsigned long long x = strtoull(v_, &e_, 10); if (!*e_ && x > 0) LSEARCH.max_wall_us = (uint64_t)x; }
                 else if (!strcmp(k_, "syzygy")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.syzygy_pieces = (int32_t)x; }
                 else if (!strcmp(k_, "book_weight")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.book_weight = (int32_t)x; }
-                else if (!strcmp(k_, "eval_scale")) { double x = strtod(v_, &e_); if (!*e_ && x > 0.0) LSEARCH.eval_scale = x; }
+                else if (!strcmp(k_, "eval_scale")) { double x = strtod(v_, &e_); if (!*e_ && x >= 0.0) LSEARCH.eval_scale = x; }
+                else if (!strcmp(k_, "knn_k")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.knn_k = (int32_t)x; }
+                else if (!strcmp(k_, "frechet_weight")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.frechet_weight = (int32_t)x; }
                 else fprintf(stderr, "chess: %s: search: \"%s\" is not a search policy key\n", path, k_);
             }
             continue;
@@ -404,6 +409,139 @@ void id_move(const Bd *b, const Mv *m, lp_id *out){
     id_cp(piece_cp(b->sq[m->from]), &k[0]); id_square(m->from, &k[1]); id_square(m->to, &k[2]);
     if (m->promo) { id_cp(piece_cp((int8_t)(b->side ? -m->promo : m->promo)), &k[3]); n = 4; }
     lp_id_compose(k, (size_t)n, out);
+}
+
+/* Exact 4D position coordinate & tier from tier0.bin (matches chess.c r_position() bit-for-bit, zero DB round trips). */
+static int g_chess_t0_state = 0;
+static const lp_tier0_record *g_chess_t0 = NULL;
+static lp_coord g_sq_coord[64];
+static lp_coord g_ps_coord[13][64];
+static lp_coord g_side_coord[2];
+static lp_coord g_dash_coord;
+static lp_coord g_digit_coord[10];
+
+static int chess_cp_coord(const lp_tier0_record *t0, uint32_t cp, lp_coord *out){
+    const lp_tier0_record *r = lp_tier0_at(t0, cp);
+    if (!r) return 0;
+    memcpy(out->m, r->m, sizeof out->m);
+    return 1;
+}
+
+static int chess_t0_ensure(void){
+    int st = __atomic_load_n(&g_chess_t0_state, __ATOMIC_ACQUIRE);
+    if (st == 2) return g_chess_t0 != NULL;
+    int expect = 0;
+    if (!__atomic_compare_exchange_n(&g_chess_t0_state, &expect, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&g_chess_t0_state, __ATOMIC_ACQUIRE) != 2) ;
+        return g_chess_t0 != NULL;
+    }
+    const lp_tier0_record *t0 = lp_tier0_map(NULL);
+    if (t0) {
+        int ok = chess_cp_coord(t0, 'w', &g_side_coord[0]) &&
+                 chess_cp_coord(t0, 'b', &g_side_coord[1]) &&
+                 chess_cp_coord(t0, '-', &g_dash_coord);
+        for (int d = 0; d < 10 && ok; d++) ok = chess_cp_coord(t0, (uint32_t)('0' + d), &g_digit_coord[d]);
+        for (int s = 0; s < 64 && ok; s++) {
+            lp_coord two[2];
+            ok = chess_cp_coord(t0, (uint32_t)('a' + (s & 7)), &two[0]) &&
+                 chess_cp_coord(t0, (uint32_t)('1' + (s >> 3)), &two[1]);
+            if (ok) lp_coord_centroid(two, 2, &g_sq_coord[s]);
+        }
+        for (int p = -6; p <= 6 && ok; p++) {
+            if (!p) continue;
+            lp_coord pc;
+            ok = chess_cp_coord(t0, piece_cp((int8_t)p), &pc);
+            for (int s = 0; s < 64 && ok; s++) {
+                lp_coord two[2] = { pc, g_sq_coord[s] };
+                lp_coord_centroid(two, 2, &g_ps_coord[p + 6][s]);
+            }
+        }
+        if (ok) g_chess_t0 = t0;
+    }
+    __atomic_store_n(&g_chess_t0_state, 2, __ATOMIC_RELEASE);
+    return g_chess_t0 != NULL;
+}
+
+static void coord_number(unsigned v, lp_coord *out, int16_t *tier){
+    char d[16];
+    int l = snprintf(d, sizeof d, "%u", v);
+    if (l <= 1) {
+        *out = g_digit_coord[l == 1 ? (d[0] - '0') : 0];
+        *tier = 0;
+        return;
+    }
+    lp_coord k[16];
+    for (int i = 0; i < l; i++) k[i] = g_digit_coord[d[i] - '0'];
+    lp_coord_centroid(k, (size_t)l, out);
+    *tier = 1;
+}
+
+int lp_chess_coord_position(const Bd *b, lp_coord *out_coord, int16_t *out_tier){
+    if (!b || !out_coord || !chess_t0_ensure()) return 0;
+    lp_coord full[7];
+    int16_t tiers[7];
+    size_t np = 0;
+
+    lp_coord_sum bsum = { { 0, 0, 0, 0 }, 0 };
+    for (int s = 0; s < 64; s++) {
+        int8_t p = b->sq[s];
+        if (!p) continue;
+        int pi = p + 6;
+        if (pi >= 0 && pi < 13) lp_coord_add(&bsum, g_ps_coord[pi][s].m);
+    }
+    lp_coord_mean(&bsum, &full[np]);
+    tiers[np] = bsum.n == 1 ? 2 : (bsum.n > 1 ? 3 : 0);
+    np++;
+
+    full[np] = g_side_coord[b->side ? 1 : 0];
+    tiers[np++] = 0;
+
+    lp_coord c_wm, c_bm;
+    int16_t t_wm = 0, t_bm = 0;
+    coord_number(castle_mask(b, 0), &c_wm, &t_wm);
+    coord_number(castle_mask(b, 1), &c_bm, &t_bm);
+    lp_coord cm[2] = { c_wm, c_bm };
+    lp_coord_centroid(cm, 2, &full[np]);
+    tiers[np++] = (int16_t)((t_wm > t_bm ? t_wm : t_bm) + 1);
+
+    int ep = ep_square(b);
+    if (ep >= 0) { full[np] = g_sq_coord[ep]; tiers[np++] = 1; }
+    else { full[np] = g_dash_coord; tiers[np++] = 0; }
+
+    LpChessExtra x;
+    lp_chess_extra(b, &x);
+    if (x.nhand) {
+        lp_coord_sum hs = { { 0, 0, 0, 0 }, 0 };
+        for (int i = 0; i < x.nhand; i++) {
+            lp_coord cc;
+            if (chess_cp_coord(g_chess_t0, x.hand[i], &cc)) lp_coord_add(&hs, cc.m);
+        }
+        lp_coord_mean(&hs, &full[np]);
+        tiers[np++] = (x.nhand == 1) ? 0 : 1;
+    }
+    if (x.npromoted) {
+        lp_coord_sum ps = { { 0, 0, 0, 0 }, 0 };
+        for (int i = 0; i < x.npromoted; i++) lp_coord_add(&ps, g_sq_coord[x.promoted[i]].m);
+        lp_coord_mean(&ps, &full[np]);
+        tiers[np++] = (x.npromoted == 1) ? 1 : 2;
+    }
+    if (x.nchecks) {
+        lp_coord_sum cs = { { 0, 0, 0, 0 }, 0 };
+        for (int i = 0; i < x.nchecks; i++) {
+            lp_coord cc;
+            if (chess_cp_coord(g_chess_t0, x.checks[i], &cc)) lp_coord_add(&cs, cc.m);
+        }
+        lp_coord_mean(&cs, &full[np]);
+        tiers[np++] = (x.nchecks == 1) ? 0 : 1;
+    }
+
+    lp_coord_centroid(full, np, out_coord);
+    if (out_tier) {
+        int16_t mx = 0;
+        for (size_t i = 0; i < np; i++) if (tiers[i] > mx) mx = tiers[i];
+        *out_tier = (int16_t)(mx + 1);
+    }
+    return 1;
 }
 
 size_t lp_chess_fen_of(const Bd *b, char *out){
