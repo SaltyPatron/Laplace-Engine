@@ -20,6 +20,8 @@ LP_SQL(EXT_BINDING, 0,
 /* Reader library (laplace_engine_reader): exact-ID, frontier, containment, provenance */
 LP_SQL(PRESENT_IDS, 1,
     "SELECT ordinal FROM @extschema@.laplace_present_ids($1::@extschema@.blake3[])")
+LP_SQL(PRESENT_IDS_TIER, 2,
+    "SELECT ordinal FROM @extschema@.laplace_present_ids_tier($1::@extschema@.blake3[], $2::smallint)")
 LP_SQL(PRESENT_TRUNKS, 1,
     "SELECT ordinal, id FROM @extschema@.laplace_present_trunks($1::@extschema@.blake3[])")
 LP_SQL(ENTITIES_TIER, 1,
@@ -243,6 +245,8 @@ LP_SQL(RESTORE_FUNCTION_BINDINGS, 0,
     "SELECT @extschema@.laplace_restore_function_bindings()")
 LP_SQL(SCHEMA_INDEXES, 0,
     "SELECT @extschema@.laplace_schema_indexes()")
+LP_SQL(DROP_SECONDARY_INDEXES, 0,
+    "DROP INDEX IF EXISTS @extschema@.entity_tier_hilbert, @extschema@.entity_coord, @extschema@.entity_mask, @extschema@.physicality_paths, @extschema@.physicality_assertions")
 LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
 LP_SQL(STATUS_META, 0,

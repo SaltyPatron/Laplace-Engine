@@ -215,6 +215,21 @@ int cmd_pull(int argc, char **argv){
             }
             for (int a_ = 1; a_ < npl; a_++) { Puller x = pl[a_]; int b_ = a_; while (b_ > 0 && pl[b_ - 1].w < x.w) { pl[b_] = pl[b_ - 1]; b_--; } pl[b_] = x; }
             int answered = 0, nk0 = 0, alt0 = fw.nalt - 1;
+            /* When the full multi-word prompt itself anchors the requested chain
+             * (e.g. a multi-word lexical concept like "domestic dog" or
+             * "unnumbered concept"), resolve it before splitting into single
+             * constituent words. */
+            if (np > 1 && answered < fw.take[s].n) {
+                lp_id cur = pr.id; ClaimStanding last = { 0 }; int alt = -1;
+                int nk = chain_follow(pg, rd, &fw, &pr.id, NULL, &seed, NULL, NULL, &cur, &last, &alt);
+                if (alt >= 0) {
+                    char *who = reader_text(rd, &pr.id, 64), *tx = reader_text(rd, &cur, 600);
+                    printf("\nanswer     %s: %s\n", who, tx); free(tx);
+                    printf("           through"); for (int z = 0; z < nk; z++) printf(" %s", fw.chain[alt][z]); printf(", %s pulling at 1.00", who);
+                    printf("; standing of the last strand %.0f +/- %.0f, %" PRId64 " matches   (%.1f ms)\n", last.r.rating, last.r.deviation, last.matches, (now() - t) * 1000);
+                    free(who); took++; answered++;
+                }
+            }
             for (int u = 0; u < npl && answered < fw.take[s].n; u++) {
                 if (pl[u].w <= 0) break;
                 lp_id cur = pl[u].id; ClaimStanding last = { 0 }; int alt;

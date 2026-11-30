@@ -618,7 +618,7 @@ int db_stage_create_series(PGconn *pg, const char *delta_tbl, const char *pendin
     int n = snprintf(sql, sizeof sql,
         "CREATE UNLOGGED TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS, wins double precision NOT NULL) WITH (autovacuum_enabled = false);"
         "CREATE UNLOGGED TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS, wins double precision NOT NULL,"
-        " CHECK(games > 0 AND games <= 9007199254740992 AND wins >= 0 AND wins <= games)) WITH (autovacuum_enabled = false);"
+        " CHECK(games > 0 AND games <= 9007199254740992 AND wins >= 0 AND wins <= games)) WITH (autovacuum_enabled = false, fillfactor = 75);"
         "CREATE UNIQUE INDEX ON %s (claim, witness, lineage) NULLS NOT DISTINCT;"
         "CREATE UNLOGGED TABLE %s (id %s.blake3 PRIMARY KEY, lineage %s.blake3, trust double precision NOT NULL) WITH (autovacuum_enabled = false);"
         "CREATE UNLOGGED TABLE %s (claim %s.blake3 PRIMARY KEY) WITH (autovacuum_enabled = false)",

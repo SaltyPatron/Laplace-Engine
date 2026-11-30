@@ -347,8 +347,8 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     const char *work = getenv("LAPLACE_WORK"); char dir[4096]; snprintf(dir, sizeof dir, "%s/logs/ingest", work && *work ? work : "."); 
     { char cmd[4200]; snprintf(cmd, sizeof cmd, "%s", dir); for (char *c = cmd; *c; c++) if (*c == '/' || *c == '\\') { if (c == cmd || (c == cmd + 2 && cmd[1] == ':')) continue; char saved = *c; *c = 0; mkdir(cmd, 0775); *c = saved; } mkdir(cmd, 0775); }
     setlocale(LC_NUMERIC, "en_US.UTF-8");
-    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0;
-    for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; }
+    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0, defer_indexes = 0;
+    for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; if (!strcmp(argv[a], "--defer-indexes")) defer_indexes = 1; }
     /* What a source takes is not its bytes times a ratio: content is recorded once, so what an earlier source measured
      * (bytes the database grew over bytes its files hold, room.tsv) falls as what is recorded covers more of what is read.
      * A source is not begun only when the volume is already left with less than a tenth of itself, and that is said. */
@@ -368,6 +368,11 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
       if (unset) { return 2; } }
     int *wentin = calloc((size_t)nsrc, sizeof(int));                       /* 1: it went in in this run, or has nothing to go in */
     printf("laplace ingest   %s, in order   logs in %s\n\n", want ? "the sources named" : "every source", dir);
+    int indexes_deferred = 0;
+    if (defer_indexes && loads) {
+        if (db_defer_secondary_indexes(conninfo)) { free(wentin); free(recorded); free(need); return 1; }
+        indexes_deferred = 1;
+    }
     printf("%-4s %-38s %-10s %10s   %s\n", "", "source", "", "seconds", "");
     double T = now(); int failed = 0, absent = 0, held = 0, empty = 0, went = 0;
     for (int i = 0; i < nsrc && !failed; i++) {
@@ -390,7 +395,7 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         double t = now();
         int code;
         { char **av = malloc(sizeof(char *) * (size_t)(argc + 3)); int n = 0; av[n++] = self; av[n++] = "ingest";
-          for (int a = 1; a < argc; a++) av[n++] = argv[a];
+          for (int a = 1; a < argc; a++) if (strcmp(argv[a], "--defer-indexes")) av[n++] = argv[a];
           av[n++] = (char *)src[i].name; av[n] = NULL;
           /* When orchestrating multiple sources sequentially, only the first inherits an explicit LAPLACE_INGEST_RUN_ID. */
           if (went > 0 && getenv("LAPLACE_INGEST_RUN_ID")) {
@@ -401,7 +406,7 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
 #endif
           }
           code = os_run_logged(self, av, log, "LAPLACE_INGEST_ONE", "1"); free(av);
-          if (code < 0) { perror(self); return 1; } }
+          if (code < 0) { perror(self); failed = 1; break; } }
         char last[256] = ""; { FILE *f = fopen(log, "r"); char line[4096]; while (f && fgets(line, sizeof line, f)) { char *cr = strrchr(line, '\r'); const char *c = cr && cr[1] && cr[1] != '\n' ? cr + 1 : line; while (*c == ' ') c++;
               if (strstr(c, "attestations") || strstr(c, "already recorded") || (code && *c && *c != '\n')) { snprintf(last, sizeof last, "%.200s", c); char *nl = strchr(last, '\n'); if (nl) *nl = 0; } } if (f) fclose(f); }
         printf("%-10s %'10.1f   %s\n", code ? "FAILED" : "in", now() - t, last);
@@ -422,6 +427,9 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
             }
         } else { went++; wentin[i] = 1; }
         if (!code && loads && before >= 0 && bytes_in > 0) { double after = db_bytes(conninfo); if (after > before) room_keep(roomf, src[i].name, (after - before) / bytes_in); }     /* what it took, for the next run's check */
+    }
+    if (indexes_deferred) {
+        if (db_restore_secondary_indexes(conninfo)) failed = 1;
     }
     printf("\n%d sources in, %d absent, %d held, %d without a recipe, %d not begun for want of room, %d not begun because what they come after is not in%s   %'.1f s\n", went, absent, held, empty, short_of_room, short_of_order, failed ? ", and one that failed: the run stops there" : "", now() - T);
     /* each source that went in merged its own stage as it ended (cmd_ingest); one that failed left its stage, and its

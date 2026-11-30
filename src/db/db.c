@@ -4,6 +4,7 @@
  * publication transaction; parsing never retains consensus bucket locks. */
 #include "db_internal.h"
 #include "chess_cache.h"
+#include <blake3.h>
 typedef struct { Node **item; size_t n,cap; } Nodes;
 static void add_node(Nodes *v,Node *node){
     if(v->n==v->cap){v->cap=v->cap?v->cap*2:256;v->item=xrealloc(v->item,v->cap*sizeof *v->item);}
@@ -68,7 +69,7 @@ static void prune(File *files,int nfiles,LoadStats *st){
         if(count){
             lp_id *ids=malloc(count*sizeof *ids);
             for(size_t i=0;i<count;i++) ids[i]=candidates->item[i]->id;
-            uint8_t *hit=recorded(writer.copy,writer.ncopy,ids,(uint64_t)count);
+            uint8_t *hit=recorded_tier(writer.copy,writer.ncopy,ids,(uint64_t)count,(int16_t)tier);
             st->rounds++;st->checked+=(uint64_t)count;
             for(size_t i=0;i<count;i++){
                 Node *x=candidates->item[i]; if(x->keep==2) continue;
@@ -87,7 +88,7 @@ static void prune(File *files,int nfiles,LoadStats *st){
     for(unsigned tier=0;tier<=UINT8_MAX;tier++)free(frontier[tier].item);
 }
 
-typedef struct { Node *node; uint64_t hilbert; lp_mask lexical, pmask; uint32_t wave; uint16_t lane; uint8_t annotations; } Row;
+typedef struct { Node *node; uint64_t hilbert, ann_lo, ann_hi; lp_mask lexical, pmask; uint32_t wave; uint16_t lane; uint8_t annotations; } Row;
 /* A dependency edge is about the newly admitted in-memory DAG, not domain tier.
  * Recorded descendants and perf-cache leaves need no publication dependency.
  * Repeated path vertices are visited as stored; their runs are never expanded. */
@@ -110,6 +111,21 @@ static int path_annotations(const Node *node){
     for(uint32_t i=0;i<node->nv;i++)if(VTX[node->voff+i].spare)return 1;
     return 0;
 }
+static int path_annotation_digest(const Node *node,uint64_t *lo,uint64_t *hi){
+    int has=0;
+    for(uint32_t i=0;i<node->nv;i++)if(VTX[node->voff+i].spare){has=1;break;}
+    if(!has){*lo=0;*hi=0;return 0;}
+    blake3_hasher h;blake3_hasher_init(&h);
+    for(uint32_t i=0;i<node->nv;i++){
+        uint32_t sp=VTX[node->voff+i].spare;
+        if(!sp)continue;
+        uint32_t pair[2]={i,sp};
+        blake3_hasher_update(&h,pair,sizeof pair);
+    }
+    uint8_t out[16];blake3_hasher_finalize(&h,out,sizeof out);
+    memcpy(lo,out,8);memcpy(hi,out+8,8);
+    return 1;
+}
 /* Typed highway bank flags stamped on a node by say.c from explicit recipe
  * value/relate declarations. Never sniff arbitrary tuple children (which
  * falsely stamped wnframe on bare digits and upos=X on the letter X). */
@@ -131,11 +147,21 @@ static lp_mask phys_bank_mask(const Node *node){
     }
     return out;
 }
-static int hilbert_order(const void *a,const void *b){
+static int publish_order(const void *a,const void *b){
     const Row *x=a,*y=b;
     if(x->wave!=y->wave)return x->wave<y->wave?-1:1;
     if(x->lane!=y->lane)return x->lane<y->lane?-1:1;
-    return x->hilbert<y->hilbert?-1:x->hilbert>y->hilbert?1:memcmp(x->node->id.b,y->node->id.b,16);
+    if(x->node->tier!=y->node->tier)return x->node->tier<y->node->tier?-1:1;
+    return memcmp(x->node->id.b,y->node->id.b,16);
+}
+static int tail_tier_id_order(const void *a,const void *b){
+    const Row *x=a,*y=b;
+    if(x->node->tier!=y->node->tier)return x->node->tier<y->node->tier?-1:1;
+    return memcmp(x->node->id.b,y->node->id.b,16);
+}
+static uint64_t row_payload_bytes(const Row *row){
+    return row->node->keep==1 ? 176u+(uint64_t)32*row->node->nv
+        : 114u+(row->annotations?9u+(uint64_t)32*row->node->nv:0);
 }
 /* Rejected COPY input is retained. Identify the actual violated invariant
  * without weakening validation or dumping the batch/content into the log.
@@ -316,16 +342,19 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     double begin=now();prune(files,nfiles,st);st->t_dedup+=now()-begin;begin=now();
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        lp_mask lexical=entity_bank_mask(x),pmask=phys_bank_mask(x);uint8_t annotations=x->keep==2?path_annotations(x):0;
+        lp_mask lexical=entity_bank_mask(x),pmask=phys_bank_mask(x);
+        uint64_t ann_lo=0,ann_hi=0;
+        uint8_t annotations=(uint8_t)path_annotation_digest(x,&ann_lo,&ann_hi);
         if(x->keep==2){
             if(!pmask && !lexical && !annotations)continue;
             const Published *seen=lp_idmap_lookup(writer.known,&x->id);
-            if(!annotations && seen && seen->metadata && seen->tier<=x->tier
-                && (seen->pmask & pmask)==pmask && (seen->lexical & lexical)==lexical)continue;
+            if(seen && seen->metadata && seen->tier<=x->tier
+                && (seen->pmask & pmask)==pmask && (seen->lexical & lexical)==lexical
+                && (!annotations || (seen->ann_valid && seen->ann_lo==ann_lo && seen->ann_hi==ann_hi)))continue;
         }
         uint64_t hilbert=0;
         if(x->keep==1){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
-        lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
+        lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.ann_lo=ann_lo,.ann_hi=ann_hi,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
     double persistence_begin=begin;
@@ -337,11 +366,7 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
      * grain instead of opening parallel applies for a handful of tiny rows.
      * This sizes concurrency only; it never excludes input or changes identity. */
     uint64_t payload=0;
-    for(size_t i=0;i<count;i++){
-        const Row *row=rows+i;
-        payload+=row->node->keep==1 ? 176u+(uint64_t)32*row->node->nv
-            : 114u+(row->annotations?9u+(uint64_t)32*row->node->nv:0);
-    }
+    for(size_t i=0;i<count;i++) payload+=row_payload_bytes(rows+i);
     /* LAPLACE_PUBLISH_GRAIN_BYTES sizes that window (as the record and working-set windows are sized); 4 MiB by default. */
     uint64_t grain=(uint64_t)1<<22;const char *grain_setting=getenv("LAPLACE_PUBLISH_GRAIN_BYTES");
     if(grain_setting && *grain_setting){char *end;unsigned long long g=strtoull(grain_setting,&end,10);if(!*end && g)grain=g;}
@@ -360,11 +385,12 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         if(depth>UINT32_MAX){fputs("publication wave exceeds addressable row metadata\n",stderr);exit(1);}
         rows[i].wave=(uint32_t)depth;
         /* Prefix ownership keeps concurrent writers on disjoint canonical
-         * range leaves, while every lane's actual rows remain Hilbert ordered. */
+         * range leaves, while every lane's actual rows are (tier, id) ordered
+         * for sequential entity_pkey / physicality_pkey B-tree insertion. */
         rows[i].lane=(uint16_t)((unsigned)rows[i].node->id.b[0]*lanes/256u);
     }
     free(levels);
-    qsort(rows,count,sizeof *rows,hilbert_order);
+    qsort(rows,count,sizeof *rows,publish_order);
     st->t_prepare+=now()-begin;
     size_t *bounds=malloc(((size_t)lanes+1)*sizeof *bounds);
     if(!bounds){perror("publication lane bounds");exit(1);}
@@ -373,44 +399,83 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     uint64_t waves=0;
     for(size_t lo=0;lo<count;){
         size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
-        size_t at=lo;
-        for(unsigned lane=0;lane<lanes;lane++){
-            bounds[lane]=at;
-            while(at<hi && rows[at].lane==(uint16_t)lane)at++;
-        }
-        bounds[lanes]=hi;
-        double phase=now();
-        #pragma omp parallel for num_threads(lanes) schedule(static,1)
-        for(unsigned lane=0;lane<lanes;lane++)if(bounds[lane]<bounds[lane+1])
-            copy_rows(writer.copy[lane],lane,rows,bounds[lane],bounds[lane+1]);
-        st->t_transfer+=now()-phase;phase=now();
-        uint64_t entities=0,paths=0;
-        #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:entities,paths)
-        for(unsigned lane=0;lane<lanes;lane++)if(bounds[lane]<bounds[lane+1]){
-            Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
+        uint64_t wave_bytes=0;
+        for(size_t i=lo;i<hi;i++) wave_bytes+=row_payload_bytes(rows+i);
+        if(lanes>1 && wave_bytes>=grain){
+            size_t at=lo;
+            for(unsigned lane=0;lane<lanes;lane++){
+                bounds[lane]=at;
+                while(at<hi && rows[at].lane==(uint16_t)lane)at++;
+            }
+            bounds[lanes]=hi;
+            double phase=now();
+            #pragma omp parallel for num_threads(lanes) schedule(static,1)
+            for(unsigned lane=0;lane<lanes;lane++)if(bounds[lane]<bounds[lane+1])
+                copy_rows(writer.copy[lane],lane,rows,bounds[lane],bounds[lane+1]);
+            st->t_transfer+=now()-phase;phase=now();
+            uint64_t entities=0,paths=0;
+            #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:entities,paths)
+            for(unsigned lane=0;lane<lanes;lane++)if(bounds[lane]<bounds[lane+1]){
+                Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
+                if(writer.window_index)arg_bool(&ma,true);
+                char err[512];
+                PGresult *q=db_call_try(writer.copy[lane],
+                    writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
+                args_free(&ma);
+                if(!q){
+                    merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err);
+                    exit(1);
+                }
+                if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
+                    || PQgetisnull(q,0,0) || PQgetisnull(q,0,1)){
+                    fputs("publication: invalid Native merge result\n",stderr);PQclear(q);exit(1);
+                }
+                entities+=(uint64_t)col_i64(q,0,0);
+                paths+=(uint64_t)col_i64(q,0,1);
+                if(writer.window_index)maintenance_partitions(maintenance+lane,q);
+                PQclear(q);
+            }
+            st->ent_rows+=entities;st->phy_rows+=paths;
+            st->t_publish+=now()-phase;waves++;lo=hi;
+        }else{
+            /* Coalesce consecutive sparse waves into one atomic single-lane
+             * transaction: PostgreSQL commits all merged rows atomically so no
+             * parent is ever visible before its child, while eliminating deep
+             * parse-tree wave barriers and tiny COPY round-trips. */
+            uint64_t merged_bytes=wave_bytes;
+            while(hi<count && merged_bytes<grain*4u){
+                size_t next_hi=hi+1;
+                while(next_hi<count && rows[next_hi].wave==rows[hi].wave)next_hi++;
+                uint64_t next_bytes=0;
+                for(size_t i=hi;i<next_hi;i++) next_bytes+=row_payload_bytes(rows+i);
+                if(lanes>1 && next_bytes>=grain) break;
+                hi=next_hi;
+                merged_bytes+=next_bytes;
+            }
+            qsort(rows+lo,hi-lo,sizeof *rows,tail_tier_id_order);
+            double phase=now();
+            copy_rows(writer.copy[0],0,rows,lo,hi);
+            st->t_transfer+=now()-phase;phase=now();
+            Args ma={0};arg_text(&ma,writer.entity[0]);arg_text(&ma,writer.path[0]);
             if(writer.window_index)arg_bool(&ma,true);
             char err[512];
-            PGresult *q=db_call_try(writer.copy[lane],
+            PGresult *q=db_call_try(writer.copy[0],
                 writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
             args_free(&ma);
             if(!q){
-                merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err);
+                merge_failure(writer.copy[0],writer.entity[0],writer.path[0],err);
                 exit(1);
             }
             if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
                 || PQgetisnull(q,0,0) || PQgetisnull(q,0,1)){
                 fputs("publication: invalid Native merge result\n",stderr);PQclear(q);exit(1);
             }
-            entities+=(uint64_t)col_i64(q,0,0);
-            paths+=(uint64_t)col_i64(q,0,1);
-            if(writer.window_index)maintenance_partitions(maintenance+lane,q);
+            st->ent_rows+=(uint64_t)col_i64(q,0,0);
+            st->phy_rows+=(uint64_t)col_i64(q,0,1);
+            if(writer.window_index)maintenance_partitions(maintenance+0,q);
             PQclear(q);
+            st->t_publish+=now()-phase;waves++;lo=hi;
         }
-        /* A parent wave starts only after EVERY child wave transaction has
-         * committed. A failed/cancelled lane can leave complete branches, never
-         * a visible trunk whose missing subtree a later replay would prune. */
-        st->ent_rows+=entities;st->phy_rows+=paths;
-        st->t_publish+=now()-phase;waves++;lo=hi;
     }
     free(bounds);st->publish_waves+=waves;
     if(writer.window_index){
@@ -426,6 +491,7 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         if(!seen->metadata || row->node->tier<seen->tier)seen->tier=row->node->tier;
         if(row->lexical)seen->lexical|=row->lexical;
         if(row->pmask)seen->pmask|=row->pmask;
+        if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
         seen->kind|=row->node->kind;seen->metadata=1;
     }
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
@@ -649,7 +715,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
             rows[i].lane=0;
         }
         free(levels);
-        qsort(rows,count,sizeof *rows,hilbert_order);
+        qsort(rows,count,sizeof *rows,publish_order);
         for(size_t lo=0;lo<count;){
             size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
             copy_rows(pg,0,rows,lo,hi);
@@ -741,4 +807,36 @@ int cmd_projection(int argc,char **argv){
     printf("projection %s: %lld entity coordinates, %lld path Hilbert keys %s\n",
         apply?"applied":"audit",(long long)col_i64(result,0,0),(long long)col_i64(result,0,1),apply?"corrected":"need correction");
     PQclear(result);PQfinish(pg);return 0;
+}
+int db_defer_secondary_indexes(const char *conninfo){
+    PGconn *pg=db_connect(conninfo);
+    double t=now();
+    char err[512];
+    if(db_exec_contract_try(pg,LP_SQL_DROP_SECONDARY_INDEXES,NULL,err,sizeof err)!=0){
+        fprintf(stderr,"defer-indexes: failed to drop secondary indexes: %s\n",err);
+        PQfinish(pg);return 1;
+    }
+    PQfinish(pg);
+    printf("  %-44s %8.2f s   dropped 5 secondary indexes for bulk load\n","defer secondary indexes",now()-t);
+    fflush(stdout);
+    return 0;
+}
+int db_restore_secondary_indexes(const char *conninfo){
+    PGconn *pg=db_connect(conninfo);
+    double t=now();
+    char err[512];
+    if(db_exec_contract_try(pg,LP_SQL_SCHEMA_INDEXES,NULL,err,sizeof err)!=0){
+        fprintf(stderr,"defer-indexes: failed to rebuild secondary indexes: %s\n",err);
+        PQfinish(pg);return 1;
+    }
+    double t_idx=now()-t,ta=now();
+    if(db_exec_contract_try(pg,LP_SQL_ANALYZE_SUBSTRATE,NULL,err,sizeof err)!=0){
+        fprintf(stderr,"defer-indexes: ANALYZE after index rebuild failed: %s\n",err);
+        PQfinish(pg);return 1;
+    }
+    PQfinish(pg);
+    printf("  %-44s %8.2f s   rebuilt secondary indexes (%.2f s) + ANALYZE (%.2f s)\n",
+        "restore secondary indexes",now()-t,t_idx,now()-ta);
+    fflush(stdout);
+    return 0;
 }

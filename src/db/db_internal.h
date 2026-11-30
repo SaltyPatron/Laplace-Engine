@@ -15,7 +15,7 @@
 
 typedef struct { lp_id claim, witness, lineage; lp_tally t; double trust; uint8_t has_lineage, dirty; } Series;
 struct Fold { lp_strmap *series; lp_vec(size_t) dirty; };
-typedef struct { lp_mask lexical, pmask; uint8_t tier,kind,metadata; } Published;
+typedef struct { lp_mask lexical, pmask; uint64_t ann_lo, ann_hi; uint8_t tier,kind,metadata,ann_valid; } Published;
 typedef lp_vec(uint32_t) IndexPartitions;
 typedef struct {
     PGconn **copy, *series; int ncopy, from_ingest, witness_changed, series_changed, window_index, bucket_publish;
@@ -41,6 +41,7 @@ static inline bool binding_point(void *context, const lp_ewkb_span *span){
 #define writer lp_db_writer
 #define start_loader lp_db_start_loader
 #define recorded lp_db_recorded_ids
+#define recorded_tier lp_db_recorded_ids_tier
 #define flush_series lp_db_flush_series
 
 extern Fold *active_fold;
@@ -49,6 +50,7 @@ extern int load_whole;
 
 void start_loader(const char *conninfo, int requested);
 uint8_t *recorded(PGconn **pg, int npg, const lp_id *ids, uint64_t n);
+uint8_t *recorded_tier(PGconn **pg, int npg, const lp_id *ids, uint64_t n, int16_t tier);
 void flush_series(Fold *f);
 void series_delta_apply(void);                 /* fold writer.delta into writer.pending (laplace_accumulate_series) */
 

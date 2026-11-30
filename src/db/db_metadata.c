@@ -76,16 +76,64 @@ void start_loader(const char *conninfo, int requested){
 }
 void load_begin(const char *conninfo,int npg){start_loader(conninfo,npg);writer.from_ingest=1;}
 
-/* A complete tier frontier is one Native indexed presence request. */
-uint8_t *recorded(PGconn **pg,int npg,const lp_id *ids,uint64_t n){
-    (void)npg;uint8_t *hit=calloc(n?(size_t)n:1,1);if(!n)return hit;
-    Args input={0};arg_ids(&input,ids,(size_t)n);
-    PGresult *result=db_call(pg[0],LP_SQL_PRESENT_IDS,&input);
-    for(int row=0;row<PQntuples(result);row++){
-        int64_t ordinal=col_i64(result,row,0);
-        if(ordinal>0 && (uint64_t)ordinal<=n)hit[(size_t)ordinal-1]=1;
+typedef struct { lp_id id; uint64_t orig; } ProbeKey;
+static int probe_key_cmp(const void *a, const void *b){
+    const ProbeKey *x = a, *y = b;
+    int c = memcmp(x->id.b, y->id.b, 16);
+    return c ? c : (x->orig > y->orig) - (x->orig < y->orig);
+}
+
+/* A complete tier frontier is one Native indexed presence request; large
+ * frontiers sort by ID and partition across all open pool connections so
+ * PostgreSQL walks entity_pkey leaf pages sequentially in parallel. When
+ * target_tier >= 0, PostgreSQL probes only that single tier partition. */
+static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,int16_t target_tier){
+    uint8_t *hit=calloc(n?(size_t)n:1,1);if(!n)return hit;
+    LpSqlId qid=target_tier>=0?LP_SQL_PRESENT_IDS_TIER:LP_SQL_PRESENT_IDS;
+    if(npg<=1 || n<4096){
+        Args input={0};arg_ids(&input,ids,(size_t)n);
+        if(target_tier>=0)arg_i16(&input,target_tier);
+        PGresult *result=db_call(pg[0],qid,&input);
+        for(int row=0;row<PQntuples(result);row++){
+            int64_t ordinal=col_i64(result,row,0);
+            if(ordinal>0 && (uint64_t)ordinal<=n)hit[(size_t)ordinal-1]=1;
+        }
+        PQclear(result);args_free(&input);return hit;
     }
-    PQclear(result);args_free(&input);return hit;
+    ProbeKey *sorted=malloc((size_t)n*sizeof *sorted);
+    if(!sorted){perror("recorded sort");exit(1);}
+    for(uint64_t i=0;i<n;i++)sorted[i]=(ProbeKey){.id=ids[i],.orig=i};
+    qsort(sorted,(size_t)n,sizeof *sorted,probe_key_cmp);
+    int workers=npg;
+    if((uint64_t)workers>n/1024u)workers=(int)(n/1024u);
+    if(workers<1)workers=1;
+    #pragma omp parallel for num_threads(workers) schedule(static,1)
+    for(int w=0;w<workers;w++){
+        size_t lo=((size_t)n*(size_t)w)/(size_t)workers;
+        size_t hi=((size_t)n*(size_t)(w+1))/(size_t)workers;
+        if(lo>=hi)continue;
+        size_t len=hi-lo;
+        lp_id *chunk=malloc(len*sizeof *chunk);
+        if(!chunk){perror("recorded chunk");exit(1);}
+        for(size_t i=0;i<len;i++)chunk[i]=sorted[lo+i].id;
+        Args input={0};arg_ids(&input,chunk,len);
+        if(target_tier>=0)arg_i16(&input,target_tier);
+        PGresult *result=db_call(pg[w],qid,&input);
+        for(int row=0;row<PQntuples(result);row++){
+            int64_t ordinal=col_i64(result,row,0);
+            if(ordinal>0 && (size_t)ordinal<=len)
+                hit[sorted[lo+(size_t)ordinal-1].orig]=1;
+        }
+        PQclear(result);args_free(&input);free(chunk);
+    }
+    free(sorted);
+    return hit;
+}
+uint8_t *recorded(PGconn **pg,int npg,const lp_id *ids,uint64_t n){
+    return recorded_impl(pg,npg,ids,n,-1);
+}
+uint8_t *recorded_tier(PGconn **pg,int npg,const lp_id *ids,uint64_t n,int16_t tier){
+    return recorded_impl(pg,npg,ids,n,tier);
 }
 uint8_t *db_recorded(const char *conninfo, const lp_id *ids, uint64_t n){
     PGconn *pg = db_connect(conninfo); uint8_t *hit = recorded(&pg, 1, ids, n); PQfinish(pg); return hit;

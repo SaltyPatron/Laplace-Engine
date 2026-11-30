@@ -209,13 +209,14 @@ static const char *ingesting;
 const char *ingest_database(void){ return ingesting ? ingesting : laplace_db(); }
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
-    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0; const char *of = NULL; extern int load_whole;
+    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, defer_indexes = 0; const char *of = NULL; extern int load_whole;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-t", .kind = 's', .at = &t0p }, { .flag = "-r", .kind = 's', .at = &rdir }, { .flag = "-j", .kind = 'i', .at = &threads },
         { .flag = "-s", .kind = 's', .at = &of },                                                       /* the files named are this source's: a part of it at a time */
         { .flag = "--highway", .kind = 'b', .at = &highway },
         { .flag = "--catalog", .kind = 'b', .at = &catalog },
         { .flag = "--list-sources", .kind = 'b', .at = &list },
         { .flag = "--whole", .kind = 'b', .at = &load_whole },                                          /* after a run that was cut off: every node is looked for */
+        { .flag = "--defer-indexes", .kind = 'b', .at = &defer_indexes },                               /* bulk seed: drop secondary indexes before load, rebuild + ANALYZE on completion */
         { .flag = "--no-load", .kind = 'v', .at = &do_load, .val = 0 }, { .flag = "--plan", .kind = 'v', .at = &do_load, .val = -1 },
         { .flag = "--claims", .kind = 'b', .at = &show_claims },                                        /* what the recipes attest, as text; nothing is loaded */
         { .flag = "--claims-tsv", .kind = 'b', .at = &tsv_claims },                                     /* --claims for a machine: a claim a line, its parts between tabs */
@@ -223,13 +224,13 @@ int cmd_ingest(int argc, char **argv){
         { 0 } });
     ingesting = conninfo;
     if (catalog || list) {
-        if (a < argc || of || highway || show_claims || tsv_claims || entities || do_load != 1 || (catalog && list)) {
+        if (a < argc || of || highway || defer_indexes || show_claims || tsv_claims || entities || do_load != 1 || (catalog && list)) {
             fputs("Use ingest --catalog or --list-sources with optional -r recipes.\n", stderr); return 2;
         }
         return recipes_catalog(rdir, stdout, catalog);
     }
     if (highway) {
-        if (a < argc || of || show_claims || tsv_claims || entities || do_load < 0) { fprintf(stderr, "--highway admits only the existing highway contents; use -d, -t, -j or --no-load\n"); return 2; }
+        if (a < argc || of || defer_indexes || show_claims || tsv_claims || entities || do_load < 0) { fprintf(stderr, "--highway admits only the existing highway contents; use -d, -t, -j or --no-load\n"); return 2; }
         return ingest_highway(conninfo, t0p, threads, do_load);
     }
     if (tsv_claims && entities) { fprintf(stderr, "--claims-tsv writes claims, not entities\n"); return 2; }
@@ -238,7 +239,8 @@ int cmd_ingest(int argc, char **argv){
     int asking = do_load > 0;
     if (entities || tsv_claims) show_claims = 1;
     if (show_claims) do_load = 0;
-    if (a < argc && argv[a][0] == '-') { fprintf(stderr, "usage: laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes] [-j threads] [--no-load] [--plan] [--claims] [--claims-tsv] [--entities] source|file...\n       laplace ingest [--catalog | --list-sources] [-r recipes]\n"); return 2; }
+    if (defer_indexes && do_load <= 0) { fprintf(stderr, "--defer-indexes requires database loading and cannot be combined with --no-load, --plan, --claims, --claims-tsv, or --entities\n"); return 2; }
+    if (a < argc && argv[a][0] == '-') { fprintf(stderr, "usage: laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes] [-j threads] [--whole] [--defer-indexes] [--no-load] [--plan] [--claims] [--claims-tsv] [--entities] source|file...\n       laplace ingest [--catalog | --list-sources] [-r recipes]\n"); return 2; }
     /* what a recipe would say is shown of files: of nothing named it is no ingest of every source, and --entities, which
      * asks the database of every composition, is of files only, never a source by its name */
     if (show_claims && a >= argc) { fprintf(stderr, "--claims and --entities show what files would record: name the files\n"); return 2; }
@@ -388,6 +390,12 @@ int cmd_ingest(int argc, char **argv){
     for (int i = 0; i < nfiles; i++) { struct stat sb; if (files[i].known || files[i].skipped || stat(files[i].path, &sb)) continue;
         size_t l = strlen(files[i].path); size[i] = (uint64_t)sb.st_size * (l > 3 && !strcmp(files[i].path + l - 3, ".gz") ? 8 : 1); }
     if (progress_open(files, nfiles, &st, size, do_load)) return 1;
+    int indexes_deferred = 0;
+    if (do_load && defer_indexes) {
+        if (db_defer_secondary_indexes(conninfo)) { progress_end("failed", NULL, "failed to defer secondary indexes"); return 1; }
+        indexes_deferred = 1;
+    }
+    #define RESTORE_DEFERRED_ON_ERROR() do { if (indexes_deferred) { indexes_deferred = 0; (void)db_restore_secondary_indexes(conninfo); } } while (0)
     if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);}   /* what of the chess perf-cache it holds: asked once, when chess first wants it */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
     /* What was read of a file is kept for its content; a file read to its end gets its trunk. */
@@ -400,7 +408,7 @@ int cmd_ingest(int argc, char **argv){
         int streaming = (do_load || preview_streaming) && !files[a0].known && !files[a0].skipped && recipe_record_streamable(files[a0].recipe);
         /* Non-streaming providers retain their existing batch path. Drain any
          * earlier stream before that path loads or resets the shared table. */
-        if (!streaming && do_load && stream_window_flush(&window)) { progress_end("failed", NULL, "stream window flush failed"); return 1; }
+        if (!streaming && do_load && stream_window_flush(&window)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
         if (streaming) {
             b0 = a0 + 1;
             sum = getenv("LAPLACE_RECORD_WINDOW_BYTES") ? strtoull(getenv("LAPLACE_RECORD_WINDOW_BYTES"), NULL, 10) : (UINT64_C(8) << 20);
@@ -466,7 +474,7 @@ int cmd_ingest(int argc, char **argv){
             if (!files[i].partial && getenv("LAPLACE_TRUNKS")) { char id[33]; id_text(&files[i].trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, files[i].path); }
         }
         t_rec += now() - td;
-        if (mism) { fputs("ingest: source verification failed; no witness is published\n", stderr); progress_end("failed", NULL, "source verification failed: byte mismatch"); return 1; }
+        if (mism) { RESTORE_DEFERRED_ON_ERROR(); fputs("ingest: source verification failed; no witness is published\n", stderr); progress_end("failed", NULL, "source verification failed: byte mismatch"); return 1; }
         for (int i = a0; i < b0; i++) { if (!files[i].known && !files[i].skipped) WHOLE(&files[i]); nev += files[i].ev.n; SHOW(&files[i]); }
         /* Fail fast when any completed file already carries terminal semantic omissions or incomplete parts;
          * continuing through remaining files and streaming PostgreSQL flushes only wastes hours before rejection. */
@@ -487,25 +495,25 @@ int cmd_ingest(int argc, char **argv){
                         (unsigned long long)say_refused(), mism, files[a0].path);
                 fprintf(stderr, "%s; source and observation windows were not published\n", errmsg);
                 free(window.roots); free(window.events.e); free(window.complete); free(streams);
-                fold_free(fold); progress_end("failed", NULL, errmsg); return 1;
+                fold_free(fold); RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, errmsg); return 1;
             }
         }
         if (entities) show_entities(conninfo, asking);
         if (do_load) {
             if (streaming) {
-                if (stream_window_add(&window, &files[a0])) { progress_end("failed", NULL, "stream window persistence failed"); return 1; }
+                if (stream_window_add(&window, &files[a0])) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "stream window persistence failed"); return 1; }
             } else {
                 st.known += (uint64_t)ingest_known(conninfo, files + a0, b0 - a0);   /* recorded trunks: pruned whole, said nothing again */
                 for (int i = a0; i < b0; i++) if (!files[i].skipped && files[i].known) progress_file_known(&files[i]);
                 fold_events(fold, files + a0, b0 - a0);
-                if (load(conninfo, threads, files + a0, b0 - a0, &st)) { progress_end("failed", NULL, "database load failed"); return 1; }
+                if (load(conninfo, threads, files + a0, b0 - a0, &st)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "database load failed"); return 1; }
             }
         }
         if (!do_load || !streaming) for (int i = a0; i < b0; i++) progress_file("file-composed", &files[i]);
         progress_file("progress", &files[a0]);
         for (int i = a0; i < b0; i++) if (files[i].partial) { free(files[i].ev.e); files[i].ev = (Events){0}; }
         td = now(); double database_before = completion.database_seconds;
-        if (say_source_poll(source_file_ready, &completion)) { progress_end("failed", NULL, "source dependency completion failed"); return 1; }
+        if (say_source_poll(source_file_ready, &completion)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "source dependency completion failed"); return 1; }
         t_dec += now() - td - (completion.database_seconds - database_before);
         {
             uint64_t fail_inc = 0; int fail_inv = 0; int bad_idx = a0;
@@ -527,7 +535,7 @@ int cmd_ingest(int argc, char **argv){
                         (unsigned long long)say_refused(), mism, files[bad_idx].path);
                 fprintf(stderr, "%s; source and observation windows were not published\n", errmsg);
                 free(window.roots); free(window.events.e); free(window.complete); free(streams);
-                fold_free(fold); progress_end("failed", NULL, errmsg); return 1;
+                fold_free(fold); RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, errmsg); return 1;
             }
         }
         batches++;
@@ -535,14 +543,14 @@ int cmd_ingest(int argc, char **argv){
             for (int i = a0; i < b0; i++) { free(files[i].ev.e); memset(&files[i].ev, 0, sizeof files[i].ev); }
             /* No-load realization has no persisted backing for native key
              * products. Keep its source DAG until all continuations finish. */
-            if (do_load && !streaming) { if (stream_window_flush(&window)) { progress_end("failed", NULL, "stream window flush failed"); return 1; } table_reset(); }
+            if (do_load && !streaming) { if (stream_window_flush(&window)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "stream window flush failed"); return 1; } table_reset(); }
         }
         a0 = b0;
     }
     double source_finish = now(), database_before = completion.database_seconds;
-    if (say_source_end(source_file_ready, &completion)) { progress_end("failed", NULL, "source finalization failed"); return 1; }
+    if (say_source_end(source_file_ready, &completion)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "source finalization failed"); return 1; }
     t_dec += now() - source_finish - (completion.database_seconds - database_before);
-    if (do_load && stream_window_flush(&window)) { progress_end("failed", NULL, "final stream window flush failed"); return 1; }
+    if (do_load && stream_window_flush(&window)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "final stream window flush failed"); return 1; }
     if (do_load) printf("\n  streaming persistence: %'llu shared working windows, resident budget %'llu bytes\n",
         (unsigned long long)window.flushes, (unsigned long long)window.budget);
     fflush(stdout);
@@ -564,7 +572,7 @@ int cmd_ingest(int argc, char **argv){
         snprintf(errmsg, sizeof errmsg, "ingest rejected: incomplete_parts=%llu semantic_omissions=%llu metadata_conflicts=%llu unplaced_claims=%llu refused_parts=%llu byte_mismatches=%d",
             (unsigned long long)incomplete,(unsigned long long)omissions,(unsigned long long)conflicts,(unsigned long long)unplaced,(unsigned long long)refused,mism);
         fprintf(stderr,"%s; source and observation windows were not published\n", errmsg);
-        fold_free(fold); progress_end("failed",NULL,errmsg); return 1;
+        fold_free(fold); RESTORE_DEFERRED_ON_ERROR(); progress_end("failed",NULL,errmsg); return 1;
     }
     printf("\n== phases\n");
     printf("  %-44s %8.2f s   %8.1f MB/s\n", "decompose (all threads)", t_dec, bytes / 1e6 / (t_dec > 0 ? t_dec : 1));
@@ -602,7 +610,7 @@ int cmd_ingest(int argc, char **argv){
                   sf.has_lineage=1;
               }
               progress_phase("source-trunk", &trunk.id);
-              LoadStats ss = { 0 }; double ts = now(); if (load(conninfo, threads, &sf, 1, &ss)) { progress_end("failed", &trunk.id, "source trunk load failed"); return 1; }
+              LoadStats ss = { 0 }; double ts = now(); if (load(conninfo, threads, &sf, 1, &ss)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", &trunk.id, "source trunk load failed"); return 1; }
               printf("  %-44s %8.2f s   %s%s\n", "the source's trunk", now() - ts, source_called(one), ss.ent_rows ? "" : ": already recorded");
               st.ent_rows += ss.ent_rows; st.phy_rows += ss.phy_rows;fflush(stdout); 
               { char hx[33]; id_text(&trunk.id, hx); printf("  %-44s %s\n", "its ID, the witness", hx); }
@@ -628,11 +636,16 @@ int cmd_ingest(int argc, char **argv){
         }
         double publication_started=now();
         progress_phase("source-publication", has_witness_trunk ? &witness_trunk : NULL);
-        if (load_register(conninfo, threads, roots, nr, files, nfiles) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
+        if (load_register(conninfo, threads, roots, nr, files, nfiles) || merge(conninfo, threads, &st)) { free(roots); RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
         free(roots);
+        if (indexes_deferred) {
+            indexes_deferred = 0;
+            if (db_restore_secondary_indexes(conninfo)) { progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "failed to restore secondary indexes"); return 1; }
+        }
         if (has_witness_trunk && witness_supersedes && forget_superseded(conninfo, threads, &witness_trunk)) { progress_end("failed", &witness_trunk, "supersede eviction failed"); return 1; }
     }
+    #undef RESTORE_DEFERRED_ON_ERROR
     printf("\n== total %.1f s\n", now() - T);
     progress_end("complete",has_witness_trunk ? &witness_trunk : NULL, NULL);
     return mism ? 1 : 0;
