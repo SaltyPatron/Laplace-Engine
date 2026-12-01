@@ -3,6 +3,7 @@
 Fold *active_fold;
 Loader writer;
 int load_whole;
+int load_defer_indexes;
 void start_loader(const char *conninfo, int requested){
     if (writer.series) return;
     writer.from_ingest = active_fold != NULL;
@@ -17,17 +18,19 @@ void start_loader(const char *conninfo, int requested){
     }
     writer.window_index = col_bool(q, 0, 2);
     writer.bucket_publish = (PQnfields(q) > 3 && !PQgetisnull(q, 0, 3)) ? col_bool(q, 0, 3) : 0;
+    writer.direct_pending = (PQnfields(q) > 4 && !PQgetisnull(q, 0, 4)) ? col_bool(q, 0, 4) : 0;
     int available = col_i32(q, 0, 0); PQclear(q);
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
     const char *pool = getenv("LAPLACE_DB_POOL_SIZE");
+    int default_cap = load_defer_indexes ? 16 : 8;
     if (pool && atoi(pool) > 0) {
         if (requested > atoi(pool)) requested = atoi(pool);
-    } else if (requested > 8) {
-        /* Default writer pool caps at 8 concurrent PG backends so parallel
-         * ingest does not stampede shared GiST/GIN index page locks on 24-32
-         * thread hosts; explicit LAPLACE_DB_POOL_SIZE overrides this. */
-        requested = 8;
+    } else if (requested > default_cap) {
+        /* Live-index mode caps at 8 concurrent PG backends to avoid GiST/GIN
+         * page-lock stampede; bulk --defer-indexes mode scales to 16 writers
+         * matching the 16 attestation/consensus range partitions. */
+        requested = default_cap;
     }
     writer.ncopy = requested < available ? requested : available;
     if (writer.ncopy < 1) writer.ncopy = 1;
@@ -51,17 +54,24 @@ void start_loader(const char *conninfo, int requested){
     }
     snprintf(writer.delta, sizeof writer.delta, "stage.lp_delta_%s", suffix);
     snprintf(writer.pending, sizeof writer.pending, "stage.lp_pending_%s", suffix);
+    static const char hex[] = "0123456789abcdef";
+    for (int b = 0; b < 16; b++)
+        snprintf(writer.pending_part[b], sizeof writer.pending_part[b], "stage.lp_pending_%s_%c", suffix, hex[b]);
     snprintf(writer.witnesses, sizeof writer.witnesses, "stage.lp_witness_%s", suffix);
     snprintf(writer.affected, sizeof writer.affected, "stage.lp_affected_%s", suffix);
     db_tx(control, LP_SQL_TX_BEGIN);
     for (int lane=0; lane<writer.ncopy; lane++) {
         if (db_stage_create_pair(control, writer.entity[lane], writer.path[lane]) != 0) exit(1);
     }
-    if (db_stage_create_series(control, writer.delta, writer.pending, writer.witnesses, writer.affected) != 0) exit(1);
+    if (writer.direct_pending) {
+        if (db_stage_create_series_partitioned(control, writer.pending, writer.witnesses) != 0) exit(1);
+    } else {
+        if (db_stage_create_series(control, writer.delta, writer.pending, writer.witnesses, writer.affected) != 0) exit(1);
+    }
     /* Creation and the durable ownership marker become visible together.
      * The control connection holds the session lease across all COPY/source
      * transactions. A later load may reclaim these objects only after it exits. */
-    size_t nowned = (size_t)writer.ncopy * 2u + 4u;
+    size_t nowned = (size_t)writer.ncopy * 2u + (writer.direct_pending ? 2u : 4u);
     const char **owned = malloc(nowned * sizeof *owned);
     if (!owned) { perror("stage ownership"); exit(1); }
     size_t k = 0;
@@ -69,8 +79,13 @@ void start_loader(const char *conninfo, int requested){
         owned[k++] = writer.entity[lane];
         owned[k++] = writer.path[lane];
     }
-    const char *extra[] = {writer.delta, writer.pending, writer.witnesses, writer.affected};
-    for (size_t i = 0; i < sizeof extra / sizeof *extra; i++) owned[k++] = extra[i];
+    if (writer.direct_pending) {
+        owned[k++] = writer.pending;
+        owned[k++] = writer.witnesses;
+    } else {
+        const char *extra[] = {writer.delta, writer.pending, writer.witnesses, writer.affected};
+        for (size_t i = 0; i < sizeof extra / sizeof *extra; i++) owned[k++] = extra[i];
+    }
     Args ownership = {0};
     arg_i64(&ownership, xid);
     arg_text_array(&ownership, owned, nowned);
@@ -229,22 +244,63 @@ void series_delta_apply(void){
     writer.series_changed |= col_i64(q,0,0)!=0;
     PQclear(q); args_free(&a);
 }
-void flush_series(Fold *f){    if (!f || !f->dirty.n) return;
-    lp_copy copy={0};
-    db_copy_open_stage_delta(&copy,writer.series,writer.delta);
-    for (size_t i=0;i<f->dirty.n;i++) {
-        Series *s=lp_strmap_at(f->series,f->dirty.v[i]);
-        lp_copy_row(&copy,9); lp_copy_id(&copy,&s->claim); lp_copy_id(&copy,&s->witness);
-        if(s->has_lineage) lp_copy_id(&copy,&s->lineage); else lp_copy_null(&copy);
-        lp_copy_i64(&copy,(int64_t)s->t.games); lp_copy_i64(&copy,(int64_t)(s->t.tokens >= s->t.games ? s->t.tokens : s->t.games));
-        lp_copy_f64(&copy,s->t.wins/s->t.games);
-        if(s->t.position) lp_copy_i32(&copy,(int32_t)s->t.position); else lp_copy_null(&copy);
-        lp_copy_f64(&copy,s->trust);
-        lp_copy_f64(&copy,s->t.wins);
+static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const size_t *indices, size_t n){
+    if (!n) return;
+    lp_copy copy = {0};
+    db_copy_open_stage_delta(&copy, pg, tbl);
+    for (size_t i = 0; i < n; i++) {
+        const Series *s = lp_strmap_at(f->series, indices[i]);
+        lp_copy_row(&copy, 9); lp_copy_id(&copy, &s->claim); lp_copy_id(&copy, &s->witness);
+        if (s->has_lineage) lp_copy_id(&copy, &s->lineage); else lp_copy_null(&copy);
+        lp_copy_i64(&copy, (int64_t)s->t.games); lp_copy_i64(&copy, (int64_t)(s->t.tokens >= s->t.games ? s->t.tokens : s->t.games));
+        lp_copy_f64(&copy, s->t.wins / s->t.games);
+        if (s->t.position) lp_copy_i32(&copy, (int32_t)s->t.position); else lp_copy_null(&copy);
+        lp_copy_f64(&copy, s->trust);
+        lp_copy_f64(&copy, s->t.wins);
     }
     copy_close(&copy); lp_buf_free(&copy.buf);
+}
+void flush_series(Fold *f){
+    if (!f || !f->dirty.n) return;
+    if (writer.direct_pending && writer.ncopy > 0) {
+        /* Append directly into the 16 unindexed UNLOGGED bucket partitions in
+         * parallel — zero per-window B-tree probing, zero delta/affected churn;
+         * laplace_stage_publish_attestations folds duplicates in memory per bucket. */
+        size_t counts[16] = {0};
+        for (size_t i = 0; i < f->dirty.n; i++) {
+            const Series *s = lp_strmap_at(f->series, f->dirty.v[i]);
+            counts[s->claim.b[0] >> 4]++;
+        }
+        size_t *bidx[16] = {0};
+        size_t bpos[16] = {0};
+        for (int b = 0; b < 16; b++) {
+            if (counts[b]) {
+                bidx[b] = malloc(counts[b] * sizeof *bidx[b]);
+                if (!bidx[b]) { perror("series bucket partition"); exit(1); }
+            }
+        }
+        for (size_t i = 0; i < f->dirty.n; i++) {
+            const Series *s = lp_strmap_at(f->series, f->dirty.v[i]);
+            int b = s->claim.b[0] >> 4;
+            bidx[b][bpos[b]++] = f->dirty.v[i];
+        }
+        int lanes = writer.ncopy < 16 ? writer.ncopy : 16;
+        #pragma omp parallel for num_threads(lanes) schedule(static,1)
+        for (int lane = 0; lane < lanes; lane++) {
+            int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
+            for (int b = b_lo; b < b_hi; b++) {
+                if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b]);
+            }
+        }
+        for (int b = 0; b < 16; b++) free(bidx[b]);
+        writer.series_changed = 1;
+        lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
+        f->dirty.n = 0;
+        return;
+    }
+    copy_series_rows(writer.series, writer.delta, f, f->dirty.v, f->dirty.n);
     series_delta_apply(); db_tx(writer.series, LP_SQL_TX_COMMIT);
-    lp_strmap_free(f->series);f->series=lp_strmap_sized(sizeof(Series));
-    f->dirty.n=0;
+    lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
+    f->dirty.n = 0;
 }
 

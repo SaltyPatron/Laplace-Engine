@@ -391,6 +391,11 @@ int cmd_ingest(int argc, char **argv){
         size_t l = strlen(files[i].path); size[i] = (uint64_t)sb.st_size * (l > 3 && !strcmp(files[i].path + l - 3, ".gz") ? 8 : 1); }
     if (progress_open(files, nfiles, &st, size, do_load)) return 1;
     int indexes_deferred = 0;
+    {
+        extern int load_defer_indexes;
+        const char *env_def = getenv("LAPLACE_DEFERRED_INDEXES");
+        load_defer_indexes = defer_indexes || (env_def && *env_def == '1');
+    }
     if (do_load && defer_indexes) {
         if (db_defer_secondary_indexes(conninfo)) { progress_end("failed", NULL, "failed to defer secondary indexes"); return 1; }
         indexes_deferred = 1;

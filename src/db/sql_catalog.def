@@ -118,7 +118,8 @@ LP_SQL(POOL_SLOTS, 0,
     " pg_catalog.to_regprocedure('@extschema@.laplace_merge_stage(regclass,regclass,boolean)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_stage_partitions(regclass)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_clean_partitions(oid[])') IS NOT NULL,"
-    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer)') IS NOT NULL")
+    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer)') IS NOT NULL,"
+    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3)') IS NOT NULL")
 LP_SQL(ENSURE_STAGE, 0,
     "SELECT @extschema@.laplace_ensure_stage()")
 LP_SQL(STAGE_RETIRE, 0,
@@ -141,6 +142,9 @@ LP_SQL(STAGE_PUBLISH_ATTESTATIONS, 3,
 LP_SQL(STAGE_PUBLISH_ATTESTATIONS_BUCKETS, 4,
     "SELECT admitted, consensus_rows"
     " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer)")
+LP_SQL(STAGE_PUBLISH_ATTESTATIONS_FAST, 5,
+    "SELECT admitted, consensus_rows"
+    " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3)")
 LP_SQL(MERGE_STAGE, 3,
     "SELECT * FROM @extschema@.laplace_merge_stage($1::text::regclass, $2::text::regclass, $3::boolean)")
 LP_SQL(MERGE_STAGE_DEFAULT, 2,
@@ -246,9 +250,25 @@ LP_SQL(RESTORE_FUNCTION_BINDINGS, 0,
 LP_SQL(SCHEMA_INDEXES, 0,
     "SELECT @extschema@.laplace_schema_indexes()")
 LP_SQL(DROP_SECONDARY_INDEXES, 0,
-    "DROP INDEX IF EXISTS @extschema@.entity_tier_hilbert, @extschema@.entity_coord, @extschema@.entity_mask, @extschema@.physicality_paths, @extschema@.physicality_assertions")
+    "DROP INDEX IF EXISTS @extschema@.entity_tier_hilbert, @extschema@.entity_coord, @extschema@.entity_mask, @extschema@.physicality_paths, @extschema@.physicality_assertions, @extschema@.consensus_standing")
+LP_SQL(BUILD_IDX_ENTITY_HILBERT, 0,
+    "CREATE INDEX IF NOT EXISTS entity_tier_hilbert ON @extschema@.entity (tier, hilbert, id)")
+LP_SQL(BUILD_IDX_ENTITY_COORD, 0,
+    "CREATE INDEX IF NOT EXISTS entity_coord ON @extschema@.entity USING gist (coord @extschema@.laplace_point4d_ops)")
+LP_SQL(BUILD_IDX_ENTITY_MASK, 0,
+    "CREATE INDEX IF NOT EXISTS entity_mask ON @extschema@.entity USING gin (mask @extschema@.laplace_mask_ops) WITH (gin_pending_list_limit = 32768)")
+LP_SQL(BUILD_IDX_PHYS_PATHS, 0,
+    "CREATE INDEX IF NOT EXISTS physicality_paths ON @extschema@.physicality USING gin (path @extschema@.laplace_path_ops, mask @extschema@.laplace_mask_ops) WITH (gin_pending_list_limit = 262144)")
+LP_SQL(BUILD_IDX_PHYS_ASSERTIONS, 0,
+    "CREATE INDEX IF NOT EXISTS physicality_assertions ON @extschema@.physicality USING gin (path @extschema@.laplace_path_ops) WITH (gin_pending_list_limit = 262144) WHERE @extschema@.laplace_path_has_roles(path, 6::smallint)")
+LP_SQL(BUILD_IDX_CONSENSUS_STANDING, 0,
+    "CREATE INDEX IF NOT EXISTS consensus_standing ON @extschema@.consensus (@extschema@.laplace_confidence(rating, deviation, 2::double precision) DESC, matches DESC, claim) WHERE matches > 0")
 LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
+LP_SQL(ANALYZE_ENTITY, 0, "ANALYZE @extschema@.entity")
+LP_SQL(ANALYZE_PHYSICALITY, 0, "ANALYZE @extschema@.physicality")
+LP_SQL(ANALYZE_ATTESTATION, 0, "ANALYZE @extschema@.attestation")
+LP_SQL(ANALYZE_CONSENSUS, 0, "ANALYZE @extschema@.consensus")
 LP_SQL(PARENTS_NEED_ANALYZE, 0,
     "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_user_tables"
     " WHERE schemaname = '@extschema@'"

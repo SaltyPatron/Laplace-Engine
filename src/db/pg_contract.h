@@ -55,6 +55,7 @@ void arg_text_array(Args *a, const char *const *items, size_t n);
 int db_stage_drop(PGconn *pg, const char *const *tables, size_t n);
 int db_stage_create_pair(PGconn *pg, const char *entity_tbl, const char *path_tbl);
 int db_stage_create_series(PGconn *pg, const char *delta_tbl, const char *pending_tbl, const char *wit_tbl, const char *affected_tbl);
+int db_stage_create_series_partitioned(PGconn *pg, const char *pending_tbl, const char *wit_tbl);
 int db_stage_create_attestation(PGconn *pg, const char *tbl);
 int db_ddl_begin_maintenance(PGconn *pg);
 int db_ddl_create_db(PGconn *pg, const char *dbname);

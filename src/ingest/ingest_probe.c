@@ -372,6 +372,11 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     if (defer_indexes && loads) {
         if (db_defer_secondary_indexes(conninfo)) { free(wentin); free(recorded); free(need); return 1; }
         indexes_deferred = 1;
+#ifdef _WIN32
+        _putenv_s("LAPLACE_DEFERRED_INDEXES", "1");
+#else
+        setenv("LAPLACE_DEFERRED_INDEXES", "1", 1);
+#endif
     }
     printf("%-4s %-38s %-10s %10s   %s\n", "", "source", "", "seconds", "");
     double T = now(); int failed = 0, absent = 0, held = 0, empty = 0, went = 0;
@@ -429,6 +434,11 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         if (!code && loads && before >= 0 && bytes_in > 0) { double after = db_bytes(conninfo); if (after > before) room_keep(roomf, src[i].name, (after - before) / bytes_in); }     /* what it took, for the next run's check */
     }
     if (indexes_deferred) {
+#ifdef _WIN32
+        _putenv_s("LAPLACE_DEFERRED_INDEXES", "");
+#else
+        unsetenv("LAPLACE_DEFERRED_INDEXES");
+#endif
         if (db_restore_secondary_indexes(conninfo)) failed = 1;
     }
     printf("\n%d sources in, %d absent, %d held, %d without a recipe, %d not begun for want of room, %d not begun because what they come after is not in%s   %'.1f s\n", went, absent, held, empty, short_of_room, short_of_order, failed ? ", and one that failed: the run stops there" : "", now() - T);

@@ -539,10 +539,17 @@ int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t c
     }
     copy_close(&copy);lp_buf_free(&copy.buf);
     if(count==1){
-        /* Rewrite provisional source/model witness ID in writer.pending to the final trunk ID. */
-        Args rw={0};arg_text(&rw,writer.pending);arg_id(&rw,&roots[0].id);
-        db_exec_contract(writer.series,LP_SQL_STAGE_REWRITE_WITNESS,&rw);
-        args_free(&rw);
+        if(writer.direct_pending){
+            /* Pass final witness trunk directly to parallel bucket publication
+             * in memory instead of rewriting millions of staged rows on disk. */
+            writer.has_single_witness=1;
+            writer.single_witness=roots[0].id;
+        }else{
+            /* Rewrite provisional source/model witness ID in writer.pending to the final trunk ID. */
+            Args rw={0};arg_text(&rw,writer.pending);arg_id(&rw,&roots[0].id);
+            db_exec_contract(writer.series,LP_SQL_STAGE_REWRITE_WITNESS,&rw);
+            args_free(&rw);
+        }
     }
     if(writer.series_changed || writer.witness_changed || writer.counts_unknown){
         /* New assertions already supplied their exact claim IDs in each
@@ -552,15 +559,16 @@ int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t c
         for(int i=0;i<nfiles;i++)if(files[i].known && !files[i].skipped && files[i].has_file)
             lp_idmap_put(reused,&files[i].file.id,NULL);
         if(lp_idmap_count(reused)){
-            /* a recorded file's testimony, restored into the delta and folded by the one accumulation (series_delta_apply) */
+            /* a recorded file's testimony, restored into pending directly (or delta -> fold) */
             int own=PQtransactionStatus(writer.series)==PQTRANS_IDLE;if(own)db_tx(writer.series,LP_SQL_TX_BEGIN);
             Args args={0};
             arg_ids(&args,lp_idmap_keys(reused),lp_idmap_count(reused));
-            arg_text(&args,writer.witnesses);arg_text(&args,writer.delta);
+            arg_text(&args,writer.witnesses);arg_text(&args,writer.direct_pending?writer.pending:writer.delta);
             if(count==1)arg_id(&args,&roots[0].id);else arg_null(&args);
             db_exec_contract(writer.series,LP_SQL_STAGE_RESTORE_PRUNED,&args);
             args_free(&args);
-            series_delta_apply();if(own)db_tx(writer.series,LP_SQL_TX_COMMIT);
+            if(!writer.direct_pending)series_delta_apply();
+            if(own)db_tx(writer.series,LP_SQL_TX_COMMIT);
             writer.series_changed=1;
         }
         lp_idmap_free(reused);
@@ -582,8 +590,38 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
         int use_affected = (writer.series_changed || writer.witness_changed);
         size_t nnew = lp_idmap_count(writer.new_witnesses);
         const lp_id *new_ids = nnew ? lp_idmap_keys(writer.new_witnesses) : NULL;
-        int lanes = (writer.bucket_publish && writer.ncopy > 1) ? (writer.ncopy < 16 ? writer.ncopy : 16) : 1;
-        if(lanes > 1){
+        int lanes = (writer.direct_pending || (writer.bucket_publish && writer.ncopy > 1)) ? (writer.ncopy < 16 ? writer.ncopy : 16) : 1;
+        if(writer.direct_pending){
+            /* Commit witness registration and restored pruned rows so all parallel
+             * bucket lanes read disjoint pending partitions and fold/publish
+             * attestation + consensus concurrently with O(1) in-memory witness override. */
+            if(PQtransactionStatus(writer.series)!=PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_COMMIT);
+            int lane_failed=0;
+            #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:admitted) reduction(|:lane_failed)
+            for(int lane=0;lane<lanes;lane++){
+                int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
+                int32_t mask = 0;
+                for(int b=b_lo;b<b_hi;b++) mask |= (1 << b);
+                if(!mask) continue;
+                Args pa={0}; arg_text(&pa,writer.pending);
+                if(use_affected) arg_text(&pa,writer.pending); else arg_null(&pa);
+                if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
+                arg_i32(&pa,mask);
+                if(writer.has_single_witness) arg_id(&pa,&writer.single_witness); else arg_null(&pa);
+                PGresult *pub=db_call(writer.copy[lane],LP_SQL_STAGE_PUBLISH_ATTESTATIONS_FAST,&pa);
+                args_free(&pa);
+                if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
+                    fputs("attestation publication: invalid Native direct bucket result\n",stderr);
+                    if(pub)PQclear(pub);
+                    lane_failed=1;
+                }else{
+                    admitted+=(uint64_t)col_i64(pub,0,0);
+                    PQclear(pub);
+                }
+            }
+            if(lane_failed) return 1;
+            db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
+        }else if(lanes > 1){
             /* Commit pending/affected visibility on writer.series so all parallel
              * backend lanes see the finalized stage tables and fold disjoint
              * claim.b[0]>>4 range partitions (attestation + consensus) concurrently. */
@@ -625,16 +663,20 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
             PQclear(pub);
         }
     }
-    size_t ndrop=(size_t)writer.ncopy*2u+4u;
+    size_t ndrop=(size_t)writer.ncopy*2u+(writer.direct_pending?2u:4u);
     const char **drops=malloc(ndrop*sizeof *drops);
     if(!drops){perror("stage drop");return 1;}
     size_t dk=0;
     for(int lane=0;lane<writer.ncopy;lane++){drops[dk++]=writer.entity[lane];drops[dk++]=writer.path[lane];}
-    drops[dk++]=writer.delta;drops[dk++]=writer.pending;drops[dk++]=writer.witnesses;drops[dk++]=writer.affected;
+    if(writer.direct_pending){
+        drops[dk++]=writer.pending;drops[dk++]=writer.witnesses;
+    }else{
+        drops[dk++]=writer.delta;drops[dk++]=writer.pending;drops[dk++]=writer.witnesses;drops[dk++]=writer.affected;
+    }
     if(db_stage_drop(writer.series,drops,ndrop)!=0){free(drops);return 1;}
     free(drops);
     db_tx(writer.series,LP_SQL_TX_COMMIT);
-    if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
+    if(!load_defer_indexes && stats && (stats->ent_rows || stats->phy_rows || admitted)){
         /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables;
          * refresh stats after substantial ingests (>= 100k rows) or whenever
          * any parent table has never been analyzed, avoiding an 18s full
@@ -830,25 +872,63 @@ int db_defer_secondary_indexes(const char *conninfo){
         PQfinish(pg);return 1;
     }
     PQfinish(pg);
-    printf("  %-44s %8.2f s   dropped 5 secondary indexes for bulk load\n","defer secondary indexes",now()-t);
+    load_defer_indexes=1;
+    printf("  %-44s %8.2f s   dropped 6 secondary indexes for bulk load\n","defer secondary indexes",now()-t);
     fflush(stdout);
     return 0;
 }
 int db_restore_secondary_indexes(const char *conninfo){
-    PGconn *pg=db_connect(conninfo);
     double t=now();
+    static const LpSqlId idx_jobs[6]={
+        LP_SQL_BUILD_IDX_PHYS_PATHS,
+        LP_SQL_BUILD_IDX_ENTITY_COORD,
+        LP_SQL_BUILD_IDX_ENTITY_HILBERT,
+        LP_SQL_BUILD_IDX_PHYS_ASSERTIONS,
+        LP_SQL_BUILD_IDX_CONSENSUS_STANDING,
+        LP_SQL_BUILD_IDX_ENTITY_MASK
+    };
+    int idx_failed=0;
+    #pragma omp parallel for num_threads(6) schedule(dynamic,1) reduction(|:idx_failed)
+    for(int i=0;i<6;i++){
+        PGconn *w=db_connect(conninfo);
+        char err[512];
+        if(db_exec_contract_try(w,idx_jobs[i],NULL,err,sizeof err)!=0){
+            #pragma omp critical
+            fprintf(stderr,"defer-indexes: parallel secondary index build %d failed: %s\n",i,err);
+            idx_failed=1;
+        }
+        PQfinish(w);
+    }
+    if(idx_failed)return 1;
+    PGconn *pg=db_connect(conninfo);
     char err[512];
     if(db_exec_contract_try(pg,LP_SQL_SCHEMA_INDEXES,NULL,err,sizeof err)!=0){
-        fprintf(stderr,"defer-indexes: failed to rebuild secondary indexes: %s\n",err);
-        PQfinish(pg);return 1;
-    }
-    double t_idx=now()-t,ta=now();
-    if(db_exec_contract_try(pg,LP_SQL_ANALYZE_SUBSTRATE,NULL,err,sizeof err)!=0){
-        fprintf(stderr,"defer-indexes: ANALYZE after index rebuild failed: %s\n",err);
+        fprintf(stderr,"defer-indexes: failed to reconcile secondary indexes: %s\n",err);
         PQfinish(pg);return 1;
     }
     PQfinish(pg);
-    printf("  %-44s %8.2f s   rebuilt secondary indexes (%.2f s) + ANALYZE (%.2f s)\n",
+    double t_idx=now()-t,ta=now();
+    static const LpSqlId analyze_jobs[4]={
+        LP_SQL_ANALYZE_ENTITY,
+        LP_SQL_ANALYZE_PHYSICALITY,
+        LP_SQL_ANALYZE_ATTESTATION,
+        LP_SQL_ANALYZE_CONSENSUS
+    };
+    int an_failed=0;
+    #pragma omp parallel for num_threads(4) schedule(static,1) reduction(|:an_failed)
+    for(int i=0;i<4;i++){
+        PGconn *w=db_connect(conninfo);
+        char aerr[512];
+        if(db_exec_contract_try(w,analyze_jobs[i],NULL,aerr,sizeof aerr)!=0){
+            #pragma omp critical
+            fprintf(stderr,"defer-indexes: parallel ANALYZE %d failed: %s\n",i,aerr);
+            an_failed=1;
+        }
+        PQfinish(w);
+    }
+    if(an_failed)return 1;
+    load_defer_indexes=0;
+    printf("  %-44s %8.2f s   rebuilt 6 secondary indexes in parallel (%.2f s) + ANALYZE (%.2f s)\n",
         "restore secondary indexes",now()-t,t_idx,now()-ta);
     fflush(stdout);
     return 0;

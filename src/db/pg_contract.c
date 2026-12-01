@@ -627,6 +627,49 @@ int db_stage_create_series(PGconn *pg, const char *delta_tbl, const char *pendin
     return exec_direct(pg, sql);
 }
 
+int db_stage_create_series_partitioned(PGconn *pg, const char *pending_tbl, const char *wit_tbl) {
+    const DbBinding *b = db_contract_binding(pg, NULL, 0);
+    if (!b) return -1;
+    char qp[200], qw[200];
+    if (format_escaped_rel(pg, pending_tbl, qp, sizeof qp) != 0 ||
+        format_escaped_rel(pg, wit_tbl, qw, sizeof qw) != 0)
+        return -1;
+    lp_buf sql = { 0 };
+    char head[1024];
+    int n = snprintf(head, sizeof head,
+        "CREATE TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS, wins double precision NOT NULL,"
+        " CHECK(games > 0 AND games <= 9007199254740992 AND wins >= 0 AND wins <= games)) PARTITION BY RANGE (claim);"
+        "CREATE UNLOGGED TABLE %s (id %s.blake3 PRIMARY KEY, lineage %s.blake3, trust double precision NOT NULL) WITH (autovacuum_enabled = false);",
+        qp, qw, b->native_schema, b->native_schema);
+    if (n <= 0 || (size_t)n >= sizeof head) return -1;
+    lp_buf_put(&sql, head, (size_t)n);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 16; i++) {
+        char part_name[128], qpart[220], lo[48], hi[48], stmt[768];
+        snprintf(part_name, sizeof part_name, "%s_%c", pending_tbl, hex[i]);
+        if (format_escaped_rel(pg, part_name, qpart, sizeof qpart) != 0) {
+            lp_buf_free(&sql);
+            return -1;
+        }
+        if (i == 0) snprintf(lo, sizeof lo, "MINVALUE");
+        else snprintf(lo, sizeof lo, "'%c0000000000000000000000000000000'", hex[i]);
+        if (i == 15) snprintf(hi, sizeof hi, "MAXVALUE");
+        else snprintf(hi, sizeof hi, "'%c0000000000000000000000000000000'", hex[i + 1]);
+        int m = snprintf(stmt, sizeof stmt,
+            "CREATE UNLOGGED TABLE %s PARTITION OF %s FOR VALUES FROM (%s) TO (%s) WITH (autovacuum_enabled = false);",
+            qpart, qp, lo, hi);
+        if (m <= 0 || (size_t)m >= sizeof stmt) {
+            lp_buf_free(&sql);
+            return -1;
+        }
+        lp_buf_put(&sql, stmt, (size_t)m);
+    }
+    lp_buf_put(&sql, "", 1);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
+}
+
 int db_stage_create_attestation(PGconn *pg, const char *tbl) {
     char qt[200], sql[448];
     if (format_escaped_rel(pg, tbl, qt, sizeof qt) != 0) return -1;
