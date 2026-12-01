@@ -50,7 +50,8 @@ static const Param
     SOURCE   = { "source", "-s", ARG_TEXT, NULL, "the files named are this source's: a part of it at a time" },
     HIGHWAY  = { "highway", "--highway", ARG_FLAG, NULL, "admit the existing highway contents only; --no-load validates without database access" },
     WHOLE    = { "whole", "--whole", ARG_FLAG, NULL, "after a run that was cut off: every node is looked for" },
-    DEFER_INDEXES = { "defer_indexes", "--defer-indexes", ARG_FLAG, NULL, "drop non-PK secondary indexes before bulk seed and rebuild them with ANALYZE on completion" },
+    DEFER_INDEXES = { "defer_indexes", "--defer-indexes", ARG_FLAG, NULL, "drop non-PK secondary indexes before bulk load and rebuild in parallel on completion (automatic for loads >= 16 MiB)" },
+    LIVE_INDEXES  = { "live_indexes", "--live-indexes", ARG_FLAG, NULL, "keep non-PK secondary indexes live during bulk loads instead of auto-deferring and rebuilding in parallel" },
     NO_LOAD  = { "no_load", "--no-load", ARG_FLAG, NULL, "no-load" },
     PLAN     = { "plan", "--plan", ARG_FLAG, NULL, "plan" },
     CATALOG  = { "catalog", "--catalog", ARG_FLAG, NULL, "all available sources, aliases, content locations, recipes and formats as JSON; no database or cache" },
@@ -110,7 +111,7 @@ static const Arg A_TIER0[] = { O(UCD), O(OUT_T0), END };
 static const Arg A_FLAGS[] = { O(UCD), O(OUT_FL), END };
 static const Arg A_HIGHWAY[] = { O(OUT_HW), O(FINGERPRINT), O(IDENTITIES), END };
 static const Arg A_CHESS[] = { O(OUT_CH), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(CH_VERIFY), O(CH_PRINT), { &CH_WHAT, ARG_MANY, NULL, NULL }, END };
-static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(DEFER_INDEXES), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES),
+static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(DEFER_INDEXES), O(LIVE_INDEXES), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES),
                                 { &WHAT, ARG_MANY, NULL, NULL }, END };
 static const Arg A_WITNESS[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), { &WITNESS_AS, ARG_REQUIRED, NULL, NULL }, { &CLASS, ARG_REQUIRED, NULL, NULL }, O(LINEAGE), O(WITNESS_ROOT), O(NO_LOAD), O(CLAIMS),
                                  { &STATED, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };

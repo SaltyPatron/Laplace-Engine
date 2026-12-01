@@ -347,8 +347,8 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     const char *work = getenv("LAPLACE_WORK"); char dir[4096]; snprintf(dir, sizeof dir, "%s/logs/ingest", work && *work ? work : "."); 
     { char cmd[4200]; snprintf(cmd, sizeof cmd, "%s", dir); for (char *c = cmd; *c; c++) if (*c == '/' || *c == '\\') { if (c == cmd || (c == cmd + 2 && cmd[1] == ':')) continue; char saved = *c; *c = 0; mkdir(cmd, 0775); *c = saved; } mkdir(cmd, 0775); }
     setlocale(LC_NUMERIC, "en_US.UTF-8");
-    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0, defer_indexes = 0;
-    for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; if (!strcmp(argv[a], "--defer-indexes")) defer_indexes = 1; }
+    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0, defer_indexes = 0, live_indexes = 0;
+    for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; if (!strcmp(argv[a], "--defer-indexes")) defer_indexes = 1; if (!strcmp(argv[a], "--live-indexes")) live_indexes = 1; }
     /* What a source takes is not its bytes times a ratio: content is recorded once, so what an earlier source measured
      * (bytes the database grew over bytes its files hold, room.tsv) falls as what is recorded covers more of what is read.
      * A source is not begun only when the volume is already left with less than a tenth of itself, and that is said. */
@@ -368,8 +368,16 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
       if (unset) { return 2; } }
     int *wentin = calloc((size_t)nsrc, sizeof(int));                       /* 1: it went in in this run, or has nothing to go in */
     printf("laplace ingest   %s, in order   logs in %s\n\n", want ? "the sources named" : "every source", dir);
+    uint64_t total_need_bytes = 0;
+    if (loads && !live_indexes && !defer_indexes) {
+        for (int i = 0; i < nsrc; i++) {
+            if ((want && !want[i]) || !need[i] || !src[i].found[0]) continue;
+            total_need_bytes += source_bytes(&src[i], rec, nrec);
+            if (total_need_bytes >= (UINT64_C(16) << 20)) break;
+        }
+    }
     int indexes_deferred = 0;
-    if (defer_indexes && loads) {
+    if (!live_indexes && loads && (defer_indexes || total_need_bytes >= (UINT64_C(16) << 20))) {
         if (db_defer_secondary_indexes(conninfo)) { free(wentin); free(recorded); free(need); return 1; }
         indexes_deferred = 1;
 #ifdef _WIN32

@@ -87,16 +87,41 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
         if (prof) { tp_next += now() - t0; n_recs += count; n_wins++; }
         if (records->failed) { pipeline->failed = 1; break; }
         if (!count) break;
-        uint32_t lanes = (count + RECORDS_PER_LANE - 1) / RECORDS_PER_LANE;
+        uint64_t total_bytes = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            uint64_t b = batch[i].range.end_byte > batch[i].range.start_byte ? (uint64_t)(batch[i].range.end_byte - batch[i].range.start_byte) : 1u;
+            total_bytes += b;
+        }
+        uint32_t lanes = total_bytes >= 65536u ? count : (count + RECORDS_PER_LANE - 1) / RECORDS_PER_LANE;
         if (lanes > pipeline->worker_count) lanes = pipeline->worker_count;
+        if (lanes > MAX_RECORD_LANES) lanes = MAX_RECORD_LANES;
+        if (lanes < 1) lanes = 1;
+        uint32_t lane_bounds[MAX_RECORD_LANES + 1];
+        lane_bounds[0] = 0;
+        if (lanes == 1) {
+            lane_bounds[1] = count;
+        } else {
+            uint64_t acc = 0;
+            uint32_t cur = 0;
+            for (uint32_t lane = 1; lane < lanes; lane++) {
+                uint64_t target = (total_bytes * lane) / lanes;
+                while (cur < count && acc < target) {
+                    uint64_t b = batch[cur].range.end_byte > batch[cur].range.start_byte ? (uint64_t)(batch[cur].range.end_byte - batch[cur].range.start_byte) : 1u;
+                    acc += b;
+                    cur++;
+                }
+                lane_bounds[lane] = cur;
+            }
+            lane_bounds[lanes] = count;
+        }
         const Layout *layout = records->layout;
         double t1 = prof ? now() : 0;
-        #pragma omp taskloop grainsize(1) shared(batch, prepared)
+        #pragma omp taskloop grainsize(1) shared(batch, prepared, lane_bounds)
         for (uint32_t lane = 0; lane < lanes; lane++) {
             const File *previous_file = table_reading_file(pipeline->file);
             const PairBinding *prev_pair = record_selection_pair(pipeline->pair.active ? &pipeline->pair : NULL);
             RecordWorker *worker = &pipeline->workers[lane]; reset_record_worker(pipeline, worker);
-            uint32_t begin = (uint32_t)((uint64_t)count * lane / lanes), end = (uint32_t)((uint64_t)count * (lane + 1) / lanes);
+            uint32_t begin = lane_bounds[lane], end = lane_bounds[lane + 1];
             SayScratch previous = {0};
             if (bind_keys) {
                 previous = scratch_enter(&prepared[lane].arena);
@@ -189,7 +214,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
             RecordWorker *worker = &pipeline->workers[lane];
             if (bind_keys) {
                 DeferredRecords *deferred = &pipeline->deferred;
-                uint32_t begin = (uint32_t)((uint64_t)count * lane / lanes);
+                uint32_t begin = lane_bounds[lane];
                 for (uint32_t i = 0; i < prepared[lane].count; i++) {
                     PreparedRecord *record = &prepared[lane].record[i];
                     const SRecord *framed = &batch[begin + i];
@@ -275,7 +300,7 @@ static void read_records(RecordPipeline *pipeline){
     SContextStream *context = independent && !scopes && layout->g.has_context ? s_context_stream_open() : NULL;
     if (independent && layout->g.scope_count && !scopes) { fputs("cannot create packaging scope stream\n", stderr); pipeline->failed = 1; }
     if (independent && !scopes && layout->g.has_context && !context) { fputs("cannot create packaging header stream\n", stderr); pipeline->failed = 1; }
-    size_t quantum = (size_t)8 << 20;
+    size_t quantum = (size_t)32 << 20;
     const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
     if (configured && *configured) {
         char *end; unsigned long long value = strtoull(configured, &end, 10);

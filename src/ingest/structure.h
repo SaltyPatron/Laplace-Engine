@@ -236,7 +236,7 @@ typedef struct SContextStore SContextStore;
 typedef struct SContextStream SContextStream;
 typedef struct SScopeState SScopeState;
 typedef struct SScopeStream SScopeStream;
-#define S_SCOPE_CHUNKS 16
+#define S_SCOPE_CHUNKS 32
 typedef struct {
     const Layout *layout;
     const uint8_t *source;

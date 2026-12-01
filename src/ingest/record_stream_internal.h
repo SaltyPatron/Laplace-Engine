@@ -7,7 +7,7 @@
 #include "laplace/laplace.h"
 #include <stdio.h>
 
-enum { RECORD_WINDOW = 1024, RECORDS_PER_LANE = 16, MAX_RECORD_LANES = RECORD_WINDOW / RECORDS_PER_LANE };
+enum { RECORD_WINDOW = 4096, RECORDS_PER_LANE = 16, MAX_RECORD_LANES = 64 };
 
 typedef struct DeferredJob {
     struct DeferredJob *next;

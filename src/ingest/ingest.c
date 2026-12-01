@@ -209,14 +209,15 @@ static const char *ingesting;
 const char *ingest_database(void){ return ingesting ? ingesting : laplace_db(); }
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
-    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, defer_indexes = 0; const char *of = NULL; extern int load_whole;
+    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, defer_indexes = 0, live_indexes = 0; const char *of = NULL; extern int load_whole;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-t", .kind = 's', .at = &t0p }, { .flag = "-r", .kind = 's', .at = &rdir }, { .flag = "-j", .kind = 'i', .at = &threads },
         { .flag = "-s", .kind = 's', .at = &of },                                                       /* the files named are this source's: a part of it at a time */
         { .flag = "--highway", .kind = 'b', .at = &highway },
         { .flag = "--catalog", .kind = 'b', .at = &catalog },
         { .flag = "--list-sources", .kind = 'b', .at = &list },
         { .flag = "--whole", .kind = 'b', .at = &load_whole },                                          /* after a run that was cut off: every node is looked for */
-        { .flag = "--defer-indexes", .kind = 'b', .at = &defer_indexes },                               /* bulk seed: drop secondary indexes before load, rebuild + ANALYZE on completion */
+        { .flag = "--defer-indexes", .kind = 'b', .at = &defer_indexes },                               /* bulk load: drop secondary indexes before load, rebuild in parallel on completion (auto >= 16 MiB) */
+        { .flag = "--live-indexes", .kind = 'b', .at = &live_indexes },                                 /* keep secondary indexes live during bulk loads */
         { .flag = "--no-load", .kind = 'v', .at = &do_load, .val = 0 }, { .flag = "--plan", .kind = 'v', .at = &do_load, .val = -1 },
         { .flag = "--claims", .kind = 'b', .at = &show_claims },                                        /* what the recipes attest, as text; nothing is loaded */
         { .flag = "--claims-tsv", .kind = 'b', .at = &tsv_claims },                                     /* --claims for a machine: a claim a line, its parts between tabs */
@@ -224,23 +225,24 @@ int cmd_ingest(int argc, char **argv){
         { 0 } });
     ingesting = conninfo;
     if (catalog || list) {
-        if (a < argc || of || highway || defer_indexes || show_claims || tsv_claims || entities || do_load != 1 || (catalog && list)) {
+        if (a < argc || of || highway || defer_indexes || live_indexes || show_claims || tsv_claims || entities || do_load != 1 || (catalog && list)) {
             fputs("Use ingest --catalog or --list-sources with optional -r recipes.\n", stderr); return 2;
         }
         return recipes_catalog(rdir, stdout, catalog);
     }
     if (highway) {
-        if (a < argc || of || defer_indexes || show_claims || tsv_claims || entities || do_load < 0) { fprintf(stderr, "--highway admits only the existing highway contents; use -d, -t, -j or --no-load\n"); return 2; }
+        if (a < argc || of || defer_indexes || live_indexes || show_claims || tsv_claims || entities || do_load < 0) { fprintf(stderr, "--highway admits only the existing highway contents; use -d, -t, -j or --no-load\n"); return 2; }
         return ingest_highway(conninfo, t0p, threads, do_load);
     }
     if (tsv_claims && entities) { fprintf(stderr, "--claims-tsv writes claims, not entities\n"); return 2; }
+    if (defer_indexes && live_indexes) { fprintf(stderr, "--defer-indexes and --live-indexes are mutually exclusive\n"); return 2; }
     /* An explicit no-load preview is entirely local. Plain --entities may
      * annotate the preview with database presence, but must not override it. */
     int asking = do_load > 0;
     if (entities || tsv_claims) show_claims = 1;
     if (show_claims) do_load = 0;
-    if (defer_indexes && do_load <= 0) { fprintf(stderr, "--defer-indexes requires database loading and cannot be combined with --no-load, --plan, --claims, --claims-tsv, or --entities\n"); return 2; }
-    if (a < argc && argv[a][0] == '-') { fprintf(stderr, "usage: laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes] [-j threads] [--whole] [--defer-indexes] [--no-load] [--plan] [--claims] [--claims-tsv] [--entities] source|file...\n       laplace ingest [--catalog | --list-sources] [-r recipes]\n"); return 2; }
+    if ((defer_indexes || live_indexes) && do_load <= 0) { fprintf(stderr, "--defer-indexes/--live-indexes require database loading and cannot be combined with --no-load, --plan, --claims, --claims-tsv, or --entities\n"); return 2; }
+    if (a < argc && argv[a][0] == '-') { fprintf(stderr, "usage: laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes] [-j threads] [--whole] [--defer-indexes|--live-indexes] [--no-load] [--plan] [--claims] [--claims-tsv] [--entities] source|file...\n       laplace ingest [--catalog | --list-sources] [-r recipes]\n"); return 2; }
     /* what a recipe would say is shown of files: of nothing named it is no ingest of every source, and --entities, which
      * asks the database of every composition, is of files only, never a source by its name */
     if (show_claims && a >= argc) { fprintf(stderr, "--claims and --entities show what files would record: name the files\n"); return 2; }
@@ -386,19 +388,25 @@ int cmd_ingest(int argc, char **argv){
     for (int i=0; i<nfiles && preview_streaming; i++)
         if (!files[i].skipped && (say_has_keys(files[i].recipe) || say_refers(files[i].recipe,0))) preview_streaming=0;
     say_source_begin();
-    uint64_t *size = calloc((size_t)nfiles, 8);
+    uint64_t *size = calloc((size_t)nfiles, 8), total_input_bytes = 0;
     for (int i = 0; i < nfiles; i++) { struct stat sb; if (files[i].known || files[i].skipped || stat(files[i].path, &sb)) continue;
-        size_t l = strlen(files[i].path); size[i] = (uint64_t)sb.st_size * (l > 3 && !strcmp(files[i].path + l - 3, ".gz") ? 8 : 1); }
+        size_t l = strlen(files[i].path); size[i] = (uint64_t)sb.st_size * (l > 3 && !strcmp(files[i].path + l - 3, ".gz") ? 8 : 1);
+        total_input_bytes += size[i]; }
     if (progress_open(files, nfiles, &st, size, do_load)) return 1;
     int indexes_deferred = 0;
     {
         extern int load_defer_indexes;
         const char *env_def = getenv("LAPLACE_DEFERRED_INDEXES");
-        load_defer_indexes = defer_indexes || (env_def && *env_def == '1');
-    }
-    if (do_load && defer_indexes) {
-        if (db_defer_secondary_indexes(conninfo)) { progress_end("failed", NULL, "failed to defer secondary indexes"); return 1; }
-        indexes_deferred = 1;
+        int parent_deferred = (env_def && *env_def == '1');
+        /* Bulk corpus loads (>= 16 MiB) automatically defer and parallel-rebuild
+         * non-PK secondary indexes with zero flags required; pass --live-indexes
+         * only when live query serving must keep all secondary indexes online. */
+        int auto_defer = (!live_indexes && !parent_deferred && total_input_bytes >= (UINT64_C(16) << 20));
+        if (do_load && !parent_deferred && (defer_indexes || auto_defer)) {
+            if (db_defer_secondary_indexes(conninfo)) { progress_end("failed", NULL, "failed to defer secondary indexes"); return 1; }
+            indexes_deferred = 1;
+        }
+        load_defer_indexes = parent_deferred || indexes_deferred;
     }
     #define RESTORE_DEFERRED_ON_ERROR() do { if (indexes_deferred) { indexes_deferred = 0; (void)db_restore_secondary_indexes(conninfo); } } while (0)
     if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);}   /* what of the chess perf-cache it holds: asked once, when chess first wants it */
@@ -416,7 +424,10 @@ int cmd_ingest(int argc, char **argv){
         if (!streaming && do_load && stream_window_flush(&window)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
         if (streaming) {
             b0 = a0 + 1;
-            sum = getenv("LAPLACE_RECORD_WINDOW_BYTES") ? strtoull(getenv("LAPLACE_RECORD_WINDOW_BYTES"), NULL, 10) : (UINT64_C(8) << 20);
+            sum = getenv("LAPLACE_RECORD_WINDOW_BYTES") ? strtoull(getenv("LAPLACE_RECORD_WINDOW_BYTES"), NULL, 10) : (UINT64_C(32) << 20);
+            uint64_t target_slots_bytes = working_bytes / 8u;
+            if (target_slots_bytes > (UINT64_C(256) << 20)) target_slots_bytes = (UINT64_C(256) << 20);
+            if (sum < target_slots_bytes) sum = target_slots_bytes;
         } else while (b0 < nfiles && (b0 == a0 || (sum + size[b0] <= batch && depth[b0] == depth[a0] &&
                 !((do_load || preview_streaming) && !files[b0].known && !files[b0].skipped && recipe_record_streamable(files[b0].recipe))))) { sum += size[b0]; b0++; }
         table_size(sum);                                                                                                  /* the table is empty here: room for what this batch makes */
