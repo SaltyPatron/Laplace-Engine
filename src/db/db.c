@@ -608,6 +608,7 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
                 if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
                 arg_i32(&pa,mask);
                 if(writer.has_single_witness) arg_id(&pa,&writer.single_witness); else arg_null(&pa);
+                if(PQtransactionStatus(writer.copy[lane])!=PQTRANS_IDLE) db_tx(writer.copy[lane],LP_SQL_TX_COMMIT);
                 PGresult *pub=db_call(writer.copy[lane],LP_SQL_STAGE_PUBLISH_ATTESTATIONS_FAST,&pa);
                 args_free(&pa);
                 if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){

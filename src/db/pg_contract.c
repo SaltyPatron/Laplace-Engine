@@ -803,6 +803,18 @@ void db_copy_open_stage_delta(lp_copy *c, PGconn *pg, const char *delta_tbl) {
     copy_open(c, pg, sql);
 }
 
+void db_copy_open_stage_pending(lp_copy *c, PGconn *pg, const char *pending_tbl) {
+    char qp[200], sql[384];
+    if (format_escaped_rel(pg, pending_tbl, qp, sizeof qp) != 0) {
+        fprintf(stderr, "invalid stage pending table identifier\n");
+        exit(1);
+    }
+    snprintf(sql, sizeof sql,
+        "BEGIN;COPY %s (claim,witness,lineage,games,tokens,score,\"position\",trust,wins) FROM STDIN (FORMAT binary);COMMIT",
+        qp);
+    copy_open(c, pg, sql);
+}
+
 void db_copy_open_stage_witnesses(lp_copy *c, PGconn *pg, const char *wit_tbl) {
     char qw[200], sql[256];
     if (format_escaped_rel(pg, wit_tbl, qw, sizeof qw) != 0) {

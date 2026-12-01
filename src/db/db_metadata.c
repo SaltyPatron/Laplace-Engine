@@ -244,10 +244,11 @@ void series_delta_apply(void){
     writer.series_changed |= col_i64(q,0,0)!=0;
     PQclear(q); args_free(&a);
 }
-static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const size_t *indices, size_t n){
+static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const size_t *indices, size_t n, int commit){
     if (!n) return;
     lp_copy copy = {0};
-    db_copy_open_stage_delta(&copy, pg, tbl);
+    if (commit) db_copy_open_stage_pending(&copy, pg, tbl);
+    else db_copy_open_stage_delta(&copy, pg, tbl);
     for (size_t i = 0; i < n; i++) {
         const Series *s = lp_strmap_at(f->series, indices[i]);
         lp_copy_row(&copy, 9); lp_copy_id(&copy, &s->claim); lp_copy_id(&copy, &s->witness);
@@ -289,7 +290,7 @@ void flush_series(Fold *f){
         for (int lane = 0; lane < lanes; lane++) {
             int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
             for (int b = b_lo; b < b_hi; b++) {
-                if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b]);
+                if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b], 1);
             }
         }
         for (int b = 0; b < 16; b++) free(bidx[b]);
@@ -298,7 +299,7 @@ void flush_series(Fold *f){
         f->dirty.n = 0;
         return;
     }
-    copy_series_rows(writer.series, writer.delta, f, f->dirty.v, f->dirty.n);
+    copy_series_rows(writer.series, writer.delta, f, f->dirty.v, f->dirty.n, 0);
     series_delta_apply(); db_tx(writer.series, LP_SQL_TX_COMMIT);
     lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
     f->dirty.n = 0;

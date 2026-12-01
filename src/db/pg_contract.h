@@ -68,6 +68,7 @@ int db_ddl_alter_db_setting(PGconn *pg, const char *dbname, const char *setting,
 int db_ddl_install_restore_bindings(PGconn *pg, const char *module_path);
 void db_copy_open_stage_pair(lp_copy *c, PGconn *pg, const char *entity_tbl, const char *path_tbl);
 void db_copy_open_stage_delta(lp_copy *c, PGconn *pg, const char *delta_tbl);
+void db_copy_open_stage_pending(lp_copy *c, PGconn *pg, const char *pending_tbl);
 void db_copy_open_stage_witnesses(lp_copy *c, PGconn *pg, const char *wit_tbl);
 
 /* Binary PostgreSQL wire column decoders (requires resultFormat = 1). */
