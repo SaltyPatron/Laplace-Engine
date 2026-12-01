@@ -21,11 +21,11 @@ thing sounds audio-ipa
 thing * word lang_code
 thing * word
 thing redirect title
-# Omit page-layout keys, media URLs, template rendering machinery, raw_glosses (duplicates glosses),
-# and redundant language code mirror.
-omit etymology_number id senseid raw_glosses
+# Omit page-layout keys, media/search URLs, template rendering machinery, template index pointers (head_nr),
+# raw_glosses (duplicates glosses), MediaWiki page-title wrappers (original_title), and redundant language code mirror.
+omit etymology_number head_nr id senseid raw_glosses original_title
 omit head_templates etymology_templates inflection_templates categories _dis _dis1 topics source bold_text_offsets italic_text_offsets
-omit audio ogg_url mp3_url ref wav_url oga_url opus_url info_templates
+omit audio ogg_url mp3_url ref wav_url oga_url opus_url urls info_templates
 omit bold_roman_offsets bold_translation_offsets bold_literal_offsets code
 content wikidata
 content *
@@ -50,6 +50,7 @@ relation "example" examples
 relation "pronunciation" sounds
 relation "alternative form of" alt_of
 relation "inflected form of" form_of
+relation "compound of" compound_of
 relation "homophone" homophones
 relation "hyphenation" hyphenation
 relation "abbreviation" abbreviations
@@ -65,6 +66,7 @@ relation "language" lang
 relation "etymology" etymology_text
 relation "romanization" roman
 relation "translation" english translation
+relation "literal meaning" literal_meaning
 relation "alternative form" alt
 relation "sense" sense
 relation "note" note
@@ -72,7 +74,7 @@ relation "taxonomic name" taxonomic
 relation "additional text" extra
 relation "wikipedia" wikipedia wiktionary
 relation "wikidata" wikidata
-relation "redirects to" redirect
+relation "redirects to" redirect redirects
 relation "ipa" ipa
 relation "enpr" enpr
 relation "audio ipa" audio-ipa

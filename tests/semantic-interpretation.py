@@ -154,10 +154,15 @@ def main():
         dictionary.mkdir()
         dictionary_file = dictionary / 'kaikki.org-dictionary-fixture.jsonl'
         dictionary_entries = [
-            {'lang_code':'en','word':'animal','pos':'noun',
+            {'lang_code':'en','word':'animal','pos':'noun','original_title':'Unsupported titles/animal',
              'hyponyms':[{'word':'domestic','tags':['domestic'],'raw_tags':['regional label'],
-                          'qualifier':'chiefly rural'}], 'instances':[{'word':'Spot'}]},
-            {'lang_code':'en','word':'move','pos':'verb','troponyms':[{'word':'run'}]}]
+                          'qualifier':'chiefly rural','urls':['https://en.wiktionary.org/wiki/domestic']}],
+             'instances':[{'word':'Spot'}],
+             'forms':[{'form':'animals','head_nr':1}],
+             'senses':[{'glosses':['living organism'],'compound_of':[{'word':'anima'}],
+                        'examples':[{'text':'wild animal','literal_meaning':'breathing thing'}]}]},
+            {'lang_code':'en','word':'move','pos':'verb','troponyms':[{'word':'run'}]},
+            {'lang_code':'en','word':'colour','pos':'noun','redirects':['color']}]
         dictionary_text = ''.join(json.dumps(entry)+'\n' for entry in dictionary_entries)
         dictionary_file.write_text(dictionary_text,encoding='utf-8')
         readings=[]
@@ -169,17 +174,20 @@ def main():
                              ('[move, language:eng, VERB]','troponym','run'),
                              ('domestic','qualifier','domestic'),
                              ('domestic','unparsed qualifier','regional label'),
-                             ('domestic','unparsed qualifier','chiefly rural')]:
+                             ('domestic','unparsed qualifier','chiefly rural'),
+                             ('living organism','compound of','anima'),
+                             ('wild animal','literal meaning','breathing thing'),
+                             ('[colour, language:eng, NOUN]','redirects to','color')]:
                 assert claims.count(expected)==1,(expected,claims,text)
             assert 'unresolved obligations: 0 ' in text,text
             readings.append(claims)
         assert readings[0]==readings[1],readings
-        dictionary_entries[0]['head_nr']=1
+        dictionary_entries[0]['unmapped_head_pointer']=1
         dictionary_file.write_text(''.join(json.dumps(entry)+'\n' for entry in dictionary_entries),encoding='utf-8')
         rejected=run('ingest','--claims-tsv','-s','wiktionary-kaikki',dictionary,expected=1)
-        assert 'attest head_nr' in rejected,rejected
+        assert 'attest unmapped_head_pointer' in rejected,rejected
         dictionary_file.write_text(dictionary_text,encoding='utf-8')
-        print('PASS dictionary linkage direction and original qualifiers, including category homographs; unresolved head pointers remain explicit')
+        print('PASS dictionary linkage direction, lexical relations, omitted template/URL pointers, and explicit fail-closed rejection on undeclared keys')
 
 
         sentence = root / 'spacing.conllu'
