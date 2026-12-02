@@ -403,8 +403,9 @@ int cmd_ingest(int argc, char **argv){
          * only when live query serving must keep all secondary indexes online. */
         int auto_defer = (!live_indexes && !parent_deferred && total_input_bytes >= (UINT64_C(16) << 20));
         if (do_load && !parent_deferred && (defer_indexes || auto_defer)) {
-            if (db_defer_secondary_indexes(conninfo)) { progress_end("failed", NULL, "failed to defer secondary indexes"); return 1; }
-            indexes_deferred = 1;
+            int dr = db_defer_secondary_indexes(conninfo, defer_indexes);
+            if (dr < 0) { progress_end("failed", NULL, "failed to defer secondary indexes"); return 1; }
+            indexes_deferred = dr;
         }
         load_defer_indexes = parent_deferred || indexes_deferred;
     }

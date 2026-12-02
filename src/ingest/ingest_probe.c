@@ -378,13 +378,16 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     }
     int indexes_deferred = 0;
     if (!live_indexes && loads && (defer_indexes || total_need_bytes >= (UINT64_C(16) << 20))) {
-        if (db_defer_secondary_indexes(conninfo)) { free(wentin); free(recorded); free(need); return 1; }
-        indexes_deferred = 1;
+        int dr = db_defer_secondary_indexes(conninfo, defer_indexes);
+        if (dr < 0) { free(wentin); free(recorded); free(need); return 1; }
+        indexes_deferred = dr;
+        if (indexes_deferred) {
 #ifdef _WIN32
-        _putenv_s("LAPLACE_DEFERRED_INDEXES", "1");
+            _putenv_s("LAPLACE_DEFERRED_INDEXES", "1");
 #else
-        setenv("LAPLACE_DEFERRED_INDEXES", "1", 1);
+            setenv("LAPLACE_DEFERRED_INDEXES", "1", 1);
 #endif
+        }
     }
     printf("%-4s %-38s %-10s %10s   %s\n", "", "source", "", "seconds", "");
     double T = now(); int failed = 0, absent = 0, held = 0, empty = 0, went = 0;
@@ -419,7 +422,7 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
 #endif
           }
           code = os_run_logged(self, av, log, "LAPLACE_INGEST_ONE", "1"); free(av);
-          if (code < 0) { perror(self); failed = 1; break; } }
+          if (code < 0) { fprintf(stderr, "%s (log %s): %s\n", self, log, strerror(errno)); failed = 1; break; } }
         char last[256] = ""; { FILE *f = fopen(log, "r"); char line[4096]; while (f && fgets(line, sizeof line, f)) { char *cr = strrchr(line, '\r'); const char *c = cr && cr[1] && cr[1] != '\n' ? cr + 1 : line; while (*c == ' ') c++;
               if (strstr(c, "attestations") || strstr(c, "already recorded") || (code && *c && *c != '\n')) { snprintf(last, sizeof last, "%.200s", c); char *nl = strchr(last, '\n'); if (nl) *nl = 0; } } if (f) fclose(f); }
         printf("%-10s %'10.1f   %s\n", code ? "FAILED" : "in", now() - t, last);

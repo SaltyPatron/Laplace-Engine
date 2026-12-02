@@ -864,19 +864,32 @@ int cmd_projection(int argc,char **argv){
         apply?"applied":"audit",(long long)col_i64(result,0,0),(long long)col_i64(result,0,1),apply?"corrected":"need correction");
     PQclear(result);PQfinish(pg);return 0;
 }
-int db_defer_secondary_indexes(const char *conninfo){
+int db_defer_secondary_indexes(const char *conninfo, int required){
     PGconn *pg=db_connect(conninfo);
     double t=now();
     char err[512];
+    PGresult *own=db_call_try(pg,LP_SQL_CAN_MANAGE_INDEXES,NULL,err,sizeof err);
+    int can_manage=(own && PQntuples(own)==1 && !PQgetisnull(own,0,0) && col_bool(own,0,0));
+    PQclear(own);
+    if(!can_manage){
+        PQfinish(pg);
+        if(required){
+            fprintf(stderr,"defer-indexes: current database role does not own substrate tables; run as table owner or omit --defer-indexes\n");
+            return -1;
+        }
+        printf("  %-44s %8.2f s   skipped (role is not table owner; keeping live indexes)\n","defer secondary indexes",now()-t);
+        fflush(stdout);
+        return 0;
+    }
     if(db_exec_contract_try(pg,LP_SQL_DROP_SECONDARY_INDEXES,NULL,err,sizeof err)!=0){
         fprintf(stderr,"defer-indexes: failed to drop secondary indexes: %s\n",err);
-        PQfinish(pg);return 1;
+        PQfinish(pg);return -1;
     }
     PQfinish(pg);
     load_defer_indexes=1;
     printf("  %-44s %8.2f s   dropped 6 secondary indexes for bulk load\n","defer secondary indexes",now()-t);
     fflush(stdout);
-    return 0;
+    return 1;
 }
 int db_restore_secondary_indexes(const char *conninfo){
     double t=now();
