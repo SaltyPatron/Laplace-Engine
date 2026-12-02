@@ -418,10 +418,14 @@ int cmd_ingest(int argc, char **argv){
      * caches and repeats connection/library initialization on every replay. */
     uint64_t stream_threshold = batch / 4u;
     if (stream_threshold > (UINT64_C(512) << 20)) stream_threshold = (UINT64_C(512) << 20);
+    int allow_whole_file_parallel = (do_load && nfiles >= 2 && total_input_bytes >= (UINT64_C(16) << 20) &&
+                                     !getenv("LAPLACE_RECORD_WINDOW_BYTES") && !getenv("LAPLACE_STREAM_BUDGET_BYTES"));
     for (int a0 = 0; a0 < nfiles; ) {
         int b0 = a0; uint64_t sum = 0;
         int streamable_a0 = !files[a0].known && !files[a0].skipped && recipe_record_streamable(files[a0].recipe);
-        int streaming = streamable_a0 && (preview_streaming || (do_load && (size[a0] > stream_threshold || (nfiles == 1 && size[a0] > (UINT64_C(64) << 20)))));
+        int whole_file_a0 = (allow_whole_file_parallel && streamable_a0 &&
+                             !(files[a0].recipe && files[a0].recipe->native) && size[a0] <= stream_threshold);
+        int streaming = streamable_a0 && (preview_streaming || (do_load && !whole_file_a0));
         /* Non-streaming providers retain their existing batch path. Drain any
          * earlier stream before that path loads or resets the shared table. */
         if (!streaming && do_load && stream_window_flush(&window)) { RESTORE_DEFERRED_ON_ERROR(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
@@ -435,7 +439,9 @@ int cmd_ingest(int argc, char **argv){
             uint64_t batch_cap = (do_load && streamable_a0) ? stream_threshold : batch;
             while (b0 < nfiles && (b0 == a0 || (sum + size[b0] <= batch_cap && depth[b0] == depth[a0] &&
                     !((!files[b0].known && !files[b0].skipped && recipe_record_streamable(files[b0].recipe)) &&
-                      (preview_streaming || (do_load && size[b0] > stream_threshold)))))) { sum += size[b0]; b0++; }
+                      (preview_streaming || (do_load && !(allow_whole_file_parallel &&
+                                                          !(files[b0].recipe && files[b0].recipe->native) &&
+                                                          size[b0] <= stream_threshold))))))) { sum += size[b0]; b0++; }
         }
         table_size(sum);                                                                                                  /* the table is empty here: room for what this batch makes */
         double td = now();
