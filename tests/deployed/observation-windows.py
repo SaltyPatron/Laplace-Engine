@@ -66,7 +66,7 @@ def claim_ids(pairs):
 PENDING = """
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  JOIN pg_description d ON d.objoid=c.oid AND d.classoid='pg_class'::regclass AND d.objsubid=0
- WHERE n.nspname='stage' AND c.relkind='r' AND c.relname LIKE 'lp\\_pending\\_%'
+ WHERE n.nspname='stage' AND c.relkind IN ('r','p') AND c.relname LIKE 'lp\\_pending\\_%'
    AND d.description ~ '^laplace:stage-load:1:[0-9]+:[0-9]+$'
    AND split_part(d.description,':',4)::integer IN (SELECT pid FROM pg_stat_activity WHERE application_name=:'app')"""
 
