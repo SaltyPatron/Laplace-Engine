@@ -41,7 +41,7 @@ static void prune(File *files,int nfiles,LoadStats *st){
         x->keep=lp_idmap_find(writer.known,&x->id)>=0 || lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) ? 2 : 0;
     }
     TABLE_EACH(x) if(x->keep==2) known_tree(x);
-    TABLE_EACH(x) if(x->pin) queue_node(frontier,x);
+    TABLE_EACH(x) if(x->pin || x->mask) queue_node(frontier,x);
     for(int i=0;i<nfiles;i++){
         File *f=&files[i]; if(f->known || f->skipped) continue;
         if(f->has_file) queue_root(frontier,&f->file.id); else {
@@ -258,7 +258,7 @@ static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi){
     db_copy_open_stage_pair(&copy,pg,writer.entity[lane],writer.path[lane]);
     for(size_t i=lo;i<hi;i++){
         const Node *x=rows[i].node;uint8_t present=x->keep==2;
-        lp_copy_row(&copy,6);lp_copy_id(&copy,&x->id);lp_copy_i16(&copy,x->tier);
+        lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);
         if(present){lp_copy_null(&copy);lp_copy_null(&copy);}
         else{
             double point[4];for(int axis=0;axis<4;axis++)point[axis]=(double)x->m[axis]/LP_FIXED_ONE;
@@ -677,7 +677,7 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     if(db_stage_drop(writer.series,drops,ndrop)!=0){free(drops);return 1;}
     free(drops);
     db_tx(writer.series,LP_SQL_TX_COMMIT);
-    if(!load_defer_indexes && stats && (stats->ent_rows || stats->phy_rows || admitted)){
+    if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
         /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables;
          * refresh stats after substantial ingests (>= 100k rows) or whenever
          * any parent table has never been analyzed, avoiding an 18s full
@@ -863,87 +863,4 @@ int cmd_projection(int argc,char **argv){
     printf("projection %s: %lld entity coordinates, %lld path Hilbert keys %s\n",
         apply?"applied":"audit",(long long)col_i64(result,0,0),(long long)col_i64(result,0,1),apply?"corrected":"need correction");
     PQclear(result);PQfinish(pg);return 0;
-}
-int db_defer_secondary_indexes(const char *conninfo, int required){
-    PGconn *pg=db_connect(conninfo);
-    double t=now();
-    char err[512];
-    PGresult *own=db_call_try(pg,LP_SQL_CAN_MANAGE_INDEXES,NULL,err,sizeof err);
-    int can_manage=(own && PQntuples(own)==1 && !PQgetisnull(own,0,0) && col_bool(own,0,0));
-    PQclear(own);
-    if(!can_manage){
-        PQfinish(pg);
-        if(required){
-            fprintf(stderr,"defer-indexes: current database role does not own substrate tables; run as table owner or omit --defer-indexes\n");
-            return -1;
-        }
-        printf("  %-44s %8.2f s   skipped (role is not table owner; keeping live indexes)\n","defer secondary indexes",now()-t);
-        fflush(stdout);
-        return 0;
-    }
-    if(db_exec_contract_try(pg,LP_SQL_DROP_SECONDARY_INDEXES,NULL,err,sizeof err)!=0){
-        fprintf(stderr,"defer-indexes: failed to drop secondary indexes: %s\n",err);
-        PQfinish(pg);return -1;
-    }
-    PQfinish(pg);
-    load_defer_indexes=1;
-    printf("  %-44s %8.2f s   dropped 6 secondary indexes for bulk load\n","defer secondary indexes",now()-t);
-    fflush(stdout);
-    return 1;
-}
-int db_restore_secondary_indexes(const char *conninfo){
-    double t=now();
-    static const LpSqlId idx_jobs[6]={
-        LP_SQL_BUILD_IDX_PHYS_PATHS,
-        LP_SQL_BUILD_IDX_ENTITY_COORD,
-        LP_SQL_BUILD_IDX_ENTITY_HILBERT,
-        LP_SQL_BUILD_IDX_PHYS_ASSERTIONS,
-        LP_SQL_BUILD_IDX_CONSENSUS_STANDING,
-        LP_SQL_BUILD_IDX_ENTITY_MASK
-    };
-    int idx_failed=0;
-    #pragma omp parallel for num_threads(6) schedule(dynamic,1) reduction(|:idx_failed)
-    for(int i=0;i<6;i++){
-        PGconn *w=db_connect(conninfo);
-        char err[512];
-        if(db_exec_contract_try(w,idx_jobs[i],NULL,err,sizeof err)!=0){
-            #pragma omp critical
-            fprintf(stderr,"defer-indexes: parallel secondary index build %d failed: %s\n",i,err);
-            idx_failed=1;
-        }
-        PQfinish(w);
-    }
-    if(idx_failed)return 1;
-    PGconn *pg=db_connect(conninfo);
-    char err[512];
-    if(db_exec_contract_try(pg,LP_SQL_SCHEMA_INDEXES,NULL,err,sizeof err)!=0){
-        fprintf(stderr,"defer-indexes: failed to reconcile secondary indexes: %s\n",err);
-        PQfinish(pg);return 1;
-    }
-    PQfinish(pg);
-    double t_idx=now()-t,ta=now();
-    static const LpSqlId analyze_jobs[4]={
-        LP_SQL_ANALYZE_ENTITY,
-        LP_SQL_ANALYZE_PHYSICALITY,
-        LP_SQL_ANALYZE_ATTESTATION,
-        LP_SQL_ANALYZE_CONSENSUS
-    };
-    int an_failed=0;
-    #pragma omp parallel for num_threads(4) schedule(static,1) reduction(|:an_failed)
-    for(int i=0;i<4;i++){
-        PGconn *w=db_connect(conninfo);
-        char aerr[512];
-        if(db_exec_contract_try(w,analyze_jobs[i],NULL,aerr,sizeof aerr)!=0){
-            #pragma omp critical
-            fprintf(stderr,"defer-indexes: parallel ANALYZE %d failed: %s\n",i,aerr);
-            an_failed=1;
-        }
-        PQfinish(w);
-    }
-    if(an_failed)return 1;
-    load_defer_indexes=0;
-    printf("  %-44s %8.2f s   rebuilt 6 secondary indexes in parallel (%.2f s) + ANALYZE (%.2f s)\n",
-        "restore secondary indexes",now()-t,t_idx,now()-ta);
-    fflush(stdout);
-    return 0;
 }

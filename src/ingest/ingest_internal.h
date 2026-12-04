@@ -32,6 +32,8 @@
 #define show_record_events lp_ingest_show_record_events
 #define ingest_every lp_ingest_every
 #define ingest_highway lp_ingest_highway
+#define ingest_pg_ensure lp_ingest_pg_ensure
+#define ingest_pg_try lp_ingest_pg_try
 
 extern char **paths;
 extern const Source **path_of;
@@ -39,12 +41,16 @@ extern int npaths;
 extern const Source *walking;
 extern int tsv_claims;
 
+extern uint8_t *lp_db_recorded_ids(PGconn **pg, int npg, const lp_id *ids, uint64_t n);
+PGconn *ingest_pg_ensure(PGconn **slot, const char *conninfo);
+PGconn *ingest_pg_try(PGconn **slot, const char *conninfo);
+
 void add_path(const char *p);
 void walk_dir(const char *dir);
 void source_walk(const Source *sc);
 void tsv_escaped(const uint8_t *b, size_t n);
 void tsv_record(const lp_id *id, unsigned position);
-void show_entities(const char *conninfo, int ask);
+void show_entities(PGconn **pg_slot, const char *conninfo, int ask);
 void show_record_events(const File *file);
 int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int nrec, const int *want);
 int ingest_highway(const char *conninfo, const char *t0p, int threads, int do_load);

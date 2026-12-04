@@ -16,14 +16,72 @@ extern const InputDecoder shapefile_decoder;
 /* Shared process-wide scalar table (256 u8 + lazy u16/i16 decimal compositions) */
 lp_scalars *codecs_scalars(void);
 
-/* Lossless DAG realizers (image -> PNG, audio -> PCM16 WAV) */
+/* Hybrid local-table + PostgreSQL Reader DAG accessor for lossless media realization */
+typedef struct {
+    const lp_tier0_record *t0;
+    Reader                *rd;
+    PGconn                *owned_pg;
+    int                    owned_rd;
+    int                    tried_auto_db;
+    lp_idmap              *u8_map;
+    lp_idmap              *i16_map;
+} LpCodecReader;
+
+void    lp_codec_reader_init(LpCodecReader *cr, const lp_tier0_record *t0, Reader *rd);
+void    lp_codec_reader_close(LpCodecReader *cr);
+Reader *lp_codec_reader_db(LpCodecReader *cr);
+void    lp_codec_reader_prefetch_dag(LpCodecReader *cr, const lp_id *root, int max_levels);
+int     lp_codec_node_runs(LpCodecReader *cr, const lp_id *id, lp_realize_child **out_runs, size_t *out_n);
+int     lp_codec_realize_text_cr(LpCodecReader *cr, const lp_id *id, char **out, size_t *len);
+int     lp_codec_decode_u64_cr(LpCodecReader *cr, const lp_id *id, uint64_t *val);
+int     lp_codec_decode_u8_cr(LpCodecReader *cr, const lp_id *id, uint8_t *val);
+int     lp_codec_decode_i16_cr(LpCodecReader *cr, const lp_id *id, int16_t *val);
+int     lp_rgba_encode_png(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t **png_out, size_t *png_len);
+
+/* Lossless DAG realizers (local memory table fast-path + automatic/explicit DB Reader fallback) */
 int lp_image_realize_png(const lp_id *root, const lp_tier0_record *t0,
                          uint8_t **png_out, size_t *png_len);
+int lp_image_realize_png_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                uint8_t **png_out, size_t *png_len);
+int lp_image_realize(const lp_id *root, const lp_tier0_record *t0,
+                     uint8_t **png_out, size_t *png_len);
+int lp_image_realize_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                            uint8_t **png_out, size_t *png_len);
+
 int lp_audio_realize_wav(const lp_id *root, const lp_tier0_record *t0,
                          uint8_t **wav_out, size_t *wav_len);
+int lp_audio_realize_wav_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                uint8_t **wav_out, size_t *wav_len);
+int lp_audio_realize_opus(const lp_id *root, const lp_tier0_record *t0,
+                          uint8_t **opus_out, size_t *opus_len);
+int lp_audio_realize_opus_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                 uint8_t **opus_out, size_t *opus_len);
+int lp_audio_realize(const lp_id *root, const lp_tier0_record *t0,
+                     uint8_t **audio_out, size_t *audio_len);
+int lp_audio_realize_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                            uint8_t **audio_out, size_t *audio_len);
+const char *lp_audio_recipe_refers(const Recipe *r, int i);
 
-/* Realize any leaf text entity in the local node table into a malloc'd NUL string */
+int lp_video_realize_frame_png(const lp_id *root, const lp_tier0_record *t0, uint64_t frame_index,
+                               uint8_t **png_out, size_t *png_len);
+int lp_video_realize_frame_png_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                      uint64_t frame_index, uint8_t **png_out, size_t *png_len);
+int lp_video_realize_y4m(const lp_id *root, const lp_tier0_record *t0,
+                         uint8_t **y4m_out, size_t *y4m_len);
+int lp_video_realize_y4m_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                uint8_t **y4m_out, size_t *y4m_len);
+int lp_video_realize_ivf(const lp_id *root, const lp_tier0_record *t0,
+                         uint8_t **ivf_out, size_t *ivf_len);
+int lp_video_realize_ivf_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                uint8_t **ivf_out, size_t *ivf_len);
+int lp_video_realize(const lp_id *root, const lp_tier0_record *t0,
+                     uint8_t **video_out, size_t *video_len);
+int lp_video_realize_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                            uint8_t **video_out, size_t *video_len);
+
+/* Realize any leaf/composite text entity via local node table or DB Reader into a malloc'd NUL string */
 int lp_codec_realize_text(const lp_id *id, const lp_tier0_record *t0, char **out, size_t *len);
+int lp_codec_realize_text_reader(const lp_id *id, const lp_tier0_record *t0, Reader *rd, char **out, size_t *len);
 
 /* Emit claim events and attach an LP_SAID_RECORD envelope to f->said so claims persist in physicality. */
 void lp_codec_emit_claim_record(File *f, const Ref *subject, const Ref *claims, size_t nclaims);

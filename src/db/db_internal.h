@@ -48,7 +48,6 @@ static inline bool binding_point(void *context, const lp_ewkb_span *span){
 extern Fold *active_fold;
 extern Loader writer;
 extern int load_whole;
-extern int load_defer_indexes;
 
 void start_loader(const char *conninfo, int requested);
 uint8_t *recorded(PGconn **pg, int npg, const lp_id *ids, uint64_t n);

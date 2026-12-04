@@ -63,7 +63,9 @@ static int parse_toggle(const char *path, int line, const char *tok, int *out, c
 }
 
 static int firmware_parse(const char *path, int op, Firmware *out, char *err, size_t err_cap){
-    Firmware fw; memset(&fw, 0, sizeof fw);
+    Firmware *fw_heap = calloc(1, sizeof *fw_heap);
+    if (!fw_heap) return fw_fail(err, err_cap, 1, "out of memory loading firmware\n");
+    #define fw (*fw_heap)
     fw.k = 2.0; fw.lambda = 0.05; fw.fan = op == FW_SEARCH ? 512 : 4096; fw.hops = 8; fw.emit = 32;
     fw.top_within = 0; fw.fact = 2.0; fw.order_witness = 1; fw.shape = FW_FRECHET;
     fw.walks = 64; fw.steps = 4; fw.walk_fan = 512; fw.nearest = 512; fw.rounds = 2; fw.breadth = 64;
@@ -243,7 +245,7 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_ || a_[0] == '#' || b_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: usages RECIPE NAME\n", fw.path, line);
             else { snprintf(fw.usages[0], 96, "%s", a_); snprintf(fw.usages[1], 96, "%s", b_); }
-        } else if (!strcmp(tok, "equivalent") && in == FW_TRANSLATE) {
+        } else if (!strcmp(tok, "equivalent") && (in == FW_TRANSLATE || in == FW_PULL)) {
             char *nm; int k_ = 0;
             while (k_ < 5 && (nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') snprintf(fw.equiv[k_++], 96, "%s", nm);
             if (k_ < 2) rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent RECIPE NAME...\n", fw.path, line);
@@ -268,8 +270,13 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
     }
 done:
     fclose(f);
-    if (rc) return rc;
-    *out = fw;
+    if (rc) {
+        #undef fw
+        free(fw_heap);
+        return rc;
+    }
+    *out = *fw_heap;
+    free(fw_heap);
     return 0;
 }
 
@@ -287,7 +294,7 @@ static int firmware_name_chk(lp_text *c, const Firmware *fw, const char *name, l
         const char *slash = strchr(name + 1, '/');
         if (!slash || slash == name + 1 || !slash[1])
             return fw_fail(err, err_cap, 2, "%s: invalid relation reference %s; use @RECIPE/FIELD\n", fw->path, name);
-        Recipe *r; int nr = recipes_load(laplace_recipes(), &r); text = NULL;
+        Recipe *r; int nr = recipes_load_declarations(laplace_recipes(), &r); text = NULL;
         for (int i = 0; i < nr; i++) {
             if (!r[i].broken && strlen(r[i].name) == (size_t)(slash - name - 1)
                 && !memcmp(r[i].name, name + 1, (size_t)(slash - name - 1))) {

@@ -92,6 +92,9 @@ LP_SQL(ROLES_OF, 3,
 LP_SQL(KNN4D, 4,
     "SELECT ordinal, id, tier, coord, distance"
     " FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, $3::boolean, $4::smallint)")
+LP_SQL(KNN4D_TIER, 5,
+    "SELECT ordinal, id, tier, coord, distance"
+    " FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, $3::boolean, $4::smallint, $5::smallint)")
 LP_SQL(COUPLE, 6,
     "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
     " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer)")
@@ -211,10 +214,10 @@ LP_SQL(EXT_STORAGE_COMPAT, 1,
     "    AND EXISTS (SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace = ext.nsoid AND t.typname = 'blake3' AND t.typlen = 16)"
     "    AND (SELECT p.partstrat::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)"
     "         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'entity') = 'r:9'"
+    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'entity') = 'r:16'"
     "    AND (SELECT pg_catalog.string_agg(a.attname, ',' ORDER BY a.attnum)"
     "         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'entity' AND a.attnum > 0 AND NOT a.attisdropped) = 'id,tier,coord,hilbert,mask'"
+    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'entity' AND a.attnum > 0 AND NOT a.attisdropped) = 'id,coord,hilbert,mask'"
     "    AND (SELECT p.partstrat::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)"
     "         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid"
     "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'physicality') = 'r:9'"
@@ -249,29 +252,8 @@ LP_SQL(RESTORE_FUNCTION_BINDINGS, 0,
     "SELECT @extschema@.laplace_restore_function_bindings()")
 LP_SQL(SCHEMA_INDEXES, 0,
     "SELECT @extschema@.laplace_schema_indexes()")
-LP_SQL(CAN_MANAGE_INDEXES, 0,
-    "SELECT COALESCE(bool_and(pg_has_role(current_user, relowner, 'USAGE')), false) "
-    "FROM pg_class WHERE oid IN ('@extschema@.entity'::regclass, '@extschema@.physicality'::regclass, '@extschema@.consensus'::regclass)")
-LP_SQL(DROP_SECONDARY_INDEXES, 0,
-    "DROP INDEX IF EXISTS @extschema@.entity_tier_hilbert, @extschema@.entity_coord, @extschema@.entity_mask, @extschema@.physicality_paths, @extschema@.physicality_assertions, @extschema@.consensus_standing")
-LP_SQL(BUILD_IDX_ENTITY_HILBERT, 0,
-    "CREATE INDEX IF NOT EXISTS entity_tier_hilbert ON @extschema@.entity (tier, hilbert, id)")
-LP_SQL(BUILD_IDX_ENTITY_COORD, 0,
-    "CREATE INDEX IF NOT EXISTS entity_coord ON @extschema@.entity USING gist (coord @extschema@.laplace_point4d_ops)")
-LP_SQL(BUILD_IDX_ENTITY_MASK, 0,
-    "CREATE INDEX IF NOT EXISTS entity_mask ON @extschema@.entity USING gin (mask @extschema@.laplace_mask_ops) WITH (gin_pending_list_limit = 32768)")
-LP_SQL(BUILD_IDX_PHYS_PATHS, 0,
-    "CREATE INDEX IF NOT EXISTS physicality_paths ON @extschema@.physicality USING gin (path @extschema@.laplace_path_ops, mask @extschema@.laplace_mask_ops) WITH (gin_pending_list_limit = 262144)")
-LP_SQL(BUILD_IDX_PHYS_ASSERTIONS, 0,
-    "CREATE INDEX IF NOT EXISTS physicality_assertions ON @extschema@.physicality USING gin (path @extschema@.laplace_path_ops) WITH (gin_pending_list_limit = 262144) WHERE @extschema@.laplace_path_has_roles(path, 6::smallint)")
-LP_SQL(BUILD_IDX_CONSENSUS_STANDING, 0,
-    "CREATE INDEX IF NOT EXISTS consensus_standing ON @extschema@.consensus (@extschema@.laplace_confidence(rating, deviation, 2::double precision) DESC, matches DESC, claim) WHERE matches > 0")
 LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
-LP_SQL(ANALYZE_ENTITY, 0, "ANALYZE @extschema@.entity")
-LP_SQL(ANALYZE_PHYSICALITY, 0, "ANALYZE @extschema@.physicality")
-LP_SQL(ANALYZE_ATTESTATION, 0, "ANALYZE @extschema@.attestation")
-LP_SQL(ANALYZE_CONSENSUS, 0, "ANALYZE @extschema@.consensus")
 LP_SQL(PARENTS_NEED_ANALYZE, 0,
     "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_user_tables"
     " WHERE schemaname = '@extschema@'"
@@ -382,6 +364,8 @@ LP_SQL(ENTITIES_ORDINAL_HILBERT, 1,
     "SELECT ordinal, hilbert FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
 LP_SQL(ENTITIES_TIER_MASK, 1,
     "SELECT tier, mask FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
+LP_SQL(ENTITIES_ORDINAL_MASK, 1,
+    "SELECT ordinal, tier, mask FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
 LP_SQL(PHYSICALITIES_BY_ID, 1,
     "SELECT path, tier, mask, mask::text FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
 
@@ -402,9 +386,9 @@ LP_SQL(TEST_READ_SETTINGS, 0,
     "SELECT pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('transaction_isolation')")
 LP_SQL(TEST_FORBIDDEN_DELETE, 0,
     "DELETE FROM @extschema@.entity WHERE false")
-LP_SQL(TEST_INSERT_PROBE_ENTITY, 7,
-    "INSERT INTO @extschema@.entity(id, tier, coord, hilbert)"
-    " VALUES ($1::@extschema@.blake3, $2::smallint, @postgis@.ST_MakePoint($3::float8, $4::float8, $5::float8, $6::float8), $7::bigint)")
+LP_SQL(TEST_INSERT_PROBE_ENTITY, 6,
+    "INSERT INTO @extschema@.entity(id, coord, hilbert)"
+    " VALUES ($1::@extschema@.blake3, @postgis@.ST_MakePoint($2::float8, $3::float8, $4::float8, $5::float8), $6::bigint)")
 LP_SQL(TEST_INSERT_PROBE_PATH, 3,
     "INSERT INTO @extschema@.physicality(entity, tier, path)"
     " VALUES ($1::@extschema@.blake3, $2::smallint, @postgis@.ST_GeomFromEWKB($3::bytea))")
@@ -420,8 +404,8 @@ LP_SQL(TEST_INSERT_READER_NODES, 8,
     " FROM unnest($1::@extschema@.blake3[], $2::smallint[], $3::float8[], $4::float8[], $5::float8[], $6::float8[], $7::bigint[], $8::bytea[])"
     "  AS u(id, tier, x, y, z, m, hilbert, ewkb)"
     "), added AS ("
-    " INSERT INTO @extschema@.entity(id, tier, coord, hilbert)"
-    " SELECT n.id, n.tier, n.coord, n.hilbert FROM node n"
+    " INSERT INTO @extschema@.entity(id, coord, hilbert)"
+    " SELECT n.id, n.coord, n.hilbert FROM node n"
     " WHERE NOT EXISTS (SELECT 1 FROM @extschema@.entity e WHERE e.id OPERATOR(@extschema@.=) n.id)"
     " RETURNING id"
     "), paths AS ("
@@ -449,6 +433,9 @@ LP_SQL(TEST_PROBE_COMPOSED, 2,
 LP_SQL(SALIENCE, 2,
     "SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience"
     " FROM @extschema@.laplace_salience($1::@extschema@.blake3[], $2::@extschema@.blake3[])")
+LP_SQL(SALIENCE_DF, 1,
+    "SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience"
+    " FROM @extschema@.laplace_salience_df($1::@extschema@.blake3[])")
 LP_SQL(STANDINGS_SCOPED, 2,
     "SELECT ordinal, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_standings_scoped($1::@extschema@.blake3[], $2::@extschema@.blake3[])")

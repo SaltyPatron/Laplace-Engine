@@ -505,12 +505,14 @@ static void compile_semantic_paths(Say *say, const char *recipe){
     compile_targets(say, say->dis, say->ndis, recipe); compile_targets(say, say->val, say->nval, recipe);
     for (int i=0; i<say->nadmission; i++) {
         const Dis *reference=NULL;
-        for (int j=0; j<say->ndis; j++) if (!strcmp(say->dis[j].name,say->admission[i].field)) reference=&say->dis[j];
-        int valid=reference && reference->what==D_REFER && !reference->when && reference->ntargets &&
-            !reference->under[0] && !reference->key_radix && !reference->pair_scoped && !reference->k.has_re && !reference->k.nas;
+        for (int j=0; j<say->ndis; j++)
+            if (!strcmp(say->dis[j].name,say->admission[i].field) && say->dis[j].what==D_REFER && say->dis[j].when==say->admission[i].when)
+                reference=&say->dis[j];
+        int valid=reference && reference->what==D_REFER && reference->when==say->admission[i].when && reference->ntargets &&
+            !reference->under[0] && !reference->key_radix && !reference->k.has_re && !reference->k.nas;
         for (int j=0; valid && j<reference->ntargets; j++)
             if (reference->targets[j].local || reference->targets[j].within || reference->targets[j].constructor) valid=0;
-        if (!valid) { fprintf(stderr,"%s: admit references requires an unconditional, direct external reference: %s\n",recipe,say->admission[i].field);exit(2); }
+        if (!valid) { fprintf(stderr,"%s: admit references requires a direct external or pair-scoped reference: %s\n",recipe,say->admission[i].field);exit(2); }
         say->admission[i].reference=reference;
     }
     compile_diagnostics(say->dis, say->ndis); compile_diagnostics(say->val, say->nval);

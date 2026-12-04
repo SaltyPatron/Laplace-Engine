@@ -98,6 +98,11 @@ static void expand(Reader *r,const lp_id *id,Out *out){
         exit(1);
     }
 }
+void reader_prefetch_direct(Reader *r,const lp_id *ids,size_t count){
+    if(!r || !ids || !count)return;
+    for(size_t i=0;i<count;i++)reader_want(r,ids+i);
+    fetch(r);
+}
 void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
     if(!count)return;
     Out out={.limit=limit?limit:SIZE_MAX,.cap=64};out.b=malloc(out.cap);

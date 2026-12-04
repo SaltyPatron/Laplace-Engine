@@ -303,7 +303,8 @@ static Ref comp_tuple(const Ref *k, size_t n){ Ref x = compose(k, (uint32_t)n, r
 typedef struct { RefCache *rc; RV nags, fide_claims; long errs; char err[160]; uint64_t plies, castles; } Rd;
 
 static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
-                  Ref *line, Ref *clocks, int *has_clocks, Ref *notes, int *has_notes, Ref *end){
+                  Ref *line, Ref *clocks, int *has_clocks, Ref *notes, int *has_notes, Ref *end,
+                  Ref **traj_out, size_t *ntraj_out){
     Bd b = *b0;
     RV traj = { 0 }, note_entries = { 0 };
     Ref P = r_position(r->rc, &b);
@@ -359,7 +360,7 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
                 rv(&r->nags, Pb); rv(&r->nags, P); rv(&r->nags, nag);
             } else if (x->var && x->var->n) {
                 Ref vl, vc, vn; int hvc = 0, hvn = 0;
-                if (!replay(r, x->var, &before, 0, &vl, &vc, &hvc, &vn, &hvn, NULL)) return 0;
+                if (!replay(r, x->var, &before, 0, &vl, &vc, &hvc, &vn, &hvn, NULL, NULL, NULL)) return 0;
                 if (hvn) { Ref two[2] = { vl, vn }; rv(&items, comp_tuple(two, 2)); }
                 else rv(&items, vl);
             }
@@ -382,6 +383,8 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
         *has_notes = 1;
     }
     if (end) *end = P;
+    if (traj_out) *traj_out = traj.c;
+    if (ntraj_out) *ntraj_out = traj.n;
     return 1;
 }
 
@@ -391,6 +394,8 @@ typedef struct {
     const Rules *rules;
     Bd b0;
     Ref line, end;
+    Ref *traj;
+    size_t ntraj;
     int ok;
 } Start;
 
@@ -530,7 +535,7 @@ static int game_content(Rd *rd, const Game *g, Start *st, Ref *rec){
     Ref clocks = dash, notes = dash;
     int has_clocks = 0, has_notes = 0;
     if (st->ok && !g->bad) {
-        st->ok = replay(rd, &g->main, &st->b0, 1, &st->line, &clocks, &has_clocks, &notes, &has_notes, &st->end);
+        st->ok = replay(rd, &g->main, &st->b0, 1, &st->line, &clocks, &has_clocks, &notes, &has_notes, &st->end, &st->traj, &st->ntraj);
     } else if (st->ok) {
         st->ok = 0; snprintf(rd->err, sizeof rd->err, "its variations are not closed");
     } else if (!st->rules) {
@@ -640,14 +645,36 @@ static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecor
         for (size_t i = 0; i + 2 < rd.fide_claims.n; i += 3) member(f, rec, &rd.fide_claims.c[i], 3, &pos);
         if (ok && kind == K_PLAYED) played++;
         /* Game-altitude outcome: attest the pure board-state trajectory [P0..Pn] once with the game's result
-         * (1-0 -> 1.0, 1/2-1/2 -> 0.5, 0-1 -> 0.0), never synthetic per-move [P_k, P_{k+1}] win/loss claims. */
+         * (1-0 -> 1.0, 1/2-1/2 -> 0.5, 0-1 -> 0.0), never synthetic per-move [P_k, P_{k+1}] win/loss claims.
+         * Non-Standard laws (Chess960, Antichess, Atomic, Three-check, Crazyhouse, KotH, Horde, Racing Kings)
+         * scope the trajectory directly as [variant_tag, P0, P1, ..., Pn] so GIN laplace_path_ops intersects
+         * variant + positions in one pass with zero cross-variant contamination into Standard chess. */
+        int non_standard = !lp_chess_is_standard_law(st.rules);
         if (ok && kind == K_PLAYED && outcome && g.main.n > 0) {
             float score = rl == 7 ? 0.5f : (result[0] == '1' ? 1.0f : 0.0f);
-            Ref p1[1] = { line };
-            member(f, rec, p1, 1, &pos);
+            if (non_standard && st.rules && st.rules->name[0] && st.ntraj > 0) {
+                Ref *vt = arena_alloc(&chess_arena, sizeof(Ref) * (1u + st.ntraj));
+                vt[0] = r_text((const uint8_t *)st.rules->name, strlen(st.rules->name));
+                memcpy(vt + 1, st.traj, sizeof(Ref) * st.ntraj);
+                member(f, rec, vt, (int)(1u + st.ntraj), &pos);
+            } else {
+                Ref p1[1] = { line };
+                member(f, rec, p1, 1, &pos);
+            }
             f->ev.e[f->ev.n - 1].score = score;
         }
-        if (ok && kind == K_PUZZLE) { Ref p1[1] = { line }; member(f, rec, p1, 1, &pos); puzzle++; }
+        if (ok && kind == K_PUZZLE) {
+            if (non_standard && st.rules && st.rules->name[0] && st.ntraj > 0) {
+                Ref *vt = arena_alloc(&chess_arena, sizeof(Ref) * (1u + st.ntraj));
+                vt[0] = r_text((const uint8_t *)st.rules->name, strlen(st.rules->name));
+                memcpy(vt + 1, st.traj, sizeof(Ref) * st.ntraj);
+                member(f, rec, vt, (int)(1u + st.ntraj), &pos);
+            } else {
+                Ref p1[1] = { line };
+                member(f, rec, p1, 1, &pos);
+            }
+            puzzle++;
+        }
         if (ok && kind == K_STUDY) study++;
         if (ok) for (size_t i = 0; i + 2 < rd.nags.n; i += 3) member(f, rec, &rd.nags.c[i], 3, &pos);
 

@@ -122,6 +122,18 @@ Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
     return holders_scoped(pg,keys,n,-1,1,1,with,-1,3,0,witnesses,nwitnesses,scoped,NULL,nout);
 }
+Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,int cap,
+                            const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
+    return holders_scoped(pg,keys,n,-1,1,0,with,cap,2,0,witnesses,nwitnesses,scoped,NULL,nout);
+}
+Hold *holds_both_capped_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,int cap,
+                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
+    return holders_scoped(pg,keys,n,-1,1,1,with,cap,3,0,witnesses,nwitnesses,scoped,NULL,nout);
+}
+Hold *holds_pair_capped_scoped(PGconn *pg,const lp_id *a,const lp_id *b,int cap,
+                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
+    return holds_both_capped_scoped(pg,a,1,b,cap,witnesses,nwitnesses,scoped,nout);
+}
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout){
     *nout=0;
     if(!pg || !occ || nocc<=0)return NULL;
@@ -145,6 +157,70 @@ LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *sco
     PQclear(rows);args_free(&args);
     *nout=nr;
     return out;
+}
+LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout){
+    *nout=0;
+    if(!pg || !ids || nids<=0)return NULL;
+    Args args={0};
+    arg_ids(&args,ids,(size_t)nids);
+    PGresult *rows=db_call(pg,LP_SQL_SALIENCE_DF,&args);
+    int nr=PQntuples(rows);
+    LpSalienceRow *out=calloc((size_t)(nr?nr:1),sizeof *out);
+    for(int r=0;r<nr;r++){
+        out[r].ord=col_i32(rows,r,0);
+        out[r].id=*col_id(rows,r,1);
+        out[r].tier=col_i16(rows,r,2);
+        out[r].df=col_i64(rows,r,3);
+        out[r].total=col_i64(rows,r,4);
+        out[r].info_bits=col_f64(rows,r,5);
+        out[r].span_lift=col_f64(rows,r,6);
+        out[r].loss_contrast=col_f64(rows,r,7);
+        out[r].salience=col_f64(rows,r,8);
+    }
+    PQclear(rows);args_free(&args);
+    *nout=nr;
+    return out;
+}
+void entity_masks_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has){
+    if(masks && n>0)memset(masks,0,sizeof(uint64_t)*(size_t)n);
+    if(has && n>0)memset(has,0,(size_t)n);
+    if(!pg || !ids || n<=0)return;
+    Args args={0};
+    arg_ids(&args,ids,(size_t)n);
+    PGresult *rows=db_call(pg,LP_SQL_ENTITIES_ORDINAL_MASK,&args);
+    int nr=PQntuples(rows);
+    for(int r=0;r<nr;r++){
+        int64_t ord=col_i64(rows,r,0);
+        if(ord>=1 && ord<=n){
+            if(masks)masks[ord-1]=(uint64_t)col_i64(rows,r,2);
+            if(has)has[ord-1]=1;
+        }
+    }
+    PQclear(rows);args_free(&args);
+}
+void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has){
+    if(ratings && n>0)memset(ratings,0,sizeof(lp_rating)*(size_t)n);
+    if(matches && n>0)memset(matches,0,sizeof(int64_t)*(size_t)n);
+    if(has && n>0)memset(has,0,(size_t)n);
+    if(!pg || !ids || n<=0)return;
+    Args args={0};
+    for(int begin=0;begin<n;){
+        int amount=n-begin;if(amount>DB_ID_WINDOW)amount=DB_ID_WINDOW;
+        args_reset(&args);arg_ids(&args,ids+begin,(size_t)amount);
+        PGresult *rows=db_call(pg,LP_SQL_STANDINGS,&args);
+        int nr=PQntuples(rows);
+        for(int r=0;r<nr;r++){
+            int64_t ord=col_i64(rows,r,0);
+            if(ord>=1 && ord<=amount){
+                int idx=begin+(int)ord-1;
+                if(ratings)ratings[idx]=col_rating(rows,r,1);
+                if(matches)matches[idx]=col_i64(rows,r,4);
+                if(has)has[idx]=1;
+            }
+        }
+        PQclear(rows);begin+=amount;
+    }
+    args_free(&args);
 }
 long holds_count(PGconn *pg,const lp_id *keys,int n,int kind){
     if(!n)return 0;Args args={0};arg_ids(&args,keys,(size_t)n);arg_i16(&args,(int16_t)kind);

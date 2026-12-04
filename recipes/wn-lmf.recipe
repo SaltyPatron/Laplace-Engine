@@ -76,7 +76,8 @@ content Requires.version
 # written ([dog, n]); lexfile: a value of the lexicographer files the highway lists ([synset, noun.animal]); ili: the
 # concept the synset's ILI names, a value of the ILI road class; relType: a value of WN-LMF's relation list (the DTD's
 # relType enumeration: hypernym, antonym, ...), the relation of a SenseRelation or SynsetRelation.
-value - partOfSpeech relType
+value upos partOfSpeech
+value - relType
 value lexfile lexfile
 value ili ili
 # adjposition: the DTD's adjposition (a|ip|p), Princeton WordNet's adjective markers, wninput(5WN): "An adjective may be

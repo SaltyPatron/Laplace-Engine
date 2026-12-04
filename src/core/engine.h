@@ -43,6 +43,7 @@ int cmd_flags(int argc, char **argv);
 int cmd_highway(int argc, char **argv);
 int cmd_bench(int argc, char **argv);
 int cmd_model(int argc, char **argv);
+int cmd_mold(int argc, char **argv);
 int cmd_held(int argc, char **argv);                                  /* provenance.c: who said a claim, a walk up from it to the trunks that hold it */
 int cmd_replay(int argc, char **argv);                                /* provenance.c: standings from containment alone, against the recorded */
 int cmd_structure(int argc, char **argv);
@@ -149,6 +150,7 @@ typedef struct {
     int runtime;                                      /* a witness named at run time (laplace witness): no directory of recipes, its files read as any format reads them */
 } Source;
 int     recipes_load(const char *dir, Recipe **out);
+int     recipes_load_declarations(const char *dir, Recipe **out);
 const char *recipes_directory(void);                /* selected estate, including an explicit -r */
 int     recipes_catalog(const char *dir, FILE *out, int json);
 int     source_named(const Source *source, const char *name);
@@ -234,6 +236,7 @@ int say_source_poll(source_file_ready_fn, void *);
 int say_source_end(source_file_ready_fn, void *);
 int say_has_keys(const Recipe *);
 int say_reads_keys(const Recipe *);                                       /* any keyed reference, including this recipe's own declarations */
+int say_reads_source_keys(const Recipe *);                                /* any non-local cross-file keyed reference */
 /* The highway, read from the resources by their recipes (types, keyed, alias, maps lines): what a file says of its
  * types, handed over in the file's order (highway.c keeps them). */
 typedef struct Hw Hw;
@@ -314,8 +317,6 @@ Attested *lp_provenance_of(PGconn *, const lp_id *, size_t, int files, int *nout
 int standings_replay(PGconn *pg, const lp_id *claims, size_t n, uint64_t *played, uint64_t *orphaned);   /* their standings again, from the witnesses that hold them */
 int db_all_recorded(const char *conninfo, const lp_id *ids, const uint8_t *tiers, uint64_t n);   /* every one of them recorded (in its tier's partition) */
 int merge(const char *conninfo, int npg, LoadStats *stats); /* source publication and its measured assertions */
-int db_defer_secondary_indexes(const char *conninfo, int required);
-int db_restore_secondary_indexes(const char *conninfo);
 int lp_stage_publish_fast(PGconn *pg, Fold *f, const LoadWitness *roots, size_t nroots, File *files, int nfiles, LoadStats *st);
 uint8_t *db_recorded(const char *conninfo, const lp_id *ids, uint64_t n);   /* which are recorded, real tables or stage: nothing written */
 int cmd_merge(int argc, char **argv);

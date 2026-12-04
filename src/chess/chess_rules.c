@@ -258,10 +258,24 @@ unsigned castle_mask(const Bd *b, int c){
     if (ks >= 0) m |= 0x80u >> (ks & 7); for (int f = 0; f < 8; f++) if (b->rights[c] & (1u << f)) m |= 0x80u >> f;
     return m;
 }
+/* Whether a pawn en passant capture is structurally possible on b->ep before full legal move generation:
+ * checks that b->ep is empty, the double-pushed enemy pawn stands on the 5th/4th rank (or 3rd under first_double),
+ * and at least one adjacent friendly pawn stands beside it on that rank. */
+static int has_ep_pawn_candidate(const Bd *b){
+    if (b->ep < 0 || b->ep >= 64 || b->sq[b->ep] != 0) return 0;
+    int c = b->side, sg = c ? -1 : 1, dr = c ? -1 : 1;
+    int ep_f = b->ep & 7, pawn_r = (b->ep >> 3) - dr;
+    if (pawn_r < 0 || pawn_r >= 8) return 0;
+    if (b->sq[pawn_r * 8 + ep_f] != -sg * PAWN) return 0;
+    if (ep_f > 0 && b->sq[pawn_r * 8 + ep_f - 1] == sg * PAWN) return 1;
+    if (ep_f < 7 && b->sq[pawn_r * 8 + ep_f + 1] == sg * PAWN) return 1;
+    return 0;
+}
 /* The en passant square of the position: only where a pawn can take on it by a legal move (otherwise the same
  * position would have two identities). */
 int ep_square(const Bd *b){
-    if (b->ep < 0) return -1; Mv m[LP_CHESS_MOVES]; int n = gen(b, m);
+    if (!has_ep_pawn_candidate(b)) return -1;
+    Mv m[LP_CHESS_MOVES]; int n = gen(b, m);
     for (int i = 0; i < n; i++) if (m[i].ep) return b->ep;
     return -1;
 }
@@ -375,6 +389,13 @@ const LpChessLaw *lp_chess_law_named(const char *v, size_t l){
 }
 const char *lp_chess_law_name(int i){ lp_chess_law_named(NULL, 0); return i >= 0 && i < NNAMES ? NAMES[i] : NULL; }
 LpChessSearchPolicy lp_chess_search_policy(void){ lp_chess_law_named(NULL, 0); return LSEARCH; }
+int lp_chess_is_standard_law(const LpChessLaw *law){
+    if (!law) return 1;
+    return law->castles && !law->c960 && !law->drops && !law->explodes &&
+           !law->forced && !law->unroyal && !law->king_promotes &&
+           !law->first_double && !law->no_check && !law->checks &&
+           !law->goal && !law->start[0];
+}
 
 /* ---- chess as content: the IDs a client computes from tier 0 alone (Native's lp_id_*), and the same as Refs in the
  * node table when a file is read (compose) */
@@ -460,6 +481,85 @@ static int chess_t0_ensure(void){
     }
     __atomic_store_n(&g_chess_t0_state, 2, __ATOMIC_RELEASE);
     return g_chess_t0 != NULL;
+}
+
+static int g_var_tag_state = 0;
+static lp_id g_law_var_ids[32];
+static uint8_t g_law_var_valid[32];
+static lp_id g_known_var_ids[64];
+static int g_nknown_var_ids = 0;
+
+static void known_var_id_add(const lp_id *id){
+    for (int i = 0; i < g_nknown_var_ids; i++) if (lp_id_eq(&g_known_var_ids[i], id)) return;
+    if (g_nknown_var_ids < 64) g_known_var_ids[g_nknown_var_ids++] = *id;
+}
+
+static int chess_var_tags_ensure(void){
+    int st = __atomic_load_n(&g_var_tag_state, __ATOMIC_ACQUIRE);
+    if (st == 2) return g_nknown_var_ids > 0;
+    lp_chess_law_named(NULL, 0);
+    if (!chess_t0_ensure()) return 0;
+    int expect = 0;
+    if (!__atomic_compare_exchange_n(&g_var_tag_state, &expect, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&g_var_tag_state, __ATOMIC_ACQUIRE) != 2) ;
+        return g_nknown_var_ids > 0;
+    }
+    lp_text *tx = lp_text_new(g_chess_t0);
+    if (tx) {
+        for (int i = 0; i < NLAWS && i < 32; i++) {
+            if (lp_chess_is_standard_law(&LAWS[i]) || !LAWS[i].name[0]) continue;
+            if (lp_text_id(tx, LAWS[i].name, strlen(LAWS[i].name), &g_law_var_ids[i])) {
+                g_law_var_valid[i] = 1;
+                known_var_id_add(&g_law_var_ids[i]);
+            }
+        }
+        static const char *const SHIPPED_VARIANTS[] = {
+            "Chess960", "Crazyhouse", "King of the Hill", "Three-check",
+            "Atomic", "Antichess", "Horde", "Racing Kings"
+        };
+        for (size_t i = 0; i < sizeof SHIPPED_VARIANTS / sizeof SHIPPED_VARIANTS[0]; i++) {
+            lp_id vid;
+            if (lp_text_id(tx, SHIPPED_VARIANTS[i], strlen(SHIPPED_VARIANTS[i]), &vid)) {
+                known_var_id_add(&vid);
+            }
+        }
+        lp_text_free(tx);
+    }
+    __atomic_store_n(&g_var_tag_state, 2, __ATOMIC_RELEASE);
+    return g_nknown_var_ids > 0;
+}
+
+int lp_chess_variant_tag_id(const LpChessLaw *law, lp_id *out){
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!law || lp_chess_is_standard_law(law) || !law->name[0]) return 0;
+    if (!chess_var_tags_ensure()) return 0;
+    if (law >= &LAWS[0] && law < &LAWS[NLAWS]) {
+        ptrdiff_t idx = law - &LAWS[0];
+        if (idx >= 0 && idx < 32 && g_law_var_valid[idx]) {
+            *out = g_law_var_ids[idx];
+            return 1;
+        }
+    }
+    for (int i = 0; i < NLAWS && i < 32; i++) {
+        if (g_law_var_valid[i] && strcmp(LAWS[i].name, law->name) == 0) {
+            *out = g_law_var_ids[i];
+            return 1;
+        }
+    }
+    lp_text *tx = lp_text_new(g_chess_t0);
+    if (!tx) return 0;
+    bool ok = lp_text_id(tx, law->name, strlen(law->name), out);
+    lp_text_free(tx);
+    return ok ? 1 : 0;
+}
+
+int lp_chess_is_variant_tag_id(const lp_id *id){
+    if (!id || !chess_var_tags_ensure()) return 0;
+    for (int i = 0; i < g_nknown_var_ids; i++) {
+        if (lp_id_eq(&g_known_var_ids[i], id)) return 1;
+    }
+    return 0;
 }
 
 static void coord_number(unsigned v, lp_coord *out, int16_t *tier){

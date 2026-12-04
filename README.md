@@ -1,3 +1,3 @@
 # Laplace-Engine
 
-Documentation: [Laplace-Wiki](https://github.com/SaltyPatron/Laplace-Wiki/tree/main/Repositories/Laplace-Engine).
+Documentation: [Laplace-Wiki — Engine & CLI Reference](https://github.com/SaltyPatron/Laplace-Wiki/blob/main/Reference/CLI.md).

@@ -1,21 +1,5 @@
 name civil-comments-comments-parquet
-# Direct HF Parquet companion to comments.recipe (omits 'like' because like overwrites 'input decode parquet').
+# Direct HF Parquet companion to comments.recipe, inheriting its schema and scoring via like.
 match data/*.parquet
+like civil-comments-comments
 input decode parquet
-
-tier row by \n
-header
-escaped \
-tier field by \t
-
-thing row text
-content text toxicity severe_toxicity obscene threat insult identity_attack sexual_explicit
-score row toxicity from 0 to 1
-relation "toxicity" toxicity
-relation "severe_toxicity" severe_toxicity
-relation "obscene" obscene
-relation "threat" threat
-relation "insult" insult
-relation "identity_attack" identity_attack
-relation "sexually_explicit" sexual_explicit
-attest row toxicity severe_toxicity obscene threat insult identity_attack sexual_explicit

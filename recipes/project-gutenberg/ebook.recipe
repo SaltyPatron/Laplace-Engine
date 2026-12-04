@@ -1,9 +1,33 @@
 name project-gutenberg-ebook
 # Plain-text books from Project Gutenberg (E:\Data\Ingest\ProjectGutenberg\text\*.txt).
-# `input decode gutenberg` (gutenberg_decoder.h) strips the Project Gutenberg preamble,
-# `*** START OF ... ***` / `*** END OF ... ***` markers, and license postamble cleanly
-# into UTF-8 body text for `grammar text` (and passes through texts lacking markers
-# such as euclid.txt or newton_principia_en.txt).
+# `input decode gutenberg-tsv` (gutenberg_decoder.h) separates Project Gutenberg header
+# bibliographic metadata (title, author, language, release_date, ebook) from unwrapped
+# work body paragraphs (stripping START/END markers and license postamble), so .txt
+# paragraphs decompose cleanly through UAX #29 (`grammar text`) and converge with .epub.
 match *.txt
-grammar text
-input decode gutenberg
+input decode gutenberg-tsv
+
+tier row by \n
+header
+tier field by \t
+
+content title author release_date ebook paragraph
+type language language node
+
+thing row paragraph
+thing row title
+thing row literal "Project Gutenberg eBook" ebook
+relation "title" title
+relation "author" author
+relation "language" language
+relation "release date" release_date
+relation "Project Gutenberg eBook" ebook
+
+when paragraph matches ^$
+attest row author language release_date ebook
+always
+
+when paragraph matches .
+attest row title ebook
+attest row author language release_date of title
+always

@@ -194,4 +194,5 @@ relate row DEPREL to HEAD alone
 always
 attest row MISC
 attest record note:translit note:text_en note:text_ortho note:text_orth note:text_transcription note:text_orig
-tree record row HEAD DEPREL
+# Sentence surface trajectories (line 15) and flat attested dependency edges (line 193) preserve every token and
+# head-dependent relation without recursively nesting parse chains into synthetic tier-8..192 entities.

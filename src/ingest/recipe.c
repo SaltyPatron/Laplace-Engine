@@ -150,33 +150,59 @@ void comment_off(char *line){
 static void rest_of(char *into, size_t cap){ char *rest = strtok(NULL, "\r\n"); if (!rest) return; while (*rest == ' ' || *rest == '\t') rest++; snprintf(into, cap, "%s", rest); }
 static const char *metadata_root;
 const char *recipes_directory(void){ return metadata_root ? metadata_root : laplace_recipes(); }
-static int recipe_parse(const char *path, Recipe *r, int metadata){
+static int recipe_file_has_like(const char *path){
     FILE *f = fopen(path, "r"); if (!f) return 0;
-    memset(r, 0, sizeof *r); char line[4096];
-    blake3_hasher program; blake3_hasher_init(&program); r->program_state = &program;
+    char line[4096]; int found = 0;
+    while (!found && fgets(line, sizeof line, f)) {
+        comment_off(line);
+        char *tok = strtok(line, " \t\r\n");
+        if (tok && !strcmp(tok, "like") && strtok(NULL, " \t\r\n")) found = 1;
+    }
+    fclose(f);
+    return found;
+}
+typedef struct {
+    int parent;
+    int has_body;
+    int has_input;              /* 0: inherited, 1: input decode, 2: input length-prefix */
+    int has_product;
+    const InputDecoder *decoder;
+    InputFrame input_frame;
+    char product_name[64];
+} RecipeOverlay;
+static int recipe_apply_file(const char *path, Recipe *r, int metadata, int is_derived){
+    FILE *f = fopen(path, "r"); if (!f) return 0;
+    char line[4096];
+    int seen_match = 0, seen_interp = 0, seen_input = 0, seen_product = 0;
     while (fgets(line, sizeof line, f)) {
         comment_off(line); recipe_program_line(r, path, line); char whole[4096]; snprintf(whole, sizeof whole, "%s", line);
         char *tok = strtok(line, " \t\r\n"); if (!tok) continue;
         if (!strcmp(tok, "name")) { tok = strtok(NULL, " \t\r\n"); if (tok) snprintf(r->name, sizeof r->name, "%s", tok); }
-        else if (!strcmp(tok, "match")) while ((tok = strtok(NULL, " \t\r\n"))) {
-            if (r->nmatch == (int)(sizeof r->match / sizeof r->match[0]) || strlen(tok) >= sizeof r->match[0]) {
-                fprintf(stderr, "%s: too many or overlong match patterns\n", path); fclose(f); r->program_state = NULL; return 0;
+        else if (!strcmp(tok, "match")) {
+            if (is_derived && !seen_match) { r->nmatch = 0; seen_match = 1; }
+            while ((tok = strtok(NULL, " \t\r\n"))) {
+                if (r->nmatch == (int)(sizeof r->match / sizeof r->match[0]) || strlen(tok) >= sizeof r->match[0]) {
+                    fprintf(stderr, "%s: too many or overlong match patterns\n", path); fclose(f); return 0;
+                }
+                snprintf(r->match[r->nmatch++], sizeof r->match[0], "%s", tok);
             }
-            snprintf(r->match[r->nmatch++], sizeof r->match[0], "%s", tok);
         }
-        else if (!strcmp(tok, "interpreter")) while ((tok = strtok(NULL, " \t\r\n"))) {
-            if (r->ninterpreter == (int)(sizeof r->interpreter / sizeof r->interpreter[0]) || strlen(tok) >= sizeof r->interpreter[0]) {
-                fprintf(stderr, "%s: too many or overlong interpreters\n", path); fclose(f); r->program_state = NULL; return 0;
+        else if (!strcmp(tok, "interpreter")) {
+            if (is_derived && !seen_interp) { r->ninterpreter = 0; seen_interp = 1; }
+            while ((tok = strtok(NULL, " \t\r\n"))) {
+                if (r->ninterpreter == (int)(sizeof r->interpreter / sizeof r->interpreter[0]) || strlen(tok) >= sizeof r->interpreter[0]) {
+                    fprintf(stderr, "%s: too many or overlong interpreters\n", path); fclose(f); return 0;
+                }
+                snprintf(r->interpreter[r->ninterpreter++], sizeof r->interpreter[0], "%s", tok);
             }
-            snprintf(r->interpreter[r->ninterpreter++], sizeof r->interpreter[0], "%s", tok);
         }
         else if (!strcmp(tok, "grammar")) { tok = strtok(NULL, " \t\r\n"); if (tok) snprintf(r->grammar, sizeof r->grammar, "%s", tok); r->native = native_grammar(r->grammar); }
         else if (!strcmp(tok, "class")) r->trust = class_trust(path, strtok(NULL, " \t\r\n"));
         else if (!strcmp(tok, "trust") || !strcmp(tok, "deviation")) trust_by_number(path, tok);
-        else if (!strcmp(tok, "like")) { tok = strtok(NULL, " \t\r\n"); if (tok) snprintf(r->like, sizeof r->like, "%s", tok); }
+        else if (!strcmp(tok, "like")) { tok = strtok(NULL, " \t\r\n"); if (!is_derived && tok) snprintf(r->like, sizeof r->like, "%s", tok); }
         else if (!strcmp(tok, "witness")) rest_of(r->witness, sizeof r->witness);
         else if (!strcmp(tok, "lineage")) rest_of(r->lineage, sizeof r->lineage);
-        else if (metadata && !strcmp(tok, "format")) {
+        else if (metadata == 1 && !strcmp(tok, "format")) {
             tok = strtok(NULL, " \t\r\n"); char fp[4096];
             if (!tok || strchr(tok, '/') || strchr(tok, '\\') || strstr(tok, "..")) { fclose(f); return 0; }
             snprintf(fp, sizeof fp, "%s/formats/%s.format", metadata_root, tok);
@@ -188,40 +214,49 @@ static int recipe_parse(const char *path, Recipe *r, int metadata){
         }
         else if (!strcmp(tok, "product-format")) {
             char name[64], *argument = strtok(NULL, " \t\r\n");
-            if (!argument || strlen(argument) >= sizeof name || strtok(NULL, " \t\r\n")) { fclose(f); r->program_state = NULL; return 0; }
+            if (seen_product || !argument || strlen(argument) >= sizeof name || strtok(NULL, " \t\r\n")) { fclose(f); return 0; }
+            seen_product = 1;
             snprintf(name, sizeof name, "%s", argument);
-            if (!metadata && !recipe_product_format(r, name)) { fclose(f); r->program_state = NULL; return 0; }
+            if (!metadata && !recipe_product_format(r, name)) { fclose(f); return 0; }
         }
-        else if (metadata) continue;                                    /* inventory needs no grammar, cache or database */
+        else if (metadata == 1) continue;                               /* inventory needs no grammar, cache or database */
         else if (!strcmp(tok, "input")) {                              /* input decode NAME (any grammar) or length-prefix ENCODING */
+            if (metadata == 2) continue;
             char *kind = strtok(NULL, " \t\r\n"), *name = strtok(NULL, " \t\r\n");
+            int conflict = seen_input || (!is_derived && (r->decoder != NULL || r->input_frame.width != 0));
             if (kind && !strcmp(kind, "decode")) {
                 const InputDecoder *decoder = name ? input_decoder(name) : NULL;
-                if (!decoder || r->decoder || r->input_frame.width || strtok(NULL, " \t\r\n")) {
+                if (!decoder || conflict || strtok(NULL, " \t\r\n")) {
                     fprintf(stderr, "%s: input decode NAME (once; a decoder the engine holds: grammars.c)\n", path);
-                    fclose(f); r->program_state = NULL; return 0;
+                    fclose(f); return 0;
                 }
+                seen_input = 1;
                 r->decoder = decoder;
+                memset(&r->input_frame, 0, sizeof r->input_frame);
             } else if (!r->native && kind && !strcmp(kind, "length-prefix") && name) {
                 InputFrame frame;
-                if (strtok(NULL, " \t\r\n") || r->input_frame.width || r->decoder || !input_frame_encoding(&frame, name)) {
+                if (strtok(NULL, " \t\r\n") || conflict || !input_frame_encoding(&frame, name)) {
                     fprintf(stderr, "%s: input length-prefix u8|u16le|u16be|u32le|u32be|u64le|u64be (once)\n", path);
-                    fclose(f); r->program_state = NULL; return 0;
+                    fclose(f); return 0;
                 }
+                seen_input = 1;
                 r->input_frame = frame;
+                r->decoder = NULL;
             } else {
                 fprintf(stderr, "%s: input decode NAME%s\n", path, r->native ? "" : " | length-prefix ENCODING");
-                fclose(f); r->program_state = NULL; return 0;
+                fclose(f); return 0;
             }
         }
         else { int sv = r->native ? r->native->says(r, path, tok)           /* a line of the native grammar the recipe names */
                               : say_says(r, path, tok);                     /* the file's layout and the disposition of its parts */
             if (sv > 0 && !r->native) say_mentions(r, whole);              /* its words: a part named in none is left open */
             if (!sv) fprintf(stderr, "%s: \"%s\" is not something a recipe says\n", path, tok);
-            if (sv <= 0) { fclose(f); r->program_state = NULL; return 0; } }
+            if (sv <= 0) { fclose(f); return 0; } }
     }
     fclose(f);
-    blake3_hasher_finalize(&program, r->program_hash, sizeof r->program_hash); r->program_state = NULL;
+    return 1;
+}
+static int recipe_finalize(const char *path, Recipe *r, int metadata){
     if (metadata || r->like[0]) return 1;
     if (r->input_frame.width && (r->native || !say_lays(r))) {
         fprintf(stderr, "%s: a framed input requires an explicit generic format or tier layout\n", path); return 0;
@@ -239,6 +274,77 @@ static int recipe_parse(const char *path, Recipe *r, int metadata){
     if (r->say && !say_compile(r)) { fprintf(stderr, "%s: unresolved compiled metadata rules\n", path); return 0; }
     if (!r->grammar[0]) snprintf(r->grammar, sizeof r->grammar, "text");
     if (strcmp(r->grammar, "text")) { r->lang = grammar_load(r->grammar); if (!r->lang) return 0; }
+    return 1;
+}
+static int recipe_parse(const char *path, Recipe *r, int metadata){
+    memset(r, 0, sizeof *r);
+    blake3_hasher program; blake3_hasher_init(&program); r->program_state = &program;
+    if (!recipe_apply_file(path, r, metadata, 0)) { r->program_state = NULL; return 0; }
+    blake3_hasher_finalize(&program, r->program_hash, sizeof r->program_hash); r->program_state = NULL;
+    return recipe_finalize(path, r, metadata);
+}
+static int recipe_parse_overlay(const char *path, Recipe *r, RecipeOverlay *ov, int metadata){
+    FILE *f = fopen(path, "r"); if (!f) return 0;
+    memset(r, 0, sizeof *r); memset(ov, 0, sizeof *ov); ov->parent = -1;
+    char line[4096];
+    blake3_hasher program; blake3_hasher_init(&program); r->program_state = &program;
+    while (fgets(line, sizeof line, f)) {
+        comment_off(line); recipe_program_line(r, path, line);
+        char *tok = strtok(line, " \t\r\n"); if (!tok) continue;
+        if (!strcmp(tok, "name")) { tok = strtok(NULL, " \t\r\n"); if (tok) snprintf(r->name, sizeof r->name, "%s", tok); }
+        else if (!strcmp(tok, "match")) while ((tok = strtok(NULL, " \t\r\n"))) {
+            if (r->nmatch == (int)(sizeof r->match / sizeof r->match[0]) || strlen(tok) >= sizeof r->match[0]) {
+                fprintf(stderr, "%s: too many or overlong match patterns\n", path); fclose(f); r->program_state = NULL; return 0;
+            }
+            snprintf(r->match[r->nmatch++], sizeof r->match[0], "%s", tok);
+        }
+        else if (!strcmp(tok, "interpreter")) while ((tok = strtok(NULL, " \t\r\n"))) {
+            if (r->ninterpreter == (int)(sizeof r->interpreter / sizeof r->interpreter[0]) || strlen(tok) >= sizeof r->interpreter[0]) {
+                fprintf(stderr, "%s: too many or overlong interpreters\n", path); fclose(f); r->program_state = NULL; return 0;
+            }
+            snprintf(r->interpreter[r->ninterpreter++], sizeof r->interpreter[0], "%s", tok);
+        }
+        else if (!strcmp(tok, "class")) r->trust = class_trust(path, strtok(NULL, " \t\r\n"));
+        else if (!strcmp(tok, "trust") || !strcmp(tok, "deviation")) trust_by_number(path, tok);
+        else if (!strcmp(tok, "like")) { tok = strtok(NULL, " \t\r\n"); if (tok) snprintf(r->like, sizeof r->like, "%s", tok); }
+        else if (!strcmp(tok, "witness")) rest_of(r->witness, sizeof r->witness);
+        else if (!strcmp(tok, "lineage")) rest_of(r->lineage, sizeof r->lineage);
+        else if (!strcmp(tok, "product-format")) {
+            char *argument = strtok(NULL, " \t\r\n");
+            if (ov->has_product || !argument || strlen(argument) >= sizeof ov->product_name || strtok(NULL, " \t\r\n")) {
+                fclose(f); r->program_state = NULL; return 0;
+            }
+            ov->has_product = 1;
+            snprintf(ov->product_name, sizeof ov->product_name, "%s", argument);
+        }
+        else if (!strcmp(tok, "input")) {
+            if (metadata == 1 || metadata == 2) continue;
+            char *kind = strtok(NULL, " \t\r\n"), *name = strtok(NULL, " \t\r\n");
+            if (kind && !strcmp(kind, "decode")) {
+                const InputDecoder *decoder = name ? input_decoder(name) : NULL;
+                if (!decoder || ov->has_input || strtok(NULL, " \t\r\n")) {
+                    fprintf(stderr, "%s: input decode NAME (once; a decoder the engine holds: grammars.c)\n", path);
+                    fclose(f); r->program_state = NULL; return 0;
+                }
+                ov->has_input = 1;
+                ov->decoder = decoder;
+            } else if (kind && !strcmp(kind, "length-prefix") && name) {
+                InputFrame frame;
+                if (strtok(NULL, " \t\r\n") || ov->has_input || !input_frame_encoding(&frame, name)) {
+                    fprintf(stderr, "%s: input length-prefix u8|u16le|u16be|u32le|u32be|u64le|u64be (once)\n", path);
+                    fclose(f); r->program_state = NULL; return 0;
+                }
+                ov->has_input = 2;
+                ov->input_frame = frame;
+            } else {
+                fprintf(stderr, "%s: input decode NAME | length-prefix ENCODING\n", path);
+                fclose(f); r->program_state = NULL; return 0;
+            }
+        }
+        else ov->has_body = 1;
+    }
+    fclose(f);
+    blake3_hasher_finalize(&program, r->program_hash, sizeof r->program_hash); r->program_state = NULL;
     return 1;
 }
 static Source *sources; static int nsources;
@@ -325,15 +431,19 @@ static int source_parse(const char *path, Source *s, int metadata){
     return s->name[0] != 0;
 }
 static int by_name(const void *a, const void *b){ return strcmp(*(char *const *)a, *(char *const *)b); }
-static int recipes_in(const char *dir, int source, Recipe **out, int n, int metadata){
+static int recipes_in(const char *dir, int source, Recipe **out, RecipeOverlay **ov_out, int n, int metadata){
     os_list ls; if (os_list_dir(dir, &ls)) { perror(dir); return n; }
     char **names = ls.item; int nn = (int)ls.n;
     qsort(names, (size_t)nn, sizeof(char *), by_name);
     for (int i = 0; i < nn; i++) {
         size_t l = strlen(names[i]); char p[2048]; snprintf(p, sizeof p, "%s/%s", dir, names[i]);
         if (l >= 8 && !strcmp(names[i] + l - 7, ".recipe")) {
-            *out = xrealloc(*out, sizeof(Recipe) * (size_t)(n + 1)); Recipe *r = &(*out)[n];
-            if (!recipe_parse(p, r, metadata)) { r->broken = 1; r->curated = 0; r->lang = NULL; if (!r->name[0]) snprintf(r->name, sizeof r->name, "%.*s", (int)(l - 7 < 63 ? l - 7 : 63), names[i]); }
+            *out = xrealloc(*out, sizeof(Recipe) * (size_t)(n + 1));
+            *ov_out = xrealloc(*ov_out, sizeof(RecipeOverlay) * (size_t)(n + 1));
+            Recipe *r = &(*out)[n]; RecipeOverlay *ov = &(*ov_out)[n];
+            memset(ov, 0, sizeof *ov); ov->parent = -1;
+            int ok = recipe_file_has_like(p) ? recipe_parse_overlay(p, r, ov, metadata) : recipe_parse(p, r, metadata);
+            if (!ok) { r->broken = 1; r->curated = 0; r->lang = NULL; r->like[0] = 0; if (!r->name[0]) snprintf(r->name, sizeof r->name, "%.*s", (int)(l - 7 < 63 ? l - 7 : 63), names[i]); }
             snprintf(r->file, sizeof r->file, "%s", p);
             r->source = source;
             if (source >= 0) { const Source *s = &sources[source];
@@ -347,7 +457,7 @@ static int recipes_in(const char *dir, int source, Recipe **out, int n, int meta
             if (!os_exists(sp)) { free(names[i]); continue; }
             sources = xrealloc(sources, sizeof(Source) * (size_t)(nsources + 1));
             if (!source_parse(sp, &sources[nsources], metadata)) { fprintf(stderr, "source %s does not load\n", sp); exit(2); }
-            n = recipes_in(p, nsources++, out, n, metadata);
+            n = recipes_in(p, nsources++, out, ov_out, n, metadata);
         }
         free(names[i]);
     }
@@ -441,10 +551,14 @@ static void recipe_dependencies(Recipe *recipes,size_t count){
     }
     free(offsets);free(components);free(heads);free(next);lp_vec_free(&children);
 }
+static Recipe *recipes_decl; static int nrecipes_decl;
 static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
     if (recipes_now) { *out = recipes_now; return nrecipes_now; }
+    if (metadata == 2 && recipes_decl) { *out = recipes_decl; return nrecipes_decl; }
     metadata_root = dir;
-    Recipe *r = NULL; int n = recipes_in(dir, -1, &r, 0, metadata);
+    Source *saved_sources = NULL; int saved_nsources = 0;
+    if (metadata == 2) { saved_sources = sources; saved_nsources = nsources; sources = NULL; nsources = 0; }
+    Recipe *r = NULL; RecipeOverlay *ov = NULL; int n = recipes_in(dir, -1, &r, &ov, 0, metadata);
     /* A recipe reads like one that may itself read like another (twic-validated-games -> twic-games -> chess-com-games):
      * each is resolved once what it names is, in rounds, whatever order the files load in. One left after a round that
      * resolved nothing is in a cycle. */
@@ -455,15 +569,63 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
         if (j == n || r[j].broken) { fprintf(stderr, "recipe %s reads like %s, which %s\n", r[i].name, r[i].like, j == n ? "is not a recipe" : "did not load"); r[i].broken = 1; r[i].like[0] = 0; progress = 1; continue; }
         if (r[j].like[0]) continue;                                            /* what it reads like is not resolved yet */
         progress = 1;
-        Recipe me = r[i]; r[i] = r[j]; snprintf(r[i].file, sizeof r[i].file, "%s", me.file);
-        blake3_hasher program; blake3_hasher_init(&program);
-        blake3_hasher_update(&program, r[j].program_hash, sizeof r[j].program_hash);
-        blake3_hasher_update(&program, me.program_hash, sizeof me.program_hash);
-        blake3_hasher_finalize(&program, r[i].program_hash, sizeof r[i].program_hash);
-        snprintf(r[i].name, sizeof r[i].name, "%s", me.name); memcpy(r[i].match, me.match, sizeof me.match); r[i].nmatch = me.nmatch; r[i].source = me.source;
-        memcpy(r[i].witness, me.witness, sizeof me.witness); memcpy(r[i].lineage, me.lineage, sizeof me.lineage); r[i].trust = me.trust; r[i].like[0] = 0;
+        ov[i].parent = j;
+        Recipe me = r[i];
+        if (!ov[i].has_body) {
+            r[i] = r[j];
+            snprintf(r[i].file, sizeof r[i].file, "%s", me.file);
+            blake3_hasher program; blake3_hasher_init(&program);
+            blake3_hasher_update(&program, r[j].program_hash, sizeof r[j].program_hash);
+            blake3_hasher_update(&program, me.program_hash, sizeof me.program_hash);
+            blake3_hasher_finalize(&program, r[i].program_hash, sizeof r[i].program_hash);
+            snprintf(r[i].name, sizeof r[i].name, "%s", me.name);
+            if (me.nmatch) { memcpy(r[i].match, me.match, sizeof me.match); r[i].nmatch = me.nmatch; }
+            if (me.ninterpreter) { memcpy(r[i].interpreter, me.interpreter, sizeof me.interpreter); r[i].ninterpreter = me.ninterpreter; }
+            r[i].source = me.source;
+            memcpy(r[i].witness, me.witness, sizeof me.witness);
+            memcpy(r[i].lineage, me.lineage, sizeof me.lineage);
+            r[i].trust = me.trust;
+            r[i].like[0] = 0;
+            if (!metadata) {
+                if (ov[i].has_input == 1) {
+                    r[i].decoder = ov[i].decoder;
+                    memset(&r[i].input_frame, 0, sizeof r[i].input_frame);
+                } else if (ov[i].has_input == 2) {
+                    if (r[i].native || !say_lays(&r[i])) {
+                        fprintf(stderr, "%s: a framed input requires an explicit generic format or tier layout\n", me.file);
+                        r[i].broken = 1; continue;
+                    }
+                    r[i].input_frame = ov[i].input_frame;
+                    r[i].decoder = NULL;
+                }
+                if (ov[i].has_product && !recipe_product_format(&r[i], ov[i].product_name)) {
+                    r[i].broken = 1; continue;
+                }
+            }
+        } else {
+            int chain[32], depth = 0;
+            for (int cur = i; cur >= 0 && depth < 32; cur = ov[cur].parent) chain[depth++] = cur;
+            Recipe built; memset(&built, 0, sizeof built);
+            blake3_hasher program; blake3_hasher_init(&program); built.program_state = &program;
+            int ok = 1;
+            for (int d = depth - 1; d >= 0 && ok; d--) {
+                ok = recipe_apply_file(r[chain[d]].file, &built, metadata, d < depth - 1);
+            }
+            blake3_hasher_finalize(&program, built.program_hash, sizeof built.program_hash); built.program_state = NULL;
+            built.like[0] = 0;
+            if (ok) ok = recipe_finalize(me.file, &built, metadata);
+            snprintf(built.file, sizeof built.file, "%s", me.file);
+            snprintf(built.name, sizeof built.name, "%s", me.name);
+            built.source = me.source;
+            memcpy(built.witness, me.witness, sizeof me.witness);
+            memcpy(built.lineage, me.lineage, sizeof me.lineage);
+            built.trust = me.trust;
+            if (!ok) { built.broken = 1; built.curated = 0; built.lang = NULL; }
+            r[i] = built;
+        }
     }
     }
+    free(ov);
     for (int i = 0; i < n; i++) if (r[i].like[0]) {
         fprintf(stderr, "recipe %s reads like %s, in a cycle of recipes each reading like another\n", r[i].name, r[i].like);
         r[i].broken = 1; r[i].like[0] = 0;
@@ -483,10 +645,16 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
         }
     }
     recipe_dependencies(r,(size_t)n);
+    if (metadata == 2) {
+        free(sources); sources = saved_sources; nsources = saved_nsources;
+        recipes_decl = r; nrecipes_decl = n;
+        *out = r; return n;
+    }
     recipes_now = r; nrecipes_now = n; snprintf(order_dir, sizeof order_dir, "%s", dir); sources_order();
     *out = r; return n;
 }
 int recipes_load(const char *dir, Recipe **out){ return recipes_load_mode(dir, out, 0); }
+int recipes_load_declarations(const char *dir, Recipe **out){ return recipes_load_mode(dir, out, 2); }
 static void catalog_strings(FILE *out, const char *base, size_t stride, int n){
     fputc('[', out); for (int i = 0; i < n; i++) { if (i) fputc(',', out); lp_fput_json(out, base + stride * (size_t)i); } fputc(']', out);
 }

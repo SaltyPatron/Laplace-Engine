@@ -1,4 +1,5 @@
 #include "codecs.h"
+#include "model/model.h"
 #include "laplace_config.h"
 #include "laplace/os.h"
 #include "laplace/tensor.h"
@@ -434,7 +435,7 @@ static void test_mold_gguf_export(void){
 
     int64_t ti = lp_gguf_find_kv(g, "tokenizer.ggml.model");
     size_t tl = 0; const char *tm = lp_gguf_kv_str(g, (size_t)ti, &tl);
-    assert(ti >= 0 && tm && tl == 5 && !memcmp(tm, "llama", 5));
+    assert(ti >= 0 && tm && tl == 2 && !memcmp(tm, "t5", 2));
 
     int64_t lsi = lp_gguf_find_kv(g, "laplace.tokenizer.scheme");
     size_t lsl = 0; const char *lsm = lp_gguf_kv_str(g, (size_t)lsi, &lsl);
@@ -613,6 +614,59 @@ static void test_mold_safetensors_export(void){
     printf("[PASS] Mold-a-Model native SafeTensors export (untied + tied, exact byte offsets & metadata)\n");
 }
 
+static void test_gpt2_bpe_and_procrustes_diff(void){
+    /* 1. GPT-2 byte-level BPE Latin-1 high-byte decode ("Ã©" -> "é", "ĠcafÃ©" -> " café") */
+    int raw_flag = 0;
+    char *d1 = lp_model_decode_vocab_piece("\xC3\x83\xC2\xA9", 4, 0, &raw_flag);
+    assert(d1 != NULL && raw_flag == 0 && strcmp(d1, "\xC3\xA9") == 0);
+    free(d1);
+
+    char *d2 = lp_model_decode_vocab_piece("\xC4\xA0""caf\xC3\x83\xC2\xA9", 9, 0, &raw_flag);
+    assert(d2 != NULL && raw_flag == 0 && strcmp(d2, "caf\xC3\xA9") == 0);
+    free(d2);
+
+    /* 2. Procrustes cross-model diff (`lp_model_diff`) isolates shifted concept across two GGUFs */
+    const size_t V = 16;
+    static const char *WORDS[16] = {
+        "<s>", "</s>", "dog", "hound", "wolf", "Paris", "France", "capital",
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"
+    };
+    static const int ROWS_A[12] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+    static const int COLS_A[12] = { 3, 4, 2, 6, 7, 5, 9, 10, 11, 12, 13, 8 };
+    static const double W_A[12] = { 4, 4, 4, 5, 5, 5, 2, 2, 2, 2, 2, 2 };
+    /* Model B keeps alpha..theta identical and flips Paris/France -> wolf/dog */
+    static const int ROWS_B[12] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+    static const int COLS_B[12] = { 3, 4, 2, 4, 2, 3, 9, 10, 11, 12, 13, 8 };
+    static const double W_B[12] = { 4, 4, 4, 9, 9, 9, 2, 2, 2, 2, 2, 2 };
+
+    const char *ga = "laplace_diff_a.gguf";
+    const char *gb = "laplace_diff_b.gguf";
+    LpMoldSpec spa = {
+        .name = "diff-a", .out_path = ga, .n_vocab = V, .tokens = WORDS, .bos_id = 0, .eos_id = 1,
+        .n_edges = 12, .rows = ROWS_A, .cols = COLS_A, .weights = W_A,
+        .hidden_dim = 16, .n_layers = 2, .n_heads = 4, .n_kv_heads = 4, .ffn_dim = 32,
+        .rms_eps = 1e-5, .rope_base = 10000.0, .f16_weights = 0, .format = 0
+    };
+    LpMoldSpec spb = spa;
+    spb.name = "diff-b"; spb.out_path = gb; spb.rows = ROWS_B; spb.cols = COLS_B; spb.weights = W_B;
+    assert(lp_mold_export(&spa) == 0);
+    assert(lp_mold_export(&spb) == 0);
+
+    LpModelDiffReport self_rep = { 0 };
+    assert(lp_model_diff(ga, ga, NULL, 1, 8, &self_rep) == 0);
+    assert(self_rep.n_shared >= 12 && self_rep.frobenius_rel < 1e-5);
+    lp_model_diff_free(&self_rep);
+
+    LpModelDiffReport diff_rep = { 0 };
+    assert(lp_model_diff(ga, gb, NULL, 1, 8, &diff_rep) == 0);
+    assert(diff_rep.n_shared >= 12 && diff_rep.frobenius_rel > 1e-3);
+    assert(diff_rep.entries[0].residual >= diff_rep.median_residual);
+    lp_model_diff_free(&diff_rep);
+
+    remove(ga); remove(gb);
+    printf("[PASS] GPT-2 BPE Latin-1 high-byte decode + Procrustes lp_model_diff verified\n");
+}
+
 int main(void){
     tier0_open(NULL);
     table_init();
@@ -623,5 +677,6 @@ int main(void){
     test_git_and_toolchain();
     test_mold_gguf_export();
     test_mold_safetensors_export();
+    test_gpt2_bpe_and_procrustes_diff();
     return 0;
 }

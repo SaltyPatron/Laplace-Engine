@@ -54,6 +54,12 @@ Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int sta
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
+Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
+                            const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
+Hold *holds_both_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
+                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
+Hold *holds_pair_capped_scoped(PGconn *pg,const lp_id *a,const lp_id *b,int cap,
+                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 typedef struct {
     int32_t ord;
     int16_t tier;
@@ -62,6 +68,9 @@ typedef struct {
     double  info_bits, span_lift, loss_contrast, salience;
 } LpSalienceRow;
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout);
+LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout);
+void entity_masks_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has);
+void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has);
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,
                       lp_rating *out_r,int64_t *out_matches,uint8_t *has);
 void coords_of(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has);
@@ -137,6 +146,7 @@ Reader *reader_new(PGconn *pg);
 void    reader_free(Reader *);
 void    reader_want(Reader *, const lp_id *id);                       /* queue an entity; fetched by the next reader_text */
 void    reader_prefetch(Reader *, const lp_id *ids, size_t count, size_t limit); /* selected display prefixes, one shared frontier at a time */
+void    reader_prefetch_direct(Reader *, const lp_id *ids, size_t count); /* fetch 1-level direct path children only (zero recursive text expansion) */
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */
 uint64_t reader_trips(const Reader *);                                /* round trips made */
 size_t  reader_parts(Reader *, const lp_id *id, lp_id *out, size_t cap); /* an entity's constituents, runs written out; 0 for an atom or nothing recorded */

@@ -2,9 +2,11 @@
 #include "ooda.h"
 #include "codecs/codecs.h"
 #include "ingest/structure.h"
+#include "laplace/linalg.h"
 #include "laplace/os.h"
 #include <tree_sitter/api.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,26 +54,114 @@ int lp_ooda_splice(const char *src, size_t len, uint32_t start_byte, uint32_t en
     return 0;
 }
 
+static int is_comment_node_type(const char *tp){
+    return tp && strstr(tp, "comment") != NULL;
+}
+
+static int is_string_or_comment_type(const char *tp){
+    return tp && (strstr(tp, "comment") != NULL || strstr(tp, "string") != NULL || strstr(tp, "char") != NULL);
+}
+
+static int is_ident_node_type(const char *tp){
+    if (!tp) return 0;
+    return !strcmp(tp, "identifier") ||
+           !strcmp(tp, "field_identifier") ||
+           !strcmp(tp, "property_identifier") ||
+           !strcmp(tp, "shorthand_property_identifier_pattern") ||
+           !strcmp(tp, "type_identifier");
+}
+
+int lp_ooda_qr_residuals(const double *basis_vecs, size_t n_basis,
+                         const double *cand_vecs, size_t n_cand,
+                         size_t dim, double *residuals_out){
+    if (!cand_vecs || !residuals_out || dim == 0) return -1;
+    if (n_cand == 0) return 0;
+
+    double *Q = NULL;
+    size_t rank = 0;
+    if (basis_vecs && n_basis > 0) {
+        size_t max_r = n_basis < dim ? n_basis : dim;
+        Q = calloc((max_r + 1u) * dim, sizeof(double));
+        if (!Q) return -1;
+        for (size_t i = 0; i < n_basis && rank < max_r; i++) {
+            const double *src = basis_vecs + i * dim;
+            double n2 = 0.0;
+            for (size_t k = 0; k < dim; k++) n2 += src[k] * src[k];
+            if (!(n2 > 1e-24)) continue;
+            double inv_n = 1.0 / sqrt(n2);
+            double *row = Q + rank * dim;
+            for (size_t k = 0; k < dim; k++) row[k] = src[k] * inv_n;
+            /* Check residual against Q[0..rank) before locking into Householder QR basis */
+            double r2 = 0.0;
+            for (size_t j = 0; j < rank; j++) {
+                const double *qj = Q + j * dim;
+                double dot = 0.0;
+                for (size_t k = 0; k < dim; k++) dot += row[k] * qj[k];
+                for (size_t k = 0; k < dim; k++) row[k] -= dot * qj[k];
+            }
+            for (size_t k = 0; k < dim; k++) r2 += row[k] * row[k];
+            if (!(r2 > 1e-18)) continue;
+            memcpy(row, src, sizeof(double) * dim);
+            for (size_t k = 0; k < dim; k++) row[k] *= inv_n;
+            if (lp_gram_schmidt(Q, rank + 1u, dim) == 0) rank++;
+        }
+    }
+
+    for (size_t i = 0; i < n_cand; i++) {
+        const double *cv = cand_vecs + i * dim;
+        double n2 = 0.0;
+        for (size_t k = 0; k < dim; k++) n2 += cv[k] * cv[k];
+        if (!(n2 > 1e-24)) {
+            residuals_out[i] = 0.0;
+            continue;
+        }
+        double inv_n = 1.0 / sqrt(n2);
+        double proj_norm2 = 0.0;
+        for (size_t j = 0; j < rank; j++) {
+            const double *qj = Q + j * dim;
+            double dot = 0.0;
+            for (size_t k = 0; k < dim; k++) dot += (cv[k] * inv_n) * qj[k];
+            proj_norm2 += dot * dot;
+        }
+        double rem = 1.0 - proj_norm2;
+        residuals_out[i] = rem > 0.0 ? sqrt(rem) : 0.0;
+    }
+
+    free(Q);
+    return 0;
+}
+
+static void ooda_embed_ast_feature(const char *src, size_t len, const char *lang, double out[LP_OODA_VEC_DIM]){
+    memset(out, 0, sizeof(double) * LP_OODA_VEC_DIM);
+    if (!src || len == 0) return;
+    Ref root = { 0 }; Ref *nodes = NULL; uint32_t *sb = NULL, *eb = NULL; size_t nn = 0;
+    if (lp_ooda_decompose_ast(src, len, lang, &root, &nodes, &sb, &eb, &nn) == 0) {
+        lp_coord rc;
+        memcpy(rc.m, root.c.m, sizeof rc.m);
+        double rpt[4];
+        lp_coord_xyzm(&rc, rpt);
+        for (int d = 0; d < 4; d++) out[d] = rpt[d];
+        for (size_t i = 0; i < nn; i++) {
+            uint32_t bucket = 4u + ((uint32_t)nodes[i].id.b[0] % (LP_OODA_VEC_DIM - 4u));
+            double sgn = (nodes[i].id.b[1] & 1u) ? -1.0 : 1.0;
+            out[bucket] += sgn;
+        }
+    }
+    free(nodes); free(sb); free(eb);
+}
+
 static void collect_ts_nodes(TSNode node, const char *src, size_t src_len, int depth,
+                             uint32_t parent_sb, uint32_t parent_eb,
                              Ref **nodes, uint32_t **starts, uint32_t **ends, size_t *n, size_t *cap){
-    if (ts_node_is_null(node) || depth > 8 || *n >= 128) return;
+    if (ts_node_is_null(node) || depth > 12 || *n >= 128) return;
     uint32_t sb = ts_node_start_byte(node), eb = ts_node_end_byte(node);
-    if (eb > sb && eb <= src_len) {
-        const char *tp = ts_node_type(node);
-        int keep = ts_node_is_named(node) && (
-            !strcmp(tp, "ERROR") ||
-            !strcmp(tp, "function_definition") ||
-            !strcmp(tp, "declaration") ||
-            !strcmp(tp, "return_statement") ||
-            !strcmp(tp, "expression_statement") ||
-            !strcmp(tp, "call_expression") ||
-            !strcmp(tp, "assignment_expression") ||
-            !strcmp(tp, "string_literal") ||
-            !strcmp(tp, "number_literal") ||
-            !strcmp(tp, "identifier") ||
-            !strcmp(tp, "primitive_type") ||
-            !strcmp(tp, "type_identifier"));
-        if (keep && depth > 0) {
+    const char *tp = ts_node_type(node);
+    if (is_comment_node_type(tp)) return;
+    if (eb > sb && eb <= src_len && depth > 0) {
+        int is_err = ts_node_is_error(node) || ts_node_is_missing(node);
+        int same_span = (sb == parent_sb && eb == parent_eb);
+        int keep = is_err || (ts_node_is_named(node) && !same_span);
+        if (keep) {
             if (*n == *cap) {
                 *cap = *cap ? *cap * 2 : 32;
                 *nodes = xrealloc(*nodes, *cap * sizeof(Ref));
@@ -86,7 +176,7 @@ static void collect_ts_nodes(TSNode node, const char *src, size_t src_len, int d
     }
     uint32_t nc = ts_node_child_count(node);
     for (uint32_t i = 0; i < nc && *n < 128; i++) {
-        collect_ts_nodes(ts_node_child(node, i), src, src_len, depth + 1, nodes, starts, ends, n, cap);
+        collect_ts_nodes(ts_node_child(node, i), src, src_len, depth + 1, sb, eb, nodes, starts, ends, n, cap);
     }
 }
 
@@ -101,7 +191,7 @@ int lp_ooda_decompose_ast(const char *src, size_t len, const char *lang,
     TSTree *tree = ps ? ts_parser_parse_string(ps, NULL, src, (uint32_t)len) : NULL;
     if (tree) {
         TSNode root = ts_tree_root_node(tree);
-        collect_ts_nodes(root, src, len, 0, &nodes, &starts, &ends, &n, &cap);
+        collect_ts_nodes(root, src, len, 0, UINT32_MAX, UINT32_MAX, &nodes, &starts, &ends, &n, &cap);
         ts_tree_delete(tree);
     }
     if (n == 0 && len > 0) {
@@ -304,10 +394,7 @@ static int find_first_missing_token(TSNode node, uint32_t *byte_out, const char 
 static void find_unclosed_delimiter_cst(TSNode node, const char *src, size_t len, char *stack, int *sp, int cap){
     if (ts_node_is_null(node)) return;
     const char *tp = ts_node_type(node);
-    if (tp && (!strcmp(tp, "string_literal") || !strcmp(tp, "char_literal") ||
-               !strcmp(tp, "comment") || !strcmp(tp, "raw_string_literal"))) {
-        return;
-    }
+    if (is_string_or_comment_type(tp)) return;
     uint32_t nc = ts_node_child_count(node);
     if (nc == 0 && !ts_node_is_missing(node)) {
         uint32_t sb = ts_node_start_byte(node), eb = ts_node_end_byte(node);
@@ -364,26 +451,44 @@ static void collect_ast_declared_idents(TSNode node, const char *src, size_t len
                                         char decls[128][64], int decl_is_fn[128], int *ndecls){
     if (ts_node_is_null(node) || *ndecls >= 128) return;
     const char *tp = ts_node_type(node);
-    if (!tp) return;
-    if ((!strcmp(tp, "identifier") || !strcmp(tp, "field_identifier")) && in_decl) {
+    if (!tp || is_comment_node_type(tp)) return;
+    if (is_ident_node_type(tp) && in_decl) {
+        if (!strcmp(tp, "type_identifier") && in_decl < 2) return;
         record_decl_ident(src, len, ts_node_start_byte(node), ts_node_end_byte(node), in_fn_decl, decls, decl_is_fn, ndecls);
         return;
     }
-    if (!strcmp(tp, "compound_statement") || !strcmp(tp, "argument_list")) {
+    if (!strcmp(tp, "compound_statement") || !strcmp(tp, "block") ||
+        !strcmp(tp, "argument_list") || !strcmp(tp, "arguments")) {
         in_decl = 0;
         in_fn_decl = 0;
     }
-    if (!strcmp(tp, "init_declarator")) {
+    if (!strcmp(tp, "init_declarator") || !strcmp(tp, "variable_declarator")) {
         TSNode d = ts_node_child_by_field_name(node, "declarator", 10);
+        if (ts_node_is_null(d)) d = ts_node_child_by_field_name(node, "name", 4);
         TSNode v = ts_node_child_by_field_name(node, "value", 5);
         if (!ts_node_is_null(d)) collect_ast_declared_idents(d, src, len, 1, in_fn_decl, decls, decl_is_fn, ndecls);
         if (!ts_node_is_null(v)) collect_ast_declared_idents(v, src, len, 0, 0, decls, decl_is_fn, ndecls);
+        return;
+    }
+    if (!strcmp(tp, "assignment") || !strcmp(tp, "let_declaration")) {
+        TSNode lhs = ts_node_child_by_field_name(node, "left", 4);
+        if (ts_node_is_null(lhs)) lhs = ts_node_child_by_field_name(node, "pattern", 7);
+        TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
+        if (ts_node_is_null(rhs)) rhs = ts_node_child_by_field_name(node, "value", 5);
+        if (!ts_node_is_null(lhs)) collect_ast_declared_idents(lhs, src, len, 1, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(rhs)) collect_ast_declared_idents(rhs, src, len, 0, 0, decls, decl_is_fn, ndecls);
         return;
     }
     if (!strcmp(tp, "preproc_def")) {
         TSNode nm = ts_node_child_by_field_name(node, "name", 4);
         if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 1, 0, decls, decl_is_fn, ndecls);
         return;
+    }
+    if (!strcmp(tp, "function_definition") || !strcmp(tp, "function_item") ||
+        !strcmp(tp, "function_declaration") || !strcmp(tp, "method_declaration") ||
+        !strcmp(tp, "method_definition")) {
+        TSNode nm = ts_node_child_by_field_name(node, "name", 4);
+        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 1, 1, decls, decl_is_fn, ndecls);
     }
     int next_decl = in_decl;
     int next_fn = in_fn_decl;
@@ -394,8 +499,26 @@ static void collect_ast_declared_idents(TSNode node, const char *src, size_t len
         if (!ts_node_is_null(pl)) collect_ast_declared_idents(pl, src, len, 0, 0, decls, decl_is_fn, ndecls);
         return;
     }
-    if (!strcmp(tp, "parameter_declaration") || !strcmp(tp, "field_declaration") ||
-        !strcmp(tp, "declaration") || !strcmp(tp, "variable_declarator")) {
+    if (!strcmp(tp, "type_definition") || !strcmp(tp, "class_declaration") || !strcmp(tp, "interface_declaration")) {
+        next_decl = 2;
+        next_fn = 0;
+    } else if ((!strcmp(tp, "struct_specifier") || !strcmp(tp, "enum_specifier") || !strcmp(tp, "union_specifier")) &&
+               !ts_node_is_null(ts_node_child_by_field_name(node, "body", 4))) {
+        TSNode nm = ts_node_child_by_field_name(node, "name", 4);
+        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 2, 0, decls, decl_is_fn, ndecls);
+        TSNode bd = ts_node_child_by_field_name(node, "body", 4);
+        if (!ts_node_is_null(bd)) collect_ast_declared_idents(bd, src, len, 0, 0, decls, decl_is_fn, ndecls);
+        return;
+    } else if (!strcmp(tp, "parameter_declaration") || !strcmp(tp, "field_declaration") || !strcmp(tp, "declaration")) {
+        uint32_t nc_d = ts_node_child_count(node);
+        for (uint32_t i = 0; i < nc_d && *ndecls < 128; i++) {
+            const char *fnm = ts_node_field_name_for_child(node, i);
+            int child_decl = (fnm && !strcmp(fnm, "type")) ? 0 : 1;
+            collect_ast_declared_idents(ts_node_child(node, i), src, len, child_decl, 0, decls, decl_is_fn, ndecls);
+        }
+        return;
+    } else if (!strcmp(tp, "parameter") || !strcmp(tp, "typed_parameter") ||
+               !strcmp(tp, "default_parameter") || !strcmp(tp, "formal_parameters") || !strcmp(tp, "parameters")) {
         next_decl = 1;
         next_fn = 0;
     }
@@ -411,7 +534,7 @@ static void collect_span_idents(TSNode node, const char *src, size_t len, uint32
     uint32_t nsb = ts_node_start_byte(node), neb = ts_node_end_byte(node);
     if (neb <= sb || nsb >= eb) return;
     const char *tp = ts_node_type(node);
-    if (tp && (!strcmp(tp, "identifier") || !strcmp(tp, "type_identifier")) && neb > nsb && neb <= len && (neb - nsb) < 64) {
+    if (is_ident_node_type(tp) && neb > nsb && neb <= len && (neb - nsb) < 64) {
         size_t idlen = (size_t)(neb - nsb);
         memcpy(names[*n], src + nsb, idlen);
         names[*n][idlen] = 0;
@@ -421,7 +544,7 @@ static void collect_span_idents(TSNode node, const char *src, size_t len, uint32
         (*n)++;
         return;
     }
-    if (tp && !strcmp(tp, "call_expression")) {
+    if (tp && (!strcmp(tp, "call_expression") || !strcmp(tp, "call") || !strcmp(tp, "invocation_expression"))) {
         TSNode fn = ts_node_child_by_field_name(node, "function", 8);
         TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
         if (!ts_node_is_null(fn)) collect_span_idents(fn, src, len, sb, eb, 1, names, starts, ends, callee_flags, n);
@@ -453,21 +576,64 @@ static int levenshtein_bounded(const char *a, const char *b){
 }
 
 static char *ooda_file_basename(Reader *rd, const lp_id *file){
-    lp_id at = *file, kid[64];
-    for (int depth = 0; depth < 6; depth++) {
+    lp_id q[32]; int qd[32]; int head = 0, tail = 0;
+    q[tail] = *file; qd[tail++] = 0;
+    lp_id fn_id = text_ref(CTX[0], (const uint8_t *)"filename", 8).id;
+    lp_id pn_id = text_ref(CTX[0], (const uint8_t *)"pathname", 8).id;
+    while (head < tail) {
+        lp_id at = q[head]; int depth = qd[head++];
+        lp_id kid[64];
         size_t n = reader_parts(rd, &at, kid, 64);
-        if (!n) break;
+        if (!n) continue;
+        if (n == 2 && lp_id_eq(&kid[0], &fn_id))
+            return reader_text(rd, &kid[1], 256);
+        if (n == 2 && lp_id_eq(&kid[0], &pn_id)) {
+            lp_id segs[64];
+            size_t ns = reader_parts(rd, &kid[1], segs, 64);
+            if (ns > 0 && ns <= 64) return reader_text(rd, &segs[ns - 1], 256);
+            return reader_text(rd, &kid[1], 256);
+        }
         for (size_t i = 0; i < n && i < 64; i++) {
             lp_id two[4];
-            if (reader_parts(rd, &kid[i], two, 4) != 2) continue;
-            char *k = reader_text(rd, &two[0], 32);
-            int is_fn = k && !strcmp(k, "filename");
-            free(k);
-            if (is_fn) return reader_text(rd, &two[1], 256);
+            size_t tn = reader_parts(rd, &kid[i], two, 4);
+            if (tn == 2 && lp_id_eq(&two[0], &fn_id))
+                return reader_text(rd, &two[1], 256);
+            if (tn == 2 && lp_id_eq(&two[0], &pn_id)) {
+                lp_id segs[64];
+                size_t ns = reader_parts(rd, &two[1], segs, 64);
+                if (ns > 0 && ns <= 64) return reader_text(rd, &segs[ns - 1], 256);
+                return reader_text(rd, &two[1], 256);
+            }
+            if (depth < 3 && i < 4 && tail < 32 && lp_tier0_codepoint(T0, &kid[i]) < 0) {
+                q[tail] = kid[i]; qd[tail++] = depth + 1;
+            }
         }
-        at = kid[0];
     }
     return NULL;
+}
+
+static int format_lang_import(const char *lang, const char *fname, const char *sym, char *out, size_t cap){
+    if (!lang || !fname || !*fname || !out || !cap) return 0;
+    size_t fl = strlen(fname);
+    if (!strcmp(lang, "c") || !strcmp(lang, "cpp")) {
+        int is_hdr = (fl > 2 && !strcmp(fname + fl - 2, ".h")) || (fl > 4 && !strcmp(fname + fl - 4, ".hpp"));
+        if (!is_hdr) return 0;
+        snprintf(out, cap, "#include \"%s\"\n", fname);
+        return 1;
+    }
+    if (!strcmp(lang, "python") && fl > 3 && !strcmp(fname + fl - 3, ".py") && sym && *sym) {
+        snprintf(out, cap, "from %.*s import %s\n", (int)(fl - 3), fname, sym);
+        return 1;
+    }
+    if ((!strcmp(lang, "javascript") || !strcmp(lang, "typescript")) &&
+        ((fl > 3 && (!strcmp(fname + fl - 3, ".js") || !strcmp(fname + fl - 3, ".ts"))) ||
+         (fl > 4 && (!strcmp(fname + fl - 4, ".jsx") || !strcmp(fname + fl - 4, ".tsx")))) &&
+        sym && *sym) {
+        size_t stem = (fname[fl - 4] == '.') ? (fl - 4) : (fl - 3);
+        snprintf(out, cap, "import { %s } from \"./%.*s\";\n", sym, (int)stem, fname);
+        return 1;
+    }
+    return 0;
 }
 
 /* Stage C1: Substrate Workspace AST resolution — resolve undeclared symbols directly from ingested
@@ -476,7 +642,7 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
                                         const char *sym, int orig_errors,
                                         const lp_id *tried, size_t ntried,
                                         char **patched_out, size_t *patched_len_out){
-    if (!pg || !sym || !*sym || (strcmp(lang, "c") != 0 && strcmp(lang, "cpp") != 0)) return 1;
+    if (!pg || !lang || !*lang || !sym || !*sym) return 1;
     Ref sym_ref = text_ref(CTX[0], (const uint8_t *)sym, strlen(sym));
     Ref rel_decl = text_ref(CTX[0], (const uint8_t *)"declared identifier", 19);
     int nh = 0;
@@ -490,18 +656,14 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
         size_t np = lp_path_ids(h[i].path, (size_t)h[i].path_len, parts, 4);
         if (np != 3 || !lp_id_eq(&parts[1], &rel_decl.id) || !lp_id_eq(&parts[2], &sym_ref.id)) continue;
 
-        /* Walk containment index up from the declaration claim to its declaring header file (*.h / *.hpp). */
         HeldUp up;
         held_up(pg, &h[i].entity, 1, HELD_CONTENT, 256, 2048, &up);
         for (size_t k = 0; k < up.n && !resolved; k++) {
             if (!up.node[k].file) continue;
             char *fname = ooda_file_basename(rd, &up.node[k].id);
             if (!fname) continue;
-            size_t fl = strlen(fname);
-            int is_hdr = (fl > 2 && !strcmp(fname + fl - 2, ".h")) || (fl > 4 && !strcmp(fname + fl - 4, ".hpp"));
-            if (is_hdr && strstr(src, fname) == NULL) {
-                char inc[320];
-                snprintf(inc, sizeof inc, "#include \"%s\"\n", fname);
+            char inc[320];
+            if (strstr(src, fname) == NULL && format_lang_import(lang, fname, sym, inc, sizeof inc)) {
                 char *cand = NULL; size_t cand_len = 0;
                 if (lp_ooda_splice(src, len, 0u, 0u, inc, strlen(inc), &cand, &cand_len) == 0) {
                     if (candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
@@ -517,18 +679,14 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
         held_up_free(&up);
     }
     if (!resolved) {
-        /* Header prototypes (e.g. extern/API functions) live in containment even without a function_definition body. */
         HeldUp up;
         held_up(pg, &sym_ref.id, 1, HELD_CONTENT, 256, 4096, &up);
         for (size_t k = 0; k < up.n && !resolved; k++) {
             if (!up.node[k].file) continue;
             char *fname = ooda_file_basename(rd, &up.node[k].id);
             if (!fname) continue;
-            size_t fl = strlen(fname);
-            int is_hdr = (fl > 2 && !strcmp(fname + fl - 2, ".h")) || (fl > 4 && !strcmp(fname + fl - 4, ".hpp"));
-            if (is_hdr && strstr(src, fname) == NULL) {
-                char inc[320];
-                snprintf(inc, sizeof inc, "#include \"%s\"\n", fname);
+            char inc[320];
+            if (strstr(src, fname) == NULL && format_lang_import(lang, fname, sym, inc, sizeof inc)) {
                 char *cand = NULL; size_t cand_len = 0;
                 if (lp_ooda_splice(src, len, 0u, 0u, inc, strlen(inc), &cand, &cand_len) == 0) {
                     if (candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
@@ -626,15 +784,39 @@ static int synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const 
                     else if (dist == best_d) ties++;
                 }
             }
-            if (best_idx >= 0 && ties == 1) {
-                char *cand = NULL; size_t cand_len = 0;
-                if (lp_ooda_splice(src, len, s_sb[i], s_eb[i], decls[best_idx], strlen(decls[best_idx]), &cand, &cand_len) == 0) {
-                    if (candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
-                        ts_tree_delete(tree);
-                        *patched_out = cand; *patched_len_out = cand_len;
-                        return 0;
+            if (best_idx >= 0) {
+                /* Rank equally close in-scope candidates by Gram-Schmidt orthogonal residual against broken source */
+                double src_vec[LP_OODA_VEC_DIM];
+                ooda_embed_ast_feature(src, len, lang, src_vec);
+                char *best_cand = NULL; size_t best_cand_len = 0; double best_res = -1.0;
+                for (int d = 0; d < ndecls; d++) {
+                    if (callee_flags[i] && !decl_is_fn[d]) continue;
+                    int dist = levenshtein_bounded(span_names[i], decls[d]);
+                    if (dist != best_d) continue;
+                    char *cand = NULL; size_t cand_len = 0;
+                    if (lp_ooda_splice(src, len, s_sb[i], s_eb[i], decls[d], strlen(decls[d]), &cand, &cand_len) != 0)
+                        continue;
+                    if (!candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
+                        free(cand);
+                        continue;
                     }
-                    free(cand);
+                    double cvec[LP_OODA_VEC_DIM], qres = 0.0;
+                    ooda_embed_ast_feature(cand, cand_len, lang, cvec);
+                    lp_ooda_qr_residuals(src_vec, 1u, cvec, 1u, LP_OODA_VEC_DIM, &qres);
+                    if (ties == 1 || qres > best_res) {
+                        free(best_cand);
+                        best_cand = cand;
+                        best_cand_len = cand_len;
+                        best_res = qres;
+                        if (ties == 1) break;
+                    } else {
+                        free(cand);
+                    }
+                }
+                if (best_cand) {
+                    ts_tree_delete(tree);
+                    *patched_out = best_cand; *patched_len_out = best_cand_len;
+                    return 0;
                 }
             }
             if (pg && substrate_ast_resolve_symbol(pg, lang, src, len, span_names[i], orig_errors,
@@ -722,8 +904,18 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     out->patched_id = root0.id;
     free(nodes); free(sb); free(eb);
 
-    /* Unverified mode: verify_cmd == NULL -> explicit unverified_by_toolchain + InternalMonologue hypothesis only */
+    /* Missing verifier: fail loud if write_file or active repair rounds were requested; otherwise mark unverified draft */
     if (!req->verify_cmd || !*req->verify_cmd) {
+        if (req->write_file || req->max_rounds > 0) {
+            free(orig_src);
+            free(cur_src);
+            out->unverified_by_toolchain = 1;
+            out->verified = 0;
+            out->exit_code = 2;
+            out->verifier_log = strdup("error: toolchain verification command (verify_cmd) is required for OODA repair or file write");
+            snprintf(out->disposition, sizeof out->disposition, "error: missing verify_cmd");
+            return 2;
+        }
         if (!req->read_only && req->conninfo && *req->conninfo)
             emit_monologue_witness(req->conninfo, &root0, req->prompt ? req->prompt : "unverified draft", 1u);
         free(orig_src);

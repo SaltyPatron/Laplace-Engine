@@ -50,8 +50,6 @@ static const Param
     SOURCE   = { "source", "-s", ARG_TEXT, NULL, "the files named are this source's: a part of it at a time" },
     HIGHWAY  = { "highway", "--highway", ARG_FLAG, NULL, "admit the existing highway contents only; --no-load validates without database access" },
     WHOLE    = { "whole", "--whole", ARG_FLAG, NULL, "after a run that was cut off: every node is looked for" },
-    DEFER_INDEXES = { "defer_indexes", "--defer-indexes", ARG_FLAG, NULL, "drop non-PK secondary indexes before bulk load and rebuild in parallel on completion (automatic for loads >= 16 MiB)" },
-    LIVE_INDEXES  = { "live_indexes", "--live-indexes", ARG_FLAG, NULL, "keep non-PK secondary indexes live during bulk loads instead of auto-deferring and rebuilding in parallel" },
     NO_LOAD  = { "no_load", "--no-load", ARG_FLAG, NULL, "no-load" },
     PLAN     = { "plan", "--plan", ARG_FLAG, NULL, "plan" },
     CATALOG  = { "catalog", "--catalog", ARG_FLAG, NULL, "all available sources, aliases, content locations, recipes and formats as JSON; no database or cache" },
@@ -96,8 +94,23 @@ static const Param
     TB_LINE  = { "line", "--line", ARG_FLAG, NULL, "the best-play line from each position too, and the [P_k, P_{k+1}] claim of each of its moves" },
     TB_PGN   = { "pgn", "--pgn", ARG_FLAG, NULL, "the best-play line alone, as the PGN the syzygy source records" },
     FEN      = { "fen", NULL, ARG_TEXT, "a FEN a line of standard input", "a FEN (its first four fields)" },
-    MODEL    = { "model_dir", NULL, ARG_PATH, NULL, "model_dir" },
-    EXPORT_GGUF = { "export", "--export", ARG_PATH, NULL, "output GGUF path (laplace-blake3-v1 CPU Mold-a-Model)" },
+    MODEL    = { "model_dir", NULL, ARG_PATH, NULL, "model_dir | diff A B" },
+    MODEL_INGEST = { "ingest", "--ingest", ARG_FLAG, NULL, "ingest assimilated circuits into the substrate" },
+    EXPORT_GGUF = { "export", "--export", ARG_PATH, NULL, "output checkpoint path (laplace-blake3-v1 CPU Mold-a-Model)" },
+    MODEL_WITNESS = { "witness", "--witness", ARG_TEXT, NULL, "witness name for assimilated or molded model" },
+    MODEL_DIM = { "dim", "--dim", ARG_INT, NULL, "hidden or Procrustes subspace dimension" },
+    MODEL_TOP = { "top", "--top", ARG_INT, "20", "top shifted concepts for model diff" },
+    MODEL_JSON = { "json", "--json", ARG_FLAG, NULL, "emit JSON report" },
+    MOLD_OUT = { "output", "-o", ARG_PATH, NULL, "output GGUF or SafeTensors checkpoint path" },
+    MOLD_FORMAT = { "format", "--format", ARG_TEXT, "from extension", "gguf or safetensors" },
+    MOLD_NAME = { "name", "--name", ARG_TEXT, "laplace-mold", "model name" },
+    MOLD_RECIPE = { "recipe", "--recipe", ARG_TEXT, NULL, "recipe file, inline JSON, or 32-hex entity ID" },
+    MOLD_VOCAB = { "vocab", "--vocab", ARG_INT, NULL, "maximum vocabulary size" },
+    MOLD_HEADS = { "heads", "--heads", ARG_INT, NULL, "attention head count" },
+    MOLD_KV_HEADS = { "kv_heads", "--kv-heads", ARG_INT, NULL, "key-value head count" },
+    MOLD_FFN = { "ffn", "--ffn", ARG_INT, NULL, "feed-forward intermediate dimension" },
+    MOLD_F16 = { "f16", "--f16", ARG_FLAG, NULL, "store weights in IEEE FP16" },
+    MOLD_TIED = { "tie_embeddings", "--tie-embeddings", ARG_FLAG, NULL, "tie output unembedding to token embeddings" },
     CODE_FILE  = { "code_file", "--code-file", ARG_PATH, NULL, "source file for closed-loop OODA verification & repair" },
     CODE_LANG  = { "lang", "--lang", ARG_TEXT, "c", "source grammar language (c, cpp, csharp, python)" },
     VERIFY_CMD = { "verify_cmd", "--verify-cmd", ARG_TEXT, NULL, "toolchain verification command (ToolchainVerification = 0.90)" };
@@ -111,7 +124,7 @@ static const Arg A_TIER0[] = { O(UCD), O(OUT_T0), END };
 static const Arg A_FLAGS[] = { O(UCD), O(OUT_FL), END };
 static const Arg A_HIGHWAY[] = { O(OUT_HW), O(FINGERPRINT), O(IDENTITIES), END };
 static const Arg A_CHESS[] = { O(OUT_CH), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(CH_VERIFY), O(CH_PRINT), { &CH_WHAT, ARG_MANY, NULL, NULL }, END };
-static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(DEFER_INDEXES), O(LIVE_INDEXES), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES),
+static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES),
                                 { &WHAT, ARG_MANY, NULL, NULL }, END };
 static const Arg A_WITNESS[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), { &WITNESS_AS, ARG_REQUIRED, NULL, NULL }, { &CLASS, ARG_REQUIRED, NULL, NULL }, O(LINEAGE), O(WITNESS_ROOT), O(NO_LOAD), O(CLAIMS),
                                  { &STATED, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
@@ -136,7 +149,8 @@ static const Arg A_TRANSLATE[] = { O(CONNINFO), { &LIMIT, 0, "concepts", "4" }, 
 static const Arg A_DEGREES[] = { O(CONNINFO), O(FIRMWARE), { &LIMIT, 0, NULL, "24" }, O(FAN), O(HOPS), { &BATCH, 0, NULL, "64" }, O(K), O(PER_HOP),
                                  { &FROM, ARG_REQUIRED, NULL, NULL }, { &TO, 0, NULL, NULL }, END };
 static const Arg A_FILLS[] = { O(CONNINFO), { &LIMIT, 0, NULL, "12" }, O(TIER0), { &PHRASE, ARG_REQUIRED, NULL, NULL }, END };
-static const Arg A_MODEL[] = { { &MODEL, ARG_REQUIRED, NULL, NULL }, O(LAYERS), O(ZMIN), O(CAP), O(EXPORT_GGUF), { &SAMPLE, ARG_MANY, NULL, NULL }, END };
+static const Arg A_MODEL[] = { O(CONNINFO), O(MODEL_INGEST), O(LAYERS), O(ZMIN), O(CAP), O(EXPORT_GGUF), O(MODEL_WITNESS), O(MODEL_DIM), O(MODEL_TOP), O(MODEL_JSON), { &MODEL, ARG_REQUIRED | ARG_MANY, NULL, NULL }, { &SAMPLE, ARG_MANY, NULL, NULL }, END };
+static const Arg A_MOLD[] = { O(CONNINFO), O(MOLD_OUT), O(MOLD_FORMAT), O(MOLD_NAME), O(MOLD_RECIPE), O(MOLD_VOCAB), O(MODEL_DIM), O(LAYERS), O(MOLD_HEADS), O(MOLD_KV_HEADS), O(MOLD_FFN), O(MOLD_F16), O(MOLD_TIED), { &MODEL_WITNESS, ARG_MANY, NULL, NULL }, { &MOLD_OUT, 0, NULL, NULL }, END };
 static const Arg A_PGN[] = { O(CONNINFO), O(TIER0), O(OUT_PGN), O(VERIFY), { &ROOT, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_TABLEBASE[] = { O(TABLES), O(TB_OPEN), O(TB_LINE), O(TB_PGN), { &FEN, ARG_MANY, NULL, NULL }, END };
 
@@ -173,7 +187,8 @@ const Op OPS[] = {
     { "fills",     cmd_fills,     "what follows a phrase", A_FILLS, R_DB | R_F, "text" },
     { "status",    status_with_joins, "what a database holds; --joins reports cross-source highway evidence", A_JOINS, R_DB | R_F, "text" },
     { "bench",     cmd_bench,     "every native operation, measured; --joins reports corpus convergence", A_JOINS, R_DB | R_F, "text" },
-    { "model",     cmd_model,     "a transformer checkpoint read as testimony", A_MODEL, R_F, "text" },
+    { "model",     cmd_model,     "a transformer checkpoint read as testimony, or Procrustes diff across two models/states", A_MODEL, W_DB | R_F | W_F, "text" },
+    { "mold",      cmd_mold,      "compile a GGUF or SafeTensors checkpoint from substrate consensus and eigenmaps with zero gradient descent", A_MOLD, R_DB | R_F | W_F, "checkpoint" },
     { "pgn",       cmd_pgn,       "a PGN file's games written again from the database alone: the read edge of chess", A_PGN, R_DB | R_F, "PGN" },
     { "tablebase", cmd_tablebase, "a position's endgame tablebase verdict, its legal moves ranked and its best-play line, read from the Syzygy tables alone", A_TABLEBASE, R_F, "text" },
 };

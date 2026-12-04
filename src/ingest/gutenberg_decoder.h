@@ -299,12 +299,12 @@ static void pg_find_body_span(const uint8_t *buf, size_t n,
 
     if (body_end < body_start) body_end = body_start;
     while (body_end > body_start) {
-        size_t nl = body_end;
+        size_t le = body_end;
+        if (le > body_start && buf[le - 1] == '\n') le--;
+        size_t nl = le;
         while (nl > body_start && buf[nl - 1] != '\n') nl--;
-        size_t ls = nl, le = body_end;
-        if (le > ls && buf[le - 1] == '\n') le--;
-        if (le > ls && buf[le - 1] == '\r') le--;
-        if (!pg_is_blank(buf, ls, le)) break;
+        if (le > nl && buf[le - 1] == '\r') le--;
+        if (!pg_is_blank(buf, nl, le)) break;
         body_end = nl;
     }
 
@@ -373,6 +373,32 @@ static void pg_extract_ebook_id(const char *src, char out[64]){
     if (n) { memcpy(out, p, n); out[n] = 0; }
 }
 
+static void pg_extract_banner_title(const char *src, char out[512]){
+    if (out[0]) return;
+    size_t len = strlen(src);
+    const uint8_t *p = pg_ci_find((const uint8_t *)src, len, "project gutenberg ebook");
+    size_t adv = 23;
+    if (!p) {
+        p = pg_ci_find((const uint8_t *)src, len, "project gutenberg etext");
+        adv = 23;
+    }
+    if (!p) return;
+    p += adv;
+    if ((p[0] == ' ' || p[0] == '\t') && (pg_low(p[1]) == 'o' && pg_low(p[2]) == 'f' && (p[3] == ' ' || p[3] == '\t'))) p += 3;
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == ';') p++;
+    const uint8_t *end = (const uint8_t *)src + len;
+    const uint8_t *stars = pg_ci_find(p, (size_t)(end - p), "***");
+    if (stars) end = stars;
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '*' || end[-1] == '\r' || end[-1] == '\n')) end--;
+    if (end <= p) return;
+    int has_alpha = 0;
+    for (const uint8_t *q = p; q < end; q++) {
+        if ((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || *q >= 0x80) { has_alpha = 1; break; }
+    }
+    if (!has_alpha) return;
+    pg_append_norm(out, 512, p, (size_t)(end - p), " ");
+}
+
 static void pg_extract_metadata(const uint8_t *buf, size_t off0, size_t meta_end,
                                 size_t start_ls, size_t start_le, PgMeta *meta){
     memset(meta, 0, sizeof *meta);
@@ -429,13 +455,14 @@ static void pg_extract_metadata(const uint8_t *buf, size_t off0, size_t meta_end
             *br = 0;
         }
     }
-    if (!meta->ebook[0] && start_le > start_ls) {
+    if ((!meta->ebook[0] || !meta->title[0]) && start_le > start_ls) {
         size_t n = start_le - start_ls;
         char line[512];
         if (n >= sizeof line) n = sizeof line - 1;
         memcpy(line, buf + start_ls, n);
         line[n] = 0;
         pg_extract_ebook_id(line, meta->ebook);
+        pg_extract_banner_title(line, meta->title);
     }
 }
 
@@ -514,7 +541,7 @@ static void *pg_open_tsv(const char *path){
     static const char HEADER[] = "title\tauthor\tlanguage\trelease_date\tebook\tparagraph\n";
     if (!pg_buf_append(&out, &out_n, &out_cap, HEADER, sizeof HEADER - 1)) { free(raw); free(out); return NULL; }
 
-    if (meta.title[0] || meta.author[0] || meta.language[0] || meta.release_date[0] || meta.ebook[0]) {
+    if (meta.title[0] || meta.ebook[0]) {
         int ok = pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.title, strlen(meta.title)) &&
                  pg_buf_append(&out, &out_n, &out_cap, "\t", 1) &&
                  pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.author, strlen(meta.author)) &&
@@ -528,6 +555,7 @@ static void *pg_open_tsv(const char *path){
         if (!ok) { free(raw); free(out); return NULL; }
     }
 
+    size_t title_len = strlen(meta.title), ebook_len = strlen(meta.ebook);
     size_t pos = bs, para_start = bs;
     int in_para = 0;
     while (pos < be) {
@@ -535,7 +563,10 @@ static void *pg_open_tsv(const char *path){
         pg_next_line(raw, be, pos, &ls, &le, &next_pos);
         if (pg_is_blank(raw, ls, le)) {
             if (in_para && ls > para_start) {
-                if (!pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t\t", 5) ||
+                if (!pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.title, title_len) ||
+                    !pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t", 4) ||
+                    !pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.ebook, ebook_len) ||
+                    !pg_buf_append(&out, &out_n, &out_cap, "\t", 1) ||
                     !pg_append_tsv_norm(&out, &out_n, &out_cap, raw + para_start, ls - para_start) ||
                     !pg_buf_append(&out, &out_n, &out_cap, "\n", 1)) {
                     free(raw); free(out); return NULL;
@@ -549,7 +580,10 @@ static void *pg_open_tsv(const char *path){
         pos = next_pos;
     }
     if (in_para && be > para_start) {
-        if (!pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t\t", 5) ||
+        if (!pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.title, title_len) ||
+            !pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t", 4) ||
+            !pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.ebook, ebook_len) ||
+            !pg_buf_append(&out, &out_n, &out_cap, "\t", 1) ||
             !pg_append_tsv_norm(&out, &out_n, &out_cap, raw + para_start, be - para_start) ||
             !pg_buf_append(&out, &out_n, &out_cap, "\n", 1)) {
             free(raw); free(out); return NULL;

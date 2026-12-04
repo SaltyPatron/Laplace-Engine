@@ -21,9 +21,11 @@
 #include <regex.h>
 #include <tree_sitter/api.h>
 
-static void mark_typed_claim(const Dis *m, const lp_id *subject, const lp_id *claim, const lp_id *val){
+static void mark_typed_claim(const Dis *m, const Dis *dt, const lp_id *subject, const lp_id *claim, const lp_id *val){
     if (!HW || !val) return;
     const lp_bank *bank = (m && m->arg[0]) ? lp_highway_bank(HW, m->arg) : NULL;
+    if (!bank && dt && dt->what == D_TYPE && dt->arg[0])
+        bank = lp_highway_bank(HW, dt->arg);
     if (!bank) return;
     int64_t slot = lp_highway_slot(HW, bank->list, val);
     if (slot < 0) return;
@@ -31,24 +33,31 @@ static void mark_typed_claim(const Dis *m, const lp_id *subject, const lp_id *cl
     if (claim) table_mark_bank(claim, bank, (uint32_t)slot);
 }
 
-static void said_as(RecordWorker *k, const Dis *m, Ref S, Ref v){
+static void said_as(RecordWorker *k, const Dis *m, const SemanticValue *field, Ref S, Ref v){
+    const Dis *dt = (field && k && k->s) ? record_field_disposition(k->s, field) : NULL;
     if (m->what != 1 && !memcmp(&v.id, &S.id, 16)) {
         /* A word can spell its own known category (UD's word "flat" and
          * deprel flat). The highway already records that membership. Do not
          * fabricate [flat, flat], which canonically denotes a repeated run.
          * An untyped or unknown self-value still lacks a readable claim. */
-        const lp_list *list = HW && m->arg[0] ? lp_highway_list(HW, m->arg) : NULL;
+        const char *lname = m->arg[0] ? m->arg : ((dt && dt->what == D_TYPE && dt->arg[0]) ? dt->arg : NULL);
+        const lp_list *list = (HW && lname) ? lp_highway_list(HW, lname) : NULL;
         if (list && lp_highway_slot(HW, list, &v.id) >= 0) {
             record_statement_count(k, m);
-            mark_typed_claim(m, &S.id, NULL, &v.id);
+            mark_typed_claim(m, dt, &S.id, NULL, &v.id);
         }
         else record_obligation_note(k, 'o', &record_diagnostic_labels[DIAG_SELF_VALUE], (const uint8_t *)m->name, m->name_length, NULL, 0);
         return;
     }
     record_statement_count(k, m);
-    if (m->what == 1) { Ref p[3] = { S, string_ref((const uint8_t *)m->text, m->text_length), v }; record_emit_claim(k, p, 3); return; }     /* relation "TEXT": [thing, TEXT, value] */
+    if (m->what == 1) {
+        Ref p[3] = { S, string_ref((const uint8_t *)m->text, m->text_length), v };
+        Ref c = record_emit_claim(k, p, 3);
+        mark_typed_claim(m, dt, &S.id, &c.id, &v.id);
+        return;
+    }     /* relation "TEXT": [thing, TEXT, value] */
     record_note_road_value(k, m, &v); Ref p[2] = { S, v }; Ref c = record_emit_claim(k, p, 2);
-    mark_typed_claim(m, &S.id, &c.id, &v.id); }
+    mark_typed_claim(m, dt, &S.id, &c.id, &v.id); }
 
 /* Qualifiers are content in a judgment record. The corpus remains its witness. */
 static int qualifier_of(RecordWorker *k, const SemanticRecord *t, int32_t c){
@@ -205,7 +214,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     int ok = 0;
                     if (d && d->what == D_TYPE) ok = record_typed_value(k, t, -1, &synth, d, &v);
                     else if (!d || d->what == D_CONTENT) { v = record_text(synth.val, synth.vlen); ok = 1; }
-                    if (ok) said_as(k, m, S, v);
+                    if (ok) said_as(k, m, &synth, S, v);
                 }
                 continue;
             }
@@ -217,11 +226,11 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     if (!s->att[a].of[0] && record_names_identity(k, t, (int32_t)g, y)) continue;                     /* the element that names the thing is the thing, not said of it */
                     Ref v; if (!record_value(k, t, only, &v, 0)) continue;
                     const Dis *m = record_value_meaning(s, y); if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], y); continue; }      /* the element's name is markup: what it means, or no claim */
-                    said_as(k, m, S, v); continue; }
+                    said_as(k, m, y, S, v); continue; }
                 if (record_selector_code(s->att[a].name[z])->special == SELECT_SELF) {                       /* its own text, as its own name means it */
                     if (y->kind != S_TEXT || record_value_empty(s, y)) continue; Ref v = record_text(y->val, y->vlen); if (!memcmp(&v.id, &S.id, 16)) continue;    /* the text the thing is named by: the thing, said already */
                     const Dis *m = record_value_meaning(s, x); if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], x); continue; }
-                    said_as(k, m, S, v); continue; }
+                    said_as(k, m, x, S, v); continue; }
                 if (!y->nlen || y->kind == S_TEXT || !record_field_matches(y, s->att[a].name[z])) continue;
                 if (!s->att[a].of[0] && record_names_identity(k, t, (int32_t)g, y)) continue;                         /* a part that names the thing is said already: it is the thing */
                 if (record_field_defaulted(s,t,c)) continue;
@@ -232,7 +241,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                  * before walking scalar children; groups have no scalar vlen. */
                 if (y->kind == S_GROUP) {
                     const Dis *meaning=record_value_meaning(s,y); Ref value;
-                    if (meaning && record_thing(k,t,c,&value,0)) { said_as(k,meaning,S,value); continue; }
+                    if (meaning && record_thing(k,t,c,&value,0)) { said_as(k,meaning,y,S,value); continue; }
                 }
                 /* A declared meaning attests a structured scalar as one value unless
                  * its sub-grammar parsed explicit key=value S_VALUE children (e.g.
@@ -248,19 +257,19 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                             if (record_names_identity(k,t,(int32_t)g,w)) continue;
                             Ref vw; if (!dw || !record_value(k, t, q, &vw, 0)) vw = record_text(w->val, w->vlen);
                             /* the KEY valued itself (MISC.Translit): [thing, VALUE] */
-                            if (mw) { said_as(k, mw, S, vw); continue; }
+                            if (mw) { said_as(k, mw, w, S, vw); continue; }
                             if (!my) { if (!wi) record_obligation_note(k, 'o', &record_diagnostic_labels[DIAG_ATTEST], y->name, y->nlen, w->name, w->nlen); continue; }
                             Ref kv[2] = { string_ref(w->name, w->nlen), vw }; kv[0].said = 0; if (kv[1].said != LP_SAID_TUPLE) kv[1].said = 0;   /* the pair the record holds: the same entity */
                             Ref pv = said_tuple(compose(kv, 2, ref_above(kv, 2))); record_note_road_value(k, my, &pv); record_statement_count(k, my); Ref p[2] = { S, pv }; record_emit_claim(k, p, 2); continue; }
                         if (!record_value(k, t, q, &v, 0)) continue;
                         const Dis *meaning=record_value_meaning(s,w); if (!meaning) meaning=my;
                         if (!meaning) { if (!children_metadata_wildcard(s, y) && !wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], w); continue; }
-                        said_as(k, meaning, S, v); } }
+                        said_as(k, meaning, w, S, v); } }
                 else { const Dis *m = record_value_meaning(s, y);
                     if ((!m || !m->parent_slot) && recipe_property_cached(s, (const char *)y->name, y->nlen)) continue;
                     Ref v; if (!record_value(k, t, c, &v, 0)) continue;
                     if (!m) { if (!children_metadata_wildcard(s, y) && !wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], y); continue; }
-                    said_as(k, m, S, v); } } }
+                    said_as(k, m, y, S, v); } } }
             }
             if (s->att[a].of[0]) { S = S0; has = had; }
             k->qualified = was; k->qualifier = wv; }
@@ -276,7 +285,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                 if (named && record_thing(k, t, c, &v, 0)) { if (memcmp(&v.id, &S.id, 16)) {
                         const SemanticValue *by = y; if (s->hold[a].file) { int32_t via = c; while (t->n[via].parent >= 0 && t->n[via].parent != (int32_t)g) via = t->n[via].parent; by = &t->n[via]; }    /* via: the element between them */
                         const Dis *m = record_value_meaning(s, by);                       /* an element's name is markup, and what holds what is the tree's: a claim only of what value means */
-                        if (!m) record_obligation_node(k, &record_diagnostic_labels[DIAG_HOLDS], by); else said_as(k, m, S, v); } continue; }
+                        if (!m) record_obligation_node(k, &record_diagnostic_labels[DIAG_HOLDS], by); else said_as(k, m, by, S, v); } continue; }
                 { Ref tmp; if (record_thing(k, t, c, &tmp, 0)) continue; }               /* another thing: what it holds is its own */
                 size_t nk = 0; for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) nk++;
                 if (sp + nk <= scap) { size_t i = sp + nk; for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) stack[--i] = q; sp += nk; } }

@@ -46,4 +46,9 @@ int  lp_ooda_decompose_ast(const char *src, size_t len, const char *lang,
 int  lp_ooda_splice(const char *src, size_t len, uint32_t start_byte, uint32_t end_byte,
                     const char *delta, size_t delta_len, char **out_buf, size_t *out_len);
 
+#define LP_OODA_VEC_DIM 32
+int  lp_ooda_qr_residuals(const double *basis_vecs, size_t n_basis,
+                          const double *cand_vecs, size_t n_cand,
+                          size_t dim, double *residuals_out);
+
 #endif

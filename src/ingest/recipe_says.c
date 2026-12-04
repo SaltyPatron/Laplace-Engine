@@ -204,9 +204,11 @@ int say_says(Recipe *r, const char *path, char *tok){
         at=strtok(NULL,"\r\n"); char mode[64]; int before=s->nadmission;
         if (!name_next(&at,mode,sizeof mode) || strcmp(mode,"references")) return -1;
         while (name_next(&at,nm,sizeof nm)) {
-            if (s->nadmission==8 || strlen(nm)>=64 || s->now) return -1;
-            for (int i=0;i<s->nadmission;i++) if (!strcmp(s->admission[i].field,nm)) return -1;
-            snprintf(s->admission[s->nadmission++].field,64,"%s",nm);
+            if (s->nadmission==8 || strlen(nm)>=64) return -1;
+            for (int i=0;i<s->nadmission;i++) if (!strcmp(s->admission[i].field,nm) && s->admission[i].when==s->now) return -1;
+            int idx = s->nadmission++;
+            snprintf(s->admission[idx].field,64,"%s",nm);
+            s->admission[idx].when = s->now;
         }
         return s->nadmission>before ? 1 : -1;
     }
@@ -579,7 +581,10 @@ int say_stretches(const Recipe *r){ const Say *s = r->say; if (!s || !s->lay.nti
     for (int z = 0; z < s->ndis; z++) if (s->dis[z].what == D_REFER)
         for (uint8_t i = 0; i < s->dis[z].ntargets; i++) if (s->dis[z].targets[i].local) return 0;
     if (!strcmp(s->lay.tier[0].sep, "\n")) return 1; if (!strcmp(s->lay.tier[0].sep, "\n\n")) return 2; return 0; }
-const char *say_refers(const Recipe *r, int i){ const Say *s = r ? r->say : NULL; if (!s) return NULL;
+extern const char *lp_audio_recipe_refers(const Recipe *r, int i);
+const char *say_refers(const Recipe *r, int i){
+    if (r && r->native && r->native_recipe && !strcmp(r->native->name, "audio")) return lp_audio_recipe_refers(r, i);
+    const Say *s = r ? r->say : NULL; if (!s) return NULL;
     for (int z=0; z<s->ndis; z++) if (s->dis[z].what==D_REFER)
         for (uint8_t target=0; target<s->dis[z].ntargets; target++)
             if (!s->dis[z].targets[target].local && strcmp(s->dis[z].targets[target].name,r->name) && !i--) return s->dis[z].targets[target].name;
@@ -603,6 +608,16 @@ int say_has_keys(const Recipe *recipe){ const Say *say = recipe ? recipe->say : 
 
 int say_reads_keys(const Recipe *recipe){ const Say *say = recipe ? recipe->say : NULL;
     for (int i=0; say && i<say->ndis; i++) if (say->dis[i].what==D_REFER) return 1;
+    return 0;
+}
+
+int say_reads_source_keys(const Recipe *recipe){ const Say *say = recipe ? recipe->say : NULL;
+    for (int i=0; say && i<say->ndis; i++) {
+        if (say->dis[i].what != D_REFER) continue;
+        for (uint8_t t=0; t<say->dis[i].ntargets; t++)
+            if (!say->dis[i].targets[t].within && !say->dis[i].targets[t].scope_key && !say->dis[i].targets[t].pair_scoped)
+                return 1;
+    }
     return 0;
 }
 

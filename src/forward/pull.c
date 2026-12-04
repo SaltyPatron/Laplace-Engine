@@ -365,7 +365,7 @@ static Claim *one_open_claims(PGconn *pg, const lp_id *first, const lp_id *rel, 
 int lexicalization_of(Ctx *c, const Firmware *fw, Lexicalization *x){
     memset(x, 0, sizeof *x);
     if (!fw->lexical[0][0]) { fprintf(stderr, "%s: for translate, the firmware names no lexicalization (lexicalization RECIPE THING LANGUAGE CONCEPT)\n", fw->path); return 0; }
-    Recipe *R; int nr = recipes_load(laplace_recipes(), &R); const Recipe *w = NULL, *g = NULL, *e = NULL, *u = NULL;
+    Recipe *R; int nr = recipes_load_declarations(laplace_recipes(), &R); const Recipe *w = NULL, *g = NULL, *e = NULL, *u = NULL;
     for (int i = 0; i < nr; i++) if (!R[i].broken) { if (!strcmp(R[i].name, fw->lexical[0])) w = &R[i]; if (fw->gloss[0][0] && !strcmp(R[i].name, fw->gloss[0])) g = &R[i];
         if (fw->nequiv && !strcmp(R[i].name, fw->equiv[0])) e = &R[i]; if (fw->usages[0][0] && !strcmp(R[i].name, fw->usages[0])) u = &R[i]; }
     /* how often a sense is observed: the games the recipe that reads a usage count gives the sense it attests (cntlist's

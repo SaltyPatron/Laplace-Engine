@@ -59,6 +59,7 @@ static void resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, siz
         (!strcmp(req->model_name, "coding") || !strcmp(req->model_name, "deductive") ||
          !strcmp(req->model_name, "inductive") || !strcmp(req->model_name, "abductive") ||
          !strcmp(req->model_name, "constructive") || !strcmp(req->model_name, "adversarial") ||
+         !strcmp(req->model_name, "critical") || !strcmp(req->model_name, "executive") ||
          !strcmp(req->model_name, "program"))) {
         snprintf(buf, cap, "%s", base);
         char *slash = strrchr(buf, '/'), *bslash = strrchr(buf, '\\');
@@ -151,71 +152,54 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
 
     char fw_path[4200];
     resolve_firmware_path(req, fw_path, sizeof fw_path);
-    Firmware fw;
+    Firmware *fw = calloc(1, sizeof *fw);
+    if (!fw) {
+        out->status_code = 1;
+        snprintf(out->error, sizeof out->error, "out of memory allocating firmware");
+        snprintf(out->disposition, sizeof out->disposition, "error: out of memory");
+        return 1;
+    }
     char ferr[512] = "";
-    int frc = firmware_load_checked(fw_path, FW_PULL, &fw, ferr, sizeof ferr);
+    int frc = firmware_load_checked(fw_path, FW_PULL, fw, ferr, sizeof ferr);
     if (frc) {
+        free(fw);
         out->status_code = frc;
         snprintf(out->error, sizeof out->error, "%s", ferr);
         snprintf(out->disposition, sizeof out->disposition, "error: invalid firmware");
         return frc;
     }
 
-    /* Unified OODA code mode when verify_cmd, code_path, or code_text is supplied */
-    if (req->verify_cmd || req->code_path || req->code_text) {
-        pthread_mutex_lock(&h->mu);
-        PGconn *pg = ensure_pg_locked(h);
-        LpOodaRequest oreq = {
-            .conninfo = (!req->read_only && h->conninfo) ? h->conninfo : NULL,
-            .pg = pg,
-            .fw = &fw,
-            .prompt = req->prompt,
-            .code_path = req->code_path,
-            .code_text = req->code_text,
-            .code_len = req->code_len,
-            .lang = req->code_lang,
-            .verify_cmd = req->verify_cmd,
-            .user = req->user,
-            .session = req->session,
-            .max_rounds = req->ooda_rounds,
-            .write_file = req->write_file,
-            .read_only = req->read_only
-        };
-        LpOodaResult ores = { 0 };
-        int orc = lp_ooda_run(&oreq, &ores);
-        pthread_mutex_unlock(&h->mu);
-
-        out->status_code = orc;
-        out->ooda_verified = ores.verified;
-        out->ooda_unverified = ores.unverified_by_toolchain;
-        out->ooda_rounds_run = ores.rounds_run;
-        out->prompt_id = ores.source_id;
-        out->response_id = ores.patched_id;
-        out->culprit_id = ores.culprit_id;
-        out->culprit_contrast = ores.culprit_contrast;
-        out->patched_code = ores.patched_code;
-        out->patched_len = ores.patched_len;
-        ores.patched_code = NULL;
-        out->text = ores.verifier_log ? ores.verifier_log : strdup(ores.disposition);
-        out->text_len = strlen(out->text);
-        ores.verifier_log = NULL;
-        snprintf(out->disposition, sizeof out->disposition, "%s", ores.disposition);
-        lp_ooda_result_free(&ores);
-        return orc;
-    }
-
     /* Extract prompt and multi-turn discourse from OpenAI messages[] when present */
     const char *raw_prompt = req->prompt;
     const char *sys_prefix = req->system_prompt;
-    lp_id disc[MAXOCC]; int ndisc = 0;
+    int is_ooda = (req->verify_cmd != NULL || req->code_path != NULL || req->code_text != NULL || req->ooda_rounds > 0);
+    int last_user_idx = -1;
     if (req->messages && req->nmessages > 0) {
-        int last_user_idx = -1;
         for (uint32_t i = 0; i < req->nmessages; i++) {
             const LpEngineChatMessage *m = &req->messages[i];
             if (!m->role || !m->content || !*m->content) continue;
             if (!strcmp(m->role, "system") && !sys_prefix) { sys_prefix = m->content; continue; }
             if (!strcmp(m->role, "user")) { raw_prompt = m->content; last_user_idx = (int)i; }
         }
+    }
+    if ((!raw_prompt || !*raw_prompt) && !is_ooda) {
+        free(fw);
+        out->status_code = 2;
+        snprintf(out->error, sizeof out->error, "turn request contains no prompt or user message");
+        snprintf(out->disposition, sizeof out->disposition, "error: empty prompt");
+        return 2;
+    }
+
+    const char *eff_prompt = (raw_prompt && *raw_prompt) ? raw_prompt : (req->code_path ? req->code_path : "");
+    char *combined_prompt = NULL;
+
+    lp_envelope env = req->envelope ? *req->envelope : lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    if (req->max_tokens > 0 && (env.max_tokens_out == 0 || (uint32_t)req->max_tokens < env.max_tokens_out))
+        env.max_tokens_out = (uint32_t)req->max_tokens;
+
+    pthread_mutex_lock(&h->mu);
+    lp_id disc[MAXOCC]; int ndisc = 0;
+    if (req->messages && req->nmessages > 0) {
         for (uint32_t i = 0; i < req->nmessages && ndisc < MAXOCC; i++) {
             const LpEngineChatMessage *m = &req->messages[i];
             if (!m->role || !m->content || !*m->content) continue;
@@ -228,13 +212,6 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
             }
         }
     }
-    if (!raw_prompt || !*raw_prompt) {
-        out->status_code = 2;
-        snprintf(out->error, sizeof out->error, "turn request contains no prompt or user message");
-        snprintf(out->disposition, sizeof out->disposition, "error: empty prompt");
-        return 2;
-    }
-
     if (sys_prefix && *sys_prefix && ndisc < MAXOCC) {
         size_t got = 0;
         lp_id tmp[64];
@@ -243,17 +220,10 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
             if (lp_tier0_codepoint(T0, &tmp[k]) < 0) disc[ndisc++] = tmp[k];
         }
     }
-    const char *eff_prompt = raw_prompt;
-    char *combined_prompt = NULL;
-
-    lp_envelope env = req->envelope ? *req->envelope : lp_envelope_preset(LP_ENVELOPE_STANDARD);
-    if (req->max_tokens > 0 && (env.max_tokens_out == 0 || (uint32_t)req->max_tokens < env.max_tokens_out))
-        env.max_tokens_out = (uint32_t)req->max_tokens;
-
-    pthread_mutex_lock(&h->mu);
     PGconn *pg = ensure_pg_locked(h);
-    if (!pg) {
+    if (!pg && !is_ooda) {
         pthread_mutex_unlock(&h->mu);
+        free(fw);
         free(combined_prompt);
         out->status_code = 1;
         snprintf(out->error, sizeof out->error, "no database connection");
@@ -265,14 +235,14 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     LpForwardRequest freq = {
         .pg = pg,
         .conninfo = (!req->read_only && h->conninfo) ? h->conninfo : NULL,
-        .fw = &fw,
+        .fw = fw,
         .prompt_text = (const uint8_t *)eff_prompt,
         .prompt_len = strlen(eff_prompt),
         .user = req->user ? req->user : "user",
         .session = req->session ? req->session : "stateless",
         .responder = "Laplace",
         .seed_value = req->seed,
-        .read_only = req->read_only || !(req->authority && req->authority->allow_write),
+        .read_only = req->read_only || (!is_ooda && !(req->authority && req->authority->allow_write)),
         .max_emit = req->max_tokens,
         .temperature = req->temperature,
         .stop_sequences = req->stop_sequences,
@@ -285,7 +255,14 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .ndiscourse = ndisc,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
-        .trace_out = getenv("LAPLACE_ABI_TRACE") ? stderr : NULL
+        .trace_out = getenv("LAPLACE_ABI_TRACE") ? stderr : NULL,
+        .code_path = req->code_path,
+        .code_text = req->code_text,
+        .code_len = req->code_len,
+        .code_lang = req->code_lang,
+        .verify_cmd = req->verify_cmd,
+        .ooda_rounds = req->ooda_rounds,
+        .write_file = req->write_file
     };
     LpForwardResult fres = { 0 };
     int rc = lp_forward_execute(&freq, &fres);
@@ -315,7 +292,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         free(att);
     }
     pthread_mutex_unlock(&h->mu);
-
+    free(fw);
     free(combined_prompt);
     out->status_code = rc;
     out->firmware_id = fres.firmware_id;
@@ -327,6 +304,14 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     out->top_salience = fres.top_salience;
     out->mean_confidence = fres.mean_confidence;
     out->work = fres.work;
+    out->ooda_verified = fres.ooda_verified;
+    out->ooda_unverified = fres.ooda_unverified;
+    out->ooda_rounds_run = fres.ooda_rounds_run;
+    out->culprit_id = fres.culprit_id;
+    out->culprit_contrast = fres.culprit_contrast;
+    out->patched_code = fres.patched_code;
+    out->patched_len = fres.patched_len;
+    fres.patched_code = NULL;
     out->text = fres.text;
     out->text_len = fres.text_len;
     fres.text = NULL;

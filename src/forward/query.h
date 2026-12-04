@@ -12,7 +12,7 @@ enum { FW_TIE_FIRST, FW_TIE_DRAW, FW_TIE_ASK };
 enum { FW_E_GROUNDS, FW_E_CONTINUITY, FW_E_AGREE, FW_E_COOCCUR, FW_E_WALKS, FW_E_SHAPE, FW_E_CONFIDENCE, FW_E_SHARED, FW_E_HEADS, FW_E_KEYS };
 #define FW_CHAIN 8
 #define FW_ALTS 4
-#define FW_NAMES 64
+#define FW_NAMES 128
 #define FW_TAKES 16
 #define FW_WEIGHS 128
 typedef struct {
@@ -115,6 +115,14 @@ typedef struct LpForwardRequest {
     FILE              *receipt_out;
     void             (*on_step)(void *ctx, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence);
     void              *on_step_ctx;
+    const char        *code_path;
+    const char        *code_text;
+    size_t             code_len;
+    const char        *code_lang;
+    const char        *verify_cmd;
+    int                ooda_rounds;
+    int                write_file;
+    int                in_ooda_probe;
 } LpForwardRequest;
 
 typedef struct LpForwardResult {
@@ -135,6 +143,13 @@ typedef struct LpForwardResult {
     double           top_salience;
     lp_id            top_salience_id;
     double           mean_confidence;
+    int              ooda_verified;
+    int              ooda_unverified;
+    int              ooda_rounds_run;
+    lp_id            culprit_id;
+    double           culprit_contrast;
+    char            *patched_code;
+    size_t           patched_len;
     int              exit_code;
     char             error[512];
 } LpForwardResult;

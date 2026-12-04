@@ -25,6 +25,7 @@ always
 
 when {role} is partner
 refer aligned opensubtitles-bitext within-pair
+admit references aligned
 relation "translation" aligned
 attest sentence aligned
 always

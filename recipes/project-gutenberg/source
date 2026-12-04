@@ -1,10 +1,13 @@
 name project-gutenberg
-# Ordinary books from Project Gutenberg, plain text, observed as content: they attest nothing and have no witness
-# (Wiki, Corpora: Project Gutenberg). The reference works among its files (Webster's dictionary, Roget's thesaurus, the
-# Britannica, Sloane's electrical dictionary) are sources of their own with a recipe for their structure: webster-1913,
-# roget-thesaurus, britannica-1911, sloane-electrical.
+# Project Gutenberg books ($LAPLACE_DATA/ProjectGutenberg/text): separates PG header
+# bibliographic metadata (Title, Author, Language -> ISO 639, Release date, eBook #)
+# attested under StructuredCorpus from the unwrapped work body decomposed via UAX #29
+# (Wiki, Corpora: Project Gutenberg). The four structured reference works have their
+# own recipes: webster-1913, roget-thesaurus, britannica-1911, sloane-electrical.
+witness Project Gutenberg
+class StructuredCorpus
 root $LAPLACE_DATA/ProjectGutenberg/text
 except */webster-unabridged-dictionary-1913.txt */rogets-thesaurus-of-english-words-and-phrases.txt */britannica-1911-*.txt */standard-electrical-dictionary-sloane.txt
 # Measured when it was loaded: 2,791,039 compositions from 208 MB, at 750 bytes each with their indexes and standings.
 room 11
-after unicode
+after unicode iso-639

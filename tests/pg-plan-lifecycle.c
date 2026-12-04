@@ -88,7 +88,7 @@ static void stored_reads(PGconn *pg){
     double expected[4];for(int d=0;d<4;d++)expected[d]=lp_be_f64(PQgetvalue(probe,0,4+d));
     int64_t hilbert=col_i64(probe,0,8);
     {
-        Args ea={0};arg_id(&ea,&known);arg_i16(&ea,tier);
+        Args ea={0};arg_id(&ea,&known);
         for(int d=0;d<4;d++)arg_f64_bin(&ea,expected[d]);
         arg_i64(&ea,hilbert);
         db_exec_contract(pg,LP_SQL_TEST_INSERT_PROBE_ENTITY,&ea);

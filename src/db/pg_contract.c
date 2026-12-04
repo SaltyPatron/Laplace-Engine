@@ -785,7 +785,7 @@ void db_copy_open_stage_pair(lp_copy *c, PGconn *pg, const char *entity_tbl, con
         exit(1);
     }
     snprintf(sql, sizeof sql,
-        "BEGIN;COPY %s (id,tier,coord,hilbert,mask,present) FROM STDIN (FORMAT binary);"
+        "BEGIN;COPY %s (id,coord,hilbert,mask,present) FROM STDIN (FORMAT binary);"
         "COPY %s (entity,tier,path,mask,present) FROM STDIN (FORMAT binary);COMMIT",
         qe, qp);
     copy_open(c, pg, sql);

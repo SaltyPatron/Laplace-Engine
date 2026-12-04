@@ -157,6 +157,7 @@ static void record_unknown_key(RecordWorker *k, const SemanticRecord *t, int32_t
 int record_admit_references(RecordWorker *k, const SemanticRecord *t, int32_t root, int count){
     const Say *s=k->s; int missing=0, broken=0;
     for (int i=0;i<s->nadmission;i++) {
+        if (s->admission[i].when && !record_conditions_match(s,t,root,s->admission[i].when)) continue;
         int32_t at=record_select_first(t,root,s->admission[i].field);
         if (at<0) { record_note_open_name(k,(const uint8_t *)s->admission[i].field,(uint32_t)strlen(s->admission[i].field),1);broken=1;continue; }
         const SemanticValue *value=&t->n[at]; const Dis *reference=s->admission[i].reference;

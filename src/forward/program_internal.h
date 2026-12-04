@@ -2,6 +2,7 @@
 #define LAPLACE_PROGRAM_INTERNAL_H
 
 #include "query.h"
+#include "laplace/linalg.h"
 #include "blake3.h"
 #include <arpa/inet.h>
 #include <math.h>
@@ -20,8 +21,42 @@ static inline void bit_clear(Bits *a, const Bits *b){ for (int i = 0; i < MAXOCC
 
 enum { R_CLAIM, R_FOLLOWS, R_DISCOURSE, R_SCAN, R_CONTAIN, R_LAYER, R_KINDS };
 #define CELL_HEADS 8
-typedef struct { lp_id id; double force, cost; Bits support, neg_support, direct_support; int routes[R_KINDS]; lp_id via, rel; lp_rating r; int has_r, hub, shared, segment, bridge, tier, lateral_hop; lp_id heads[CELL_HEADS]; int nheads, layer; } Cell;
+typedef struct { lp_id id; double force, cost, chain_conf; int64_t best_uses; int best_pos; Bits support, neg_support, direct_support; int routes[R_KINDS]; lp_id via, rel, claim_id; lp_rating r; int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes; lp_id heads[CELL_HEADS]; int nheads, layer; } Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
+
+/* Parameter-free spider-web conductance algebra in [0, 1]:
+ *   series:   a * b  (chained independent steps; costs -ln(c) add)
+ *   parallel: 1 - (1 - a) * (1 - b)  (independent parallel strands/witnesses; associative & bounded in [0, 1]) */
+static inline double lp_clamp01(double x){
+    return !(x > 0.0) ? 0.0 : (x >= 1.0 ? 1.0 : x);
+}
+static inline double lp_cond_series(double a, double b){
+    return lp_clamp01(a) * lp_clamp01(b);
+}
+static inline double lp_cond_parallel(double a, double b){
+    double ca = lp_clamp01(a), cb = lp_clamp01(b);
+    return 1.0 - (1.0 - ca) * (1.0 - cb);
+}
+static inline double lp_fan_info_horizon(int64_t total, int fan){
+    if (total <= 0 || fan <= 0 || total <= (int64_t)fan) return 0.0;
+    double h = -log2((double)((int64_t)fan + 1) / (double)(total + 1));
+    return h > 0.0 ? h : 0.0;
+}
+
+#define LP_SPEC_MAX_NODES 96
+#define LP_SPEC_MAX_DIMS  4
+typedef struct {
+    int       ready;
+    int       n;
+    int       k;
+    double    fiedler_gap;
+    double    lambda[LP_SPEC_MAX_DIMS];
+    double    dom_basin;
+    double    basin_pos;
+    double    basin_neg;
+    lp_idmap *idx_of;
+    double   *Y;
+} SpectralField;
 static inline Cell *cell(Field *f, const lp_id *id){
     if (!f->m) f->m = lp_idmap_new(); bool fresh; size_t i = lp_idmap_put(f->m, id, &fresh);
     if (!fresh) return &f->c[i];
@@ -57,9 +92,15 @@ typedef struct {
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
     double salience[MAXOCC], max_salience; LpSalienceRow *salience_rows; int nsalience;
+    double info_bits[MAXOCC], max_info_bits;
+    int64_t substrate_total;
+    lp_id *owned_witness_scope;
+    SpectralField spectral;
     size_t occ_off[MAXOCC], occ_len[MAXOCC];
     long df_exact[MAXOCC];
     lp_id occ_lower[MAXOCC]; int has_occ_lower[MAXOCC];
+    uint64_t occ_mask[MAXOCC]; uint8_t has_occ_mask[MAXOCC];
+    uint8_t oov_occ[MAXOCC];
     lp_id spans[MAXOCC]; Bits span_bits[MAXOCC]; int nspans;
     FILE *trace_out;
 } State;
@@ -87,6 +128,10 @@ static inline PGresult *call_st(State *st, LpSqlId id, Args *a){
 static inline int head_read(const Firmware *fw, const lp_id *v, size_t n){
     if (lp_tuple_middle_any(v, n, fw->id.refuse, (size_t)fw->nrefuse_predicate)) return 0;
     if (fw->nonly_predicate && !lp_tuple_middle_any(v, n, fw->id.only, (size_t)fw->nonly_predicate)) return 0;
+    if (!fw->nonly_predicate && n >= 3) {
+        const lp_highway *hw = lp_highway_map(NULL);
+        if (hw && lp_highway_bank_of(hw, &v[1], NULL)) return 0;
+    }
     return 1;
 }
 static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
@@ -142,10 +187,37 @@ static inline int lp_is_internal_metadata_path(lp_text *c, const uint8_t *path, 
     lp_id first = lp_path_id(p, 0);
     return lp_id_eq(&first, &tag);
 }
+/* UAX #29 lexical word test over Tier-0 flags: matches init_composed_words across all scripts (Alphabetic includes Lo/Han/Kana/Thai/Arabic/etc., plus Nd). */
+static inline int lp_is_uax29_word_atom_id(const lp_id *id){
+    int64_t cp = lp_tier0_codepoint(T0, id);
+    if (cp < 0) return 1;
+    const lp_layout *fl = lp_flags_map(NULL);
+    if (!fl) return 0;
+    const lp_field *alpha = lp_flags_field(fl, "Alphabetic");
+    if (alpha && lp_flags_get(fl, (uint32_t)cp, alpha)) return 1;
+    const lp_field *gc = lp_flags_field(fl, "General_Category");
+    int32_t nd = gc ? lp_flags_value(fl, gc, "Nd") : -1;
+    return (gc && nd >= 0 && lp_flags_get(fl, (uint32_t)cp, gc) == (uint32_t)nd) ? 1 : 0;
+}
 static inline void pass_add(State *st, const lp_id *id){
-    if (st->npass >= 4096 || lp_tier0_codepoint(T0, id) >= 0) return;
+    if (st->npass >= 4096 || !lp_is_uax29_word_atom_id(id)) return;
     if (st->npass && lp_id_eq(&st->pass[st->npass - 1], id)) return;
     st->pass[st->npass++] = *id;
+}
+static inline double lp_mean_composed_role(const State *st){
+    if (!st || st->nocc <= 0) return 0.0;
+    double sum = 0.0;
+    int cnt = 0;
+    for (int i = 0; i < st->nocc; i++) {
+        if (st->composed[i] && st->role[i] > 0.0) { sum += st->role[i]; cnt++; }
+    }
+    return cnt > 0 ? (sum / (double)cnt) : 0.0;
+}
+static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
+    if (!st || i < 0 || i >= st->nocc || !st->composed[i] || !(st->role[i] > 0.0)) return 0;
+    double floor_r = st->fw ? st->fw->salience_floor : 0.0;
+    if (mean_role > floor_r) floor_r = mean_role;
+    return st->role[i] + 1e-12 >= floor_r;
 }
 static inline int visits(const State *st, const lp_id *id, int o){ if (!st->walk_at) return 0; int64_t i = lp_idmap_find(st->walk_at, id); return i < 0 ? 0 : st->walk_visits[(size_t)i * MAXOCC + (size_t)o]; }
 static inline int beside(const State *st, int i, const lp_id *id){ if (!st->ctx[i]) return 0; int64_t k = lp_idmap_find(st->ctx[i], id); return k < 0 ? 0 : (int)*lp_idmap_value(st->ctx[i], (size_t)k); }
@@ -190,13 +262,18 @@ void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int n
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);
 int langs_of(State *st, const lp_id *w, int n, lp_id (*out)[LANGS], int *nout);
-void resolve_prompt_langs(State *st, const Field *fd);
+void resolve_prompt_langs(State *st, Field *fd);
 int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, lp_rating *rating);
 void state_free(State *st);
+void lp_spectral_field_build(State *st, const Field *fd);
+void lp_spectral_field_free(SpectralField *sf);
+double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const lp_id *b);
+double lp_spectral_basin_align(const SpectralField *sf, const lp_id *id);
 
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);
 int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int rem, int owed0, double enough, int open_anchors);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
+int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
 
 #endif

@@ -22,11 +22,11 @@ static int expand(const lp_id *id, Buf *o){
  * it is staged again, and the stage holds each node of the source once. Kept by this process, which forks each batch's
  * writer: it is marked before the fork. */
 static void show_tuple(const lp_id *id);
-void show_entities(const char *conninfo, int ask){
+void show_entities(PGconn **pg_slot, const char *conninfo, int ask){
     uint64_t n = 0; TABLE_EACH(x) n++; if (!n) return;
     lp_id *ids = malloc(sizeof(lp_id) * n); Node **of = malloc(sizeof(Node *) * n); uint64_t k = 0; TABLE_EACH(x) { ids[k] = x->id; of[k++] = x; }
-    if (ask) { PGconn *t = db_try(conninfo); ask = t != NULL; PQfinish(t); }     /* no database: the entities alone */
-    uint8_t *hit = ask ? db_recorded(conninfo, ids, n) : NULL;
+    PGconn *pg = ask ? ingest_pg_try(pg_slot, conninfo) : NULL;
+    uint8_t *hit = pg ? lp_db_recorded_ids(&pg, 1, ids, n) : NULL;
     uint64_t by[17][2] = { { 0 } };
     for (int t = 0; t <= 16; t++) for (uint64_t i = 0; i < n; i++) { Node *x = of[i]; if ((x->tier < 16 ? x->tier : 16) != t) continue;
         int rec = hit && hit[i]; by[t][rec]++;
@@ -297,22 +297,29 @@ int ingest_highway(const char *conninfo, const char *t0p, int threads, int do_lo
  * stops the run, since what comes after it counts on it. What is already recorded is passed over by its bytes, so
  * a run that was cut off is taken up by running it again. */
 /* The room left where the database keeps its data, or -1 when that cannot be seen from here (another machine). */
-static double room_left(const char *conninfo){
-    PGconn *pg = db_try(conninfo); double gb = -1;
+static double room_left(PGconn **pg_slot, const char *conninfo, double *whole_out){
+    PGconn *pg = ingest_pg_try(pg_slot, conninfo); double gb = -1;
+    if (whole_out) *whole_out = 0;
     if (pg) { char err[512]; PGresult *r = db_call_try(pg, LP_SQL_SHOW_DATA_DIR, NULL, err, sizeof err);
-        if (r && PQntuples(r) && !PQgetisnull(r, 0, 0)) { struct statvfs v; if (!statvfs(col_str(r, 0, 0), &v)) gb = (double)v.f_bavail * (double)v.f_frsize / 1e9; }
+        if (r && PQntuples(r) && !PQgetisnull(r, 0, 0)) {
+            struct statvfs v;
+            if (!statvfs(col_str(r, 0, 0), &v)) {
+                gb = (double)v.f_bavail * (double)v.f_frsize / 1e9;
+                if (whole_out) *whole_out = (double)v.f_blocks * (double)v.f_frsize / 1e9;
+            }
+        }
         PQclear(r); }
-    PQfinish(pg); return gb;
+    return gb;
 }
 /* What a source took, measured as it went in: the database's growth over what its files hold, kept in the work
  * directory (room.tsv: source, times), one line a source, the last measure kept. It is a measure, not a forecast:
  * what is recorded once is not recorded again, so no later source is held to it. */
-static double db_bytes(const char *conninfo){
-    PGconn *pg = db_try(conninfo); double b = -1;
+static double db_bytes(PGconn **pg_slot, const char *conninfo){
+    PGconn *pg = ingest_pg_try(pg_slot, conninfo); double b = -1;
     if (pg) { char err[512]; PGresult *r = db_call_try(pg, LP_SQL_DB_SIZE_BYTES, NULL, err, sizeof err);
         if (r && PQntuples(r) && !PQgetisnull(r, 0, 0)) b = (double)col_i64(r, 0, 0);
         PQclear(r); }
-    PQfinish(pg); return b;
+    return b;
 }
 static void room_keep(const char *path, const char *source, double times){
     char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.new", path); FILE *o = fopen(tmp, "w"); if (!o) return;
@@ -326,13 +333,13 @@ static void room_keep(const char *path, const char *source, double times){
  * The trunk's ID is its files' content and cannot be known without reading them; its first vertex can. One query for
  * them all, through the extension's witness skip scan and path reader; no file of any of them is opened. A source
  * that names no record (witness or called) has no trunk and so is never known recorded here: it is ingested. */
-static void after_recorded(const char *conninfo, const char *t0p, const Source *src, int nsrc, const int *want, int *recorded){
+static void after_recorded(PGconn **pg_slot, const char *conninfo, const char *t0p, const Source *src, int nsrc, const int *want, int *recorded){
     int n = 0; for (int i = 0; i < nsrc; i++) n += want[i] == 2 && source_called(&src[i]) != NULL;
     if (!n) return;
     tier0_open(t0p); Ctx *ctx = lp_text_new(T0); lp_id *names = calloc((size_t)n, sizeof *names); int *of = calloc((size_t)n, sizeof *of); n = 0;
     for (int i = 0; i < nsrc; i++) if (want[i] == 2 && source_called(&src[i])) { const char *c = source_called(&src[i]); of[n] = i; names[n++] = lp_text_decompose(ctx, (const uint8_t *)c, strlen(c), NULL, NULL).id; }
     lp_text_free(ctx);
-    PGconn *pg = db_try(conninfo);
+    PGconn *pg = ingest_pg_try(pg_slot, conninfo);
     if (pg) {
         Args q = { 0 }; arg_ids(&q, names, (size_t)n); char err[512];
         PGresult *r = db_call_try(pg, LP_SQL_AFTER_RECORDED, &q, err, sizeof err);
@@ -340,15 +347,15 @@ static void after_recorded(const char *conninfo, const char *t0p, const Source *
         else fprintf(stderr, "whether what the sources named come after is recorded could not be read: %s; it is ingested\n", err);
         args_free(&q);
     }
-    PQfinish(pg); free(names); free(of);
+    free(names); free(of);
 }
 int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int nrec, const int *want){
     char self[4096]; if (os_self_exe(self, sizeof self) < 0) { perror("os_self_exe"); return 1; }
     const char *work = getenv("LAPLACE_WORK"); char dir[4096]; snprintf(dir, sizeof dir, "%s/logs/ingest", work && *work ? work : "."); 
     { char cmd[4200]; snprintf(cmd, sizeof cmd, "%s", dir); for (char *c = cmd; *c; c++) if (*c == '/' || *c == '\\') { if (c == cmd || (c == cmd + 2 && cmd[1] == ':')) continue; char saved = *c; *c = 0; mkdir(cmd, 0775); *c = saved; } mkdir(cmd, 0775); }
     setlocale(LC_NUMERIC, "en_US.UTF-8");
-    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0, defer_indexes = 0, live_indexes = 0;
-    for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; if (!strcmp(argv[a], "--defer-indexes")) defer_indexes = 1; if (!strcmp(argv[a], "--live-indexes")) live_indexes = 1; }
+    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0;
+    for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; }
     /* What a source takes is not its bytes times a ratio: content is recorded once, so what an earlier source measured
      * (bytes the database grew over bytes its files hold, room.tsv) falls as what is recorded covers more of what is read.
      * A source is not begun only when the volume is already left with less than a tenth of itself, and that is said. */
@@ -356,39 +363,19 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     char roomf[4200]; snprintf(roomf, sizeof roomf, "%s/room.tsv", work && *work ? work : ".");
     /* What the sources named come after, recorded already, is passed over unread; and so is what only it comes after.
      * need: 1 for a source this run ingests. A source named, or every source when none is named, is ingested as asked. */
+    PGconn *probe_pg = NULL;
     int *recorded = calloc((size_t)nsrc, sizeof(int)), *need = calloc((size_t)nsrc, sizeof(int));
     for (int i = 0; i < nsrc; i++) need[i] = !want || want[i] == 1;
     if (want && loads) {
-        after_recorded(conninfo, t0p, src, nsrc, want, recorded);
+        after_recorded(&probe_pg, conninfo, t0p, src, nsrc, want, recorded);
         for (int k = nsrc - 1; k >= 0; k--) if (need[k]) for (int x = 0; x < src[k].nafter; x++) for (int j = 0; j < k; j++)
             if (!strcmp(src[j].name, src[k].after[x]) && !recorded[j]) need[j] = 1;
     } else if (want) for (int i = 0; i < nsrc; i++) need[i] = want[i] != 0;
     { int unset = 0;                                                        /* where a source is kept is the environment's to say: nothing begins until it says it */
       for (int i = 0; i < nsrc; i++) if (need[i] && src[i].unset[0]) { fprintf(stderr, "source %s: its root names $%s, which the environment does not set (Laplace-Operations laplace.env)\n", src[i].name, src[i].unset); unset++; }
-      if (unset) { return 2; } }
+      if (unset) { if (probe_pg) PQfinish(probe_pg); free(recorded); free(need); return 2; } }
     int *wentin = calloc((size_t)nsrc, sizeof(int));                       /* 1: it went in in this run, or has nothing to go in */
     printf("laplace ingest   %s, in order   logs in %s\n\n", want ? "the sources named" : "every source", dir);
-    uint64_t total_need_bytes = 0;
-    if (loads && !live_indexes && !defer_indexes) {
-        for (int i = 0; i < nsrc; i++) {
-            if ((want && !want[i]) || !need[i] || !src[i].found[0]) continue;
-            total_need_bytes += source_bytes(&src[i], rec, nrec);
-            if (total_need_bytes >= (UINT64_C(16) << 20)) break;
-        }
-    }
-    int indexes_deferred = 0;
-    if (!live_indexes && loads && (defer_indexes || total_need_bytes >= (UINT64_C(16) << 20))) {
-        int dr = db_defer_secondary_indexes(conninfo, defer_indexes);
-        if (dr < 0) { free(wentin); free(recorded); free(need); return 1; }
-        indexes_deferred = dr;
-        if (indexes_deferred) {
-#ifdef _WIN32
-            _putenv_s("LAPLACE_DEFERRED_INDEXES", "1");
-#else
-            setenv("LAPLACE_DEFERRED_INDEXES", "1", 1);
-#endif
-        }
-    }
     printf("%-4s %-38s %-10s %10s   %s\n", "", "source", "", "seconds", "");
     double T = now(); int failed = 0, absent = 0, held = 0, empty = 0, went = 0;
     for (int i = 0; i < nsrc && !failed; i++) {
@@ -400,10 +387,9 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         int mine = 0; for (int k = 0; k < nrec; k++) mine += rec[k].source == i; mine += src[i].nreads;
         if (!mine) { printf("%-4d %-38s %-10s %10s   no recipe reads it yet\n", i + 1, src[i].name, "passed", ""); empty++; wentin[i] = 1; continue; }
         if (!src[i].found[0]) { printf("%-4d %-38s %-10s %10s   it is at none of its roots%s%s\n", i + 1, src[i].name, src[i].held[0] ? "held" : "absent", "", src[i].held[0] ? ": " : "", src[i].held); if (src[i].held[0]) held++; else absent++; continue; }
-        double bytes_in = (double)source_bytes(&src[i], rec, nrec), before = loads ? db_bytes(conninfo) : -1;
+        double bytes_in = (double)source_bytes(&src[i], rec, nrec), before = loads ? db_bytes(&probe_pg, conninfo) : -1;
         if (bytes_in <= 0) { printf("%-4d %-38s %-10s %10s   its root holds no files%s%s\n", i + 1, src[i].name, src[i].held[0] ? "held" : "absent", "", src[i].held[0] ? ": " : "", src[i].held); if (src[i].held[0]) held++; else absent++; continue; }
-        if (loads) { double have = room_left(conninfo); struct statvfs v; double whole = 0;
-            { PGconn *pg = db_try(conninfo); if (pg) { char err[512]; PGresult *r = db_call_try(pg, LP_SQL_SHOW_DATA_DIR, NULL, err, sizeof err); if (r && PQntuples(r) && !PQgetisnull(r, 0, 0) && !statvfs(col_str(r, 0, 0), &v)) whole = (double)v.f_blocks * (double)v.f_frsize / 1e9; PQclear(r); } PQfinish(pg); }
+        if (loads) { double whole = 0, have = room_left(&probe_pg, conninfo, &whole);
             if (have >= 0 && have < whole / 10) { char why[128]; snprintf(why, sizeof why, "no room: %.0f GB is left of %.0f GB", have, whole);
                 printf("%-4d %-38s %-10s %10s   %s\n", i + 1, src[i].name, "not begun", "", why); short_of_room++; continue; } }
         char log[4300]; snprintf(log, sizeof log, "%s/%s.log", dir, src[i].name);
@@ -411,7 +397,7 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         double t = now();
         int code;
         { char **av = malloc(sizeof(char *) * (size_t)(argc + 3)); int n = 0; av[n++] = self; av[n++] = "ingest";
-          for (int a = 1; a < argc; a++) if (strcmp(argv[a], "--defer-indexes")) av[n++] = argv[a];
+          for (int a = 1; a < argc; a++) av[n++] = argv[a];
           av[n++] = (char *)src[i].name; av[n] = NULL;
           /* When orchestrating multiple sources sequentially, only the first inherits an explicit LAPLACE_INGEST_RUN_ID. */
           if (went > 0 && getenv("LAPLACE_INGEST_RUN_ID")) {
@@ -442,16 +428,9 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
                 fputc('\n', stderr);
             }
         } else { went++; wentin[i] = 1; }
-        if (!code && loads && before >= 0 && bytes_in > 0) { double after = db_bytes(conninfo); if (after > before) room_keep(roomf, src[i].name, (after - before) / bytes_in); }     /* what it took, for the next run's check */
+        if (!code && loads && before >= 0 && bytes_in > 0) { double after = db_bytes(&probe_pg, conninfo); if (after > before) room_keep(roomf, src[i].name, (after - before) / bytes_in); }     /* what it took, for the next run's check */
     }
-    if (indexes_deferred) {
-#ifdef _WIN32
-        _putenv_s("LAPLACE_DEFERRED_INDEXES", "");
-#else
-        unsetenv("LAPLACE_DEFERRED_INDEXES");
-#endif
-        if (db_restore_secondary_indexes(conninfo)) failed = 1;
-    }
+    if (probe_pg) { PQfinish(probe_pg); probe_pg = NULL; }
     printf("\n%d sources in, %d absent, %d held, %d without a recipe, %d not begun for want of room, %d not begun because what they come after is not in%s   %'.1f s\n", went, absent, held, empty, short_of_room, short_of_order, failed ? ", and one that failed: the run stops there" : "", now() - T);
     /* each source that went in merged its own stage as it ended (cmd_ingest); one that failed left its stage, and its
      * next run takes up from it (what is staged is looked for as what is recorded is) */

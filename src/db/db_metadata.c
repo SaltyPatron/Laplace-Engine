@@ -3,7 +3,6 @@
 Fold *active_fold;
 Loader writer;
 int load_whole;
-int load_defer_indexes;
 void start_loader(const char *conninfo, int requested){
     if (writer.series) return;
     writer.from_ingest = active_fold != NULL;
@@ -23,13 +22,12 @@ void start_loader(const char *conninfo, int requested){
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
     const char *pool = getenv("LAPLACE_DB_POOL_SIZE");
-    int default_cap = load_defer_indexes ? 16 : 8;
+    int default_cap = 8;
     if (pool && atoi(pool) > 0) {
         if (requested > atoi(pool)) requested = atoi(pool);
     } else if (requested > default_cap) {
-        /* Live-index mode caps at 8 concurrent PG backends to avoid GiST/GIN
-         * page-lock stampede; bulk --defer-indexes mode scales to 16 writers
-         * matching the 16 attestation/consensus range partitions. */
+        /* Cap at 8 concurrent PG backends by default so live GiST/GIN indexes stay
+         * contention-free while serving concurrent readers. */
         requested = default_cap;
     }
     writer.ncopy = requested < available ? requested : available;
@@ -206,6 +204,7 @@ void fold_events(Fold *f, const File *files, int nfiles){
         const File *file = &files[fi]; if (file->known || file->skipped) continue;
         /* A file of no source whose recipe names no class is content, not a witness: it attests nothing. */
         if (!file->source && file->trust == 0.0) continue;
+        if (!file->ev.n) continue;
         Ref source = file->has_file ? file->file : file->witness;
         double trust = file->trust;
         if (file->source) {

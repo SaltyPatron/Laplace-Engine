@@ -68,6 +68,12 @@ int lp_chess_laws_load(const char *path);
 const LpChessLaw *lp_chess_law_named(const char *v, size_t n);
 /* The i-th name a law goes by (a law's own name, then those it is also called), or NULL past the last. */
 const char *lp_chess_law_name(int i);
+/* 1 when law is Standard chess (NULL or castling standard with all variant axes off); 0 for Chess960 and variants. */
+int lp_chess_is_standard_law(const LpChessLaw *law);
+/* Canonical UAX #29 entity ID of a non-Standard law's primary name (matching chess.c's r_text); 0 if law is Standard. */
+int lp_chess_variant_tag_id(const LpChessLaw *law, lp_id *out);
+/* 1 when id is the canonical variant tag entity ID of any non-Standard chess law; 0 otherwise. */
+int lp_chess_is_variant_tag_id(const lp_id *id);
 /* What a position holds beyond [board, side, castling, en passant], each present only when there is any: the pieces in
  * hand as FEN writes them (White's Q R B N P, then Black's), the promoted squares in square order, and the checks
  * given as +W+B. A position's ID is [board, side, castling, en passant, these...]. */

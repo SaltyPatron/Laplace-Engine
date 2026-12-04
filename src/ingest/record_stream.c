@@ -116,7 +116,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
         }
         const Layout *layout = records->layout;
         double t1 = prof ? now() : 0;
-        #pragma omp taskloop grainsize(1) shared(batch, prepared, lane_bounds)
+        #pragma omp taskloop if(lanes > 1) grainsize(1) shared(batch, prepared, lane_bounds)
         for (uint32_t lane = 0; lane < lanes; lane++) {
             const File *previous_file = table_reading_file(pipeline->file);
             const PairBinding *prev_pair = record_selection_pair(pipeline->pair.active ? &pipeline->pair : NULL);
@@ -160,7 +160,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
             do {
                 before = keys_revision();
                 double tb = prof ? now() : 0;
-                #pragma omp taskloop grainsize(1) shared(prepared)
+                #pragma omp taskloop if(lanes > 1) grainsize(1) shared(prepared)
                 for (uint32_t lane = 0; lane < lanes; lane++) {
                     const File *previous_file = table_reading_file(pipeline->file);
                     const PairBinding *prev_pair = record_selection_pair(pipeline->pair.active ? &pipeline->pair : NULL);
@@ -180,7 +180,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
              * Evaluate the compiled operands after that dependency barrier;
              * the source bytes and each native AST were visited only once. */
             double te = prof ? now() : 0;
-            #pragma omp taskloop grainsize(1) shared(prepared)
+            #pragma omp taskloop if(lanes > 1) grainsize(1) shared(prepared)
             for (uint32_t lane = 0; lane < lanes; lane++) {
                 const File *previous_file = table_reading_file(pipeline->file);
                 const PairBinding *prev_pair = record_selection_pair(pipeline->pair.active ? &pipeline->pair : NULL);
@@ -482,7 +482,8 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
         if (needs_scope) table_pin(&file_scope.id);
         if (f->has_lineage) table_pin(&f->lineage.id);
     }
-    uint32_t workers = (uint32_t)omp_get_max_threads(); if (!workers) workers = 1;
+    uint32_t workers = (f->emit || omp_in_parallel()) ? 1u : (uint32_t)omp_get_max_threads();
+    if (!workers) workers = 1;
     if (workers > MAX_RECORD_LANES) workers = MAX_RECORD_LANES;
     PairBinding pair = {0};
     if (sy->has_pair && !lp_recipe_pair_bind(sy->pair_pattern, f->path, &pair)) {
