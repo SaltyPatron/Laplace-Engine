@@ -39,9 +39,9 @@ SELECT count(*) FROM physicality p WHERE p.entity=ANY({under}) AND p.tier>0
  AND laplace_path_length(p.path)=2
  AND laplace_path_ends(p.path,laplace_text_id('mississippi'))
  AND laplace_path_has_roles(p.path,16::smallint);
-SELECT count(*) FROM physicality p JOIN entity e ON e.id=p.entity
- CROSS JOIN LATERAL unnest(laplace_vertex_ids(p.path)) v(id) JOIN entity c ON c.id=v.id
- WHERE p.entity=ANY({under}) AND e.tier>0 AND c.tier>=e.tier;
+SELECT count(*) FROM physicality p
+ CROSS JOIN LATERAL unnest(laplace_vertex_ids(p.path)) v(id) JOIN physicality c ON c.entity=v.id
+ WHERE p.entity=ANY({under}) AND p.tier>0 AND c.tier>=p.tier;
 SELECT string_agg(laplace_text(v.id),E'\\n' ORDER BY laplace_text(v.id) COLLATE "C")
  FROM physicality p CROSS JOIN LATERAL unnest(laplace_vertex_ids(p.path)) v(id)
  WHERE p.entity=ANY({under}) AND p.path @> ARRAY[laplace_text_id('packaging')] AND v.id<>laplace_text_id('packaging');

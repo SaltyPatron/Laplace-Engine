@@ -30,7 +30,7 @@ def frames(path):
 
 
 def reference(trunk):
-    return sql("SELECT jsonb_build_array(e.id::text,e.tier,e.hilbert,encode(ST_AsEWKB(e.coord),'hex'))"
+    return sql("SELECT jsonb_build_array(e.id::text,coalesce((SELECT min(p.tier) FROM physicality p WHERE p.entity=e.id),0),e.hilbert,encode(ST_AsEWKB(e.coord),'hex'))"
                ' FROM entity e WHERE e.id=:\'t\'::blake3', variables={'t': trunk})
 
 

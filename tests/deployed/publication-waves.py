@@ -77,7 +77,7 @@ def main():
         if len(expected_ids) <= WORDS:
             raise SystemExit(f'publication-waves: {len(expected_ids)} IDs under the trunk: the fixture is no multi-tier DAG')
         # The parents above the words: what could be published before a child it holds.
-        parents = sql('SELECT id::text FROM entity WHERE id=ANY(' + ids(expected_ids) + ') AND tier>1').split()
+        parents = sql('SELECT id::text FROM entity e WHERE id=ANY(' + ids(expected_ids) + ') AND EXISTS(SELECT 1 FROM physicality p WHERE p.entity=e.id AND p.tier>1)').split()
         reports.append(f'serial {time.monotonic() - before:.3f} s, {len(expected_ids)} IDs')
         fixture.forget()
         left = sql('SELECT count(*) FROM entity WHERE id=ANY(' + ids(parents) + ')')

@@ -31,7 +31,7 @@ def main():
         trunks = fixture.trunks(name)
         if len(trunks) != 1:
             raise SystemExit(f'presence-frontier: {len(trunks)} trunks recorded for {name}, not 1')
-        stored = sql('SELECT id::text FROM entity WHERE id=ANY(' + ids(closure(trunks)) + ') AND tier>0 ORDER BY 1').split()
+        stored = sql('SELECT id::text FROM entity e WHERE id=ANY(' + ids(closure(trunks)) + ') AND EXISTS(SELECT 1 FROM physicality p WHERE p.entity=e.id AND p.tier>0) ORDER BY 1').split()
         if not stored:
             raise SystemExit('presence-frontier: nothing stored under the check\'s trunk')
         listed = fixture.scratch / 'stored.ids'

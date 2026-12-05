@@ -99,7 +99,7 @@ def fingerprint(trunks):
     claims = ('ARRAY(SELECT DISTINCT claim FROM laplace_contained_series(' + ids(trunks) + '))')
     return sql(f"""
 SELECT 'entity',count(*),md5(string_agg(to_jsonb(e)::text,E'\\n' ORDER BY e.id)) FROM entity e
- WHERE e.id=ANY({every}) AND e.tier>0;
+ WHERE e.id=ANY({every}) AND EXISTS(SELECT 1 FROM physicality p WHERE p.entity=e.id AND p.tier>0);
 SELECT 'physicality',count(*),md5(string_agg(to_jsonb(p)::text,E'\\n' ORDER BY p.entity,md5(ST_AsEWKB(p.path))))
  FROM physicality p WHERE p.entity=ANY({every});
 SELECT 'attestation',count(*),md5(string_agg(to_jsonb(a)::text,E'\\n' ORDER BY a.claim,a.witness,a.lineage))
