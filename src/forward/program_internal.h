@@ -218,7 +218,19 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     if (!st || i < 0 || i >= st->nocc || !st->composed[i] || !(st->role[i] > 0.0)) return 0;
     double floor_r = st->fw ? st->fw->salience_floor : 0.0;
     if (mean_role > floor_r) floor_r = mean_role;
-    return st->role[i] + 1e-12 >= floor_r;
+    if (st->role[i] + 1e-12 >= floor_r) return 1;
+    if (st->fw && st->fw->nrole > 0 && st->salience[i] > 0.0 &&
+        st->salience[i] + 1e-12 >= st->fw->salience_floor &&
+        !lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
+        double fw_sum = 0.0, tok_fw_r = -1.0;
+        for (int z = 0; z < st->fw->nrole; z++) {
+            fw_sum += st->fw->role[z];
+            if (lp_id_eq(&st->role_read[i], &st->fw->id.role[z])) tok_fw_r = st->fw->role[z];
+        }
+        double fw_mean = fw_sum / (double)st->fw->nrole;
+        if (tok_fw_r > fw_mean + 1e-9) return 1;
+    }
+    return 0;
 }
 static inline int visits(const State *st, const lp_id *id, int o){ if (!st->walk_at) return 0; int64_t i = lp_idmap_find(st->walk_at, id); return i < 0 ? 0 : st->walk_visits[(size_t)i * MAXOCC + (size_t)o]; }
 static inline int beside(const State *st, int i, const lp_id *id){ if (!st->ctx[i]) return 0; int64_t k = lp_idmap_find(st->ctx[i], id); return k < 0 ? 0 : (int)*lp_idmap_value(st->ctx[i], (size_t)k); }
