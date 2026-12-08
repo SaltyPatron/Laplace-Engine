@@ -524,17 +524,17 @@ void resolve_roles(State *st){
                     st->role[i] = max_w;
                     st->role_read[i] = max_id;
                     mask_score[i] = 1.0;
-                    for (int z = 0; z < fw->nrole && (size_t)nrcands < rcap; z++) {
-                        int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
-                        if (slot < 0 || !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot)) continue;
-                        lp_id pair[2] = { st->occ[i], fw->id.role[z] };
-                        lp_id cid; lp_id_compose(pair, 2, &cid);
-                        rcands[nrcands++] = (RoleCand){ i, z, cid };
-                        if (st->has_occ_lower[i] && (size_t)nrcands < rcap) {
-                            lp_id lpair[2] = { st->occ_lower[i], fw->id.role[z] };
-                            lp_id lcid; lp_id_compose(lpair, 2, &lcid);
-                            rcands[nrcands++] = (RoleCand){ i, z, lcid };
-                        }
+                }
+                for (int z = 0; z < fw->nrole && (size_t)nrcands < rcap; z++) {
+                    int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
+                    if (slot < 0 || !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot)) continue;
+                    lp_id pair[2] = { st->occ[i], fw->id.role[z] };
+                    lp_id cid; lp_id_compose(pair, 2, &cid);
+                    rcands[nrcands++] = (RoleCand){ i, z, cid };
+                    if (st->has_occ_lower[i] && (size_t)nrcands < rcap) {
+                        lp_id lpair[2] = { st->occ_lower[i], fw->id.role[z] };
+                        lp_id lcid; lp_id_compose(lpair, 2, &lcid);
+                        rcands[nrcands++] = (RoleCand){ i, z, lcid };
                     }
                 }
             }
@@ -560,11 +560,17 @@ void resolve_roles(State *st){
         standings_of_ids(st->pg, cids, nrcands,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, crats, cmats, chas);
         st->trips++; st->work.db_probes++;
-        double best_sc[MAXOCC];
-        for (int i = 0; i < st->nocc; i++) best_sc[i] = -1.0;
+        double best_sc[MAXOCC], init_role[MAXOCC];
+        int any_closed_upos = 0;
+        for (int i = 0; i < st->nocc; i++) { best_sc[i] = -1.0; init_role[i] = st->role[i]; }
+        for (int k = 0; k < nrcands; k++) {
+            if (chas[k] && fw->role[rcands[k].role_idx] < neutral_r) { any_closed_upos = 1; break; }
+        }
         for (int k = 0; k < nrcands; k++) {
             if (!chas[k]) continue;
             int i = rcands[k].occ, z = rcands[k].role_idx;
+            if (!any_closed_upos && init_role[i] < neutral_r && fw->role[z] >= neutral_r && cmats[k] < 8)
+                continue;
             double sc = lp_confidence(&crats[k], fw->k) + (double)cmats[k];
             if (sc > best_sc[i] + 1e-9 || (fabs(sc - best_sc[i]) < 1e-9 && fw->role[z] > st->role[i])) {
                 best_sc[i] = sc;

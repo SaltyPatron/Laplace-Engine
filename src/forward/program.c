@@ -1319,7 +1319,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     memcpy(st->traj, st->occ, sizeof(lp_id) * (size_t)st->nocc);
     st->ntraj = st->nocc;
 
-    lp_id emitted[512]; int nemit = 0;
+    lp_id emitted[512], emitted_claims[512]; int nemit = 0;
     lp_id skipped[64]; int nskipped = 0;
     char *out_buf = calloc(1, 1); size_t outn = 0;
     const char *disposition = "nothing responds";
@@ -2432,7 +2432,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         free(tx);
 
         conf_sum += sel.conf;
-        if (nemit < 512) emitted[nemit++] = sel.id;
+        if (nemit < 512) {
+            const Cell *scx = cell_find(&fd, &sel.id);
+            emitted_claims[nemit] = (scx && !lp_id_eq(&scx->claim_id, &(lp_id){{0}})) ? scx->claim_id : sel.id;
+            emitted[nemit] = sel.id;
+            nemit++;
+        }
         if (st->ntraj < 4096) st->traj[st->ntraj++] = sel.id;
         pass_add(st, &sel.id);
         {
@@ -2601,6 +2606,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (nemit > 0) {
         out->emitted = malloc(sizeof(lp_id) * (size_t)nemit);
         memcpy(out->emitted, emitted, sizeof(lp_id) * (size_t)nemit);
+        out->emitted_claims = malloc(sizeof(lp_id) * (size_t)nemit);
+        memcpy(out->emitted_claims, emitted_claims, sizeof(lp_id) * (size_t)nemit);
         out->n_emitted = nemit;
         out->mean_confidence = conf_sum / nemit;
     }
@@ -2637,6 +2644,7 @@ void lp_forward_result_free(LpForwardResult *out){
     if (!out) return;
     free(out->text);
     free(out->emitted);
+    free(out->emitted_claims);
     free(out->patched_code);
     memset(out, 0, sizeof *out);
 }
