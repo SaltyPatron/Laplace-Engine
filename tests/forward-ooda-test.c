@@ -948,13 +948,14 @@ static void test_live_db(const AbiVtable *abi){
 
         /* Honest epistemic abstention: zero softmax hallucination on unknown obligations or ungrounded relations */
         {
-            static const char *const ABSTAIN_PROMPTS[4] = {
+            static const char *const ABSTAIN_PROMPTS[5] = {
                 "What is the capital of Zorgblax?",
                 "What is Zorgblax?",
                 "What is the capital of Mars?",
+                "What is the capital of banana?",
                 "Did Napoleon invent TCP/IP?"
             };
-            for (size_t ai = 0; ai < 4; ai++) {
+            for (size_t ai = 0; ai < 5; ai++) {
                 const LpEngineChatMessage amsgs[1] = { { .role = "user", .content = ABSTAIN_PROMPTS[ai] } };
                 LpEngineTurnRequest atr = {
                     .model_name = "program",

@@ -172,7 +172,8 @@ static void scan(State *st, Field *fd, const lp_id *centre, int nc){
             int is_bridge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel))
                 ? (((size_t)other == rn.n - 1) ? 1 : (other == 0 ? -1 : 0))
                 : 0;
-            int lat = (ca && ca->lateral_hop) || (rn.n == 2) || is_lateral_hop_rel(st, &rel) || (is_bridge < 0);
+            int fwd_bridge = (rn.n == 2 && ca && ca->bridge && other == 1);
+            int lat = (ca && ca->lateral_hop) || (rn.n == 2 && !fwd_bridge) || is_lateral_hop_rel(st, &rel) || (is_bridge < 0);
             tids[npush] = rn.v[other];
             pushes[npush++] = (ScanPush){
                 rn.v[other], at->id, hh[r].entity, at->id, rel, rt, cost,
@@ -1419,33 +1420,45 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (anc[a] > last_anc_occ) last_anc_occ = anc[a];
             }
             if (nanc >= 2 && !prompt_anchors_coordinated(st, lp_highway_map(NULL), first_anc_occ, last_anc_occ)) {
-                /* Precompute zero-DB morphological inflection IDs for prompt anchors from in-memory prompt_text */
-                lp_id anc_inf[MAXOCC][6];
-                int nanc_inf[MAXOCC];
-                memset(nanc_inf, 0, sizeof nanc_inf);
-                if (st->c && st->prompt_text) {
+                /* Language-agnostic morphological equivalence:
+                 * 1) attested [form, lemma, anchor] cells from Round 0 COUPLE in fd (all languages), plus
+                 * 2) Tier-0 Unicode codepoint stem-prefix sharing (>= 4 codepoints, <= 2 trailing inflection codepoints) over prompt_text. */
+                lp_id anc_forms[MAXOCC][8];
+                int nanc_forms[MAXOCC];
+                uint32_t anc_cps[MAXOCC][32];
+                int nanc_cps[MAXOCC];
+                memset(nanc_forms, 0, sizeof nanc_forms);
+                memset(nanc_cps, 0, sizeof nanc_cps);
+                if (st->prompt_text) {
                     for (int ai = 0; ai < nanc; ai++) {
                         int oi = anc[ai];
-                        size_t slen = st->occ_len[oi];
-                        if (slen < 3 || slen > 48 || st->occ_off[oi] + slen > st->prompt_len) continue;
-                        const uint8_t *seg = st->prompt_text + st->occ_off[oi];
-                        uint8_t mbuf[64];
-                        memcpy(mbuf, seg, slen);
-                        mbuf[slen] = 's';
-                        anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, mbuf, slen + 1, NULL, NULL).id;
-                        mbuf[slen] = 'e'; mbuf[slen + 1] = 's';
-                        anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, mbuf, slen + 2, NULL, NULL).id;
-                        mbuf[slen] = 'e'; mbuf[slen + 1] = 'd';
-                        anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, mbuf, slen + 2, NULL, NULL).id;
-                        mbuf[slen] = 'i'; mbuf[slen + 1] = 'n'; mbuf[slen + 2] = 'g';
-                        anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, mbuf, slen + 3, NULL, NULL).id;
-                        if (seg[slen - 1] == 'e' && slen >= 4) {
-                            mbuf[slen - 1] = 'i'; mbuf[slen] = 'n'; mbuf[slen + 1] = 'g';
-                            anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, mbuf, slen + 2, NULL, NULL).id;
-                            memcpy(mbuf, seg, slen); mbuf[slen] = 'd';
-                            anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, mbuf, slen + 1, NULL, NULL).id;
-                        } else if (seg[slen - 1] == 's' && slen >= 4) {
-                            anc_inf[oi][nanc_inf[oi]++] = lp_text_decompose(st->c, seg, slen - 1, NULL, NULL).id;
+                        size_t off = st->occ_off[oi], slen = st->occ_len[oi], pos = 0;
+                        if (slen == 0 || off + slen > st->prompt_len) continue;
+                        uint32_t first_cp = 0;
+                        size_t p0_ = 0;
+                        if (oi > 0 && lp_utf8_next(st->prompt_text + off, slen, &p0_, &first_cp) &&
+                            (u_isupper((UChar32)first_cp) || u_istitle((UChar32)first_cp)))
+                            continue;
+                        while (pos < slen && nanc_cps[oi] < 32) {
+                            uint32_t cp = 0;
+                            if (!lp_utf8_next(st->prompt_text + off, slen, &pos, &cp)) break;
+                            anc_cps[oi][nanc_cps[oi]++] = (uint32_t)u_tolower((UChar32)cp);
+                        }
+                    }
+                }
+                if (st->c && fd.n > 0) {
+                    lp_id lemma_rel = lp_text_decompose(st->c, (const uint8_t *)"lemma", 5, NULL, NULL).id;
+                    for (int z = 0; z < fd.n; z++) {
+                        const Cell *lx = &fd.c[z];
+                        if (!lx->has_r || !lp_id_eq(&lx->rel, &lemma_rel)) continue;
+                        for (int ai = 0; ai < nanc; ai++) {
+                            int oi = anc[ai];
+                            if (nanc_forms[oi] >= 8) continue;
+                            if (!((lx->support.w[oi >> 6] >> (oi & 63)) & 1)) continue;
+                            if (!lp_id_eq(&lx->via, &st->occ[oi]) &&
+                                !(st->has_occ_lower[oi] && lp_id_eq(&lx->via, &st->occ_lower[oi])))
+                                continue;
+                            anc_forms[oi][nanc_forms[oi]++] = lx->id;
                         }
                     }
                 }
@@ -1456,7 +1469,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 int max_piv = (nanc >= 4) ? 3 : ((nanc >= 3) ? 2 : 1);
                 int vote_seq = 0;
                 for (int piv = 0; piv < max_piv && piv + 1 < nanc && can_spend_probes(st, 2); piv++) {
-                    if (piv > 0 && st->df_ready && st->df[anc[piv]] <= fw.fan && st->df[anc[0]] <= fw.fan) continue;
                     int npartners = nanc - (piv + 1);
                     if (npartners > 4) npartners = 4;
                     lp_id pkeys[4];
@@ -1465,6 +1477,21 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     Hold *ph = holds_both_capped_scoped(st->pg, pkeys, npartners, &st->occ[anc[piv]], fw.fan,
                         st->witness_scope, st->nwitness_scope, st->witness_scoped, &npair);
                     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npair;
+                    lp_idmap *pwords = NULL;
+                    if (st->rd && npair > 0 && can_spend_probes(st, 1)) {
+                        pwords = lp_idmap_new();
+                        for (int r = 0; r < npair && lp_idmap_count(pwords) < 1024; r++) {
+                            if (ph[r].claim) continue;
+                            path_into(&prn, lp_path_of(ph[r].path, (size_t)ph[r].path_len));
+                            if (prn.n < 3 || prn.n > 128) continue;
+                            for (size_t k = 0; k < prn.n && lp_idmap_count(pwords) < 1024; k++) {
+                                if (lp_tier0_codepoint(T0, &prn.v[k]) < 0)
+                                    lp_idmap_put(pwords, &prn.v[k], NULL);
+                            }
+                        }
+                        if (lp_idmap_count(pwords) > 0)
+                            reader_prefetch_direct(st->rd, lp_idmap_keys(pwords), lp_idmap_count(pwords));
+                    }
                     for (int r = 0; r < npair; r++, vote_seq++) {
                         if (ph[r].src < 0 || ph[r].src >= npartners) continue;
                         int piv_occ = anc[piv];
@@ -1519,8 +1546,25 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                                     for (size_t k = 0; k < plen; k++) {
                                         int m_hit = lp_id_eq(&prn.v[k], &st->occ[oi]) ||
                                                     (st->has_occ_lower[oi] && lp_id_eq(&prn.v[k], &st->occ_lower[oi]));
-                                        for (int mi = 0; !m_hit && mi < nanc_inf[oi]; mi++)
-                                            m_hit = lp_id_eq(&prn.v[k], &anc_inf[oi][mi]);
+                                        for (int mi = 0; !m_hit && mi < nanc_forms[oi]; mi++)
+                                            m_hit = lp_id_eq(&prn.v[k], &anc_forms[oi][mi]);
+                                        if (!m_hit && pwords && nanc_cps[oi] >= 4 && lp_idmap_find(pwords, &prn.v[k]) >= 0) {
+                                            lp_id wcp[32];
+                                            size_t nwcp = reader_parts(st->rd, &prn.v[k], wcp, 32);
+                                            if (nwcp >= 4 && nwcp <= 32) {
+                                                int min_l = (int)nwcp < nanc_cps[oi] ? (int)nwcp : nanc_cps[oi];
+                                                int max_l = (int)nwcp > nanc_cps[oi] ? (int)nwcp : nanc_cps[oi];
+                                                int max_diff = (min_l >= 5) ? 2 : 1;
+                                                if (max_l > min_l && max_l - min_l <= max_diff) {
+                                                    int com = 0;
+                                                    for (; com < min_l; com++) {
+                                                        int64_t vcp = lp_tier0_codepoint(T0, &wcp[com]);
+                                                        if (vcp < 0 || (uint32_t)vcp != anc_cps[oi][com]) break;
+                                                    }
+                                                    if (com == min_l) m_hit = 1;
+                                                }
+                                            }
+                                        }
                                         if (m_hit) {
                                             if (!((traj_sup.w[oi >> 6] >> (oi & 63)) & 1)) {
                                                 bit_set(&traj_sup, oi);
@@ -1561,6 +1605,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                             }
                         }
                     }
+                    if (pwords) lp_idmap_free(pwords);
                     holds_free(ph, npair);
                 }
                 /* Score top converging trajectory constituents with entity.mask role bank + continuous GIN I(v). */
@@ -2239,9 +2284,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                                              bit_count_and(&cx->direct_support, &anchor_mask) >= n_pos_anc;
                             if (pp[z].conf <= 0.0 && !joint_traj) continue;
                             if (pp[z].hub > max_bridge_df && !joint_traj) continue;
-                            Bits csup = pp[z].by[CH_STRAND];
-                            if (cx && (cx->has_r || cx->routes[R_CLAIM] > 0 || cx->routes[R_LAYER] > 0 || cx->routes[R_SCAN] > 0 || cx->routes[R_DISCOURSE] > 0)) {
-                                for (int w = 0; w < MAXOCC / 64; w++) csup.w[w] |= cx->support.w[w];
+                            Bits csup = { 0 };
+                            if (cx && !cx->lateral_hop && (cx->has_r || cx->routes[R_CLAIM] > 0 || cx->routes[R_LAYER] > 0 || cx->routes[R_SCAN] > 0 || cx->routes[R_DISCOURSE] > 0)) {
+                                csup = cx->direct_support;
+                            } else if (!cx) {
+                                csup = pp[z].by[CH_STRAND];
                             }
                             if (cx && (cx->traj_votes >= 2 || cx->segment)) {
                                 for (int w = 0; w < MAXOCC / 64; w++) csup.w[w] |= cx->direct_support.w[w];

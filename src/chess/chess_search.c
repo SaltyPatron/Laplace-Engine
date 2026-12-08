@@ -1,7 +1,7 @@
-/* Bounded native C chess search inside Forward (Sequence 27.6 & 27.8, Conflicts C5 & K2):
+/* Pure 4D substrate chess search inside Forward (Sequence 27.6 & 27.8, Conflicts C5 & K2):
  * legal gen + Syzygy tablebases + batched root COUPLE (FORWARD_SUFFIX + game-altitude [P0..Pn] GIN standings +
  * out-of-book 4D GiST KNN4D nomination + unpacked 4D entity.coord Fréchet/DTW trajectory field) + zero-DB-round-trip
- * multi-ply lookahead over TrajField with optional chess.firmware tactical/structural ablation plane (eval_scale). */
+ * multi-ply lookahead over TrajField and exact variant laws (zero classical MAT[7] / PSQT heuristics). */
 #include "chess_search.h"
 #include "chess_tablebase.h"
 #include "laplace/os.h"
@@ -18,9 +18,6 @@ enum {
     TRAJ_POS_CAP = 512,
     MAX_SEARCH_LINE = 32
 };
-
-/* Optional ablation-ladder A0..A2 piece values (active strictly when pol.eval_scale > 0.0). */
-static const int MAT[7] = { 0, 100, 320, 330, 500, 900, 0 };
 
 static uint64_t splitmix64(uint64_t x){
     x += 0x9e3779b97f4a7c15ULL;
@@ -83,99 +80,21 @@ static int cheb_dist(int a, int b){
     return df > dr ? df : dr;
 }
 
-/* Optional deterministic A0..A2 tactical/structural plane; returns exact 0 when scale <= 0.0 (pure substrate mode). */
-static int evaluate(const Bd *b, double scale){
-    if (scale <= 0.0) return 0;
-    const LpChessLaw *w = b->law;
+/* Exact variant terminal-axis progression declared in chess.firmware (Three-check checks given & goal-square proximity;
+ * zero piece-value tables, zero PSQTs, zero classical material heuristics). */
+static int variant_law_eval(const Bd *b){
+    const LpChessLaw *w = b ? b->law : NULL;
+    if (!w || (!w->checks && !w->goal)) return 0;
     int score = 0;
-    int kw = -1, kb = -1;
-    int wpawns[8] = { 0 }, bpawns[8] = { 0 };
-    int wbish = 0, bbish = 0;
-    int wpawn_sq[8], bpawn_sq[8], nwp = 0, nbp = 0;
-    int wrook_f[8], brook_f[8], nwr = 0, nbr = 0;
-
-    for (int s = 0; s < 64; s++) {
-        int8_t p = b->sq[s];
-        if (!p) continue;
-        int ap = abs(p), c = p < 0 ? 1 : 0, sg = c ? -1 : 1;
-        int f = s & 7, r = s >> 3;
-        int rank_rel = c ? 7 - r : r;
-        int psq = 0;
-        if (ap == PAWN) {
-            psq = rank_rel * 8 + (f >= 2 && f <= 5 ? 6 : 0);
-            if (c == 0) { wpawns[f]++; if (nwp < 8) wpawn_sq[nwp++] = s; }
-            else { bpawns[f]++; if (nbp < 8) bpawn_sq[nbp++] = s; }
-        } else if (ap == KNIGHT || ap == BISHOP) {
-            int center = 3 - (abs(f * 2 - 7) + abs(r * 2 - 7)) / 4;
-            psq = center * 12;
-            if (ap == BISHOP) { if (c == 0) wbish++; else bbish++; }
-        } else if (ap == ROOK) {
-            if (c == 0) { if (nwr < 8) wrook_f[nwr++] = f; }
-            else { if (nbr < 8) brook_f[nbr++] = f; }
-        } else if (ap == KING) {
-            if (c == 0) kw = s; else kb = s;
+    if (w->checks) {
+        score += ((int)b->checks[0] - (int)b->checks[1]) * 350;
+    }
+    if (w->goal) {
+        int kw = -1, kb = -1;
+        for (int s = 0; s < 64; s++) {
+            if (b->sq[s] == KING) kw = s;
+            else if (b->sq[s] == -KING) kb = s;
         }
-        score += sg * (MAT[ap <= KING ? ap : PAWN] + psq);
-    }
-
-    if (wbish >= 2) score += 30;
-    if (bbish >= 2) score -= 30;
-    for (int f = 0; f < 8; f++) {
-        if (wpawns[f] > 1) score -= (wpawns[f] - 1) * 15;
-        if (bpawns[f] > 1) score += (bpawns[f] - 1) * 15;
-        int wadj = (f > 0 ? wpawns[f - 1] : 0) + (f < 7 ? wpawns[f + 1] : 0);
-        int badj = (f > 0 ? bpawns[f - 1] : 0) + (f < 7 ? bpawns[f + 1] : 0);
-        if (wpawns[f] > 0 && wadj == 0) score -= wpawns[f] * 12;
-        if (bpawns[f] > 0 && badj == 0) score += bpawns[f] * 12;
-    }
-    for (int i = 0; i < nwp; i++) {
-        int f = wpawn_sq[i] & 7, r = wpawn_sq[i] >> 3, passed = 1;
-        for (int j = 0; j < nbp && passed; j++) {
-            int bf = bpawn_sq[j] & 7, br = bpawn_sq[j] >> 3;
-            if (abs(bf - f) <= 1 && br > r) passed = 0;
-        }
-        if (passed) score += 12 * r;
-    }
-    for (int i = 0; i < nbp; i++) {
-        int f = bpawn_sq[i] & 7, r = bpawn_sq[i] >> 3, passed = 1;
-        for (int j = 0; j < nwp && passed; j++) {
-            int wf = wpawn_sq[j] & 7, wr = wpawn_sq[j] >> 3;
-            if (abs(wf - f) <= 1 && wr < r) passed = 0;
-        }
-        if (passed) score -= 12 * (7 - r);
-    }
-    for (int i = 0; i < nwr; i++) {
-        int f = wrook_f[i];
-        if (wpawns[f] == 0 && bpawns[f] == 0) score += 20;
-        else if (wpawns[f] == 0) score += 10;
-    }
-    for (int i = 0; i < nbr; i++) {
-        int f = brook_f[i];
-        if (wpawns[f] == 0 && bpawns[f] == 0) score -= 20;
-        else if (bpawns[f] == 0) score -= 10;
-    }
-    if (!w || (!w->goal && !w->unroyal)) {
-        if (kw >= 0 && (kw >> 3) + 1 <= 7) {
-            int kf = kw & 7, sr = (kw >> 3) + 1;
-            for (int df = -1; df <= 1; df++) {
-                int f = kf + df;
-                if (f >= 0 && f < 8 && b->sq[sr * 8 + f] == PAWN) score += 10;
-            }
-        }
-        if (kb >= 0 && (kb >> 3) - 1 >= 0) {
-            int kf = kb & 7, sr = (kb >> 3) - 1;
-            for (int df = -1; df <= 1; df++) {
-                int f = kf + df;
-                if (f >= 0 && f < 8 && b->sq[sr * 8 + f] == -PAWN) score -= 10;
-            }
-        }
-    }
-
-    if (w && w->drops) {
-        for (int p = PAWN; p <= QUEEN; p++) score += ((int)b->hand[0][p] - (int)b->hand[1][p]) * ((MAT[p] * 3) / 4);
-    }
-    if (w && w->checks) score += ((int)b->checks[0] - (int)b->checks[1]) * 350;
-    if (w && w->goal) {
         int bdist = 10, wdist = 10;
         for (int g = 0; g < 64; g++) {
             if (!(w->goal & (1ULL << g))) continue;
@@ -189,9 +108,7 @@ static int evaluate(const Bd *b, double scale){
             if (kb >= 0) score -= (kb >> 3) * 45;
         }
     }
-    if (w && w->unroyal && w->forced) score = -score;
-    int pov = b->side ? -score : score;
-    return (int)((double)pov * scale);
+    return b->side ? -score : score;
 }
 
 enum { TT_SIZE = 1 << 15 };
@@ -589,7 +506,6 @@ static void traj_field_resolve_coords(PGconn *pg, TrajField *tf, uint64_t *db_pr
 static int substrate_eval_leaf(const SearchCtx *ctx, const Bd *b, int ply, double *out_conf){
     if (out_conf) *out_conf = 0.0;
     if (!ctx || !ctx->tf || ctx->pol.book_weight <= 0) return 0;
-    if (ctx->pol.frechet_weight <= 0 && ctx->pol.eval_scale <= 0.0) return 0;
     const TrajField *tf = ctx->tf;
     if (tf->ncurves <= 0 && tf->exact_hits <= 0 && tf->knn_hits <= 0) return 0;
 
@@ -634,7 +550,7 @@ static int substrate_eval_leaf(const SearchCtx *ctx, const Bd *b, int ply, doubl
     if (out_conf) *out_conf = conf_mass / (conf_mass + 1.0);
     double white_ev = ev_w_sum / w_sum;
     double pov_ev = b->side ? -white_ev : white_ev;
-    double fw = ctx->pol.frechet_weight > 0 ? ((double)ctx->pol.frechet_weight / 100.0) : ctx->pol.eval_scale;
+    double fw = ctx->pol.frechet_weight > 0 ? ((double)ctx->pol.frechet_weight / 100.0) : 1.0;
     double scaled = pov_ev * fw * ((double)ctx->pol.book_weight / 100.0);
     if (scaled > 8000.0) scaled = 8000.0;
     if (scaled < -8000.0) scaled = -8000.0;
@@ -643,16 +559,12 @@ static int substrate_eval_leaf(const SearchCtx *ctx, const Bd *b, int ply, doubl
 
 static int leaf_eval(const SearchCtx *ctx, const Bd *b, int ply){
     int p_idx = ply < MAX_SEARCH_LINE ? ply : MAX_SEARCH_LINE - 1;
-    double traj_conf = 0.0;
-    int sub_cp = substrate_eval_leaf(ctx, b, p_idx, &traj_conf);
-    if (ctx->pol.eval_scale <= 0.0) return sub_cp;
-    int mat_cp = evaluate(b, ctx->pol.eval_scale);
-    if (traj_conf <= 0.0) return mat_cp;
-    double blended = (1.0 + 0.5 * ctx->pol.eval_scale * traj_conf) * (double)sub_cp
-                   + (1.0 - 0.5 * traj_conf) * (double)mat_cp;
-    if (blended > 15000.0) blended = 15000.0;
-    if (blended < -15000.0) blended = -15000.0;
-    return (int)llround(blended);
+    int sub_cp = substrate_eval_leaf(ctx, b, p_idx, NULL);
+    int law_cp = variant_law_eval(b);
+    int total = sub_cp + law_cp;
+    if (total > 15000) total = 15000;
+    if (total < -15000) total = -15000;
+    return total;
 }
 
 static int time_or_node_limit(SearchCtx *ctx){
@@ -664,28 +576,18 @@ static int time_or_node_limit(SearchCtx *ctx){
     return 0;
 }
 
-static int move_order_key(const Bd *b, const Mv *m, const Mv *ttm, int prior, double eval_scale){
+static int move_order_key(const Bd *b, const Mv *m, const Mv *ttm, int prior){
     if (ttm && memcmp(m, ttm, sizeof *m) == 0) return 10000000;
     int k = prior;
-    if (eval_scale > 0.0) {
-        if (is_capture(b, m)) {
-            int cap = abs(b->sq[m->to] ? b->sq[m->to] : PAWN);
-            int atk = abs(b->sq[m->from]);
-            k += 100000 + MAT[cap <= KING ? cap : PAWN] * 16 - MAT[atk <= KING ? atk : PAWN];
-        }
-        if (m->promo) k += 80000 + MAT[m->promo <= KING ? m->promo : QUEEN];
-        if (m->drop) k += 5000 + MAT[m->drop <= KING ? m->drop : PAWN];
-    } else {
-        /* Pure substrate mode: zero MAT[7] leakage into move ordering; keep only uniform tactical forcing hints. */
-        if (m->promo) k += 4000;
-        if (is_capture(b, m)) k += 2000;
-    }
+    if (m->promo) k += 4000;
+    if (is_capture(b, m)) k += 2000;
+    if (m->drop) k += 1000;
     return k;
 }
 
-static void sort_moves(const Bd *b, Mv *moves, const int *priors, int n, const Mv *ttm, double eval_scale){
+static void sort_moves(const Bd *b, Mv *moves, const int *priors, int n, const Mv *ttm){
     int keys[LP_CHESS_MOVES];
-    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &moves[i], ttm, priors ? priors[i] : 0, eval_scale);
+    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &moves[i], ttm, priors ? priors[i] : 0);
     for (int i = 1; i < n; i++) {
         Mv mv = moves[i]; int ky = keys[i]; int j = i - 1;
         while (j >= 0 && keys[j] < ky) { moves[j + 1] = moves[j]; keys[j + 1] = keys[j]; j--; }
@@ -693,9 +595,9 @@ static void sort_moves(const Bd *b, Mv *moves, const int *priors, int n, const M
     }
 }
 
-static void sort_root_moves(const Bd *b, RootMove *rm, int n, double eval_scale){
+static void sort_root_moves(const Bd *b, RootMove *rm, int n){
     int keys[LP_CHESS_MOVES];
-    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &rm[i].mv, NULL, rm[i].prior, eval_scale);
+    for (int i = 0; i < n; i++) keys[i] = move_order_key(b, &rm[i].mv, NULL, rm[i].prior);
     for (int i = 1; i < n; i++) {
         RootMove cur = rm[i]; int ky = keys[i]; int j = i - 1;
         while (j >= 0 && keys[j] < ky) { rm[j + 1] = rm[j]; keys[j + 1] = keys[j]; j--; }
@@ -727,7 +629,7 @@ static int quiesce(SearchCtx *ctx, const Bd *b, int alpha, int beta, int ply, in
 
     Mv moves[LP_CHESS_MOVES];
     int nm = lp_chess_gen(b, moves);
-    sort_moves(b, moves, NULL, nm, NULL, ctx->pol.eval_scale);
+    sort_moves(b, moves, NULL, nm, NULL);
 
     for (int i = 0; i < nm; i++) {
         if (!is_capture(b, &moves[i]) && !moves[i].promo) continue;
@@ -775,8 +677,7 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
         }
     }
 
-    int frechet_active = (ctx->tf && ctx->tf->ncurves > 0 && ctx->pol.book_weight > 0 &&
-                          (ctx->pol.frechet_weight > 0 || ctx->pol.eval_scale > 0.0));
+    int frechet_active = (ctx->tf && ctx->tf->ncurves > 0 && ctx->pol.book_weight > 0);
     uint64_t key = frechet_active ? splitmix64(bhash ^ ctx->line_hash[p_idx]) : bhash;
     TTEntry *te = &ctx->tt[key & (TT_SIZE - 1)];
     Mv ttm = { 0 }; int has_ttm = 0;
@@ -810,7 +711,7 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
         }
         priors_ptr = sub_priors;
     }
-    sort_moves(b, moves, priors_ptr, nm, has_ttm ? &ttm : NULL, ctx->pol.eval_scale);
+    sort_moves(b, moves, priors_ptr, nm, has_ttm ? &ttm : NULL);
 
     int orig_alpha = alpha;
     int best_score = -SCORE_INF;
@@ -1066,7 +967,7 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
     int best_score = 0;
     int depth_done = 0;
 
-    sort_root_moves(&root, rm, nm, pol.eval_scale);
+    sort_root_moves(&root, rm, nm);
 
     for (int d = 1; d <= pol.max_depth; d++) {
         int alpha = -SCORE_INF, beta = SCORE_INF;

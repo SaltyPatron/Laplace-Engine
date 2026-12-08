@@ -2,6 +2,7 @@
 #define LAPLACE_PROGRAM_INTERNAL_H
 
 #include "query.h"
+#include "laplace/highway.h"
 #include "laplace/linalg.h"
 #include "blake3.h"
 #include <arpa/inet.h>
@@ -221,6 +222,7 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     if (st->role[i] + 1e-12 >= floor_r) return 1;
     if (st->fw && st->fw->nrole > 0 && st->salience[i] > 0.0 &&
         st->salience[i] + 1e-12 >= st->fw->salience_floor &&
+        !(st->df_ready && st->df[i] <= 0) &&
         !lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
         double fw_sum = 0.0, tok_fw_r = -1.0;
         for (int z = 0; z < st->fw->nrole; z++) {
@@ -228,7 +230,23 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
             if (lp_id_eq(&st->role_read[i], &st->fw->id.role[z])) tok_fw_r = st->fw->role[z];
         }
         double fw_mean = fw_sum / (double)st->fw->nrole;
-        if (tok_fw_r > fw_mean + 1e-9) return 1;
+        if (tok_fw_r > fw_mean + 1e-9) {
+            /* High-DF tokens below mean_role remain anchors only when their intrinsic UPOS mask is
+             * unambiguously above fw_mean (no verbal/function-word polysemy in entity.mask). */
+            if (st->has_occ_mask[i] && st->df_ready && st->fw->fan > 0 && st->df[i] > (long)st->fw->fan) {
+                const lp_highway *hw = lp_highway_map(NULL);
+                const lp_bank *ub = hw ? lp_highway_bank(hw, "upos") : NULL;
+                if (ub && (st->occ_mask[i] & lp_mask_field(ub))) {
+                    for (int z = 0; z < st->fw->nrole; z++) {
+                        int64_t sl = lp_highway_slot(hw, ub->list, &st->fw->id.role[z]);
+                        if (sl >= 0 && lp_mask_has(st->occ_mask[i], ub, (uint32_t)sl) &&
+                            st->fw->role[z] <= fw_mean + 1e-9)
+                            return 0;
+                    }
+                }
+            }
+            return 1;
+        }
     }
     return 0;
 }
