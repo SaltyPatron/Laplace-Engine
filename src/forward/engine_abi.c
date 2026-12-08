@@ -194,6 +194,8 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     char *combined_prompt = NULL;
 
     lp_envelope env = req->envelope ? *req->envelope : lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    if (!req->envelope && env.max_wall_us > 0 && env.max_wall_us < 8000000ull)
+        env.max_wall_us = 8000000ull;
     if (req->max_tokens > 0 && (env.max_tokens_out == 0 || (uint32_t)req->max_tokens < env.max_tokens_out))
         env.max_tokens_out = (uint32_t)req->max_tokens;
 

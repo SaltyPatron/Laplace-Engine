@@ -232,18 +232,27 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             lp_program_roles_fallback(st, h, nh, keys, key_to_occ, nk < MAXOCC * 3 ? nk : MAXOCC * 3);
     }
 
-    int prompt_words = 0;
+    int prompt_words = 0, prompt_anchors = 0;
+    double c_mean_r = lp_mean_composed_role(st);
+    Bits prompt_anc_mask = { 0 };
     for (int j = 0; j < st->nocc; j++) {
-        if (st->composed[j] && st->role[j] > 0.0) prompt_words++;
+        if (st->composed[j] && st->role[j] > 0.0) {
+            prompt_words++;
+            if (lp_is_anchor_occ(st, j, c_mean_r)) {
+                bit_set(&prompt_anc_mask, j);
+                prompt_anchors++;
+            }
+        }
     }
 
+    lp_prefetch_claim_heads(st->rd, fw, h, nh);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     for (int i = 0; i < nh; i++) {
         int s = h[i].src; if (s < 0 || s >= nk || !h[i].claim || !h[i].stood) continue;
         if (lp_id_eq(&h[i].entity, &st->prompt)) continue;
         if (lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len)) continue;
         path_into(&rn, lp_path_of(h[i].path, (size_t)h[i].path_len));
-        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+        if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) continue;
         int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
         if (other < 0 || lp_id_eq(&rn.v[other], &st->prompt) || lp_id_eq(&rn.v[other], &st->handle)) continue;
         lp_id rel = rn.n >= 3 ? rn.v[1] : keys[s];
@@ -284,7 +293,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         if (h[i].claim) {
             if (!h[i].stood) continue;
             path_into(&rn, lp_path_of(h[i].path, (size_t)h[i].path_len));
-            if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) { st->refused += !head_read(fw, rn.v, rn.n); continue; }
+            if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) { st->refused += !head_read_rd(st->rd, fw, rn.v, rn.n); continue; }
             if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
                               lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
             int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
@@ -438,9 +447,11 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                     }
                 }
             }
-            int obs_anchors = bit_count_and(&obs_sup, &obs_sup) + bit_count_and(&obs_nsup, &obs_nsup);
+            int obs_anchors = prompt_anchors > 0
+                ? (bit_count_and(&obs_sup, &prompt_anc_mask) + bit_count_and(&obs_nsup, &prompt_anc_mask))
+                : (bit_count_and(&obs_sup, &obs_sup) + bit_count_and(&obs_nsup, &obs_nsup));
             int joint_obs = (obs_anchors >= 2);
-            if (prompt_words >= 2 && !joint_obs) continue;
+            if ((prompt_anchors >= 2 ? prompt_anchors : prompt_words) >= 2 && !joint_obs) continue;
             if (!joint_obs && !fw->multi_tier) continue;
             int is_coord = (kind == R_CLAIM && joint_obs) ? lp_program_anchors_coordinated(st, hw) : 0;
             int before_obs = fd->n;
@@ -472,6 +483,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             Hold *h2 = holds_both_scoped(st->pg, hk, nhk, &fw->id.up[u],
                 st->witness_scope, st->nwitness_scope, st->witness_scoped, &n2);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)n2;
+            lp_prefetch_claim_heads(st->rd, fw, h2, n2);
             for (int i = 0; i < n2; i++) {
                 int s = h2[i].src; if (s < 0 || s >= nhk || !h2[i].claim || !h2[i].stood) continue;
                 int o = hof[s], raw_occ = occ_of ? occ_of[o] : -1;
@@ -488,7 +500,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 double var_scale = (is_case_var && occ >= 0 && st->df_exact[occ] > 0) ? hop_keep : 1.0;
                 double pull = lp_cond_series((occ >= 0 && occ < st->nocc) ? st->role[occ] : (eff_kind == R_CLAIM ? 1.0 : hop_keep), var_scale);
                 path_into(&rn, lp_path_of(h2[i].path, (size_t)h2[i].path_len));
-                if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+                if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) continue;
                 if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
                 int other = lp_tuple_other(rn.v, rn.n, &hk[s]); if (other < 0) continue;
                 lp_rating rt = h2[i].r; lp_id rel = rn.n >= 3 ? rn.v[1] : hk[s];
@@ -803,6 +815,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
         Hold *ph = holds_both_capped_scoped(st->pg, pkeys, npartners, &st->occ[anc[piv]], fw->fan,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, &npair);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npair;
+        lp_prefetch_claim_heads(st->rd, fw, ph, npair);
         lp_idmap *pwords = NULL;
         if (st->rd && npair > 0 && can_spend_probes(st, 1)) {
             pwords = lp_idmap_new();
@@ -826,7 +839,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
             if (ph[r].claim) {
                 if (!ph[r].stood) continue;
                 path_into(&prn, lp_path_of(ph[r].path, (size_t)ph[r].path_len));
-                if (prn.n < 3 || !head_read(fw, prn.v, prn.n)) continue;
+                if (prn.n < 3 || !head_read_rd(st->rd, fw, prn.v, prn.n)) continue;
                 double sc = lp_cond_series(lp_confidence(&ph[r].r, fw->k), strand_weight(fw, fw->id.weigh, prn.v, (int)prn.n));
                 double pair_pull = lp_cond_parallel(st->role[piv_occ], st->role[p_occ]);
                 for (size_t p = 0; p < prn.n; p++) {

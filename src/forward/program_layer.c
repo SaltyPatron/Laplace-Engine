@@ -92,10 +92,16 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST)) {
         int nprobe = m < 192 ? m : 192;
         lp_id *pkeys = malloc(sizeof(lp_id) * (size_t)nprobe);
-        int64_t *ccnts = malloc(sizeof(int64_t) * (size_t)nprobe);
+        int64_t *ccnts = calloc((size_t)nprobe, sizeof(int64_t));
         for (int i = 0; i < nprobe; i++) pkeys[i] = c[i]->id;
-        holder_claim_counts_of(st->pg, pkeys, nprobe, ccnts);
+        int nlsal = 0;
+        LpSalienceRow *lsal = salience_df_of(st->pg, pkeys, nprobe, &nlsal);
         st->trips++; st->work.db_probes++;
+        for (int r = 0; r < nlsal; r++) {
+            int idx = lsal[r].ord - 1;
+            if (idx >= 0 && idx < nprobe) ccnts[idx] = lsal[r].df;
+        }
+        free(lsal);
         int kept = 0;
         for (int i = 0; i < nprobe && kept < cap_b; i++) {
             if (ccnts[i] > (int64_t)fw->fan) {
@@ -146,6 +152,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         fprintf(st->trace_out, "[TIME] layer[%d] holds(%d,fan=%d)=%.1fms nh=%d\n", round, m, layer_fan, (t_lr1 - t_lr0) * 1000.0, nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
 
+    lp_prefetch_claim_heads(st->rd, fw, h, nh);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     double *role_mul = malloc(sizeof(double) * (size_t)m);
     for (int i = 0; i < m; i++) role_mul[i] = 0.0;
@@ -155,7 +162,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (s < 0 || s >= m || hub[2 * s] || !h[r].claim || !h[r].stood) continue;
         if (lp_is_internal_metadata_path(st->c, h[r].path, (size_t)h[r].path_len)) continue;
         path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+        if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) continue;
         if (rn.n == 2) {
             int other_r = lp_tuple_other(rn.v, rn.n, &keys[s]);
             if (other_r >= 0) {
@@ -183,7 +190,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (s < 0 || s >= m || hub[2 * s] || !h[r].claim || !h[r].stood) continue;
         if (lp_is_internal_metadata_path(st->c, h[r].path, (size_t)h[r].path_len)) continue;
         path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+        if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) continue;
         if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
                           lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
         int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
@@ -266,12 +273,20 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         for (int w = 0; w < MAXOCC / 64; w++) {
             if (flip) {
                 x->support.w[w] |= prop_nsup.w[w];
-                if (!edge_lat) x->direct_support.w[w] |= prop_nsup.w[w];
                 x->neg_support.w[w] |= prop_sup.w[w];
             } else {
                 if (is_new || first_claim || !edge_lat || x->lateral_hop) x->support.w[w] |= prop_sup.w[w];
-                if (!edge_lat) x->direct_support.w[w] |= prop_dsup.w[w];
                 x->neg_support.w[w] |= prop_nsup.w[w];
+            }
+        }
+        if (!edge_lat) {
+            Bits cand_ds = flip ? prop_nsup : prop_dsup;
+            int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
+            int cur_da = bit_count_and(&x->direct_support, &LAYER_ANCHORS);
+            if (has_pred_occ) {
+                for (int w = 0; w < MAXOCC / 64; w++) x->direct_support.w[w] |= cand_ds.w[w];
+            } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > x->chain_conf) || cur_da == 0) {
+                x->direct_support = cand_ds;
             }
         }
         if (!is_new && x->layer < round &&
@@ -317,8 +332,17 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                     xa->neg_support.w[w] |= prop_sup.w[w];
                 } else {
                     if (is_new_xa || first_claim_xa || !edge_lat || xa->lateral_hop) xa->support.w[w] |= prop_sup.w[w];
-                    if (!edge_lat) xa->direct_support.w[w] |= prop_dsup.w[w];
                     xa->neg_support.w[w] |= prop_nsup.w[w];
+                }
+            }
+            if (!edge_lat) {
+                Bits cand_ds = flip ? prop_nsup : prop_dsup;
+                int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
+                int cur_da = bit_count_and(&xa->direct_support, &LAYER_ANCHORS);
+                if (has_pred_occ) {
+                    for (int w = 0; w < MAXOCC / 64; w++) xa->direct_support.w[w] |= cand_ds.w[w];
+                } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > xa->chain_conf) || cur_da == 0) {
+                    xa->direct_support = cand_ds;
                 }
             }
             if (!xa->has_r) { xa->r = h[r].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[r].entity; }
@@ -511,8 +535,13 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         for (int w = 0; w < MAXOCC / 64; w++) {
                             if (is_new_lx || first_claim_lx || !single_anc_synonym || lx_c->lateral_hop)
                                 lx_c->support.w[w] |= csup[ci].w[w] & LAYER_ANCHORS.w[w];
-                            if (!single_anc_synonym)
-                                lx_c->direct_support.w[w] |= cdsup[ci].w[w] & LAYER_ANCHORS.w[w];
+                        }
+                        if (!single_anc_synonym) {
+                            Bits cand_ds = { 0 };
+                            for (int w = 0; w < MAXOCC / 64; w++) cand_ds.w[w] = cdsup[ci].w[w] & LAYER_ANCHORS.w[w];
+                            int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
+                            int cur_da = bit_count_and(&lx_c->direct_support, &LAYER_ANCHORS);
+                            if (new_da > cur_da || cur_da == 0) lx_c->direct_support = cand_ds;
                         }
                         int has_best = cchr[ci];
                         lp_rating best_r = ccr[ci];

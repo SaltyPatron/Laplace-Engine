@@ -507,10 +507,20 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         double step_mean_r = lp_mean_composed_role(st);
         Bits anchor_mask = { 0 };
         Bits content_mask = { 0 };
+        int coord_single_clause = 0;
         if (prompt_was_coordinated && bit_count_and(&st->open, &init_operand_mask) > 0) {
-            for (int w = 0; w < MAXOCC / 64; w++) {
+            for (int w = 0; w < MAXOCC / 64; w++)
                 anchor_mask.w[w] = st->open.w[w] & init_operand_mask.w[w];
-                content_mask.w[w] = anchor_mask.w[w];
+            if (fw.combine_clauses && bit_count_and(&anchor_mask, &anchor_mask) >= 2) {
+                for (int i = 0; i < st->nocc; i++) {
+                    if ((anchor_mask.w[i >> 6] >> (i & 63)) & 1) {
+                        bit_set(&content_mask, i);
+                        coord_single_clause = 1;
+                        break;
+                    }
+                }
+            } else {
+                content_mask = anchor_mask;
             }
         } else {
             for (int i = 0; i < st->nocc; i++) {
@@ -848,7 +858,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     if (!dup) pos_anc[n_pos_anc++] = i;
                 }
                 if (n_pos_anc >= 2 && !lp_program_prompt_anchors_coordinated(st, hw, first_anc, last_anc)) {
-                    double max_bridge_df = (double)(fw.fan > 0 ? fw.fan * 4 : 16384);
+                    double max_bridge_df = (double)(fw.fan > 0 ? fw.fan : 4096);
                     int jkeep = 0;
                     int scan_lim = (int)npre < np ? (int)npre : np;
                     for (int z = 0; z < scan_lim; z++) {
@@ -1097,8 +1107,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             free(att);
             if (curated_hit) {
-                if (fcx) bit_clear(&st->open, &fcx->support);
-                for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
+                if (coord_single_clause) {
+                    bit_clear(&st->open, &content_mask);
+                } else {
+                    if (fcx) bit_clear(&st->open, &fcx->support);
+                    for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
+                }
                 Bits rem_ops = { 0 };
                 for (int w = 0; w < MAXOCC / 64; w++) rem_ops.w[w] = st->open.w[w] & (prompt_was_coordinated ? init_operand_mask.w[w] : anchor_mask.w[w]);
                 if (!fw.combine_clauses || bit_count_and(&rem_ops, &rem_ops) == 0) {
@@ -1108,8 +1122,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
 
-        { const Cell *x = cell_find(&fd, &sel.id); if (x) bit_clear(&st->open, &x->support); }
-        for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
+        if (coord_single_clause) {
+            bit_clear(&st->open, &content_mask);
+        } else {
+            { const Cell *x = cell_find(&fd, &sel.id); if (x) bit_clear(&st->open, &x->support); }
+            for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
+        }
 
         int rem = lp_owed(st, &st->open, &st->open);
         Bits rem_operand_anchors = { 0 };

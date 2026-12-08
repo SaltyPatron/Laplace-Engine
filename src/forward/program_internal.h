@@ -197,6 +197,34 @@ static inline int head_read(const Firmware *fw, const lp_id *v, size_t n){
     }
     return 1;
 }
+static inline void lp_prefetch_claim_heads(Reader *rd, const Firmware *fw, const Hold *h, int nh){
+    if (!rd || !fw || fw->nonly_predicate || !h || nh <= 0) return;
+    const lp_highway *hw = lp_highway_map(NULL);
+    lp_idmap *m = lp_idmap_new();
+    for (int i = 0; i < nh; i++) {
+        if (!h[i].claim || !h[i].stood || !h[i].path || h[i].path_len <= 0) continue;
+        lp_path p = lp_path_of(h[i].path, (size_t)h[i].path_len);
+        if (p.n < 3) continue;
+        lp_id v1 = lp_path_id(p, 1);
+        if (lp_tier0_codepoint(T0, &v1) >= 0) continue;
+        if (hw && lp_highway_bank_of(hw, &v1, NULL)) continue;
+        lp_idmap_put(m, &v1, NULL);
+    }
+    if (lp_idmap_count(m) > 0) reader_prefetch_direct(rd, lp_idmap_keys(m), lp_idmap_count(m));
+    lp_idmap_free(m);
+}
+static inline int head_read_rd(Reader *rd, const Firmware *fw, const lp_id *v, size_t n){
+    if (!head_read(fw, v, n)) return 0;
+    if (!fw->nonly_predicate && n >= 3 && rd && lp_tier0_codepoint(T0, &v[1]) < 0) {
+        const lp_highway *hw = lp_highway_map(NULL);
+        if (hw) {
+            lp_id rsub[4];
+            size_t rnp = reader_parts(rd, &v[1], rsub, 4);
+            if (rnp == 2 && lp_highway_bank_of(hw, &rsub[0], NULL)) return 0;
+        }
+    }
+    return 1;
+}
 /* Firmware-declared sense & gloss predicates (zero hardcoded English relation names in C). */
 static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
     if (!st || !rel) return 0;

@@ -191,6 +191,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         Hold *hh = holds_capped_scoped(st->pg, ids, m, scan_fan, 1, 1,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
+        lp_prefetch_claim_heads(st->rd, fw, hh, nh);
 
         typedef struct { lp_id target, from, entity, via, rel; lp_rating r; double g; Bits sup, nsup, dsup; int flip, is_bridge, lat, tier; uint32_t hops; } ScanPush;
         ScanPush *pushes = malloc(sizeof(ScanPush) * (size_t)(nh ? nh : 1));
@@ -201,7 +202,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             if (lp_is_internal_metadata_path(st->c, hh[r].path, (size_t)hh[r].path_len)) continue;
             const lp_reached *at = &batch[who[e]];
             path_into(&rn, lp_path_of(hh[r].path, (size_t)hh[r].path_len));
-            if (!head_read(fw, rn.v, rn.n)) { st->refused++; continue; }
+            if (!head_read_rd(st->rd, fw, rn.v, rn.n)) { st->refused++; continue; }
             int other = lp_tuple_other(rn.v, rn.n, &at->id); if (other < 0) continue;
             if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
                               lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
@@ -286,8 +287,16 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
                     cx->neg_support.w[w] |= sp->sup.w[w];
                 } else {
                     if (is_new_cx || !sp->lat || cx->lateral_hop) cx->support.w[w] |= sp->sup.w[w];
-                    if (!sp->lat) cx->direct_support.w[w] |= sp->dsup.w[w];
                     cx->neg_support.w[w] |= sp->nsup.w[w];
+                }
+            }
+            if (!sp->lat && !sp->flip) {
+                if (sp->hops <= 1) {
+                    for (int w = 0; w < MAXOCC / 64; w++) cx->direct_support.w[w] |= sp->dsup.w[w];
+                } else {
+                    int new_da = bit_count_and(&sp->dsup, &sp->dsup);
+                    int cur_da = bit_count_and(&cx->direct_support, &cx->direct_support);
+                    if (new_da > cur_da || cur_da == 0) cx->direct_support = sp->dsup;
                 }
             }
             if (!sp->lat) {
