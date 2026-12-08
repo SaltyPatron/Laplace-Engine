@@ -31,7 +31,8 @@ static int build_operand_anchor_mask(const State *st, const lp_highway *hw, cons
         const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
         const lp_tier0_record *verb_rec = (upos_bk && upos_bk->list) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_VERB) : NULL;
         int occ0_verb = (verb_rec && lp_id_eq(&st->role_read[0], &verb_rec->id)) ||
-                        (upos_bk && st->has_occ_mask[0] && lp_mask_has(st->occ_mask[0], upos_bk, LP_UPOS_SLOT_VERB));
+                        (lp_id_eq(&st->role_read[0], &(lp_id){{0}}) && upos_bk && st->has_occ_mask[0] &&
+                         lp_mask_has(st->occ_mask[0], upos_bk, LP_UPOS_SLOT_VERB));
         if (occ0_verb && lp_program_prompt_anchors_coordinated(st, hw, idxs[1], idxs[n - 1]))
             start = 1;
     }

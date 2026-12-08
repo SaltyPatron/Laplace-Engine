@@ -296,7 +296,8 @@ int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw,
     for (int k = first_anc + 1; k < last_anc; k++) {
         if (st->composed[k]) {
             if (cconj_rec && lp_id_eq(&st->role_read[k], &cconj_rec->id)) return 1;
-            if (upos_bk && st->has_occ_mask[k] && lp_mask_has(st->occ_mask[k], upos_bk, LP_UPOS_SLOT_CCONJ))
+            if (lp_id_eq(&st->role_read[k], &(lp_id){{0}}) && upos_bk && st->has_occ_mask[k] &&
+                lp_mask_has(st->occ_mask[k], upos_bk, LP_UPOS_SLOT_CCONJ))
                 return 1;
         } else if (st->prompt_text && st->occ_len[k] > 0 && st->occ_off[k] + st->occ_len[k] <= st->prompt_len) {
             UChar32 scp = 0;
@@ -317,7 +318,8 @@ int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw,
         return 1;
     }
     int occ0_is_verb = (verb_rec && lp_id_eq(&st->role_read[0], &verb_rec->id)) ||
-                       (upos_bk && st->has_occ_mask[0] && lp_mask_has(st->occ_mask[0], upos_bk, LP_UPOS_SLOT_VERB));
+                       (lp_id_eq(&st->role_read[0], &(lp_id){{0}}) && upos_bk && st->has_occ_mask[0] &&
+                        lp_mask_has(st->occ_mask[0], upos_bk, LP_UPOS_SLOT_VERB));
     if (st->fw && st->fw->combine_clauses && first_anc >= 2 && occ0_is_verb) {
         UChar32 last_pcp = 0;
         int is_q = (st->prompt_text && st->prompt_len > 0 &&

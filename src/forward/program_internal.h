@@ -108,7 +108,7 @@ typedef struct {
     const uint8_t *prompt_text; size_t prompt_len;
     lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
     int8_t polarity[MAXOCC];
-    lp_id role_read[MAXOCC]; int role_votes[MAXOCC], role_seen[MAXOCC];
+    lp_id role_read[MAXOCC]; int role_votes[MAXOCC];
     lp_id disc[MAXOCC]; int ndisc;
     lp_id traj[4096]; int ntraj;
     Bits open;
@@ -220,7 +220,9 @@ static inline int head_read_rd(Reader *rd, const Firmware *fw, const lp_id *v, s
         if (hw) {
             lp_id rsub[4];
             size_t rnp = reader_parts(rd, &v[1], rsub, 4);
-            if (rnp == 2 && lp_highway_bank_of(hw, &rsub[0], NULL)) return 0;
+            if ((rnp == 2 || (rnp == 3 && lp_tier0_codepoint(T0, &rsub[1]) == ':')) &&
+                lp_highway_bank_of(hw, &rsub[0], NULL))
+                return 0;
         }
     }
     return 1;
