@@ -155,11 +155,12 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
                         Bits dsup = ca ? ca->direct_support : (Bits){ 0 };
                         double ca_force = ca ? ca->force : lp_clamp01(1.0 - fw->lambda);
                         int had_r = ca ? ca->has_r : 0; lp_rating cr = ca ? ca->r : lp_rating_stock();
+                        lp_id ca_cid = ca ? ca->claim_id : (lp_id){{0}};
                         Cell *cx = cell(fd, &rec->id); cx->routes[R_SCAN]++;
                         double cw_g = lp_cond_series(ca_force, lp_clamp01(1.0 - fw->lambda));
                         cx->force = lp_cond_parallel(cx->force, cw_g);
                         for (int w = 0; w < MAXOCC / 64; w++) { cx->support.w[w] |= sup.w[w]; cx->direct_support.w[w] |= dsup.w[w]; }
-                        if (cost < cx->cost) { cx->cost = cost; if (!cx->has_r && had_r) { cx->r = cr; cx->has_r = 1; cx->via = at->id; cx->rel = at->id; } }
+                        if (cost < cx->cost) { cx->cost = cost; if (!cx->has_r && had_r) { cx->r = cr; cx->has_r = 1; cx->via = at->id; cx->rel = at->id; cx->claim_id = ca_cid; } }
                     }
                 }
             }

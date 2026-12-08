@@ -626,7 +626,12 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
         x->force = lp_cond_parallel(x->force, lp_cond_series(conf, pull));
         x->routes[kind]++; if (occ >= 0) bit_set(&x->support, occ);
         if (o >= 0 && held[o] > fw->fan) x->hub = 1;
-        if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) { x->r = rt; x->has_r = 1; x->via = part[0]; x->rel = part[1]; }
+        if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) {
+            lp_id cid = {{0}};
+            if (lp_id_eq(&part[0], &part[1])) { lp_id p2[2] = { part[0], part[2] }; lp_id_compose(p2, 2, &cid); }
+            else lp_id_compose(part, 3, &cid);
+            x->r = rt; x->has_r = 1; x->via = part[0]; x->rel = part[1]; x->claim_id = cid;
+        }
     }
     PQclear(q); args_free(&a); free(held); free(ord);
     return nn;

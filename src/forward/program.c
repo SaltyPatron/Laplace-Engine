@@ -188,21 +188,28 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int nd = req->ndiscourse < MAXOCC ? req->ndiscourse : MAXOCC;
         memcpy(st->disc, req->discourse, sizeof(lp_id) * (size_t)nd);
         st->ndisc = nd;
-    } else if (!req->read_only || (req->session && *req->session && strcmp(req->session, "stateless"))) {
+    }
+    if (st->pg && (!req->read_only || (req->session && *req->session && strcmp(req->session, "stateless")))) {
         Claim *tc = session_turns(st->pg, &fw, &handle.id, &nturn, &ordinal);
         st->trips++; st->work.db_probes++;
-        for (int i = 0; i < nturn; i++) {
-            size_t remaining = (size_t)(MAXOCC - st->ndisc);
-            size_t parts = reader_parts(st->rd, &tc[i].part[1], st->disc + st->ndisc, remaining);
-            st->trips++;
-            if (parts > remaining) {
-                snprintf(out->error, sizeof out->error, "turn: session discourse exceeds this execution window of %d constituents\n", MAXOCC);
-                free(tc); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
-                out->exit_code = 2; return 2;
+        if (st->ndisc == 0) {
+            for (int i = 0; i < nturn; i++) {
+                size_t remaining = (size_t)(MAXOCC - st->ndisc);
+                size_t parts = reader_parts(st->rd, &tc[i].part[1], st->disc + st->ndisc, remaining);
+                st->trips++;
+                if (parts > remaining) {
+                    snprintf(out->error, sizeof out->error, "turn: session discourse exceeds this execution window of %d constituents\n", MAXOCC);
+                    free(tc); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+                    out->exit_code = 2; return 2;
+                }
+                st->ndisc += (int)parts;
             }
-            st->ndisc += (int)parts;
         }
         free(tc);
+    }
+    if (nturn == 0 && req->discourse && req->ndiscourse > 0) {
+        nturn = 1;
+        ordinal = 2;
     }
 
     st->program_id = compute_program_id(st->c, &pr.id, &fw.id.image_id, &handle.id, ordinal);

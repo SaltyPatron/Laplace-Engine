@@ -121,6 +121,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     uint8_t *cbridge = malloc((size_t)m);
     uint8_t *cseg = malloc((size_t)m);
     lp_rating *cr = malloc(sizeof(lp_rating) * (size_t)m);
+    lp_id *ccid_snap = malloc(sizeof(lp_id) * (size_t)m);
     uint8_t *chas_r = malloc((size_t)m);
     for (int i = 0; i < m; i++) {
         keys[i] = c[i]->id; vias[i] = c[i]->via; crels[i] = c[i]->rel;
@@ -128,7 +129,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         fo[i] = c[i]->force; cconf[i] = c[i]->chain_conf; lat[i] = c[i]->lateral_hop ? 1 : 0;
         cbridge[i] = c[i]->bridge ? 1 : 0;
         cseg[i] = (c[i]->segment && !c[i]->has_r && !c[i]->routes[R_CLAIM] && !c[i]->routes[R_LAYER] && !c[i]->routes[R_SCAN]) ? 1 : 0;
-        cr[i] = c[i]->r; chas_r[i] = c[i]->has_r ? 1 : 0;
+        cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
     int *hub = malloc(sizeof(int) * 2 * (size_t)m), nh = 0;
@@ -379,12 +380,13 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         Bits *csup = malloc(sizeof(Bits) * ccap), *cdsup = malloc(sizeof(Bits) * ccap);
         double *cfo = malloc(sizeof(double) * ccap), *cccf = malloc(sizeof(double) * ccap);
         lp_rating *ccr = malloc(sizeof(lp_rating) * ccap);
+        lp_id *ccid = malloc(sizeof(lp_id) * ccap);
         uint8_t *cchr = malloc(ccap);
         int nc = 0;
         for (int i = 0; i < m; i++) {
             if (lat[i] || !is_highway_concept_id(hw, st, &keys[i])) continue;
             ckeys[nc] = keys[i]; csup[nc] = sup[i]; cdsup[nc] = dsup[i];
-            cfo[nc] = fo[i]; cccf[nc] = cconf[i]; ccr[nc] = cr[i]; cchr[nc] = chas_r[i];
+            cfo[nc] = fo[i]; cccf[nc] = cconf[i]; ccr[nc] = cr[i]; ccid[nc] = ccid_snap[i]; cchr[nc] = chas_r[i];
             nc++;
         }
         if (round + 1 >= fw->rounds && !lp_program_anchors_coordinated(st, hw)) {
@@ -397,7 +399,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 for (int k = 0; k < nc && !dup; k++) dup = lp_id_eq(&ckeys[k], &cx->id);
                 if (dup) continue;
                 ckeys[nc] = cx->id; csup[nc] = cx->support; cdsup[nc] = cx->direct_support;
-                cfo[nc] = cx->force; cccf[nc] = cx->chain_conf; ccr[nc] = cx->r; cchr[nc] = cx->has_r ? 1 : 0;
+                cfo[nc] = cx->force; cccf[nc] = cx->chain_conf; ccr[nc] = cx->r; ccid[nc] = cx->claim_id; cchr[nc] = cx->has_r ? 1 : 0;
                 nc++;
             }
         }
@@ -445,7 +447,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                             st_ids[(size_t)r * 3u + 2u] = hlx[r].entity;
                         }
                     }
-                    if (can_spend_probes(st, 3)) {
+                    if (can_spend_probes(st, 1)) {
                         standings_of_ids(st->pg, st_ids, (int)n_cand_st,
                             st->witness_scope, st->nwitness_scope, st->witness_scoped, st_rat, st_mat, st_has);
                         st->trips++; st->work.db_probes++;
@@ -514,7 +516,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         }
                         int has_best = cchr[ci];
                         lp_rating best_r = ccr[ci];
-                        lp_id best_cid = hlx[r].entity;
+                        lp_id best_cid = (cchr[ci] && !lp_id_eq(&ccid[ci], &(lp_id){{0}}))
+                            ? ccid[ci]
+                            : ((hlx[r].claim && hlx[r].stood) ? hlx[r].entity : (lp_id){{0}});
                         double lx_step_c = cccf[ci];
                         double row_hc = 0.0;
                         int row_has = 0;
@@ -525,8 +529,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                             double vc = lp_confidence(&st_rat[si], fw->k);
                             row_hc = row_has ? lp_cond_parallel(row_hc, vc) : vc;
                             row_has = 1;
-                            if (!has_best || vc > lp_confidence(&best_r, fw->k)) {
-                                best_r = st_rat[si];
+                            if (!has_best || vc > lp_confidence(&best_r, fw->k) || lp_id_eq(&best_cid, &(lp_id){{0}})) {
+                                if (!has_best || vc > lp_confidence(&best_r, fw->k)) best_r = st_rat[si];
                                 best_cid = st_ids[si];
                                 has_best = 1;
                             }
@@ -536,7 +540,11 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         } else if (hlx[r].claim && hlx[r].stood) {
                             double hc = lp_confidence(&hlx[r].r, fw->k);
                             lx_step_c = cccf[ci] > 0.0 ? lp_cond_series(cccf[ci], hc) : hc;
-                            if (!has_best || hc > lp_confidence(&best_r, fw->k)) { best_r = hlx[r].r; has_best = 1; }
+                            if (!has_best || hc > lp_confidence(&best_r, fw->k) || lp_id_eq(&best_cid, &(lp_id){{0}})) {
+                                if (!has_best || hc > lp_confidence(&best_r, fw->k)) best_r = hlx[r].r;
+                                best_cid = hlx[r].entity;
+                                has_best = 1;
+                            }
                         }
                         if (has_best && (!lx_c->has_r || lx_step_c > lx_c->chain_conf)) {
                             lx_c->r = best_r; lx_c->has_r = 1; lx_c->via = ckeys[ci]; lx_c->rel = st->lexical.sense; lx_c->claim_id = best_cid;
@@ -548,11 +556,11 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 holds_free(hlx, nh_lx);
             }
         }
-        free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(cchr);
+        free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(ccid); free(cchr);
     }
     walk_seed_holds(st, keys, m, h, nh, hub);
     lp_strmap_free(rel_deg);
-    holds_free(h, nh); free(hub); free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(chas_r); lp_vec_free(&rn);
+    holds_free(h, nh); free(hub); free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r); lp_vec_free(&rn);
     return fresh_n;
 }
 
