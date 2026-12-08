@@ -117,6 +117,9 @@ for pull
   # A text's language comes from its recipe-declared lexicalization, as for translation.
   lexicalization wn-lmf Sense language synset
   gloss wn-lmf Definition
+  gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
+  sense_predicate reference "words in the synset" lemma synonym
+  language language language
   equivalent iso-639-3 Part1 Part2b Part2t
   # a word more than the fan's strands hold is reached, not crossed: it is read by bubbling up, the word together with
   # each of these relations (a two-key probe, selective however many strands the word has), and the pass goes on

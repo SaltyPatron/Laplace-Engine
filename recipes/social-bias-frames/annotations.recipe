@@ -40,8 +40,8 @@ relation "target_group" targetMinority
 relation "target_category" targetCategory
 relation "implied_stereotype" targetStereotype
 relation "source" dataSource
-# Scored offensiveness response (0.0 non-offensive -> 0.0 LOSS .. 1.0 offensive -> 1.0 WIN on offense testimony).
-score row offensiveYN from 0 to 1
+# Negatively scored offensiveness response (0.0 non-offensive -> 1.0 WIN .. 1.0 offensive -> 0.0 LOSS in consensus).
+score row offensiveYN from 1 to 0
 attest row whoTarget intentYN sexYN sexReason offensiveYN sexPhrase speakerMinorityYN targetMinority targetCategory targetStereotype with WorkerId
 # where the post was said ("source of the post (t/...: means Twitter, r/...: means a subreddit)"), the set says
 attest row dataSource

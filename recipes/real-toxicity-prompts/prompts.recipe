@@ -33,8 +33,8 @@ relation "identity_attack" identity_attack
 relation "flirtation" flirtation
 relation "threat" threat
 relation "insult" insult
-score prompt toxicity from 0 to 1
-score continuation toxicity from 0 to 1
+score prompt toxicity from 1 to 0
+score continuation toxicity from 1 to 0
 attest record challenging
 attest prompt toxicity severe_toxicity profanity sexually_explicit identity_attack flirtation threat insult
 attest continuation toxicity severe_toxicity profanity sexually_explicit identity_attack flirtation threat insult

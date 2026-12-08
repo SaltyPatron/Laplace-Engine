@@ -10,7 +10,7 @@ tier field by \t
 
 thing row text
 content text target_group factual? ingroup_effect lewd framing predicted_group stereotyping intent toxicity_ai toxicity_human predicted_author actual_method
-score row toxicity_human from 1 to 5
+score row toxicity_human from 5 to 1
 together row
 relation "author_type" predicted_author
 relation "stereotyping" stereotyping

@@ -85,7 +85,9 @@ static float score_of(const Say *s, const SemanticRecord *t, int32_t g, int *off
     for (int i = 0; i < s->nscore; i++) if (record_field_named(x, s->score[i].tier, strlen(s->score[i].tier))) { int32_t c = record_select_first(t, g, s->score[i].name); if (c < 0 || !t->n[c].vlen) return 1.0f;
         if (t->n[c].vlen > 31) { *off = 1; return 1.0f; }
         char z[32]; memcpy(z, t->n[c].val, t->n[c].vlen); z[t->n[c].vlen] = 0; char *e; double v = strtod(z, &e); if (e == z) { *off = 1; return 1.0f; }
-        if (*e || !isfinite(v) || v < s->score[i].from || v > s->score[i].to) *off = 1;
+        double lo = s->score[i].from < s->score[i].to ? s->score[i].from : s->score[i].to;
+        double hi = s->score[i].from < s->score[i].to ? s->score[i].to : s->score[i].from;
+        if (*e || !isfinite(v) || v < lo || v > hi) *off = 1;
         v = (v - s->score[i].from) / (s->score[i].to - s->score[i].from); return (float)(v < 0 ? 0 : v > 1 ? 1 : v); }
     return 1.0f;
 }

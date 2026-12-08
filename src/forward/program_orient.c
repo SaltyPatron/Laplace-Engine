@@ -1,0 +1,442 @@
+/* Forward pass witness-refusal scope, ORIENT joint reading resolution, and SCAN A* highway routing. */
+#include "program_internal.h"
+
+static _Thread_local const Field *CAND_FD;
+
+/* Enforce firmware `refuse witness` directives across all scoped substrate probes in one registry lookup. */
+void lp_program_apply_refuse_witness_scope(State *st){
+    const Firmware *fw = st ? st->fw : NULL;
+    if (!st || !fw || fw->nrefuse_witness <= 0 || !st->pg || !st->rd) return;
+    if (st->witness_scoped && st->nwitness_scope <= 0) return;
+
+    Args wa = { 0 };
+    PGresult *wq = call_st(st, LP_SQL_WITNESSES_NAMED, &wa);
+    args_free(&wa);
+    if (!wq) return;
+
+    int nw = PQntuples(wq);
+    if (nw <= 0) {
+        PQclear(wq);
+        return;
+    }
+    lp_id *reg = malloc(sizeof(lp_id) * (size_t)nw);
+    for (int i = 0; i < nw; i++) reg[i] = *col_id(wq, i, 0);
+    PQclear(wq);
+
+    reader_prefetch_direct(st->rd, reg, (size_t)nw);
+    lp_id *rec0 = calloc((size_t)nw, sizeof(lp_id));
+    uint8_t *has_rec0 = calloc((size_t)nw, 1);
+    lp_id *need_sub = malloc(sizeof(lp_id) * (size_t)nw);
+    int nsub = 0;
+    for (int i = 0; i < nw; i++) {
+        lp_id pts[4];
+        size_t np = reader_parts(st->rd, &reg[i], pts, 4);
+        if (np > 0) {
+            rec0[i] = pts[0];
+            has_rec0[i] = 1;
+            if (lp_tier0_codepoint(T0, &pts[0]) < 0) need_sub[nsub++] = pts[0];
+        }
+    }
+    if (nsub > 0) reader_prefetch_direct(st->rd, need_sub, (size_t)nsub);
+    free(need_sub);
+
+    lp_id *kept = malloc(sizeof(lp_id) * (size_t)nw);
+    int nkept = 0, nref = 0;
+    for (int i = 0; i < nw; i++) {
+        if (st->witness_scoped) {
+            int in_caller_scope = 0;
+            for (int s = 0; s < st->nwitness_scope && !in_caller_scope; s++)
+                in_caller_scope = lp_id_eq(&reg[i], &st->witness_scope[s]);
+            if (!in_caller_scope) continue;
+        }
+        int is_refused = 0;
+        for (int z = 0; z < fw->nrefuse_witness && !is_refused; z++) {
+            if (lp_id_eq(&reg[i], &fw->id.refuse_witness[z])) is_refused = 1;
+            else if (has_rec0[i] && lp_id_eq(&rec0[i], &fw->id.refuse_witness[z])) is_refused = 1;
+        }
+        if (!is_refused && has_rec0[i]) {
+            lp_id sub[4];
+            size_t snp = reader_parts(st->rd, &rec0[i], sub, 4);
+            if (snp > 0) {
+                for (int z = 0; z < fw->nrefuse_witness && !is_refused; z++)
+                    if (lp_id_eq(&sub[0], &fw->id.refuse_witness[z])) is_refused = 1;
+            }
+        }
+        if (is_refused) nref++;
+        else kept[nkept++] = reg[i];
+    }
+    free(reg); free(rec0); free(has_rec0);
+
+    if (nref > 0) {
+        st->refused += (uint64_t)nref;
+        free(st->owned_witness_scope);
+        st->owned_witness_scope = kept;
+        st->witness_scope = st->owned_witness_scope;
+        st->nwitness_scope = nkept;
+        st->witness_scoped = 1;
+    } else {
+        free(kept);
+    }
+}
+
+/* Best-first A* from centres across rated strands & highway crosswalks with admissible 4D angle4 + spectral heuristic. */
+void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
+    const Firmware *fw = st->fw; const lp_highway *hw = lp_highway_map(NULL);
+    lp_frontier *fr = lp_frontier_new(); Ids rn = { 0 };
+    double goal_c[4] = { 0 }; int has_goal = 0;
+    {
+        double pc[MAXOCC * 4]; uint8_t hc[MAXOCC];
+        int nq = st->nocc > 0 ? st->nocc : 0;
+        if (nq > 0) {
+            coords_of(st->pg, st->occ, nq, pc, hc);
+            double wsum = 0.0;
+            for (int i = 0; i < nq; i++) {
+                if (!hc[i] || !st->composed[i]) continue;
+                double w = st->salience[i] > 0.0 ? st->salience[i] : st->role[i];
+                if (w > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] += w * pc[4 * i + d]; wsum += w; }
+            }
+            if (wsum > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] /= wsum; has_goal = 1; }
+        }
+    }
+
+    for (int i = 0; i < nc; i++) {
+        const Cell *cc = cell_find(fd, &centre[i]);
+        uint32_t base_h = cc ? (uint32_t)(cc->layer + 1) : 0u;
+        lp_frontier_reach(fr, &centre[i], NULL, NULL, 0.0, 0.0, base_h);
+    }
+    int rounds = 0; const lp_reached *x;
+    while (rounds++ < fw->hops && !envelope_hit(st)) {
+        st->work.hops++;
+        lp_reached batch[16]; int n = 0;
+        while (n < 16 && (x = lp_frontier_next(fr))) batch[n++] = *x;
+        if (!n) break;
+        lp_id ids[64]; int m = 0, who[64];
+        for (int i = 0; i < n; i++) {
+            if ((int)batch[i].hops >= fw->hops) continue;
+            if (rounds > 1) {
+                const Cell *bc = cell_find(fd, &batch[i].id);
+                if (bc && bc->lateral_hop) continue;
+            }
+            if (rounds > 1 && st->walk_am && lp_idmap_find(st->walk_am, &batch[i].id) >= 0) continue;
+            ids[m] = batch[i].id; who[m++] = i;
+        }
+        if (!m) break;
+
+        if (hw) {
+            for (int e = 0; e < m; e++) {
+                const lp_reached *at = &batch[who[e]]; int list; uint32_t slot;
+                if (!lp_reading_of(hw, &at->id, &list, &slot)) continue;
+                for (size_t b = 0; b < hw->nlists; b++) {
+                    if ((int)b == list) continue;
+                    int bank = 0; for (size_t k = 0; k < hw->nbanks; k++) bank |= hw->bank[k].list == &hw->list[b];
+                    if (bank) continue;
+                    const lp_edge *edges; size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
+                    for (size_t k = 0; k < ne; k++) {
+                        const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[k].to);
+                        if (!rec) continue;
+                        double cost = at->cost + fw->lambda;
+                        double ang_keep = 1.0;
+                        if (has_goal) {
+                            lp_coord coord; double pt[4];
+                            memcpy(coord.m, rec->m, sizeof coord.m);
+                            lp_coord_xyzm(&coord, pt);
+                            double ang = lp_angle4(pt, goal_c);
+                            if (isfinite(ang) && ang > 0.0) {
+                                if (ang > 3.14159265358979323846) ang = 3.14159265358979323846;
+                                ang_keep = lp_clamp01(1.0 - (ang / 3.14159265358979323846));
+                            }
+                        }
+                        double c_ct = lp_spectral_commute_cond(&st->spectral, &at->id, &rec->id);
+                        double prox = lp_cond_parallel(ang_keep, c_ct);
+                        double h_est = fw->lambda * lp_clamp01(1.0 - prox);
+                        lp_frontier_reach(fr, &rec->id, &at->id, &at->id, cost, h_est, at->hops + 1);
+                        const Cell *ca = cell_find(fd, &at->id);
+                        Bits sup = ca ? ca->support : (Bits){ 0 };
+                        Bits dsup = ca ? ca->direct_support : (Bits){ 0 };
+                        double ca_force = ca ? ca->force : lp_clamp01(1.0 - fw->lambda);
+                        int had_r = ca ? ca->has_r : 0; lp_rating cr = ca ? ca->r : lp_rating_stock();
+                        Cell *cx = cell(fd, &rec->id); cx->routes[R_SCAN]++;
+                        double cw_g = lp_cond_series(ca_force, lp_clamp01(1.0 - fw->lambda));
+                        cx->force = lp_cond_parallel(cx->force, cw_g);
+                        for (int w = 0; w < MAXOCC / 64; w++) { cx->support.w[w] |= sup.w[w]; cx->direct_support.w[w] |= dsup.w[w]; }
+                        if (cost < cx->cost) { cx->cost = cost; if (!cx->has_r && had_r) { cx->r = cr; cx->has_r = 1; cx->via = at->id; cx->rel = at->id; } }
+                    }
+                }
+            }
+        }
+
+        if (envelope_hit(st)) break;
+        const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
+        if (rounds > 1 && m > 0 && st->pg && can_spend_probes(st, 2)) {
+            int nssal = 0;
+            LpSalienceRow *ssal = salience_df_of(st->pg, ids, m, &nssal);
+            st->trips++; st->work.db_probes++;
+            int km = 0;
+            for (int e = 0; e < m; e++) {
+                int skip_e = (lang_list && lp_highway_slot(hw, lang_list, &ids[e]) >= 0);
+                for (int r = 0; r < nssal && !skip_e; r++) {
+                    if (lp_id_eq(&ssal[r].id, &ids[e]) && ssal[r].df > (int64_t)fw->fan) skip_e = 1;
+                }
+                if (skip_e) continue;
+                ids[km] = ids[e]; who[km] = who[e]; km++;
+            }
+            free(ssal);
+            m = km;
+            if (!m) continue;
+        }
+        int hub[128], nh = 0;
+        int scan_fan = fw->fan;
+        if (rounds > 1 && (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) && scan_fan > 256) scan_fan = 256;
+        Hold *hh = holds_capped_scoped(st->pg, ids, m, scan_fan, 1, 1,
+            st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
+
+        typedef struct { lp_id target, from, entity, via, rel; lp_rating r; double g; Bits sup, nsup, dsup; int flip, is_bridge, lat, tier; uint32_t hops; } ScanPush;
+        ScanPush *pushes = malloc(sizeof(ScanPush) * (size_t)(nh ? nh : 1));
+        lp_id *tids = malloc(sizeof(lp_id) * (size_t)(nh ? nh : 1));
+        int npush = 0;
+        for (int r = 0; r < nh; r++) {
+            int e = hh[r].src; if (e < 0 || e >= m || hub[2 * e] || !hh[r].claim || !hh[r].stood) continue;
+            if (lp_is_internal_metadata_path(st->c, hh[r].path, (size_t)hh[r].path_len)) continue;
+            const lp_reached *at = &batch[who[e]];
+            path_into(&rn, lp_path_of(hh[r].path, (size_t)hh[r].path_len));
+            if (!head_read(fw, rn.v, rn.n)) { st->refused++; continue; }
+            int other = lp_tuple_other(rn.v, rn.n, &at->id); if (other < 0) continue;
+            if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
+                              lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
+            if (lp_id_eq(&rn.v[other], &st->prompt) || lp_id_eq(&rn.v[other], &st->handle) || (hw && lp_highway_bank_of(hw, &rn.v[other], NULL))) continue;
+            int own_occ = 0;
+            for (int oi = 0; oi < st->nocc && !own_occ; oi++) own_occ = lp_id_eq(&rn.v[other], &st->occ[oi]);
+            if (own_occ) continue;
+            lp_rating rt = hh[r].r;
+            double sw = strand_weight(fw, fw->id.weigh, rn.v, (int)rn.n); if (sw <= 0.0) continue;
+            double cost = at->cost + lp_cost(&rt, fw->k, fw->lambda) - log(sw);
+            const Cell *ca = cell_find(fd, &at->id);
+            lp_id rel = rn.n >= 3 ? rn.v[1] : at->id;
+            int flip = 0;
+            for (size_t p = 1; p + 1 < rn.n && !flip; p++)
+                for (int ni = 0; ni < fw->nnegate_relation && !flip; ni++) flip = lp_id_eq(&fw->id.negate_relation[ni], &rn.v[p]);
+            int is_bridge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel))
+                ? (((size_t)other == rn.n - 1) ? 1 : (other == 0 ? -1 : 0))
+                : 0;
+            int fwd_bridge = (rn.n == 2 && ca && ca->bridge && other == 1);
+            int lat = (ca && ca->lateral_hop) || (rn.n == 2 && !fwd_bridge) || is_lateral_hop_rel(st, &rel) || (is_bridge < 0);
+            tids[npush] = rn.v[other];
+            pushes[npush++] = (ScanPush){
+                rn.v[other], at->id, hh[r].entity, at->id, rel, rt, cost,
+                ca ? ca->support : (Bits){ 0 }, ca ? ca->neg_support : (Bits){ 0 }, ca ? ca->direct_support : (Bits){ 0 },
+                flip, is_bridge, lat, hh[r].tier, at->hops + 1
+            };
+        }
+        double *pts = NULL;
+        uint8_t *has = NULL;
+        int nneed_h = 0;
+        for (int i = 0; i < npush; i++) if ((int)pushes[i].hops < fw->hops) nneed_h++;
+        if (has_goal && nneed_h > 0) {
+            lp_idmap *hm = lp_idmap_new();
+            for (int i = 0; i < npush; i++) {
+                if ((int)pushes[i].hops < fw->hops) { bool f; lp_idmap_put(hm, &tids[i], &f); }
+            }
+            size_t nu = lp_idmap_count(hm);
+            double *upts = malloc(sizeof(double) * 4 * (nu ? nu : 1));
+            uint8_t *uhas = malloc(nu ? nu : 1);
+            coords_of(st->pg, lp_idmap_keys(hm), (int)nu, upts, uhas);
+            st->trips++; st->work.db_probes++;
+            pts = malloc(sizeof(double) * 4 * (size_t)npush);
+            has = calloc((size_t)npush, 1);
+            for (int i = 0; i < npush; i++) {
+                if ((int)pushes[i].hops < fw->hops) {
+                    int64_t q = lp_idmap_find(hm, &tids[i]);
+                    if (q >= 0 && uhas[q]) { memcpy(pts + 4 * (size_t)i, upts + 4 * (size_t)q, 32); has[i] = 1; }
+                }
+            }
+            free(upts); free(uhas); lp_idmap_free(hm);
+        }
+        for (int i = 0; i < npush; i++) {
+            const ScanPush *sp = &pushes[i];
+            double ang_keep = 1.0;
+            if (has_goal && has && has[i]) {
+                double ang = lp_angle4(pts + 4 * (size_t)i, goal_c);
+                if (isfinite(ang) && ang > 0.0) {
+                    if (ang > 3.14159265358979323846) ang = 3.14159265358979323846;
+                    ang_keep = lp_clamp01(1.0 - (ang / 3.14159265358979323846));
+                }
+            }
+            double c_ct = lp_spectral_commute_cond(&st->spectral, &sp->from, &sp->target);
+            double h_est = fw->lambda * lp_clamp01(1.0 - lp_cond_parallel(ang_keep, c_ct));
+            lp_frontier_reach(fr, &sp->target, &sp->from, &sp->entity, sp->g, h_est, sp->hops);
+            int before_cx = fd->n;
+            Cell *cx = cell(fd, &sp->target); cx->routes[R_SCAN]++;
+            double scan_g = lp_cond_series(exp(-sp->g), lp_spectral_basin_align(&st->spectral, &sp->target));
+            cx->force = lp_cond_parallel(cx->force, scan_g);
+            int is_new_cx = (fd->n > before_cx);
+            int first_claim_cx = (!cx->has_r && !cx->routes[R_CLAIM] && !cx->routes[R_LAYER]);
+            if (is_new_cx) { cx->lateral_hop = sp->lat; cx->layer = (int)sp->hops; }
+            else {
+                if (first_claim_cx && sp->lat) cx->lateral_hop = 1;
+                else if (!sp->lat) cx->lateral_hop = 0;
+                if ((!sp->lat || cx->lateral_hop) && (int)sp->hops < cx->layer) cx->layer = (int)sp->hops;
+            }
+            if (sp->is_bridge > 0) cx->bridge = 1;
+            else if (sp->is_bridge < 0) cx->bridge = 0;
+            for (int w = 0; w < MAXOCC / 64; w++) {
+                if (sp->flip) {
+                    cx->support.w[w] |= sp->nsup.w[w];
+                    cx->neg_support.w[w] |= sp->sup.w[w];
+                } else {
+                    if (is_new_cx || !sp->lat || cx->lateral_hop) cx->support.w[w] |= sp->sup.w[w];
+                    if (!sp->lat) cx->direct_support.w[w] |= sp->dsup.w[w];
+                    cx->neg_support.w[w] |= sp->nsup.w[w];
+                }
+            }
+            if (!sp->lat) {
+                int have_h = 0;
+                for (int hk = 0; hk < cx->nheads && hk < CELL_HEADS; hk++) have_h |= lp_id_eq(&cx->heads[hk], &sp->rel);
+                if (!have_h) { if (cx->nheads < CELL_HEADS) cx->heads[cx->nheads] = sp->rel; cx->nheads++; }
+            }
+            if (sp->g < cx->cost) {
+                cx->cost = sp->g;
+                if (!cx->has_r) { cx->r = sp->r; cx->has_r = 1; cx->via = sp->via; cx->rel = sp->rel; cx->claim_id = sp->entity; }
+            }
+        }
+        free(pts); free(has); free(tids); free(pushes);
+        holds_free(hh, nh);
+    }
+    lp_frontier_free(fr); lp_vec_free(&rn);
+}
+
+static int mapped(const lp_highway *h, const Cand *a, const Cand *b){
+    const lp_edge *e; size_t n = lp_highway_edges(h, h->list[a->list].name, a->slot, h->list[b->list].name, &e);
+    for (size_t k = 0; k < n; k++) if (e[k].to == b->slot) return 1;
+    return 0;
+}
+static int holds_with(const lp_highway *h, const Cand *a, const Cand *b){
+    return (a->list == b->list && a->slot == b->slot) || mapped(h, a, b) || mapped(h, b, a);
+}
+static double reading_compat(const State *st, const Field *fd, const Readings *R, const Cand *a, const Cand *b){
+    if (holds_with(R->h, a, b)) return 1.0;
+    const Cell *ca = &fd->c[a->cell], *cb = &fd->c[b->cell];
+    double lam = st->fw ? lp_clamp01(st->fw->lambda) : 0.05;
+    double hop_keep = lp_clamp01(1.0 - lam);
+    double g = 0.0;
+    if (((ca->support.w[b->occ >> 6] >> (b->occ & 63)) & 1) || ((cb->support.w[a->occ >> 6] >> (a->occ & 63)) & 1)) {
+        g = lp_cond_parallel(g, hop_keep);
+    }
+    int v_ab = visits(st, &cb->id, a->occ) + visits(st, &ca->id, b->occ);
+    if (v_ab >= 2) {
+        double w_base = (st->fw && st->fw->walks > 0) ? (double)st->fw->walks : 1.0;
+        g = lp_cond_parallel(g, (double)v_ab / ((double)v_ab + w_base));
+    }
+    int c_ab = beside_grounds(st, a->occ, &cb->id) + beside_grounds(st, b->occ, &ca->id);
+    if (c_ab > 0) {
+        g = lp_cond_parallel(g, lp_cond_series(hop_keep, (double)c_ab / 2.0));
+    }
+    int shared_other = 0;
+    for (int w = 0; w < MAXOCC / 64 && !shared_other; w++) {
+        uint64_t m = ca->support.w[w] & cb->support.w[w];
+        if (w == (a->occ >> 6)) m &= ~(1ull << (a->occ & 63));
+        if (w == (b->occ >> 6)) m &= ~(1ull << (b->occ & 63));
+        if (m) shared_other = 1;
+    }
+    if (shared_other) g = lp_cond_parallel(g, lam);
+    double g_ct = lp_spectral_commute_cond(&st->spectral, &ca->id, &cb->id);
+    g = lp_cond_parallel(g, g_ct);
+    double align = lp_cond_series(lp_spectral_basin_align(&st->spectral, &ca->id),
+                                  lp_spectral_basin_align(&st->spectral, &cb->id));
+    return lp_cond_series(g, align);
+}
+static int cand_by_id(const void *a, const void *b){
+    return memcmp(&CAND_FD->c[((const Cand *)a)->cell].id, &CAND_FD->c[((const Cand *)b)->cell].id, 16);
+}
+static void reach_of(const State *st, const Cell *x, int i, int upto, double *walks, int *strands){
+    *walks = 0; *strands = 0;
+    for (int j = 0; j < upto; j++) {
+        if (j == i || !st->composed[j] || st->role[j] <= 0.0) continue;
+        *walks += st->role[j] * visits(st, &x->id, j);
+        *strands += (int)((x->support.w[j >> 6] >> (j & 63)) & 1);
+    }
+}
+
+void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
+    R->h = lp_highway_map(NULL); R->cand = NULL; R->nc = 0; R->first = calloc((size_t)st->nocc + 1, sizeof(int));
+    int cc = 0;
+    for (int i = 0; i < st->nocc; i++) { memset(&bind[i], 0, sizeof bind[i]); bind[i].choice = -1; }
+    if (!R->h) return;
+    for (int i = 0; i < st->nocc; i++) {
+        R->first[i] = R->nc;
+        if (!st->composed[i] || st->role[i] <= 0.0) continue;
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *x = &fd->c[z]; int list; uint32_t slot;
+            if ((!x->routes[R_CLAIM] && !x->routes[R_LAYER]) || !((x->support.w[i >> 6] >> (i & 63)) & 1) || !lp_reading_of(R->h, &x->id, &list, &slot)) continue;
+            if (lp_highway_bank_of(R->h, &x->rel, NULL)) continue;
+            size_t c_ = (size_t)cc; lp_reserve((void **)&R->cand, &c_, (size_t)R->nc + 1, sizeof(Cand)); cc = (int)c_;
+            R->cand[R->nc++] = (Cand){ z, i, list, slot };
+        }
+        bind[i].ncand = R->nc - R->first[i];
+        CAND_FD = fd;
+        if (bind[i].ncand > 1) qsort(R->cand + R->first[i], (size_t)bind[i].ncand, sizeof(Cand), cand_by_id);
+    }
+    R->first[st->nocc] = R->nc;
+}
+
+int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, const Readings *R, int i, int upto, double *score, int *level){
+    double best = -1.0, bw = 0.0; int pick = -1, lvl = 0, bs = 0;
+    for (int a = R->first[i]; a < R->first[i] + bind[i].ncand; a++) {
+        const Cell *ca = &fd->c[R->cand[a].cell];
+        double s = 0.0;
+        for (int j = 0; j < upto; j++) {
+            if (j == i || !bind[j].ncand) continue;
+            double hold = 0.0;
+            if (bind[j].choice >= 0) hold = reading_compat(st, fd, R, &R->cand[a], &R->cand[bind[j].choice]);
+            else for (int c = R->first[j]; c < R->first[j] + bind[j].ncand; c++) {
+                double h = reading_compat(st, fd, R, &R->cand[a], &R->cand[c]);
+                if (h > hold) { hold = h; if (hold >= 1.0) break; }
+            }
+            s += hold * st->role[j];
+        }
+        double align_a = lp_spectral_basin_align(&st->spectral, &ca->id);
+        double prior_a = lp_cond_series(ca->force, align_a);
+        double eff_s = s > 0.0 ? (s * align_a) : prior_a;
+        double w; int sn; reach_of(st, ca, i, upto, &w, &sn);
+        if (pick < 0 || eff_s > best + 1e-9) { best = eff_s; pick = a; lvl = 0; bw = w; bs = sn; }
+        else if (fabs(eff_s - best) <= 1e-9 && best >= 0.0) {
+            double tol = st->fw->sure * sqrt(w + bw);
+            if (w > bw + tol || (!(bw > w + tol) && sn > bs)) { pick = a; lvl = 0; bw = w; bs = sn; }
+            else if (!(bw > w + tol) && sn == bs) {
+                lvl = 1;
+            }
+        } else if (st->spectral.ready && st->spectral.k >= 1 && pick >= 0 && fabs(eff_s - best) <= st->fw->top_within + 1e-6) {
+            int64_t ia = lp_idmap_find(st->spectral.idx_of, &ca->id);
+            int64_t ip = lp_idmap_find(st->spectral.idx_of, &fd->c[R->cand[pick].cell].id);
+            if (ia >= 0 && ip >= 0 &&
+                st->spectral.Y[(size_t)ia * (size_t)st->spectral.k] * st->spectral.Y[(size_t)ip * (size_t)st->spectral.k] < -1e-9) {
+                lvl = 1;
+            }
+        }
+    }
+    *score = best > 0.0 ? best : 0.0; *level = lvl; return pick;
+}
+
+int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *nambig){
+    *nambig = 0; if (!R->h) return 0;
+    for (int round = 0; round < 8; round++) {
+        int changed = 0;
+        for (int i = 0; i < st->nocc; i++) {
+            if (!bind[i].ncand) continue;
+            double sc; int lv; int pick = lp_program_reading_for(st, fd, bind, R, i, st->nocc, &sc, &lv);
+            if (pick != bind[i].choice) { bind[i].choice = pick; changed = 1; }
+            bind[i].score = sc; bind[i].level = lv;
+        }
+        if (!changed) break;
+    }
+    int bound = 0;
+    for (int i = 0; i < st->nocc; i++) {
+        int owes = (st->open.w[i >> 6] >> (i & 63)) & 1;
+        if (bind[i].choice >= 0) {
+            bound += owes;
+            if (bind[i].level && owes) (*nambig)++;
+            bind[i].choice = R->cand[bind[i].choice].cell;
+        }
+    }
+    return bound;
+}

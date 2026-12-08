@@ -76,6 +76,7 @@
 #include "engine.h"
 #include "structure.h"
 #include <blake3.h>
+#include <math.h>
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -322,7 +323,7 @@ int say_says(Recipe *r, const char *path, char *tok){
     if (!strcmp(tok, "score") && LAID) { char w1[16], lo[32], w2[16], hi[32]; at = strtok(NULL, "\r\n");
         if (!name_next(&at, a2, sizeof a2) || !name_next(&at, nm, sizeof nm) || s->nscore == 4) { fprintf(stderr, "%s: score TIER NAME [from A to B]\n", path); return -1; }
         Score *x = &s->score[s->nscore++]; snprintf(x->tier, sizeof x->tier, "%s", a2); snprintf(x->name, sizeof x->name, "%s", nm); x->from = 0; x->to = 1; x->mapped = 0;
-        if (name_next(&at, w1, sizeof w1)) { if (strcmp(w1, "from") || !name_next(&at, lo, sizeof lo) || !name_next(&at, w2, sizeof w2) || strcmp(w2, "to") || !name_next(&at, hi, sizeof hi) || atof(hi) <= atof(lo)) { fprintf(stderr, "%s: score TIER NAME from A to B\n", path); return -1; }
+        if (name_next(&at, w1, sizeof w1)) { if (strcmp(w1, "from") || !name_next(&at, lo, sizeof lo) || !name_next(&at, w2, sizeof w2) || strcmp(w2, "to") || !name_next(&at, hi, sizeof hi) || !isfinite(atof(lo)) || !isfinite(atof(hi)) || atof(hi) == atof(lo)) { fprintf(stderr, "%s: score TIER NAME from A to B\n", path); return -1; }
             x->from = atof(lo); x->to = atof(hi); x->mapped = 1; }
         return 1; }                                                          /* the part is still what its own disposition says (content, usually) */
     if (!strcmp(tok, "strict") && LAID) { char extra[16]; at = strtok(NULL, "\r\n");                 /* strict TIER: what a witness states at run time is read whole or not at all */

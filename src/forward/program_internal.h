@@ -15,6 +15,13 @@
 
 #define MAXOCC 256
 #define LANGS 64
+
+/* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
+#define LP_UPOS_SLOT_CCONJ 4u
+#define LP_UPOS_SLOT_VERB  15u
+
+#define LP_NOVELTY_DIM 64
+
 typedef struct { uint64_t w[MAXOCC / 64]; } Bits;
 static inline void bit_set(Bits *b, int i){ if (i >= 0 && i < MAXOCC) b->w[i >> 6] |= 1ull << (i & 63); }
 static inline int bit_count_and(const Bits *a, const Bits *b){ int n = 0; for (int i = 0; i < MAXOCC / 64; i++) n += __builtin_popcountll(a->w[i] & b->w[i]); return n; }
@@ -22,7 +29,19 @@ static inline void bit_clear(Bits *a, const Bits *b){ for (int i = 0; i < MAXOCC
 
 enum { R_CLAIM, R_FOLLOWS, R_DISCOURSE, R_SCAN, R_CONTAIN, R_LAYER, R_KINDS };
 #define CELL_HEADS 8
-typedef struct { lp_id id; double force, cost, chain_conf; int64_t best_uses; int best_pos; Bits support, neg_support, direct_support; int routes[R_KINDS]; lp_id via, rel, claim_id; lp_rating r; int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes; lp_id heads[CELL_HEADS]; int nheads, layer; } Cell;
+typedef struct {
+    lp_id id;
+    double force, cost, chain_conf;
+    int64_t best_uses;
+    int best_pos;
+    Bits support, neg_support, direct_support;
+    int routes[R_KINDS];
+    lp_id via, rel, claim_id;
+    lp_rating r;
+    int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes;
+    lp_id heads[CELL_HEADS];
+    int nheads, layer;
+} Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
 
 /* Parameter-free spider-web conductance algebra in [0, 1]:
@@ -59,14 +78,28 @@ typedef struct {
     lp_idmap *idx_of;
     double   *Y;
 } SpectralField;
+
 static inline Cell *cell(Field *f, const lp_id *id){
-    if (!f->m) f->m = lp_idmap_new(); bool fresh; size_t i = lp_idmap_put(f->m, id, &fresh);
+    if (!f->m) f->m = lp_idmap_new();
+    bool fresh;
+    size_t i = lp_idmap_put(f->m, id, &fresh);
     if (!fresh) return &f->c[i];
     lp_reserve((void **)&f->c, &f->cap, (size_t)f->n + 1, sizeof(Cell));
-    Cell *x = &f->c[f->n++]; memset(x, 0, sizeof *x); x->id = *id; x->cost = INFINITY; return x;
+    Cell *x = &f->c[f->n++];
+    memset(x, 0, sizeof *x);
+    x->id = *id;
+    x->cost = INFINITY;
+    return x;
 }
-static inline Cell *cell_find(const Field *f, const lp_id *id){ int64_t i = lp_idmap_find(f->m, id); return i < 0 ? NULL : &f->c[i]; }
-static inline void field_free(Field *f){ free(f->c); lp_idmap_free(f->m); memset(f, 0, sizeof *f); }
+static inline Cell *cell_find(const Field *f, const lp_id *id){
+    int64_t i = lp_idmap_find(f->m, id);
+    return i < 0 ? NULL : &f->c[i];
+}
+static inline void field_free(Field *f){
+    free(f->c);
+    lp_idmap_free(f->m);
+    memset(f, 0, sizeof *f);
+}
 
 typedef struct {
     const Firmware *fw; PGconn *pg; Reader *rd; lp_text *c;
@@ -75,7 +108,7 @@ typedef struct {
     const uint8_t *prompt_text; size_t prompt_len;
     lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
     int8_t polarity[MAXOCC];
-    lp_id role_read[MAXOCC]; int role_votes[MAXOCC], role_seen[MAXOCC];    /* the reading each word is read as where it stands, by how many of how many observations of its run */
+    lp_id role_read[MAXOCC]; int role_votes[MAXOCC], role_seen[MAXOCC];
     lp_id disc[MAXOCC]; int ndisc;
     lp_id traj[4096]; int ntraj;
     Bits open;
@@ -107,9 +140,37 @@ typedef struct {
     FILE *trace_out;
 } State;
 
+static inline int lp_owed(const State *st, const Bits *support, const Bits *open){
+    double s = 0;
+    for (int w = 0; w < MAXOCC / 64; w++) {
+        uint64_t m = support->w[w] & open->w[w];
+        while (m) {
+            int b = __builtin_ctzll(m), idx = w * 64 + b;
+            s += (idx < MAXOCC && st->role[idx] > 0.0) ? st->role[idx] : 1.0;
+            m &= m - 1;
+        }
+    }
+    return (int)(s * 1000 + 0.5);
+}
+
+static inline int lp_reading_of(const lp_highway *h, const lp_id *id, int *list, uint32_t *slot){
+    if (!h || !id) return 0;
+    for (size_t l = 0; l < h->nlists; l++) {
+        int bank = 0;
+        for (size_t k = 0; k < h->nbanks; k++) bank |= h->bank[k].list == &h->list[l];
+        if (bank) continue;
+        int64_t s = lp_highway_slot(h, &h->list[l], id);
+        if (s >= 0) { *list = (int)l; *slot = (uint32_t)s; return 1; }
+    }
+    return 0;
+}
+
 static inline double draw(const State *st, uint32_t a, uint32_t b, uint32_t c){
-    blake3_hasher h; blake3_hasher_init(&h); blake3_hasher_update(&h, st->seed, 32); uint32_t v[3] = { a, b, c }; blake3_hasher_update(&h, v, sizeof v);
-    uint8_t o[8]; blake3_hasher_finalize(&h, o, 8); uint64_t x; memcpy(&x, o, 8); return (double)(x >> 11) * 0x1.0p-53;
+    blake3_hasher h; blake3_hasher_init(&h); blake3_hasher_update(&h, st->seed, 32);
+    uint32_t v[3] = { a, b, c }; blake3_hasher_update(&h, v, sizeof v);
+    uint8_t o[8]; blake3_hasher_finalize(&h, o, 8);
+    uint64_t x; memcpy(&x, o, 8);
+    return (double)(x >> 11) * 0x1.0p-53;
 }
 static inline int envelope_hit(State *st){
     st->work.wall_us = (uint64_t)((now() - st->t_start_s) * 1e6);
@@ -136,32 +197,25 @@ static inline int head_read(const Firmware *fw, const lp_id *v, size_t n){
     }
     return 1;
 }
+/* Firmware-declared sense & gloss predicates (zero hardcoded English relation names in C). */
 static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
+    if (!st || !rel) return 0;
     if (st->lexical.np > 0 && lp_id_eq(rel, &st->lexical.sense)) return 1;
-    for (int u = 0; u < st->fw->nup; u++) if (lp_id_eq(rel, &st->fw->id.up[u])) return 1;
-    static _Thread_local int ref_init = 0;
-    static _Thread_local lp_id ref_id;
-    if (!ref_init && st->c) {
-        ref_id = lp_text_decompose(st->c, (const uint8_t *)"reference", 9, NULL, NULL).id;
-        ref_init = 1;
+    if (st->fw) {
+        for (int u = 0; u < st->fw->nup; u++) if (lp_id_eq(rel, &st->fw->id.up[u])) return 1;
+        if (st->fw->nsense_predicate > 0 && lp_id_eq(rel, &st->fw->id.sense_rel[0])) return 1;
     }
-    return ref_init && lp_id_eq(rel, &ref_id);
+    return 0;
 }
 static inline int is_gloss_rel(const State *st, const lp_id *rel){
     if (!st || !rel) return 0;
     if (st->lexical.has_gloss && lp_id_eq(rel, &st->lexical.gloss)) return 1;
-    static _Thread_local int init = 0;
-    static _Thread_local lp_id g0, g1, g2, g3, g4, g5;
-    if (!init && st->c) {
-        g0 = lp_text_decompose(st->c, (const uint8_t *)"definition", 10, NULL, NULL).id;
-        g1 = lp_text_decompose(st->c, (const uint8_t *)"definition of the synset", 24, NULL, NULL).id;
-        g2 = lp_text_decompose(st->c, (const uint8_t *)"English definition", 18, NULL, NULL).id;
-        g3 = lp_text_decompose(st->c, (const uint8_t *)"standard definition of the synset", 33, NULL, NULL).id;
-        g4 = lp_text_decompose(st->c, (const uint8_t *)"synset gloss", 12, NULL, NULL).id;
-        g5 = lp_text_decompose(st->c, (const uint8_t *)"skos:definition", 15, NULL, NULL).id;
-        init = 1;
+    if (st->fw) {
+        for (int i = 0; i < st->fw->ngloss_predicate; i++) {
+            if (lp_id_eq(rel, &st->fw->id.gloss_rel[i])) return 1;
+        }
     }
-    return init && (lp_id_eq(rel, &g0) || lp_id_eq(rel, &g1) || lp_id_eq(rel, &g2) || lp_id_eq(rel, &g3) || lp_id_eq(rel, &g4) || lp_id_eq(rel, &g5));
+    return 0;
 }
 static inline int is_lateral_hop_rel(const State *st, const lp_id *rel){
     if (!st || !rel || !st->fw) return 0;
@@ -170,8 +224,13 @@ static inline int is_lateral_hop_rel(const State *st, const lp_id *rel){
         for (int i = 0; i < st->fw->nlateral_relation; i++) {
             if (lp_id_eq(rel, &st->fw->id.lateral[i])) return 1;
         }
-        return 0;
     }
+    return 0;
+}
+static inline int is_neg_rel(const State *st, const lp_id *rel){
+    if (!st || !st->fw || !rel) return 0;
+    for (int i = 0; i < st->fw->nnegate_relation; i++)
+        if (lp_id_eq(&st->fw->id.negate_relation[i], rel)) return 1;
     return 0;
 }
 static inline int lp_is_internal_metadata_path(lp_text *c, const uint8_t *path, size_t path_len){
@@ -189,7 +248,7 @@ static inline int lp_is_internal_metadata_path(lp_text *c, const uint8_t *path, 
     lp_id first = lp_path_id(p, 0);
     return lp_id_eq(&first, &tag);
 }
-/* UAX #29 lexical word test over Tier-0 flags: matches init_composed_words across all scripts (Alphabetic includes Lo/Han/Kana/Thai/Arabic/etc., plus Nd). */
+/* UAX #29 lexical word test over Tier-0 flags across all scripts. */
 static inline int lp_is_uax29_word_atom_id(const lp_id *id){
     int64_t cp = lp_tier0_codepoint(T0, id);
     if (cp < 0) return 1;
@@ -231,8 +290,6 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
         }
         double fw_mean = fw_sum / (double)st->fw->nrole;
         if (tok_fw_r > fw_mean + 1e-9) {
-            /* High-DF tokens below mean_role remain anchors only when their intrinsic UPOS mask is
-             * unambiguously above fw_mean (no verbal/function-word polysemy in entity.mask). */
             if (st->has_occ_mask[i] && st->df_ready && st->fw->fan > 0 && st->df[i] > (long)st->fw->fan) {
                 const lp_highway *hw = lp_highway_map(NULL);
                 const lp_bank *ub = hw ? lp_highway_bank(hw, "upos") : NULL;
@@ -250,12 +307,56 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     }
     return 0;
 }
-static inline int visits(const State *st, const lp_id *id, int o){ if (!st->walk_at) return 0; int64_t i = lp_idmap_find(st->walk_at, id); return i < 0 ? 0 : st->walk_visits[(size_t)i * MAXOCC + (size_t)o]; }
-static inline int beside(const State *st, int i, const lp_id *id){ if (!st->ctx[i]) return 0; int64_t k = lp_idmap_find(st->ctx[i], id); return k < 0 ? 0 : (int)*lp_idmap_value(st->ctx[i], (size_t)k); }
+static inline int visits(const State *st, const lp_id *id, int o){
+    if (!st->walk_at) return 0;
+    int64_t i = lp_idmap_find(st->walk_at, id);
+    return i < 0 ? 0 : st->walk_visits[(size_t)i * MAXOCC + (size_t)o];
+}
+static inline int beside(const State *st, int i, const lp_id *id){
+    if (!st->ctx[i]) return 0;
+    int64_t k = lp_idmap_find(st->ctx[i], id);
+    return k < 0 ? 0 : (int)*lp_idmap_value(st->ctx[i], (size_t)k);
+}
+static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v, size_t n, Bits *sup_out, Bits *nsup_out, double *pull_io){
+    if (!st || !v || n < 3) return 0;
+    int hit = 0;
+    for (size_t p = 1; p + 1 < n; p++) {
+        for (int j = 0; j < st->nocc; j++) {
+            if (!st->composed[j] || !(st->role[j] > 0.0)) continue;
+            if (lp_id_eq(&v[p], &st->occ[j]) || (st->has_occ_lower[j] && lp_id_eq(&v[p], &st->occ_lower[j]))) {
+                if (st->polarity[j] < 0) { if (nsup_out) bit_set(nsup_out, j); }
+                else { if (sup_out) bit_set(sup_out, j); }
+                if (pull_io) *pull_io = lp_cond_parallel(*pull_io, st->role[j]);
+                hit = 1;
+            }
+        }
+    }
+    return hit;
+}
 
 typedef struct { lp_id id; double d; lp_id *v; int nv; } Curve;
 typedef struct { long strands; double force; Bits support; } HeadStat;
 typedef struct { lp_id id; long times; int len; } Next;
+typedef struct { lp_id to; double w; } Hop_;
+typedef struct Adj_ { Hop_ *h; int n; size_t cap; int hub; } Adj;
+
+enum { P_FOLLOW, P_CHAIN, P_SHAPE };
+enum { CH_STRAND, CH_WALK, CH_BESIDE };
+typedef struct {
+    lp_id id;
+    int kind, grounds, cont;
+    double conf, hub, info_bits, force;
+    long times;
+    int occ, agree;
+    long cooc, walk;
+    Bits by[3];
+    double shape;
+    int heads, tier, inlang;
+} Prop;
+
+typedef struct { int cell, occ, list; uint32_t slot; } Cand;
+typedef struct { int ncand, choice, level, capped; double score; } Bind;
+typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 
 #define resolve_roles lp_program_resolve_roles
 #define resolve_salience lp_program_resolve_salience
@@ -268,7 +369,6 @@ typedef struct { lp_id id; long times; int len; } Next;
 #define shape_measured lp_program_shape_measured
 #define follows lp_program_follows
 #define shape_near lp_program_shape_near
-#define walk lp_program_walk
 #define walk_seed_holds lp_program_walk_seed_holds
 #define context lp_program_context
 #define beside_grounds lp_program_beside_grounds
@@ -277,34 +377,74 @@ typedef struct { lp_id id; long times; int len; } Next;
 #define chain_from lp_program_chain_from
 #define state_free lp_program_state_free
 
+/* program_resolve.c */
 void resolve_roles(State *st);
 void resolve_salience(State *st);
 void resolve_polarity(State *st);
 void contextual_salience_lift(State *st, const Field *fd);
-int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
-void heads_say(State *st, lp_idmap *hm, const char *label);
+void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
+int langs_of(State *st, const lp_id *w, int n, lp_id (*out)[LANGS], int *nout);
+void resolve_prompt_langs(State *st, Field *fd);
+void state_free(State *st);
+
+/* program_couple.c */
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
+void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon);
+void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
 int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve *near, int keep);
 int follows(State *st, Next *out, int cap);
 int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep);
-void walk(State *st, int from, int to);
-void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);
-int langs_of(State *st, const lp_id *w, int n, lp_id (*out)[LANGS], int *nout);
-void resolve_prompt_langs(State *st, Field *fd);
+
+/* program_session.c */
+Ref lp_program_session_handle(const char *user, const char *session, Ref *who);
+Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *handle, int *nturn, int *ordinal);
+int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id);
+void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn);
+void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence);
+void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *decision_id, const char *text, const char *disposition);
+void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *response, int ordinal, unsigned long long entities);
+void lp_program_receipt_unwitnessed(FILE *R, const lp_id *turn, int held, const char *reason);
+lp_id lp_program_compute_program_id(lp_text *c, const lp_id *prompt, const lp_id *firmware_id, const lp_id *handle, int ordinal);
+
+/* program_layer.c */
+int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
+void heads_say(State *st, lp_idmap *hm, const char *label);
+void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
+void lp_program_walk(State *st, int from, int to);
 int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, lp_rating *rating);
-void state_free(State *st);
 void lp_spectral_field_build(State *st, const Field *fd);
 void lp_spectral_field_free(SpectralField *sf);
 double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const lp_id *b);
 double lp_spectral_basin_align(const SpectralField *sf, const lp_id *id);
 
+/* program_orient.c */
+void lp_program_apply_refuse_witness_scope(State *st);
+void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc);
+void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R);
+int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, const Readings *R, int i, int upto, double *score, int *level);
+int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *nambig);
+
+/* program_steer.c */
+void lp_program_set_elect_ctx(const Firmware *fw, double horizon);
+double lp_program_get_elect_horizon(void);
+void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *hw, const Bits *content_mask, int multi_anc_prompt, Prop *p);
+int lp_program_elect(const void *a, const void *b);
+int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);
 int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int rem, int owed0, double enough, int open_anchors);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
+int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc);
 int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
+int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id);
+int lp_program_is_raw_uri_artifact(const char *tx, size_t tl, const uint8_t *prompt_text, size_t prompt_len);
+int lp_program_is_realizable_answer_cell(const State *st, const lp_highway *hw, const Cell *x);
+int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const lp_id *id);
+int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Prop *p, double out[LP_NOVELTY_DIM]);
+double lp_program_novelty_qr_residual(const double *basis_Q, int n_basis, const double v[LP_NOVELTY_DIM]);
+void lp_program_novelty_qr_append(double *basis_raw, double *basis_Q, int *n_basis, const double v[LP_NOVELTY_DIM]);
 
 #endif

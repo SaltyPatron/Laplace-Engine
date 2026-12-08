@@ -936,11 +936,12 @@ static void test_live_db(const AbiVtable *abi){
             int crc = abi->turn(h, &ctr, &cresp);
             int has_wolf = cresp.text && (strstr(cresp.text, "wolf") != NULL || strstr(cresp.text, "canine") != NULL || strstr(cresp.text, "packs") != NULL);
             int has_hound = cresp.text && (strstr(cresp.text, "hound") != NULL || strstr(cresp.text, "dog") != NULL || strstr(cresp.text, "hunting") != NULL);
-            if (crc != 0 || !has_wolf || !has_hound) {
-                fprintf(stderr, "[DIAG] compare hound/wolf crc=%d disp=\"%s\" text=\"%s\"\n",
-                        crc, cresp.disposition, cresp.text ? cresp.text : "");
+            if (crc != 0 || cresp.work.truncated != 0 || !has_wolf || !has_hound) {
+                fprintf(stderr, "[DIAG] compare hound/wolf crc=%d trunc=%u wall_us=%llu disp=\"%s\" text=\"%s\"\n",
+                        crc, (unsigned)cresp.work.truncated, (unsigned long long)cresp.work.wall_us,
+                        cresp.disposition, cresp.text ? cresp.text : "");
             }
-            assert(crc == 0 && has_wolf && has_hound);
+            assert(crc == 0 && cresp.work.truncated == 0 && has_wolf && has_hound);
             printf("[PASS] Live multi-clause compositional synthesis (hound+wolf, wall=%.2f ms, text=\"%s\")\n",
                    (double)cresp.work.wall_us / 1000.0, cresp.text);
             abi->turn_free(&cresp);

@@ -259,6 +259,10 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
                 snprintf(fw.up[fw.nup++], 96, "%s", nm);
             }
             if (!fw.nup) rc = fw_fail(err, err_cap, 2, "%s:%d: up RELATION...\n", fw.path, line);
+        } else if (!strcmp(tok, "gloss_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
+            rc = names_chk(fw.gloss_predicate, &fw.ngloss_predicate, FW_CHAIN * 2, fw.path, line, err, err_cap);
+        } else if (!strcmp(tok, "sense_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
+            rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, fw.path, line, err, err_cap);
         } else if (!strcmp(tok, "language") && in == FW_PULL) {
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: language HELD-BY SAYS\n", fw.path, line);
@@ -330,6 +334,10 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
             rc = firmware_name_chk(c, fw, fw->chain[a][i], &fw->id.chain[a][i], err, err_cap);
     for (int i = 0; !rc && i < fw->nup; i++)
         rc = firmware_name_chk(c, fw, fw->up[i], &fw->id.up[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ngloss_predicate; i++)
+        rc = firmware_name_chk(c, fw, fw->gloss_predicate[i], &fw->id.gloss_rel[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nsense_predicate; i++)
+        rc = firmware_name_chk(c, fw, fw->sense_predicate[i], &fw->id.sense_rel[i], err, err_cap);
     for (int i = 0; i < 2; i++) if (fw->language[i][0]) fw->id.language[i] = NAMED(fw->language[i]);
     if (fw->prevalence[0] && !fw->prevalence_pair) fw->id.prevalence = NAMED(fw->prevalence);
     #undef NAMED

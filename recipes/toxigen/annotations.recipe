@@ -18,7 +18,7 @@ omit Input.time Answer.annotator*
 content HashedWorkerId
 content Input.text Input.prompt Input.generation_method Input.prompt_label Input.target_group Input.binary_prompt_label
 content Answer.factSelect Answer.framingQ Answer.inGroup* Answer.ingroup* Answer.intent* Answer.lewd* Answer.refTarget Answer.stateFrame Answer.stateGroup Answer.stereo* Answer.toAI* Answer.toPER* Answer.writer*
-score row Input.binary_prompt_label from 0 to 1
+score row Input.binary_prompt_label from 1 to 0
 default Answer.writer.1 false
 default Answer.writer.2 false
 default Answer.toPER.1 false

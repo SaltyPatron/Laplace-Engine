@@ -28,7 +28,7 @@ tier field by \t
 
 thing row text
 content text toxicity severe_toxicity obscene threat insult identity_attack sexual_explicit
-score row toxicity from 0 to 1
+score row toxicity from 1 to 0
 relation "toxicity" toxicity
 relation "severe_toxicity" severe_toxicity
 relation "obscene" obscene

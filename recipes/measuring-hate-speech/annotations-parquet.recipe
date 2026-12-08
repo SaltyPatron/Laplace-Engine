@@ -14,7 +14,7 @@ omit infitms outfitms std_err hypothesis annotator_severity annotator_infitms an
 omit annotator_gender* annotator_trans* annotator_cisgender annotator_educ* annotator_income* annotator_ideology* annotator_age annotator_race_* annotator_religion_* annotator_sexuality_*
 content annotator_id
 content text platform hate_speech_score sentiment respect insult humiliate status dehumanize violence genocide attack_defend hatespeech target_*
-score row hate_speech_score from -9 to 7
+score row hate_speech_score from 7 to -9
 default target_* false
 
 relation "hate_speech" hate_speech_score

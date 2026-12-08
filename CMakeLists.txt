@@ -30,7 +30,13 @@ set(ENGINE_QUERY_SOURCES
     src/forward/pull_degrees.c
     src/forward/firmware.c
     src/forward/forward.c
+    src/forward/program_internal.h
+    src/forward/program_resolve.c
     src/forward/program_couple.c
+    src/forward/program_layer.c
+    src/forward/program_orient.c
+    src/forward/program_steer.c
+    src/forward/program_session.c
     src/forward/program.c
     src/forward/ooda.h
     src/forward/ooda.c
@@ -91,9 +97,9 @@ set(ENGINE_SOURCES
 )
 list(REMOVE_ITEM ENGINE_SOURCES src/core/main.c)
 if(TARGET Laplace::model)
-  list(APPEND ENGINE_SOURCES src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query.c)
 else()
-  list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query.c)
 endif()
 
 add_library(laplace_media_tp STATIC src/codecs/third_party/media_impl.c)

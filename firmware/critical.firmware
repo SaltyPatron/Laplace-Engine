@@ -24,6 +24,9 @@ for pull
   fan 4096
   lexicalization wn-lmf Sense language synset
   gloss wn-lmf Definition
+  gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
+  sense_predicate reference "words in the synset" lemma synonym
+  language language language
   equivalent iso-639-3 Part1 Part2b Part2t
   up @wn-lmf/Sense
   usages wordnet-cntlist tag_cnt
