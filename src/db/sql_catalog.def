@@ -456,3 +456,11 @@ LP_SQL(FORWARD_SUFFIX_SCOPED, 3,
     "SELECT i, j, next, times FROM @extschema@.laplace_forward_suffix($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
 LP_SQL(CHESS_PLAYER, 5,
     "SELECT @extschema@.laplace_chess_player($1::bytea[], $2::bytea, $3::int4, $4::int4, $5::int4)")
+LP_SQL(CHESS_PLAYERS, 3,
+    "SELECT @extschema@.laplace_chess_players($1::text, $2::int4, $3::int4)")
+LP_SQL(CLAIMS_EACH_MATCHES, 4,
+    "SELECT i, entity, path, rating, deviation, volatility, matches"
+    " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[])")
+LP_SQL(CLAIMS_EACH_SCOPED, 9,
+    "SELECT i, entity, path, rating, deviation, volatility, matches"
+    " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])")

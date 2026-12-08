@@ -69,6 +69,7 @@ typedef struct {
 } LpSalienceRow;
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout);
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout);
+void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out);
 void entity_masks_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has);
 void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has);
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,

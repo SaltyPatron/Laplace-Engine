@@ -181,6 +181,23 @@ LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout){
     *nout=nr;
     return out;
 }
+void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out){
+    if(claims_out && n>0)memset(claims_out,0,sizeof(int64_t)*(size_t)n);
+    if(!pg || !ids || n<=0 || !claims_out)return;
+    Args args={0};
+    arg_ids(&args,ids,(size_t)n);
+    arg_i16(&args,-1);
+    arg_i16(&args,1);
+    arg_null(&args);
+    arg_i16(&args,0);
+    PGresult *rows=db_call(pg,LP_SQL_HOLDER_COUNTS,&args);
+    int nr=PQntuples(rows);
+    for(int r=0;r<nr;r++){
+        int64_t ord=col_i64(rows,r,0);
+        if(ord>=1 && ord<=n)claims_out[ord-1]=col_i64(rows,r,2);
+    }
+    PQclear(rows);args_free(&args);
+}
 void entity_masks_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has){
     if(masks && n>0)memset(masks,0,sizeof(uint64_t)*(size_t)n);
     if(has && n>0)memset(has,0,(size_t)n);

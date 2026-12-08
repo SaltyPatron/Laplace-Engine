@@ -181,9 +181,10 @@ void resolve_salience(State *st){
         if (st->df_exact[i] == 0 || (i == 0 && lower_df[i] > st->df_exact[i])) {
             st->occ_lower[i] = cand_lower[i];
             st->has_occ_lower[i] = 1;
-            if (st->df_exact[i] == 0 || (i == 0 && lower_sal[i] <= st->salience[i])) {
+            if (st->df_exact[i] == 0 || (i == 0 && lower_ib[i] <= st->info_bits[i])) {
                 st->df[i] = lower_df[i];
-                st->salience[i] = lower_sal[i];
+                if (st->df_exact[i] == 0 || lower_sal[i] < st->salience[i])
+                    st->salience[i] = lower_sal[i];
                 st->info_bits[i] = lower_ib[i];
             }
         }
@@ -281,7 +282,8 @@ void resolve_salience(State *st){
 static void apply_salience_roles(State *st, const double *best_upos_score){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return;
     double max_s = st->max_salience;
-    double ih = lp_fan_info_horizon(st->substrate_total, st->fw->fan);
+    int content_fan = (st->fw->fan > 0 && st->fw->fan <= INT_MAX / 2) ? (st->fw->fan * 2) : st->fw->fan;
+    double ih = lp_fan_info_horizon(st->substrate_total, content_fan);
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
         if (st->oov_occ[i]) {
@@ -298,7 +300,9 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
         if (st->max_info_bits > ih && st->info_bits[i] > ih)
             non_hub_info = lp_clamp01((st->info_bits[i] - ih) / (st->max_info_bits - ih));
         int has_upos = (best_upos_score && best_upos_score[i] > 0.0);
-        double base_r = has_upos ? lp_clamp01(st->role[i]) : 1.0;
+        double hub_untagged_floor = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : st->fw->lambda;
+        double base_r = has_upos ? lp_clamp01(st->role[i])
+                      : ((st->df_ready && st->df[i] > st->fw->fan) ? hub_untagged_floor : 1.0);
         double spec = lp_cond_parallel(sn, lp_cond_series(base_r, non_hub_info));
         st->role[i] = lp_cond_series(base_r, spec);
         if (st->role[i] > 0.0) bit_set(&st->open, i);
@@ -353,9 +357,10 @@ static void roles_fallback_from_holds(State *st, const Hold *h, int nh, const lp
     double verb_frame_sc[MAXOCC];
     lp_id best_tag[MAXOCC];
     int claim_cnt[MAXOCC];
-    int any_claimed = 0;
+    int any_claimed = 0, n_composed = 0;
     for (int i = 0; i < st->nocc; i++) {
         best_score[i] = -1.0; best_role_w[i] = -1.0; verb_frame_sc[i] = 0.0; claim_cnt[i] = 0;
+        if (st->composed[i]) n_composed++;
     }
 
     Ids rn = { 0 };
@@ -384,7 +389,10 @@ static void roles_fallback_from_holds(State *st, const Hold *h, int nh, const lp
             if (other < 0 || lp_highway_slot(hw, upos_bank->list, &rn.v[other]) < 0) continue;
             double tag_w = neutral_r;
             for (int z = 0; z < fw->nrole; z++) if (lp_id_eq(&rn.v[other], &fw->id.role[z])) { tag_w = fw->role[z]; break; }
-            if (sc > best_score[occ] + 1e-9 || (fabs(sc - best_score[occ]) < 1e-9 && tag_w > best_role_w[occ])) {
+            int tie_pref = (n_composed > 1 && (tag_w < neutral_r || (best_role_w[occ] > 0.0 && best_role_w[occ] < neutral_r)))
+                         ? (tag_w < best_role_w[occ])
+                         : (tag_w > best_role_w[occ]);
+            if (sc > best_score[occ] + 1e-9 || (fabs(sc - best_score[occ]) < 1e-9 && tie_pref)) {
                 best_score[occ] = sc; best_role_w[occ] = tag_w; best_tag[occ] = rn.v[other];
             }
         }
@@ -413,18 +421,19 @@ static void roles_fallback_from_holds(State *st, const Hold *h, int nh, const lp
                 if (lp_id_eq(&best_tag[i], &fw->id.role[z])) { st->role[i] = fw->role[z]; matched = 1; break; }
             }
             if (!matched) { st->role[i] = neutral_r; best_score[i] = -1.0; }
-        } else if (st->role_votes[i] == 0) {
-            if (st->has_occ_mask[i] && !lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
-                for (int z = 0; z < fw->nrole; z++) {
-                    if (lp_id_eq(&st->role_read[i], &fw->id.role[z])) {
-                        st->role[i] = fw->role[z];
-                        best_score[i] = 1.0;
-                        break;
-                    }
+        } else if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
+            int matched = 0;
+            for (int z = 0; z < fw->nrole; z++) {
+                if (lp_id_eq(&st->role_read[i], &fw->id.role[z])) {
+                    st->role[i] = fw->role[z];
+                    best_score[i] = 1.0;
+                    matched = 1;
+                    break;
                 }
-            } else {
-                st->role[i] = neutral_r;
             }
+            if (!matched) st->role[i] = neutral_r;
+        } else if (st->role_votes[i] == 0) {
+            st->role[i] = neutral_r;
         }
     }
     apply_salience_roles(st, best_score);
@@ -480,14 +489,16 @@ void resolve_roles(State *st){
     typedef struct { int occ, role_idx; lp_id cid; } RoleCand;
     size_t rcap = (size_t)(st->nocc > 0 ? st->nocc : 1) * (size_t)(fw->nrole > 0 ? fw->nrole * 2 : 2);
     RoleCand *rcands = malloc(sizeof(RoleCand) * rcap);
-    int nrcands = 0;
+    int nrcands = 0, n_composed = 0;
+    for (int i = 0; i < st->nocc; i++) if (st->composed[i]) n_composed++;
     for (int i = 0; i < st->nocc; i++) {
         mask_score[i] = -1.0;
         st->role[i] = neutral_r;
         if (!st->composed[i]) { st->role[i] = 0.0; continue; }
         if (upos_bank && st->has_occ_mask[i] && (st->occ_mask[i] & lp_mask_field(upos_bank))) {
             int single_z = -1, hits = 0;
-            double max_w = -1.0; lp_id max_id = { { 0 } };
+            double max_w = -1.0, min_w = 2.0;
+            lp_id max_id = { { 0 } }, min_id = { { 0 } };
             for (int z = 0; z < fw->nrole; z++) {
                 int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
                 if (slot < 0) continue;
@@ -495,26 +506,35 @@ void resolve_roles(State *st){
                     hits++;
                     single_z = z;
                     if (fw->role[z] > max_w) { max_w = fw->role[z]; max_id = fw->id.role[z]; }
+                    if (fw->role[z] < min_w) { min_w = fw->role[z]; min_id = fw->id.role[z]; }
                 }
             }
             if (hits == 1 && single_z >= 0) {
                 st->role[i] = fw->role[single_z];
                 st->role_read[i] = fw->id.role[single_z];
                 mask_score[i] = 1.0;
+                st->role_votes[i] = 1;
             } else if (hits > 1) {
-                st->role[i] = max_w;
-                st->role_read[i] = max_id;
-                mask_score[i] = 1.0;
-                for (int z = 0; z < fw->nrole && (size_t)nrcands < rcap; z++) {
-                    int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
-                    if (slot < 0 || !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot)) continue;
-                    lp_id pair[2] = { st->occ[i], fw->id.role[z] };
-                    lp_id cid; lp_id_compose(pair, 2, &cid);
-                    rcands[nrcands++] = (RoleCand){ i, z, cid };
-                    if (st->has_occ_lower[i] && (size_t)nrcands < rcap) {
-                        lp_id lpair[2] = { st->occ_lower[i], fw->id.role[z] };
-                        lp_id lcid; lp_id_compose(lpair, 2, &lcid);
-                        rcands[nrcands++] = (RoleCand){ i, z, lcid };
+                if (n_composed > 1 && min_w < neutral_r) {
+                    st->role[i] = min_w;
+                    st->role_read[i] = min_id;
+                    mask_score[i] = 1.0;
+                    st->role_votes[i] = 1;
+                } else {
+                    st->role[i] = max_w;
+                    st->role_read[i] = max_id;
+                    mask_score[i] = 1.0;
+                    for (int z = 0; z < fw->nrole && (size_t)nrcands < rcap; z++) {
+                        int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
+                        if (slot < 0 || !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot)) continue;
+                        lp_id pair[2] = { st->occ[i], fw->id.role[z] };
+                        lp_id cid; lp_id_compose(pair, 2, &cid);
+                        rcands[nrcands++] = (RoleCand){ i, z, cid };
+                        if (st->has_occ_lower[i] && (size_t)nrcands < rcap) {
+                            lp_id lpair[2] = { st->occ_lower[i], fw->id.role[z] };
+                            lp_id lcid; lp_id_compose(lpair, 2, &lcid);
+                            rcands[nrcands++] = (RoleCand){ i, z, lcid };
+                        }
                     }
                 }
             }
@@ -642,11 +662,15 @@ static int is_neg_rel(const State *st, const lp_id *rel){
 void contextual_salience_lift(State *st, const Field *fd){
     double max_s = st->max_salience > 0.0 ? st->max_salience : 1.0;
     double mean_r = lp_mean_composed_role(st);
+    double lift_floor = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : st->fw->lambda;
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->role[i] <= 0.0) continue;
+        if (!st->has_occ_mask[i] && lp_id_eq(&st->role_read[i], &(lp_id){{0}}) &&
+            st->df_ready && st->df[i] > st->fw->fan)
+            continue;
         double sn = (st->nsalience > 0 && st->max_salience > 0.0) ? lp_clamp01(st->salience[i] / max_s) : 0.0;
-        if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}}) && st->role[i] < st->fw->salience_floor) continue;
-        if (st->nsalience > 0 && st->max_salience > 0.0 && sn < st->fw->salience_floor) continue;
+        if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}}) && st->role[i] < lift_floor) continue;
+        if (st->nsalience > 0 && st->max_salience > 0.0 && sn < lift_floor) continue;
         int multi = 0;
         for (int z = 0; z < fd->n && !multi; z++) {
             const Cell *x = &fd->c[z];
@@ -904,7 +928,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     for (int z = 0; z < fd->n; z++) {
         Cell *x = &fd->c[z];
         if (x->layer != round - 1 || x->hub || x->lateral_hop || !(x->force > 0) ||
-            (x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
+            (!x->segment && x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
             (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
              (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
         int own = 0; for (int i = 0; i < st->nocc && !own; i++) own = lp_id_eq(&st->occ[i], &x->id);
@@ -915,61 +939,55 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     if (!m) { free(c); return 0; }
     LAYER_ST = st;
     qsort(c, (size_t)m, sizeof(Cell *), by_force_layer);
-    if (m > fw->breadth) m = fw->breadth;
+    int want_times = getenv("LAPLACE_TIMES") != NULL;
+    double t_lr0 = now();
+    int cap_b = fw->breadth;
     if (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) {
-        int cap_b = round >= 2 ? 16 : 24;
-        if (m > cap_b) m = cap_b;
+        if (cap_b > 48) cap_b = 48;
+    }
+    /* Fast GIN entry-tree claim-count pre-filter BEFORE breadth truncation: skips dead-end prose containers
+     * with 0 claims and claim hubs (claims > fw->fan) so unattested prose lines never starve claim-bearing bridges. */
+    if (round >= 1 && m > 0 && st->pg && can_spend_probes(st, 2) &&
+        (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST)) {
+        int nprobe = m < 192 ? m : 192;
+        lp_id *pkeys = malloc(sizeof(lp_id) * (size_t)nprobe);
+        int64_t *ccnts = malloc(sizeof(int64_t) * (size_t)nprobe);
+        for (int i = 0; i < nprobe; i++) pkeys[i] = c[i]->id;
+        holder_claim_counts_of(st->pg, pkeys, nprobe, ccnts);
+        st->trips++; st->work.db_probes++;
+        int kept = 0;
+        for (int i = 0; i < nprobe && kept < cap_b; i++) {
+            if (ccnts[i] > (int64_t)fw->fan) {
+                c[i]->hub = 1;
+                continue;
+            }
+            if (ccnts[i] <= 0) continue;
+            c[kept++] = c[i];
+        }
+        free(pkeys); free(ccnts);
+        m = kept;
+        if (!m) { free(c); return 0; }
+    } else if (m > cap_b) {
+        m = cap_b;
     }
     lp_id *keys = malloc(sizeof(lp_id) * (size_t)m);
     lp_id *vias = malloc(sizeof(lp_id) * (size_t)m);
+    lp_id *crels = malloc(sizeof(lp_id) * (size_t)m);
     Bits *sup = malloc(sizeof(Bits) * (size_t)m), *nsup = malloc(sizeof(Bits) * (size_t)m), *dsup = malloc(sizeof(Bits) * (size_t)m);
     double *fo = malloc(sizeof(double) * (size_t)m);
     double *cconf = malloc(sizeof(double) * (size_t)m);
     uint8_t *lat = malloc((size_t)m);
+    uint8_t *cbridge = malloc((size_t)m);
     lp_rating *cr = malloc(sizeof(lp_rating) * (size_t)m);
     uint8_t *chas_r = malloc((size_t)m);
     for (int i = 0; i < m; i++) {
-        keys[i] = c[i]->id; vias[i] = c[i]->via;
+        keys[i] = c[i]->id; vias[i] = c[i]->via; crels[i] = c[i]->rel;
         sup[i] = c[i]->support; nsup[i] = c[i]->neg_support; dsup[i] = c[i]->direct_support;
         fo[i] = c[i]->force; cconf[i] = c[i]->chain_conf; lat[i] = c[i]->lateral_hop ? 1 : 0;
+        cbridge[i] = c[i]->bridge ? 1 : 0;
         cr[i] = c[i]->r; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-
-    int want_times = getenv("LAPLACE_TIMES") != NULL;
-    double t_lr0 = now();
-    /* Fast GIN entry-tree DF pre-filter on every layer round: skip global schema/hub nodes (df > fw->fan)
-     * before holds_capped_scoped spends random heap I/O only to mark them hub and discard them. */
-    if (round >= 1 && m > 0 && st->pg && can_spend_probes(st, 2)) {
-        int nlsal = 0;
-        LpSalienceRow *lsal = salience_df_of(st->pg, keys, m, &nlsal);
-        st->trips++; st->work.db_probes++;
-        int kept = 0;
-        for (int i = 0; i < m; i++) {
-            int is_hub_key = 0;
-            for (int r = 0; r < nlsal; r++) {
-                if (lp_id_eq(&lsal[r].id, &keys[i]) && lsal[r].df > (int64_t)fw->fan) { is_hub_key = 1; break; }
-            }
-            if (is_hub_key) {
-                Cell *hc = cell_find(fd, &keys[i]);
-                if (hc) hc->hub = 1;
-                continue;
-            }
-            if (kept != i) {
-                keys[kept] = keys[i]; vias[kept] = vias[i];
-                sup[kept] = sup[i]; nsup[kept] = nsup[i]; dsup[kept] = dsup[i];
-                fo[kept] = fo[i]; cconf[kept] = cconf[i]; lat[kept] = lat[i];
-                cr[kept] = cr[i]; chas_r[kept] = chas_r[i];
-            }
-            kept++;
-        }
-        free(lsal);
-        m = kept;
-        if (!m) {
-            free(keys); free(vias); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cr); free(chas_r);
-            return 0;
-        }
-    }
     int *hub = malloc(sizeof(int) * 2 * (size_t)m), nh = 0;
     int layer_fan = fw->fan;
     if (st->envelope && st->envelope->preset == LP_ENVELOPE_FAST) {
@@ -1060,7 +1078,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int is_new = (fd->n > before);
         int first_claim = (!x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN] && !x->routes[R_DISCOURSE]);
         int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
-        if (is_sense_edge && (size_t)other == rn.n - 1) x->bridge = 1;
+        int is_gloss_subj = (rn.n >= 3 && other == 0 && is_gloss_rel(st, &rel));
+        if ((is_sense_edge && (size_t)other == rn.n - 1) || is_gloss_subj) x->bridge = 1;
         else if (is_sense_edge && other == 0) x->bridge = 0;
         int prev_anc = is_new ? 0 : bit_count_and(&x->support, &LAYER_ANCHORS);
         int prev_danc = is_new ? 0 : bit_count_and(&x->direct_support, &LAYER_ANCHORS);
@@ -1089,7 +1108,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int fan_sqrt = fw->breadth > 0 ? fw->breadth : 16;
         int broad_hub_fanout = (rdeg > fan_sqrt && !is_gloss_rel(st, &rel) && !active_flip && !has_pred_occ);
         int nary_sibling_spray = (rn.n >= 4 && lp_id_eq(&rn.v[0], &keys[s]) && !lp_id_eq(&rn.v[1], &vias[s]));
-        int edge_lat = lat[s] || (rn.n == 2) || broad_hub_fanout || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
+        int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
+        int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
+        int edge_lat = lat[s] || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || broad_hub_fanout || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
         else if (!edge_lat) x->lateral_hop = 0;
         for (int w = 0; w < MAXOCC / 64; w++) {
@@ -1399,7 +1420,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     }
     walk_seed_holds(st, keys, m, h, nh, hub);
     lp_strmap_free(rel_deg);
-    holds_free(h, nh); free(hub); free(keys); free(vias); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cr); free(chas_r); lp_vec_free(&rn);
+    holds_free(h, nh); free(hub); free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cr); free(chas_r); lp_vec_free(&rn);
     return fresh_n;
 }
 
@@ -2751,15 +2772,22 @@ void lp_spectral_field_build(State *st, const Field *fd){
     sf->n = n;
     sf->k = k;
     for (int m = 0; m < k; m++) sf->lambda[m] = lambda[m];
-    sf->fiedler_gap = lambda[0] > 0.0 ? lambda[0] : 0.0;
+    int f_mode = -1;
+    for (int m = 0; m < k; m++) {
+        if (lambda[m] > 1e-6) { f_mode = m; break; }
+    }
+    sf->fiedler_mode = f_mode;
+    sf->fiedler_gap = (f_mode >= 0 && lambda[f_mode] > 0.0) ? lambda[f_mode] : 0.0;
 
     double bpos = 0.0, bneg = 0.0;
-    for (int i = 0; i < n; i++) {
-        double aw = raw_anc_w[keep_idx[i]];
-        if (!(aw > 0.0)) continue;
-        double u0 = Y[(size_t)i * (size_t)k + 0];
-        if (u0 > 1e-9) bpos += aw;
-        else if (u0 < -1e-9) bneg += aw;
+    if (f_mode >= 0) {
+        for (int i = 0; i < n; i++) {
+            double aw = raw_anc_w[keep_idx[i]];
+            if (!(aw > 0.0)) continue;
+            double u0 = Y[(size_t)i * (size_t)k + (size_t)f_mode];
+            if (u0 > 1e-9) bpos += aw;
+            else if (u0 < -1e-9) bneg += aw;
+        }
     }
     sf->basin_pos = bpos;
     sf->basin_neg = bneg;
@@ -2794,12 +2822,12 @@ double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const l
 /* Fiedler sense-basin alignment: when open prompt anchors concentrate in one Fiedler basin, attenuate
  * unanchored opposing-basin polysemous candidates by Cheeger cut conductance lp_clamp01(fiedler_gap). */
 double lp_spectral_basin_align(const SpectralField *sf, const lp_id *id){
-    if (!sf || !sf->ready || !id || sf->k < 1) return 1.0;
+    if (!sf || !sf->ready || !id || sf->k < 1 || sf->fiedler_mode < 0 || sf->fiedler_mode >= sf->k) return 1.0;
     if (sf->basin_pos > 0.0 && sf->basin_neg > 0.0) return 1.0;
     if (!(sf->basin_pos > 0.0) && !(sf->basin_neg > 0.0)) return 1.0;
     int64_t ix = lp_idmap_find(sf->idx_of, id);
     if (ix < 0 || ix >= sf->n) return 1.0;
-    double u0 = sf->Y[(size_t)ix * (size_t)sf->k + 0];
+    double u0 = sf->Y[(size_t)ix * (size_t)sf->k + (size_t)sf->fiedler_mode];
     if (u0 * sf->dom_basin >= -1e-9) return 1.0;
     return lp_clamp01(sf->fiedler_gap);
 }

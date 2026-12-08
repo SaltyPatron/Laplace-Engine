@@ -349,23 +349,21 @@ static void probe_game_altitude_standings(
     if (!is_std && !var_id) return;
     if (scoped && (!witnesses || nwitnesses <= 0)) return;
 
+    int16_t claim_bit = 0;
     Args a = { 0 };
     arg_ids(&a, child_ids, (size_t)nm);
-    if (is_std) {
-        arg_ids(&a, pid, 1);
-    } else {
-        lp_id req[2] = { *pid, *var_id };
-        arg_ids(&a, req, 2);
+    arg_i64(&a, 24);                     /* fan = top 24 attested game trajectories per candidate move (no hub discard) */
+    arg_i16_array(&a, &claim_bit, 1);    /* bits = {LP_KIND_CLAIM} */
+    arg_ids(&a, NULL, 0);                /* refuse = {} */
+    if (scoped) {
+        arg_i16(&a, 0);                  /* endpoint = 0 */
+        arg_null(&a);                    /* middle_any = NULL */
+        arg_i64(&a, 0);                  /* arity = 0 */
+        arg_null(&a);                    /* opposite = NULL */
+        arg_ids(&a, witnesses, (size_t)nwitnesses);
     }
-    arg_bool(&a, 1);           /* per_part = true */
-    arg_i16(&a, -1);           /* floor = -1 */
-    arg_i64(&a, 24);           /* cap = 24 attested game trajectories per candidate move */
-    arg_i16(&a, 1);            /* kinds = 1 (claims: attested trajectories) */
-    arg_null(&a);              /* bits = NULL */
-    arg_i16(&a, 0);            /* endpoint = 0 */
-    if (scoped) arg_ids(&a, witnesses, (size_t)nwitnesses);
 
-    PGresult *q = db_call_try(pg, scoped ? LP_SQL_HOLDERS_WITH_STANDINGS_SCOPED : LP_SQL_HOLDERS_WITH_STANDINGS, &a, NULL, 0);
+    PGresult *q = db_call_try(pg, scoped ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_MATCHES, &a, NULL, 0);
     if (!q) { args_free(&a); return; }
 
     double *wsum = calloc((size_t)nm, sizeof(double));
@@ -374,7 +372,7 @@ static void probe_game_altitude_standings(
 
     int nr = PQntuples(q);
     for (int r = 0; r < nr; r++) {
-        if (col_bool(q, r, 6) || PQgetisnull(q, r, 7)) continue;
+        if (PQgetisnull(q, r, 3)) continue;
         int64_t ord = col_i64(q, r, 0);
         if (ord < 1 || ord > nm) continue;
         int idx = (int)(ord - 1);
@@ -406,8 +404,8 @@ static void probe_game_altitude_standings(
         }
         if (!adjacent) { free(vx); continue; }
 
-        lp_rating rat = col_rating(q, r, 7);
-        int64_t m = PQgetisnull(q, r, 10) ? 1 : col_i64(q, r, 10);
+        lp_rating rat = col_rating(q, r, 3);
+        int64_t m = PQgetisnull(q, r, 6) ? 1 : col_i64(q, r, 6);
         if (m <= 0) m = 1;
         double conf = lp_confidence(&rat, 2.0);
         if (conf <= 0.0) conf = 0.5;
@@ -485,26 +483,28 @@ static void probe_knn4d_trajectories(
     PQclear(kq);
     if (n_use <= 0) { free(knn_ids); free(knn_dist); return; }
 
+    int16_t claim_bit = 0;
     Args ha = { 0 };
     arg_ids(&ha, knn_ids, (size_t)n_use);
-    if (is_std) arg_ids(&ha, NULL, 0);     /* required = {} */
-    else arg_ids(&ha, var_id, 1);          /* required = { var_id } */
-    arg_bool(&ha, 1);          /* per_part = true */
-    arg_i16(&ha, root_tier);   /* floor = root_tier (game trajectories sit strictly above position tier) */
-    arg_i64(&ha, 8);           /* up to 8 attested game trajectories per 4D neighbor */
-    arg_i16(&ha, 1);           /* kinds = 1 (claims: attested trajectories) */
-    arg_null(&ha);             /* bits = NULL */
-    arg_i16(&ha, 0);           /* endpoint = 0 */
-    if (scoped) arg_ids(&ha, witnesses, (size_t)nwitnesses);
+    arg_i64(&ha, 8);                     /* top 8 attested game trajectories per 4D neighbor (no hub discard) */
+    arg_i16_array(&ha, &claim_bit, 1);   /* bits = {LP_KIND_CLAIM} */
+    arg_ids(&ha, NULL, 0);               /* refuse = {} */
+    if (scoped) {
+        arg_i16(&ha, 0);                 /* endpoint = 0 */
+        arg_null(&ha);                   /* middle_any = NULL */
+        arg_i64(&ha, 0);                 /* arity = 0 */
+        arg_null(&ha);                   /* opposite = NULL */
+        arg_ids(&ha, witnesses, (size_t)nwitnesses);
+    }
 
-    PGresult *hq = db_call_try(pg, scoped ? LP_SQL_HOLDERS_WITH_STANDINGS_SCOPED : LP_SQL_HOLDERS_WITH_STANDINGS, &ha, NULL, 0);
+    PGresult *hq = db_call_try(pg, scoped ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_MATCHES, &ha, NULL, 0);
     args_free(&ha);
     if (db_probes) (*db_probes)++;
     if (!hq) { free(knn_ids); free(knn_dist); return; }
 
     int nr = PQntuples(hq);
     for (int r = 0; r < nr; r++) {
-        if (col_bool(hq, r, 6) || PQgetisnull(hq, r, 7)) continue;
+        if (PQgetisnull(hq, r, 3)) continue;
         int64_t ord = col_i64(hq, r, 0);
         if (ord < 1 || ord > n_use) continue;
         int idx = (int)(ord - 1);
@@ -531,8 +531,8 @@ static void probe_knn4d_trajectories(
         }
         if (match_k >= board_n) { free(vx); continue; }
 
-        lp_rating rat = col_rating(hq, r, 7);
-        int64_t m = PQgetisnull(hq, r, 10) ? 1 : col_i64(hq, r, 10);
+        lp_rating rat = col_rating(hq, r, 3);
+        int64_t m = PQgetisnull(hq, r, 6) ? 1 : col_i64(hq, r, 6);
         if (m <= 0) m = 1;
         double conf = lp_confidence(&rat, 2.0);
         if (conf <= 0.0) conf = 0.5;
@@ -977,7 +977,7 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         for (int i = 0; i < nm; i++) {
             if (has[i] && matches[i] > 0) {
                 covered_moves++;
-                if (!is_std) rm[i].traj += matches[i];
+                if (!is_std || rm[i].traj == 0) rm[i].traj += matches[i];
             }
         }
         if (is_std && covered_moves > 0) {

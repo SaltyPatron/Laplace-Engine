@@ -54,6 +54,7 @@ typedef struct {
     double    dom_basin;
     double    basin_pos;
     double    basin_neg;
+    int       fiedler_mode;
     lp_idmap *idx_of;
     double   *Y;
 } SpectralField;
