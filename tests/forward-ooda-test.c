@@ -21,6 +21,102 @@ const char *laplace_recipes(void){ return env_or("LAPLACE_RECIPES", LAPLACE_RECI
 const char *laplace_grammars(void){ return env_or("LAPLACE_GRAMMARS", LAPLACE_GRAMMARS_DEFAULT); }
 const char *laplace_ucd(void){ return env_or("LAPLACE_UCD", LAPLACE_UCD_DEFAULT); }
 
+static void test_predicate_policy(void){
+    const lp_highway *hw = lp_highway_map(NULL);
+    lp_text *text = lp_text_new(T0);
+    State *state = calloc(1, sizeof *state);
+    Firmware *fw = calloc(1, sizeof *fw);
+    assert(hw && text && state && fw);
+    char error[512] = "";
+    assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
+    state->fw = fw;
+    const char *labels[] = { "nsubj", "iobj", "obj", "Agent", "Theme", "Recipient" };
+    lp_id v[3] = {
+        lp_text_decompose(text, (const uint8_t *)"subject", 7, NULL, NULL).id,
+        {{0}},
+        lp_text_decompose(text, (const uint8_t *)"target", 6, NULL, NULL).id
+    };
+    const int nrefuse = fw->nrefuse_predicate;
+    assert(!fw->nonly_predicate && nrefuse < FW_NAMES);
+    for (size_t k = 0; k < sizeof labels / sizeof labels[0]; k++) {
+        v[1] = lp_text_decompose(text, (const uint8_t *)labels[k], strlen(labels[k]), NULL, NULL).id;
+        assert(lp_highway_bank_of(hw, &v[1], NULL));
+        assert(head_read(fw, v, 3));
+        assert(!lp_program_is_realizable_id(state, hw, &v[1]));
+        uint8_t ewkb[128];
+        Hold claim = { .claim=1, .stood=1, .path=ewkb,
+                       .path_len=(int)lp_ewkb_path(v, 3, ewkb, sizeof ewkb) };
+        assert(claim.path_len > 0);
+        lp_index_internal_heads(state, &claim, 1);
+        assert(internal_head(state, &v[1]));
+        Cell endpoint = { .id=v[2], .has_r=1, .rel=v[1] };
+        lp_id structural;
+        lp_id_compose(v, 3, &structural);
+        note_evidence(state, &endpoint, structural, v[0], v[1], 0, 1, 1.0);
+        assert(lp_id_eq(&endpoint.evidence, &(lp_id){{0}}));
+        assert(!lp_program_is_realizable_answer_cell(state, hw, &endpoint));
+        lp_id independent = lp_text_decompose(text, (const uint8_t *)"property", 8, NULL, NULL).id;
+        lp_id other[3] = { v[0], independent, v[2] }, other_claim;
+        lp_id_compose(other, 3, &other_claim);
+        note_evidence(state, &endpoint, other_claim, v[0], independent, 0, 1, 0.5);
+        endpoint.claim_id = structural;
+        assert(lp_id_eq(&endpoint.evidence, &other_claim));
+        lp_id attribution = lp_answer_attribution(&endpoint, (lp_id){{0}});
+        assert(lp_id_eq(&attribution, &other_claim));
+        Cell navigation = { .claim_id = structural };
+        lp_id none = lp_answer_attribution(&navigation, (lp_id){{0}});
+        assert(lp_id_eq(&none, &(lp_id){{0}}));
+        lp_id explicit_claim = lp_answer_attribution(&navigation, other_claim);
+        assert(lp_id_eq(&explicit_claim, &other_claim));
+        assert(lp_program_is_realizable_answer_cell(state, hw, &endpoint));
+        fw->nonly_predicate = 1;
+        fw->id.only[0] = v[2];
+        assert(!head_read(fw, v, 3));
+        fw->id.only[0] = v[1];
+        assert(head_read(fw, v, 3));
+        fw->id.refuse[fw->nrefuse_predicate++] = v[1];
+        assert(!head_read(fw, v, 3));
+        fw->nonly_predicate = 0;
+        assert(!head_read(fw, v, 3));
+        fw->nrefuse_predicate = nrefuse;
+        lp_id subtype[2] = { v[1], v[2] };
+        lp_id_compose(subtype, 2, &v[1]);
+        assert(head_read(fw, v, 3));
+        fw->id.refuse[fw->nrefuse_predicate++] = v[1];
+        assert(!head_read(fw, v, 3));
+        fw->nrefuse_predicate = nrefuse;
+    }
+    /* The less frequent tag has stronger standing. Reverse input order,
+     * then make the evidence tie. No frequency or position tie-break. */
+    lp_id word = lp_text_decompose(text, (const uint8_t *)"book", 4, NULL, NULL).id;
+    lp_id noun = lp_text_decompose(text, (const uint8_t *)"NOUN", 4, NULL, NULL).id;
+    lp_id verb = lp_text_decompose(text, (const uint8_t *)"VERB", 4, NULL, NULL).id;
+    uint8_t paths[2][128];
+    Hold tags[2] = {0};
+    for (int i = 0; i < 2; i++) {
+        lp_id pair[2] = { word, i ? verb : noun };
+        tags[i] = (Hold){ .claim=1, .stood=1, .r=lp_rating_stock(), .matches=i ? 1 : 1000000,
+                          .path=paths[i], .path_len=(int)lp_ewkb_path(pair, 2, paths[i], sizeof paths[i]) };
+        lp_id_compose(pair, 2, &tags[i].entity);
+    }
+    tags[1].r.rating += 100;
+    state->nocc = 1;
+    state->occ[0] = word;
+    state->composed[0] = 1;
+    int first = 0;
+    for (int k = 0; k < 3; k++) {
+        state->role_confidence[0] = 0;
+        if (k == 2) tags[0].r = tags[1].r;
+        lp_program_roles_fallback(state, tags, 2, &word, &first, 1);
+        assert(lp_id_eq(&state->role_read[0], k == 2 ? &(lp_id){{0}} : &verb));
+        Hold swap = tags[0]; tags[0] = tags[1]; tags[1] = swap;
+    }
+    state_free(state);
+    free(fw);
+    lp_text_free(text);
+    puts("[PASS] Predicate traversal, explicit firmware restrictions and bank label realization");
+}
+
 static void test_firmware_suite(void){
     const char *root = laplace_recipes();
     char fdir[4200];
@@ -279,9 +375,9 @@ typedef struct {
     FnFree free_fn;
 } AbiVtable;
 
-static AbiVtable load_abi_dll(void){
+static AbiVtable load_abi_dll(const char *path){
     AbiVtable v = { 0 };
-    v.lib = os_dl_open(LAPLACE_ENGINE_ABI_DLL);
+    v.lib = os_dl_open(path);
     assert(v.lib != NULL);
     v.init = (FnInit)os_dl_sym(v.lib, "lp_engine_init");
     v.turn = (FnTurn)os_dl_sym(v.lib, "lp_engine_turn");
@@ -291,6 +387,43 @@ static AbiVtable load_abi_dll(void){
     v.free_fn = (FnFree)os_dl_sym(v.lib, "lp_engine_free");
     assert(v.init && v.turn && v.turn_free && v.chess_play && v.mold_checkpoint && v.free_fn);
     return v;
+}
+
+/* Read-only comparison against a selected installed or candidate DLL.
+ * Never pass a database credential in argv or return private text. */
+static int abi_read(const char *library, const char *session, const char *prompt){
+    AbiVtable abi = load_abi_dll(library);
+    const char *conn = getenv("LAPLACE_CONNINFO");
+    if (!conn || !*conn) return 2;
+    char err[512] = "", hex[33];
+    LpEngineHandle *h = abi.init(conn, err, sizeof err);
+    if (!h) { fputs("Failed to open the selected Engine database\n", stderr); return 1; }
+    lp_envelope env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    env.max_wall_us = 10000000;
+    LpEngineTurnRequest req = { .user="transfer-check", .session=session, .prompt=prompt,
+        .firmware_path=firmware_path(), .read_only=1, .seed=1, .temperature=-1, .envelope=&env };
+    LpEngineTurnResponse out = {0};
+    int rc = abi.turn(h, &req, &out);
+    if (!rc) {
+        printf("ABI_RESULT {\"prompt\":\"%s\",", (lp_id_hex(&out.prompt_id, hex), hex));
+        lp_id_hex(&out.decision_id, hex);
+        printf("\"decision\":\"%s\",", hex);
+        lp_id_hex(&out.program_id, hex);
+        printf("\"program\":\"%s\",\"steps\":[", hex);
+        for (uint32_t i = 0; i < out.nsteps; i++) {
+            lp_id_hex(&out.steps[i].entity_id, hex);
+            printf("%s\"%s\"", i ? "," : "", hex);
+        }
+        printf("],\"shares\":{");
+        for (uint32_t i = 0; i < out.nshares; i++) {
+            lp_id_hex(&out.shares[i].witness, hex);
+            printf("%s\"%s\":%d", i ? "," : "", hex, out.shares[i].share_bp);
+        }
+        puts("}}");
+    }
+    abi.turn_free(&out);
+    abi.free_fn(h);
+    return rc;
 }
 
 static void test_abi_dll_offline(const AbiVtable *abi){
@@ -1104,6 +1237,11 @@ int main(int argc, char **argv){
     table_init();
     ctx_open(1);
 
+    if (argc == 5 && !strcmp(argv[1], "--abi-read")) return abi_read(argv[2], argv[3], argv[4]);
+    if (argc == 2 && !strcmp(argv[1], "--predicate-policy")) {
+        test_predicate_policy();
+        return 0;
+    }
     test_firmware_suite();
     test_forward_unicode_and_multiclause();
     test_astar_heuristic();
@@ -1111,7 +1249,7 @@ int main(int argc, char **argv){
     test_chess_search_offline();
     test_ooda_ast_offline();
 
-    AbiVtable abi = load_abi_dll();
+    AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
     test_abi_dll_offline(&abi);
     if (chess_only) {
         const char *conninfo = laplace_db();

@@ -43,8 +43,7 @@ def main():
 
         def ingest():
             result = fx.run('ingest', '-j', '2', source, timeout=1800)
-            log = fx.work / 'logs/ingest' / f'{source}.log'
-            return result.stdout + (log.read_text(encoding='utf-8', errors='replace') if log.exists() else '')
+            return result.stdout + result.stderr
 
         def standings(trunk):
             return int(sql('SELECT count(*) FROM consensus c WHERE c.claim IN'

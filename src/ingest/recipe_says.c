@@ -383,6 +383,18 @@ int say_says(Recipe *r, const char *path, char *tok){
             snprintf(s->layers[i].field[s->layers[i].count++],64,"%s",nm);
         }
         if (!s->layers[i].count) { fprintf(stderr,"%s: layers TIER ROW NAME...\n",path); return -1; } return 1; }
+    if (!strcmp(tok,"annotations") && LAID) {
+        SurfaceProgram *p=&s->surface; char extra[32]; at=strtok(NULL,"\r\n");
+        if (!p->thing || p->linear || p->tag[0] ||
+            !name_next(&at,p->tag,sizeof p->tag) || !name_next(&at,p->tag_bank,sizeof p->tag_bank) ||
+            !name_next(&at,p->head,sizeof p->head) || !name_next(&at,p->relation,sizeof p->relation) ||
+            !name_next(&at,p->relation_bank,sizeof p->relation_bank) || name_next(&at,extra,sizeof extra) ||
+            !strcmp(p->tag_bank,p->relation_bank)) {
+            fprintf(stderr,"%s: annotations TAG TAG_BANK HEAD RELATION RELATION_BANK requires an indexed surface\n",path);
+            return -1;
+        }
+        return 1;
+    }
     if (!strcmp(tok, "tree") && LAID) { at = strtok(NULL, "\r\n");
         if (!name_next(&at, s->tree_tier, sizeof s->tree_tier) || !name_next(&at, s->tree_row, sizeof s->tree_row) || !name_next(&at, s->tree_head, sizeof s->tree_head) || !name_next(&at, s->tree_rel, sizeof s->tree_rel)) { fprintf(stderr, "%s: tree TIER ROW HEAD REL\n", path); return -1; }
         return 1; }

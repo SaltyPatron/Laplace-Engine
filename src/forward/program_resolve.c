@@ -16,6 +16,7 @@ static void all_seg_cb(void *sink, size_t offset, size_t length, const lp_ref *v
         if (lp_id_eq(&value->id, &st->occ[i])) {
             st->occ_off[i] = offset;
             st->occ_len[i] = length;
+            st->occ_tier[i] = value->tier;
             f->next_occ = i + 1;
             return;
         }
@@ -43,6 +44,13 @@ void resolve_salience(State *st){
     if (st->prompt_text && st->prompt_len > 0) {
         AllSegFind af = { .st = st, .next_occ = 0 };
         lp_text_segments(st->c, st->prompt_text, st->prompt_len, all_seg_cb, &af);
+        size_t ends[MAXOCC];
+        size_t count=lp_text_sentence_ends(st->c,ends,MAXOCC);
+        unsigned sentence=0;
+        for(int i=0;i<af.next_occ;i++) {
+            while (sentence<count && sentence<MAXOCC && st->occ_off[i]>=ends[sentence]) sentence++;
+            st->sentence[i]=sentence;
+        }
     }
 
     lp_id q_occ[MAXOCC * 2]; int nq = 0;
@@ -99,9 +107,13 @@ void resolve_salience(State *st){
     st->salience_rows = rows;
     st->nsalience = nsal;
 
-    uint64_t q_masks[MAXOCC * 2]; uint8_t q_has_mask[MAXOCC * 2];
-    entity_masks_of(st->pg, q_occ, nq, q_masks, q_has_mask);
-    st->trips++; st->work.db_probes++;
+    uint64_t q_masks[MAXOCC * 2]; uint8_t q_has_mask[MAXOCC * 2] = {0};
+    /* A shared lexical union includes evidence outside a restricted view.
+     * In that view only the scoped standing probes can resolve a role. */
+    if (!st->witness_scoped) {
+        entity_masks_of(st->pg, q_occ, nq, q_masks, q_has_mask);
+        st->trips++; st->work.db_probes++;
+    }
     for (int k = 0; k < nq; k++) {
         if (!q_has_mask[k]) continue;
         for (int i = 0; i < st->nocc; i++) {
@@ -286,6 +298,7 @@ static int is_active_negate_operator(const State *st, int i){
     for (int z = 0; z < fw->nnegate && !is_neg; z++) is_neg = lp_id_eq(&st->occ[i], &fw->id.negate[z]);
     if (!is_neg || !st->composed[i]) return 0;
     for (int k = i + 1; k < st->nocc; k++) {
+        if (st->sentence[k]!=st->sentence[i]) return 0;
         for (int s = 0; s < fw->nscope_stop; s++) if (lp_id_eq(&st->occ[k], &fw->id.scope_stop[s])) return 0;
         if (st->composed[k]) return 1;
     }
@@ -310,99 +323,71 @@ static const lp_bank *resolve_role_bank(const lp_highway *hw, const Firmware *fw
     return lp_highway_bank(hw, bn);
 }
 
-/* Fallback POS weighting directly from claims already fetched in COUPLE (zero extra DB trip, zero hardcoded POS strings). */
+/* A tag standing already accounts for repeated observations and their
+ * lineage. Compare it once, whether read by exact ID or encountered in
+ * COUPLE. A firmware weight applies after selection. It is not evidence.
+ * Equal support for different tags leaves the occurrence unresolved. */
+static void consider_role(State *st, int i, lp_id tag, lp_id claim, const lp_rating *rating){
+    double confidence = lp_confidence(rating, st->fw->k);
+    if (!(confidence > 0.0) || confidence < st->role_confidence[i]) return;
+    if (confidence == st->role_confidence[i]) {
+        if (!lp_id_eq(&tag, &st->role_read[i])) {
+            st->role_read[i] = (lp_id){{0}};
+            st->role_claim[i] = (lp_id){{0}};
+            return;
+        }
+        if (memcmp(claim.b, st->role_claim[i].b, sizeof claim.b) >= 0) return;
+    }
+    st->role_read[i] = tag;
+    st->role_claim[i] = claim;
+    st->role_confidence[i] = confidence;
+}
+
+static void weight_roles(State *st, double *resolved){
+    const Firmware *fw = st->fw;
+    double neutral = fw->role_by[0] ? firmware_mean_role(fw) : 1.0;
+    for (int i = 0; i < st->nocc; i++) {
+        resolved[i] = 0.0;
+        st->role[i] = st->composed[i] ? neutral : 0.0;
+        if (!st->composed[i] || lp_id_eq(&st->role_read[i], &(lp_id){{0}})) continue;
+        for (int z = 0; z < fw->nrole; z++) {
+            if (!lp_id_eq(&fw->id.role[z], &st->role_read[i])) continue;
+            st->role[i] = fw->role[z];
+            resolved[i] = 1.0;
+            break;
+        }
+    }
+}
+
+/* Reuse the same ordered [word, tag] claims when the direct probe was
+ * unavailable. A frame containing the word is not an occurrence tag. */
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
-    double neutral_r = fw->role_by[0] ? firmware_mean_role(fw) : 1.0;
-    const lp_list *pb_list = hw ? lp_highway_list(hw, "pbroleset") : NULL;
-    const lp_list *vn_list = hw ? lp_highway_list(hw, "vnclass") : NULL;
-    const lp_list *va_list = hw ? lp_highway_list(hw, "vaframe") : NULL;
-    const lp_tier0_record *verb_rec = (hw && upos_bank) ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB) : NULL;
-
-    double best_score[MAXOCC], best_role_w[MAXOCC], verb_frame_sc[MAXOCC];
-    lp_id best_tag[MAXOCC];
-    int claim_cnt[MAXOCC];
-    int any_claimed = 0, n_composed = 0;
-    for (int i = 0; i < st->nocc; i++) {
-        best_score[i] = -1.0; best_role_w[i] = -1.0; verb_frame_sc[i] = 0.0; claim_cnt[i] = 0;
-        if (st->composed[i]) n_composed++;
-    }
-
-    Ids rn = { 0 };
-    if (h && nh > 0) {
-        for (int r = 0; r < nh; r++) {
-            int s = h[r].src;
-            if (!h[r].claim || !h[r].stood || s < 0 || s >= nk) continue;
-            int occ = key_to_occ[s];
-            if (occ < 0 || occ >= st->nocc || !st->composed[occ]) continue;
-            claim_cnt[occ]++;
-            any_claimed = 1;
-            if (!upos_bank || st->role_votes[occ] > 0) continue;
-            path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-            if (rn.n < 2) continue;
-            double sc = lp_confidence(&h[r].r, fw->k) + (double)h[r].matches;
-            for (size_t p = 0; p < rn.n; p++) {
-                if (lp_id_eq(&rn.v[p], &keys[s])) continue;
-                if ((pb_list && lp_highway_slot(hw, pb_list, &rn.v[p]) >= 0) ||
-                    (vn_list && lp_highway_slot(hw, vn_list, &rn.v[p]) >= 0) ||
-                    (va_list && lp_highway_slot(hw, va_list, &rn.v[p]) >= 0)) {
-                    verb_frame_sc[occ] += sc;
-                    break;
-                }
-            }
-            int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
-            if (other < 0 || lp_highway_slot(hw, upos_bank->list, &rn.v[other]) < 0) continue;
-            double tag_w = neutral_r;
-            for (int z = 0; z < fw->nrole; z++) if (lp_id_eq(&rn.v[other], &fw->id.role[z])) { tag_w = fw->role[z]; break; }
-            int tie_pref = (n_composed > 1 && (tag_w < neutral_r || (best_role_w[occ] > 0.0 && best_role_w[occ] < neutral_r)))
-                         ? (tag_w < best_role_w[occ])
-                         : (tag_w > best_role_w[occ]);
-            if (sc > best_score[occ] + 1e-9 || (fabs(sc - best_score[occ]) < 1e-9 && tie_pref)) {
-                best_score[occ] = sc; best_role_w[occ] = tag_w; best_tag[occ] = rn.v[other];
-            }
-        }
-    }
-    lp_vec_free(&rn);
-
-    if (verb_rec && upos_bank && st->nocc >= 3 && st->composed[0] && verb_frame_sc[0] > best_score[0]) {
-        double vw = neutral_r;
-        int vmatched = 0;
+    double best_score[MAXOCC];
+    int claim_cnt[MAXOCC] = {0}, any_claimed = 0;
+    for (int r = 0; h && r < nh; r++) {
+        int s = h[r].src;
+        if (!h[r].claim || !h[r].stood || s < 0 || s >= nk) continue;
+        int occ = key_to_occ[s];
+        if (occ < 0 || occ >= st->nocc || !st->composed[occ]) continue;
+        claim_cnt[occ]++;
+        any_claimed = 1;
+        if (!upos_bank || !h[r].path || h[r].path_len <= 0) continue;
+        if (!lp_id_eq(&keys[s], &st->occ[occ]) &&
+            !(st->has_occ_lower[occ] && lp_id_eq(&keys[s], &st->occ_lower[occ]))) continue;
+        lp_path path = lp_path_of(h[r].path, (size_t)h[r].path_len);
+        if (path.n != 2) continue;
+        lp_id word = lp_path_id(path, 0), tag = lp_path_id(path, 1);
+        if (!lp_id_eq(&word, &keys[s]) || lp_highway_slot(hw, upos_bank->list, &tag) < 0) continue;
         for (int z = 0; z < fw->nrole; z++) {
-            if (lp_id_eq(&verb_rec->id, &fw->id.role[z])) { vw = fw->role[z]; vmatched = 1; break; }
-        }
-        if (vmatched) {
-            best_score[0] = verb_frame_sc[0];
-            best_role_w[0] = vw;
-            best_tag[0] = verb_rec->id;
+            if (!lp_id_eq(&fw->id.role[z], &tag)) continue;
+            consider_role(st, occ, tag, h[r].entity, &h[r].r);
+            break;
         }
     }
-
-    for (int i = 0; i < st->nocc; i++) {
-        if (!st->composed[i]) continue;
-        if (best_score[i] > 0.0) {
-            st->role_read[i] = best_tag[i];
-            int matched = 0;
-            for (int z = 0; z < fw->nrole; z++) {
-                if (lp_id_eq(&best_tag[i], &fw->id.role[z])) { st->role[i] = fw->role[z]; matched = 1; break; }
-            }
-            if (!matched) { st->role[i] = neutral_r; best_score[i] = -1.0; }
-        } else if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
-            int matched = 0;
-            for (int z = 0; z < fw->nrole; z++) {
-                if (lp_id_eq(&st->role_read[i], &fw->id.role[z])) {
-                    st->role[i] = fw->role[z];
-                    best_score[i] = 1.0;
-                    matched = 1;
-                    break;
-                }
-            }
-            if (!matched) st->role[i] = neutral_r;
-        } else if (st->role_votes[i] == 0) {
-            st->role[i] = neutral_r;
-        }
-    }
+    weight_roles(st, best_score);
     apply_salience_roles(st, best_score);
     if (any_claimed) {
         for (int i = 0; i < st->nocc; i++) {
@@ -436,107 +421,51 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
 }
 
 void resolve_roles(State *st){
-    Firmware *fw = (Firmware *)st->fw;
+    const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
-    double neutral_r = fw->role_by[0] ? firmware_mean_role(fw) : 1.0;
     init_composed_words(st);
     double mask_score[MAXOCC];
     typedef struct { int occ, role_idx; lp_id cid; } RoleCand;
     size_t rcap = (size_t)(st->nocc > 0 ? st->nocc : 1) * (size_t)(fw->nrole > 0 ? fw->nrole * 2 : 2);
     RoleCand *rcands = malloc(sizeof(RoleCand) * rcap);
-    int nrcands = 0, n_composed = 0;
-    for (int i = 0; i < st->nocc; i++) if (st->composed[i]) n_composed++;
+    int nrcands = 0;
     for (int i = 0; i < st->nocc; i++) {
-        mask_score[i] = -1.0;
-        st->role[i] = neutral_r;
-        if (!st->composed[i]) { st->role[i] = 0.0; continue; }
-        if (upos_bank && st->has_occ_mask[i] && (st->occ_mask[i] & lp_mask_field(upos_bank))) {
-            int single_z = -1, hits = 0;
-            double max_w = -1.0, min_w = 2.0;
-            lp_id max_id = { { 0 } }, min_id = { { 0 } };
-            for (int z = 0; z < fw->nrole; z++) {
-                int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
-                if (slot < 0) continue;
-                if (lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot)) {
-                    hits++;
-                    single_z = z;
-                    if (fw->role[z] > max_w) { max_w = fw->role[z]; max_id = fw->id.role[z]; }
-                    if (fw->role[z] < min_w) { min_w = fw->role[z]; min_id = fw->id.role[z]; }
-                }
-            }
-            if (hits == 1 && single_z >= 0) {
-                st->role[i] = fw->role[single_z];
-                st->role_read[i] = fw->id.role[single_z];
-                mask_score[i] = 1.0;
-                st->role_votes[i] = 1;
-            } else if (hits > 1) {
-                if (n_composed > 1 && min_w < neutral_r) {
-                    st->role[i] = min_w;
-                    st->role_read[i] = min_id;
-                    mask_score[i] = 1.0;
-                    st->role_votes[i] = 1;
-                } else {
-                    st->role[i] = max_w;
-                    st->role_read[i] = max_id;
-                    mask_score[i] = 1.0;
-                }
-                for (int z = 0; z < fw->nrole && (size_t)nrcands < rcap; z++) {
-                    int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
-                    if (slot < 0 || !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot)) continue;
-                    lp_id pair[2] = { st->occ[i], fw->id.role[z] }, cid;
-                    lp_id_compose(pair, 2, &cid);
-                    rcands[nrcands++] = (RoleCand){ i, z, cid };
-                    if (st->has_occ_lower[i] && (size_t)nrcands < rcap) {
-                        lp_id lpair[2] = { st->occ_lower[i], fw->id.role[z] }, lcid;
-                        lp_id_compose(lpair, 2, &lcid);
-                        rcands[nrcands++] = (RoleCand){ i, z, lcid };
-                    }
-                }
-            }
-        } else if (upos_bank && !st->oov_occ[i] && (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST)) {
-            for (int z = 0; z < fw->nrole && (size_t)nrcands < rcap; z++) {
-                lp_id pair[2] = { st->occ[i], fw->id.role[z] }, cid;
+        st->role_read[i] = st->role_claim[i] = (lp_id){{0}};
+        st->role_confidence[i] = 0.0;
+        if (!st->composed[i] || !upos_bank) continue;
+        int masked = st->has_occ_mask[i] && (st->occ_mask[i] & lp_mask_field(upos_bank));
+        if (!masked && (st->oov_occ[i] || (st->envelope && st->envelope->preset <= LP_ENVELOPE_FAST))) continue;
+        for (int z = 0; z < fw->nrole; z++) {
+            int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
+            if (slot < 0 || (masked && !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot))) continue;
+            lp_id pair[2] = { st->occ[i], fw->id.role[z] }, cid;
+            lp_id_compose(pair, 2, &cid);
+            rcands[nrcands++] = (RoleCand){ i, z, cid };
+            if (st->has_occ_lower[i]) {
+                pair[0] = st->occ_lower[i];
                 lp_id_compose(pair, 2, &cid);
                 rcands[nrcands++] = (RoleCand){ i, z, cid };
-                if (st->has_occ_lower[i] && (size_t)nrcands < rcap) {
-                    lp_id lpair[2] = { st->occ_lower[i], fw->id.role[z] }, lcid;
-                    lp_id_compose(lpair, 2, &lcid);
-                    rcands[nrcands++] = (RoleCand){ i, z, lcid };
-                }
             }
         }
+        /* Even a single mask bit only nominates a reading. Its claim must
+         * have a standing in the effective scope, just like an ambiguous one. */
     }
     if (nrcands > 0 && st->pg && can_spend_probes(st, 1)) {
         lp_id *cids = malloc(sizeof(lp_id) * (size_t)nrcands);
         lp_rating *crats = malloc(sizeof(lp_rating) * (size_t)nrcands);
-        int64_t *cmats = malloc(sizeof(int64_t) * (size_t)nrcands);
         uint8_t *chas = malloc((size_t)nrcands);
         for (int k = 0; k < nrcands; k++) cids[k] = rcands[k].cid;
         standings_of_ids(st->pg, cids, nrcands,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, crats, cmats, chas);
+            st->witness_scope, st->nwitness_scope, st->witness_scoped, crats, NULL, chas);
         st->trips++; st->work.db_probes++;
-        double best_sc[MAXOCC], init_role[MAXOCC];
-        int any_closed_upos = 0;
-        for (int i = 0; i < st->nocc; i++) { best_sc[i] = -1.0; init_role[i] = st->role[i]; }
-        for (int k = 0; k < nrcands; k++) {
-            if (chas[k] && fw->role[rcands[k].role_idx] < neutral_r) { any_closed_upos = 1; break; }
-        }
         for (int k = 0; k < nrcands; k++) {
             if (!chas[k]) continue;
-            int i = rcands[k].occ, z = rcands[k].role_idx;
-            if (!any_closed_upos && init_role[i] < neutral_r && fw->role[z] >= neutral_r && cmats[k] < 8)
-                continue;
-            double sc = lp_confidence(&crats[k], fw->k) + (double)cmats[k];
-            if (sc > best_sc[i] + 1e-9 || (fabs(sc - best_sc[i]) < 1e-9 && fw->role[z] > st->role[i])) {
-                best_sc[i] = sc;
-                st->role[i] = fw->role[z];
-                st->role_read[i] = fw->id.role[z];
-                mask_score[i] = 1.0;
-            }
+            consider_role(st, rcands[k].occ, fw->id.role[rcands[k].role_idx], cids[k], &crats[k]);
         }
-        free(cids); free(crats); free(cmats); free(chas);
+        free(cids); free(crats); free(chas);
     }
+    weight_roles(st, mask_score);
     free(rcands);
     memset(&st->open, 0, sizeof st->open);
     for (int i = 0; i < st->nocc; i++) if (st->composed[i] && st->role[i] > 0.0) bit_set(&st->open, i);
@@ -595,7 +524,7 @@ void resolve_polarity(State *st){
         int scoped = 0, best_k = -1;
         double best_sc = -1.0;
         for (int k = i + 1; k < st->nocc && scoped < 3; k++) {
-            int stop = 0;
+            int stop = st->sentence[k]!=st->sentence[i];
             for (int s = 0; s < fw->nscope_stop && !stop; s++) stop = lp_id_eq(&st->occ[k], &fw->id.scope_stop[s]);
             if (stop) break;
             if (st->composed[k]) {
@@ -891,6 +820,7 @@ void resolve_prompt_langs(State *st, Field *fd){
 
 void state_free(State *st){
     if (!st) return;
+    lp_idmap_free(st->internal_heads);
     free(st->salience_rows);
     free(st->owned_witness_scope);
     lp_spectral_field_free(&st->spectral);

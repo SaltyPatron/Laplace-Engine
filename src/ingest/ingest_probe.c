@@ -351,8 +351,7 @@ static void after_recorded(PGconn **pg_slot, const char *conninfo, const char *t
 }
 int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int nrec, const int *want){
     char self[4096]; if (os_self_exe(self, sizeof self) < 0) { perror("os_self_exe"); return 1; }
-    const char *work = getenv("LAPLACE_WORK"); char dir[4096]; snprintf(dir, sizeof dir, "%s/logs/ingest", work && *work ? work : "."); 
-    { char cmd[4200]; snprintf(cmd, sizeof cmd, "%s", dir); for (char *c = cmd; *c; c++) if (*c == '/' || *c == '\\') { if (c == cmd || (c == cmd + 2 && cmd[1] == ':')) continue; char saved = *c; *c = 0; mkdir(cmd, 0775); *c = saved; } mkdir(cmd, 0775); }
+    const char *work = getenv("LAPLACE_WORK");
     setlocale(LC_NUMERIC, "en_US.UTF-8");
     const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0;
     for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; }
@@ -375,7 +374,9 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
       for (int i = 0; i < nsrc; i++) if (need[i] && src[i].unset[0]) { fprintf(stderr, "source %s: its root names $%s, which the environment does not set (Laplace-Operations laplace.env)\n", src[i].name, src[i].unset); unset++; }
       if (unset) { if (probe_pg) PQfinish(probe_pg); free(recorded); free(need); return 2; } }
     int *wentin = calloc((size_t)nsrc, sizeof(int));                       /* 1: it went in in this run, or has nothing to go in */
-    printf("laplace ingest   %s, in order   logs in %s\n\n", want ? "the sources named" : "every source", dir);
+    const char *mode = plans ? "plan" : loads ? "load" : "inspect";
+    const char *success = plans ? "planned" : loads ? "completed" : "inspected";
+    printf("laplace ingest   %s   %s, in order\n\n", mode, want ? "the sources named" : "every source");
     printf("%-4s %-38s %-10s %10s   %s\n", "", "source", "", "seconds", "");
     double T = now(); int failed = 0, absent = 0, held = 0, empty = 0, went = 0;
     for (int i = 0; i < nsrc && !failed; i++) {
@@ -392,8 +393,7 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         if (loads) { double whole = 0, have = room_left(&probe_pg, conninfo, &whole);
             if (have >= 0 && have < whole / 10) { char why[128]; snprintf(why, sizeof why, "no room: %.0f GB is left of %.0f GB", have, whole);
                 printf("%-4d %-38s %-10s %10s   %s\n", i + 1, src[i].name, "not begun", "", why); short_of_room++; continue; } }
-        char log[4300]; snprintf(log, sizeof log, "%s/%s.log", dir, src[i].name);
-        printf("%-4d %-38s ", i + 1, src[i].name); fflush(stdout);
+        fprintf(stderr, "laplace ingest   %s   %s\n", mode, src[i].name); fflush(stderr);
         double t = now();
         int code;
         { char **av = malloc(sizeof(char *) * (size_t)(argc + 3)); int n = 0; av[n++] = self; av[n++] = "ingest";
@@ -407,33 +407,21 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
               unsetenv("LAPLACE_INGEST_RUN_ID");
 #endif
           }
-          code = os_run_logged(self, av, log, "LAPLACE_INGEST_ONE", "1"); free(av);
-          if (code < 0) { fprintf(stderr, "%s (log %s): %s\n", self, log, strerror(errno)); failed = 1; break; } }
-        char last[256] = ""; { FILE *f = fopen(log, "r"); char line[4096]; while (f && fgets(line, sizeof line, f)) { char *cr = strrchr(line, '\r'); const char *c = cr && cr[1] && cr[1] != '\n' ? cr + 1 : line; while (*c == ' ') c++;
-              if (strstr(c, "attestations") || strstr(c, "already recorded") || (code && *c && *c != '\n')) { snprintf(last, sizeof last, "%.200s", c); char *nl = strchr(last, '\n'); if (nl) *nl = 0; } } if (f) fclose(f); }
-        printf("%-10s %'10.1f   %s\n", code ? "FAILED" : "in", now() - t, last);
+          code = os_run_logged(self, av, NULL, "LAPLACE_INGEST_ONE", "1"); free(av);
+          if (code < 0) { fprintf(stderr, "%s: cannot start %s: %s\n", self, src[i].name, strerror(errno)); failed = 1; break; } }
+        printf("%-4d %-38s %-10s %'10.1f\n", i + 1, src[i].name, code ? "FAILED" : success, now() - t);
         if (src[i].nfound > 1) printf("%-4s %-38s %-10s %10s   its root matches %d directories: it takes the last by name, %s\n", "", "", "", "", src[i].nfound, src[i].found);
         fflush(stdout);
         if (code) {
-            failed = 1; fprintf(stderr, "\n%s did not go in (exit %d); diagnostic: %s\n", src[i].name, code, log);
-            FILE *f = fopen(log, "r");
-            if (f) {
-                /* Keep the actual child error visible in CLI/Actions output. Bound
-                 * output even when a source produced a long progress log. */
-                char tail[16384]; size_t used, begin = 0;
-                if (!fseek(f, 0, SEEK_END)) { long size = ftell(f); if (size > (long)sizeof tail) { fseek(f, -(long)sizeof tail, SEEK_END); begin = 1; } else rewind(f); }
-                used = fread(tail, 1, sizeof tail, f); fclose(f);
-                if (begin) { while (begin < used && tail[begin] != '\n') begin++; if (begin < used) begin++; }
-                fwrite(tail + begin, 1, used - begin, stderr);
-                fputc('\n', stderr);
-            }
+            failed = 1; fprintf(stderr, "%s: %s failed (exit %d)\n", src[i].name, mode, code);
         } else { went++; wentin[i] = 1; }
         if (!code && loads && before >= 0 && bytes_in > 0) { double after = db_bytes(&probe_pg, conninfo); if (after > before) room_keep(roomf, src[i].name, (after - before) / bytes_in); }     /* what it took, for the next run's check */
     }
     if (probe_pg) { PQfinish(probe_pg); probe_pg = NULL; }
-    printf("\n%d sources in, %d absent, %d held, %d without a recipe, %d not begun for want of room, %d not begun because what they come after is not in%s   %'.1f s\n", went, absent, held, empty, short_of_room, short_of_order, failed ? ", and one that failed: the run stops there" : "", now() - T);
+    printf("\n%d sources %s, %d absent, %d held, %d without a recipe, %d short of space, %d blocked by prerequisites%s   %'.1f s\n",
+           went, success, absent, held, empty, short_of_room, short_of_order, failed ? ", one failed" : "", now() - T);
     /* each source that went in merged its own stage as it ended (cmd_ingest); one that failed left its stage, and its
      * next run takes up from it (what is staged is looked for as what is recorded is) */
     /* a plan is the check that every source is where its recipe says (Laplace-Engine#60): one that is not fails it */
-    free(wentin); free(recorded); free(need); return failed || short_of_order || (plans && absent);
+    free(wentin); free(recorded); free(need); return failed || short_of_order || short_of_room || (plans && absent);
 }

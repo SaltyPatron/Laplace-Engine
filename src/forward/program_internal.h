@@ -17,7 +17,10 @@
 #define LANGS 64
 
 /* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
+#define LP_UPOS_SLOT_ADP   1u
 #define LP_UPOS_SLOT_CCONJ 4u
+#define LP_UPOS_SLOT_PRON  10u
+#define LP_UPOS_SLOT_PUNCT 12u
 #define LP_UPOS_SLOT_VERB  15u
 
 #define LP_NOVELTY_DIM 64
@@ -37,6 +40,13 @@ typedef struct {
     Bits support, neg_support, direct_support;
     int routes[R_KINDS];
     lp_id via, rel, claim_id;
+    /* The best navigation rating can belong to a different claim from the
+     * edge that supported an answer. Never export it as evidence by default. */
+    lp_id evidence;
+    lp_id trajectory[2];
+    Bits trajectory_support;
+    double evidence_conf;
+    int evidence_predicate;
     lp_rating r;
     int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes;
     lp_id heads[CELL_HEADS];
@@ -108,7 +118,7 @@ typedef struct {
     const uint8_t *prompt_text; size_t prompt_len;
     lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
     int8_t polarity[MAXOCC];
-    lp_id role_read[MAXOCC]; int role_votes[MAXOCC];
+    lp_id role_read[MAXOCC], role_claim[MAXOCC]; double role_confidence[MAXOCC];
     lp_id disc[MAXOCC]; int ndisc;
     lp_id traj[4096]; int ntraj;
     Bits open;
@@ -123,7 +133,7 @@ typedef struct {
     lp_idmap *walk_at; int *walk_visits; size_t walk_cap; uint64_t walk_steps, walk_homes; int walk_read;
     lp_idmap *walk_am; struct Adj_ *walk_adj; size_t walk_acap; int walk_nadj;
     lp_idmap *ctx[MAXOCC]; int ctx_n[MAXOCC], ctx_hub[MAXOCC]; lp_idmap *ctx_all; int ctx_total;
-    lp_idmap *heads, *ctx_obs;
+    lp_idmap *heads, *ctx_obs, *internal_heads;
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
     double salience[MAXOCC], max_salience; LpSalienceRow *salience_rows; int nsalience;
@@ -132,6 +142,8 @@ typedef struct {
     lp_id *owned_witness_scope;
     SpectralField spectral;
     size_t occ_off[MAXOCC], occ_len[MAXOCC];
+    unsigned sentence[MAXOCC];
+    uint8_t occ_tier[MAXOCC], prompt_tier, key_probed[MAXOCC], key_saturated[MAXOCC];
     long df_exact[MAXOCC];
     lp_id occ_lower[MAXOCC]; int has_occ_lower[MAXOCC];
     uint64_t occ_mask[MAXOCC]; uint8_t has_occ_mask[MAXOCC];
@@ -139,6 +151,37 @@ typedef struct {
     lp_id spans[MAXOCC]; Bits span_bits[MAXOCC]; int nspans;
     FILE *trace_out;
 } State;
+
+/* Classify predicate heads once per batch, independently of traversal. */
+void lp_index_internal_heads(State *st, const Hold *holds, int count);
+static inline int internal_head(const State *st, const lp_id *id){
+    return st->internal_heads && lp_idmap_find(st->internal_heads, id) >= 0;
+}
+
+/* The preferred navigation edge need not be an answer source. */
+static inline lp_id lp_answer_attribution(const Cell *x, lp_id terminal){
+    if (x && lp_id_eq(&terminal, &(lp_id){{0}})) return x->evidence;
+    return terminal;
+}
+
+/* An edge reached entirely through intermediate nodes can guide navigation.
+ * Only record a direct claim when its source or predicate occurs in the prompt. */
+static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
+                                 int lateral, int predicate, double confidence){
+    if (lateral || internal_head(st, &rel) || !(confidence > 0.0) || predicate < x->evidence_predicate) return;
+    if (predicate == x->evidence_predicate &&
+        (confidence < x->evidence_conf || (confidence == x->evidence_conf &&
+         memcmp(claim.b, x->evidence.b, sizeof claim.b) >= 0))) return;
+    int linked = predicate;
+    for (int i = 0; !linked && i < st->nocc; i++)
+        linked = st->composed[i] && st->role[i] > 0.0 &&
+                 (lp_id_eq(&via, &st->occ[i]) ||
+                  (st->has_occ_lower[i] && lp_id_eq(&via, &st->occ_lower[i])));
+    if (!linked) return;
+    x->evidence = claim;
+    x->evidence_predicate = predicate;
+    x->evidence_conf = confidence;
+}
 
 static inline int lp_owed(const State *st, const Bits *support, const Bits *open){
     double s = 0;
@@ -188,44 +231,11 @@ static inline PGresult *call_st(State *st, LpSqlId id, Args *a){
     if (r) st->work.rows_scanned += (uint64_t)PQntuples(r);
     return r;
 }
+/* The firmware selects predicate IDs. A structural label may describe a
+ * witnessed relation without being a realizable answer in its own right. */
 static inline int head_read(const Firmware *fw, const lp_id *v, size_t n){
     if (lp_tuple_middle_any(v, n, fw->id.refuse, (size_t)fw->nrefuse_predicate)) return 0;
-    if (fw->nonly_predicate && !lp_tuple_middle_any(v, n, fw->id.only, (size_t)fw->nonly_predicate)) return 0;
-    if (!fw->nonly_predicate && n >= 3) {
-        const lp_highway *hw = lp_highway_map(NULL);
-        if (hw && lp_highway_bank_of(hw, &v[1], NULL)) return 0;
-    }
-    return 1;
-}
-static inline void lp_prefetch_claim_heads(Reader *rd, const Firmware *fw, const Hold *h, int nh){
-    if (!rd || !fw || fw->nonly_predicate || !h || nh <= 0) return;
-    const lp_highway *hw = lp_highway_map(NULL);
-    lp_idmap *m = lp_idmap_new();
-    for (int i = 0; i < nh; i++) {
-        if (!h[i].claim || !h[i].stood || !h[i].path || h[i].path_len <= 0) continue;
-        lp_path p = lp_path_of(h[i].path, (size_t)h[i].path_len);
-        if (p.n < 3) continue;
-        lp_id v1 = lp_path_id(p, 1);
-        if (lp_tier0_codepoint(T0, &v1) >= 0) continue;
-        if (hw && lp_highway_bank_of(hw, &v1, NULL)) continue;
-        lp_idmap_put(m, &v1, NULL);
-    }
-    if (lp_idmap_count(m) > 0) reader_prefetch_direct(rd, lp_idmap_keys(m), lp_idmap_count(m));
-    lp_idmap_free(m);
-}
-static inline int head_read_rd(Reader *rd, const Firmware *fw, const lp_id *v, size_t n){
-    if (!head_read(fw, v, n)) return 0;
-    if (!fw->nonly_predicate && n >= 3 && rd && lp_tier0_codepoint(T0, &v[1]) < 0) {
-        const lp_highway *hw = lp_highway_map(NULL);
-        if (hw) {
-            lp_id rsub[4];
-            size_t rnp = reader_parts(rd, &v[1], rsub, 4);
-            if ((rnp == 2 || (rnp == 3 && lp_tier0_codepoint(T0, &rsub[1]) == ':')) &&
-                lp_highway_bank_of(hw, &rsub[0], NULL))
-                return 0;
-        }
-    }
-    return 1;
+    return !fw->nonly_predicate || lp_tuple_middle_any(v, n, fw->id.only, (size_t)fw->nonly_predicate);
 }
 /* Firmware-declared sense & gloss predicates (zero hardcoded English relation names in C). */
 static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
@@ -370,10 +380,11 @@ typedef struct { lp_id id; long times; int len; } Next;
 typedef struct { lp_id to; double w; } Hop_;
 typedef struct Adj_ { Hop_ *h; int n; size_t cap; int hub; } Adj;
 
-enum { P_FOLLOW, P_CHAIN, P_SHAPE };
+enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND };
 enum { CH_STRAND, CH_WALK, CH_BESIDE };
 typedef struct {
     lp_id id;
+    lp_id chain_claim;
     int kind, grounds, cont;
     double conf, hub, info_bits, force;
     long times;
@@ -383,6 +394,11 @@ typedef struct {
     double shape;
     int heads, tier, inlang;
 } Prop;
+
+/* A projection from an attested construction keeps the local participant
+ * distinct from the corpus example. No new testimony is written. */
+typedef struct { int active, ordinal; Prop proposal; const char *reason; } FrameProjection;
+FrameProjection lp_program_frames(State *, FILE *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;
 typedef struct { int ncand, choice, level, capped; double score; } Bind;
@@ -432,8 +448,10 @@ int beside_grounds(const State *st, int i, const lp_id *id);
 Ref lp_program_session_handle(const char *user, const char *session, Ref *who);
 Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *handle, int *nturn, int *ordinal);
 int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id);
-void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn);
-void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence);
+void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st);
+void lp_program_receipt_obligations(FILE *, int, const State *, const Bits *, const Bits *,
+                                    const Bits *, const Cell *, const Prop *, int, int, int, int);
+void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text, double grounds, int continuity, double confidence);
 void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *decision_id, const char *text, const char *disposition);
 void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *response, int ordinal, unsigned long long entities);
 void lp_program_receipt_unwitnessed(FILE *R, const lp_id *turn, int held, const char *reason);
@@ -444,7 +462,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 void heads_say(State *st, lp_idmap *hm, const char *label);
 void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
 void lp_program_walk(State *st, int from, int to);
-int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, lp_rating *rating);
+int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, ClaimStanding *last);
 void lp_spectral_field_build(State *st, const Field *fd);
 void lp_spectral_field_free(SpectralField *sf);
 double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const lp_id *b);
@@ -471,6 +489,8 @@ int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw,
 int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
 int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id);
 int lp_program_is_raw_uri_artifact(const char *tx, size_t tl, const uint8_t *prompt_text, size_t prompt_len);
+const char *lp_program_answer_exclusion(const State *, const lp_highway *, const Cell *);
+void lp_program_receipt_frontier(FILE *, const State *, const Field *, const lp_highway *);
 int lp_program_is_realizable_answer_cell(const State *st, const lp_highway *hw, const Cell *x);
 int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const lp_id *id);
 int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Prop *p, double out[LP_NOVELTY_DIM]);

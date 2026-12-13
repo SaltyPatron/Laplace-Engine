@@ -32,6 +32,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/forward.c
     src/forward/program_internal.h
     src/forward/program_resolve.c
+    src/forward/program_frames.c
     src/forward/program_couple.c
     src/forward/program_layer.c
     src/forward/program_orient.c
@@ -455,10 +456,15 @@ if(PROJECT_IS_TOP_LEVEL)
   target_compile_definitions(forward_ooda_test PRIVATE "LAPLACE_ENGINE_ABI_DLL=\"$<TARGET_FILE:laplace_engine_abi>\"")
   enable_testing()
   add_test(NAME forward_ooda_test COMMAND forward_ooda_test)
+  add_test(NAME predicate_policy COMMAND forward_ooda_test --predicate-policy)
   set(Python3_FIND_REGISTRY LAST)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     enable_testing()
     add_test(NAME sql_contract_gate COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/sql-contract-gate.py")
+    add_test(NAME turn_cli_options COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/turn-cli-options.py" $<TARGET_FILE:laplace_engine>)
+    add_test(NAME firmware_relations COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/firmware-relations.py" $<TARGET_FILE:laplace_engine>)
   endif()
 endif()

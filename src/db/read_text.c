@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {lp_id id;size_t first,nv;uint8_t state;} Ent;
+typedef struct {lp_id id;size_t first,nv;uint8_t state,is_tuple;} Ent;
 struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;};
 Reader *reader_new(PGconn *pg){Reader *r=calloc(1,sizeof *r);r->pg=pg;r->highway=lp_highway_map(NULL);r->walk=lp_realizer_new();return r;}
 void reader_free(Reader *r){if(!r)return;free(r->e);lp_vec_free(&r->children);lp_idmap_free(r->m);lp_text_free(r->text);lp_realizer_free(r->walk);free(r);}
@@ -59,9 +59,10 @@ static size_t fetch(Reader *r){
         }
         if(!ids.n){at+=amount;continue;}
         args_reset(&args);arg_ids(&args,ids.v,ids.n);
-        PGresult *rows=db_call(r->pg,LP_SQL_PATHS,&args);r->trips++;
+        PGresult *rows=db_call(r->pg,LP_SQL_PHYSICALITY_BATCH,&args);r->trips++;
         for(int row=0;row<PQntuples(rows);row++){
             Ent *node=ent(r,col_id(rows,row,0),0);if(!node || node->state==1)continue;
+            node->is_tuple=((uint64_t)col_i64(rows,row,2) & (UINT64_C(1)<<LP_KIND_TUPLE))!=0;
             lp_path path=col_path(rows,row,1);node->first=r->children.n;node->nv=path.n;node->state=1;
             if(path.n>SIZE_MAX-r->children.n){fputs("reader: child arena overflow\n",stderr);exit(1);}
             lp_vec_reserve(&r->children,r->children.n+path.n);
@@ -127,11 +128,24 @@ char *reader_text(Reader *r,const lp_id *id,size_t limit){
     }
     out.b=xrealloc(out.b,out.n+1);out.b[out.n]=0;return out.b;
 }
-/* What a record says, its claims and the voices that say them, is no part of its content: left out, as lp_realize
- * leaves them out of its text. */
+static Ent *reader_node(Reader *r,const lp_id *id){
+    if(lp_tier0_codepoint(T0,id)>=0)return NULL;
+    reader_want(r,id);
+    Ent *x=ent(r,id,0);
+    if(x && !x->state){fetch(r);x=ent(r,id,0);}
+    return x && x->state==1 ? x : NULL;
+}
+
+/* Tuple kind belongs to the composition. Vertex roles describe its children. */
+int reader_is_tuple(Reader *r,const lp_id *id){
+    Ent *x=reader_node(r,id);
+    return x && x->is_tuple;
+}
+
+/* Exclude claims and voices as lp_realize does for text. */
 size_t reader_parts(Reader *r,const lp_id *id,lp_id *out,size_t cap){
-    if((!out && cap) || lp_tier0_codepoint(T0,id)>=0)return 0;
-    reader_want(r,id);Ent *x=ent(r,id,0);if(x && !x->state)fetch(r);x=ent(r,id,0);if(!x || x->state!=1)return 0;
+    if(!out && cap)return 0;
+    Ent *x=reader_node(r,id);if(!x)return 0;
     size_t n=0;
     for(size_t i=0;i<x->nv && (!out || n<cap);i++){
         lp_realize_child *child=r->children.v+x->first+i;

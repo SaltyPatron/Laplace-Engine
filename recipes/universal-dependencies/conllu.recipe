@@ -32,8 +32,8 @@ attest DEPREL base of ^
 attest relation base of ^/^/^
 always
 # ID numbers the rows of one record and HEAD points at a row by it. Source key
-# values are written nowhere; tree heads retain canonical occurrence ordinals
-# so references to repeated equal words remain distinct within this record.
+# values are written nowhere. The signed head displacement from each word
+# distinguishes repeated equal words and remains independent of their spelling.
 key row ID within record
 when HEAD is 0
 omit HEAD
@@ -194,4 +194,7 @@ relate row DEPREL to HEAD alone
 always
 attest row MISC
 attest record note:translit note:text_en note:text_ortho note:text_orth note:text_transcription note:text_orig
-tree record row HEAD DEPREL
+# Keep the source's ordered analysis on the same sentence identity used by
+# other corpora. Each axis is independently addressable across new wordings.
+# The lexical claims above still carry their own counts and masks.
+annotations UPOS upos HEAD DEPREL deprel

@@ -22,6 +22,8 @@ int main(int argc, char **argv){
     for (char *p = exe; *p; p++) if (*p == '\\') *p = '/';
     { char tmp[4096]; if (!GetTempPathA(sizeof tmp, tmp)) return 2; snprintf(log, sizeof log, "%slaplace-os_run-%lu.log", tmp, (unsigned long)GetCurrentProcessId()); }
     int fails = 0; char line[64];
+    { char *av[] = { (char *)exe, "child-exit", "7", NULL };
+      if (os_run_logged(exe, av, NULL, NULL, NULL) != 7) fails++; }
     { char *av[] = { "C:/no/such/program.exe", NULL }; errno = 0;
       int r = os_run_logged("C:/no/such/program.exe", av, log, "LAPLACE_TEST", "1");
       printf("no such program: returned %d, errno %d (%s)\n", r, errno, strerror(errno)); if (r != -1 || errno != ENOENT) fails++; }

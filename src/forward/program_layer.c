@@ -152,7 +152,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         fprintf(st->trace_out, "[TIME] layer[%d] holds(%d,fan=%d)=%.1fms nh=%d\n", round, m, layer_fan, (t_lr1 - t_lr0) * 1000.0, nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
 
-    lp_prefetch_claim_heads(st->rd, fw, h, nh);
+    lp_index_internal_heads(st, h, nh);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     double *role_mul = malloc(sizeof(double) * (size_t)m);
     for (int i = 0; i < m; i++) role_mul[i] = 0.0;
@@ -162,7 +162,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (s < 0 || s >= m || hub[2 * s] || !h[r].claim || !h[r].stood) continue;
         if (lp_is_internal_metadata_path(st->c, h[r].path, (size_t)h[r].path_len)) continue;
         path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-        if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) continue;
+        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
         if (rn.n == 2) {
             int other_r = lp_tuple_other(rn.v, rn.n, &keys[s]);
             if (other_r >= 0) {
@@ -190,7 +190,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (s < 0 || s >= m || hub[2 * s] || !h[r].claim || !h[r].stood) continue;
         if (lp_is_internal_metadata_path(st->c, h[r].path, (size_t)h[r].path_len)) continue;
         path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-        if (rn.n < 2 || !head_read_rd(st->rd, fw, rn.v, rn.n)) continue;
+        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
         if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
                           lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
         int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
@@ -268,6 +268,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
         int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || broad_hub_fanout || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
+        note_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
         else if (!edge_lat) x->lateral_hop = 0;
         for (int w = 0; w < MAXOCC / 64; w++) {
@@ -345,6 +346,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                     xa->direct_support = cand_ds;
                 }
             }
+            note_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c);
             if (!xa->has_r) { xa->r = h[r].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[r].entity; }
             if (step_c > xa->chain_conf) xa->chain_conf = step_c;
         }
@@ -914,12 +916,10 @@ static int fork_choice(void *vc, const Claim *cl, int n){
     return pick;
 }
 
-int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, lp_rating *rating){
-    ClaimStanding last; int alt; ForkCtx fc = { st, word, 0, 0 };
-    chain_follow(st->pg, st->rd, (Firmware *)st->fw, word, reading, NULL, fork_choice, &fc, answer, &last, &alt);
-    if (alt < 0) return 0;
-    *rating = last.r;
-    return 1;
+int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, ClaimStanding *last){
+    int alt; ForkCtx fc = { st, word, 0, 0 };
+    int steps = chain_follow(st->pg, st->rd, (Firmware *)st->fw, word, reading, NULL, fork_choice, &fc, answer, last, &alt);
+    return alt >= 0 && steps > 0;
 }
 
 void lp_spectral_field_free(SpectralField *sf){

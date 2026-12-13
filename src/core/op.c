@@ -70,6 +70,7 @@ static const Param
     RECEIPT  = { "receipt", "--receipt", ARG_PATH, NULL, "FILE: what the turn did, for a program: one JSON object a line (resolve, each step, realize, witness), each written as it happens" },
     RESPONSE = { "response", NULL, ARG_TEXT, NULL, "response" },
     READ     = { "read", "--read", ARG_FLAG, NULL, "a read: nothing is witnessed" },
+    RECEIPT_STDOUT = { "receipt_stdout", "--receipt-stdout", ARG_FLAG, NULL, "emit turn events and measured work as NDJSON on stdout" },
     SEGMENTS = { "segments", "--segments", ARG_FLAG, NULL, "canonical word-segment occurrence IDs as JSON, including separators; no database" },
     LAYERS   = { "layers", "--layers", ARG_INT, "every layer", "N" },
     ZMIN     = { "z", "--z", ARG_REAL, "3", "zmin" },
@@ -140,7 +141,7 @@ static const Arg A_TREE[] = { O(RECIPES), O(GRAMMAR), { &NODES, 0, NULL, "400" }
 static const Arg A_TEXT[] = { O(SEGMENTS), { &TEXT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_FIRMWARE[] = { O(FIRMWARE), O(FW_OPERATION), END };
 static const Arg A_PULL[] = { O(CONNINFO), O(FIRMWARE), O(SEED), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
-static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(PROMPT_FILE), O(RECEIPT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
+static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_SAID[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(BY), O(AS_FILES), O(RECEIPT), { &PROMPT, ARG_REQUIRED, NULL, NULL }, { &RESPONSE, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_HOP[] = { O(CONNINFO), { &LIMIT, 0, NULL, "24" }, O(FIRMWARE), O(FAN), O(K),
                              { &TEXT, ARG_REQUIRED | ARG_MANY, "text | subject predicate object (? for a part left open)", NULL }, END };

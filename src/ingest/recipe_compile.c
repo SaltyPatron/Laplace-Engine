@@ -500,6 +500,8 @@ static void compile_semantic_paths(Say *say, const char *recipe){
         for (int j=0; j<say->layers[i].count; j++) path_register(say,say->layers[i].field[j]);
     }
     path_register(say, say->surface.tier); path_register(say, say->surface.row);
+    path_register(say, say->surface.tag); path_register(say, say->surface.head);
+    path_register(say, say->surface.relation);
     path_register(say, say->surface.key); path_register(say, say->surface.form);
     path_register(say, say->surface.adjoining); path_register(say, say->surface.verify);
     compile_targets(say, say->dis, say->ndis, recipe); compile_targets(say, say->val, say->nval, recipe);

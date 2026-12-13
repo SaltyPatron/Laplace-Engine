@@ -378,16 +378,25 @@ int lp_program_is_raw_uri_artifact(const char *tx, size_t tl, const uint8_t *pro
     return 1;
 }
 
+const char *lp_program_answer_exclusion(const State *st, const lp_highway *hw, const Cell *x){
+    if (!x) return "absent_from_field";
+    if (x->segment && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN])
+        return "segment_without_support";
+    if (x->bridge || (x->has_r && is_intermediate_chain_rel(st->fw, &x->rel))) return "intermediate";
+    if (x->has_r && internal_head(st, &x->rel) && lp_id_eq(&x->evidence, &(lp_id){{0}}))
+        return "firmware_internal_bank";
+    for (int i = 0; i < st->nocc; i++) if (lp_id_eq(&st->occ[i], &x->id)) return "prompt_occurrence";
+    for (int k = 0; k < st->nspans; k++) if (lp_id_eq(&st->spans[k], &x->id)) return "prompt_span";
+    return lp_program_is_realizable_id(st, hw, &x->id) ? NULL : "unrenderable_identifier";
+}
+
 int lp_program_is_realizable_answer_cell(const State *st, const lp_highway *hw, const Cell *x){
-    if (!x || (x->segment && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN])) return 0;
-    if (x->bridge || (x->has_r && is_intermediate_chain_rel(st->fw, &x->rel))) return 0;
-    for (int i = 0; i < st->nocc; i++) if (lp_id_eq(&st->occ[i], &x->id)) return 0;
-    for (int k = 0; k < st->nspans; k++) if (lp_id_eq(&st->spans[k], &x->id)) return 0;
-    return lp_program_is_realizable_id(st, hw, &x->id);
+    return lp_program_answer_exclusion(st, hw, x) == NULL;
 }
 
 int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const lp_id *id){
     if (!st || !st->rd || !id) return 0;
+    if (reader_is_tuple(st->rd, id)) return 1;
     lp_id parts[16];
     size_t np = reader_parts(st->rd, id, parts, 16);
     if (np < 2) return 0;

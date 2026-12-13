@@ -379,7 +379,7 @@ int chain_follow(PGconn *pg, Reader *rd, Firmware *fw, const lp_id *word, const 
             if (z == 0 && reading) for (int k = 0; k < n; k++) if (lp_id_eq(&cl[k].part[cl[k].np - 1], reading)) { take = k; break; }
             if (take < 0 && fork && n > 1) take = fork(fork_ctx, cl, n);        /* what the context supports, when it tells the branches apart */
             if (take < 0) { take_top(cl, n, 1, fw, seed); take = 0; }
-            *last = (ClaimStanding){ cl[take].r, cl[take].matches }; cur = cl[take].part[cl[take].np - 1]; steps++; free(cl);
+            *last = (ClaimStanding){ cl[take].r, cl[take].matches, cl[take].id }; cur = cl[take].part[cl[take].np - 1]; steps++; free(cl);
         }
         if (steps == fw->nchain[*alt]) { *answer = cur; return steps; }
     }

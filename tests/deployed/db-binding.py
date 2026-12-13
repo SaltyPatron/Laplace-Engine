@@ -59,7 +59,7 @@ def main():
         dog, warm, cat, cold = words
         (root / 'facts.tsv').write_text(f'{dog}\t{warm}\n{cat}\t{cold}\n{dog}\t{warm}\n', encoding='utf-8', newline='\n')
         fx.forget()
-        report = fx.run('ingest', '-j', '2', name).stdout
+        report = fx.run('ingest', '-j', '2', name).stderr
         assert 'mismatched 0' in report, report
         witness = re.search(r'its ID, the witness\s+([a-f0-9]{32})', report)
         assert witness, report

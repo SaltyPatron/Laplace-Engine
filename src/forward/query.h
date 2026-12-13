@@ -15,6 +15,8 @@ enum { FW_E_GROUNDS, FW_E_CONTINUITY, FW_E_AGREE, FW_E_COOCCUR, FW_E_WALKS, FW_E
 #define FW_NAMES 128
 #define FW_TAKES 16
 #define FW_WEIGHS 128
+enum { FB_PREDICATE, FB_LEMMA, FB_SENSE, FB_SLOT, FB_ALIAS, FB_PRON_TYPE, FB_INTERROGATIVE,
+       FB_AUX, FB_PASSIVE_AUX, FB_DET, FB_VOICE, FB_PASSIVE, FB_AGENT, FB_CASE, FB_ARG_PREFIX, FB_NULL_ARGUMENT, FB_COUNT };
 typedef struct {
     char path[4200];
     double k, lambda;                                 /* how far below its rating a standing must hold; the tax on a hop */
@@ -36,6 +38,8 @@ typedef struct {
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
     char negate[FW_NAMES][96], negate_relation[FW_NAMES][96], scope_stop[FW_NAMES][96]; int nnegate, nnegate_relation, nscope_stop;
     char only_predicate[FW_NAMES][96]; int nonly_predicate;
+    char frame[FB_COUNT][96]; int nframe;
+    char internal_bank[FW_NAMES][96]; int ninternal_bank;
     char prevalence[96]; int prevalence_pair;      /* prevalence_pair: the count is of the pair [word, concept] itself */                              /* the relation by which a source counts a word's concepts (a tagged corpus): the prior of a fork */   /* when any is named, only strands whose relation is one of these are read: one head, or a few, alone */
     struct { int what, n; } take[FW_TAKES]; int ntake; /* a pull's steps, in order */
     char weigh_name[FW_WEIGHS][96]; double weigh[FW_WEIGHS]; int nweigh;
@@ -45,11 +49,11 @@ typedef struct {
     char up[FW_CHAIN][96]; int nup; char language[2][96];
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
-    struct { int ready; lp_id image_id; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
+    struct { int ready; lp_id image_id; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */
 typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t matches; double conf; int position; } Claim;   /* a claim is a tuple: a pair, three parts, or a longer path */
-typedef struct { lp_rating r; int64_t matches; } ClaimStanding;
+typedef struct { lp_rating r; int64_t matches; lp_id claim; } ClaimStanding;
 const char *firmware_path(void);                     /* LAPLACE_FIRMWARE, or firmware/program.firmware beside the recipes */
 Firmware firmware_for(const char *path, int op);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
@@ -57,6 +61,7 @@ const Firmware *firmware_ids(Firmware *);            /* the firmware's names as 
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap);
 typedef struct { lp_id sense, gloss, eq[4]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
 int lexicalization_of(lp_text *, const Firmware *, Lexicalization *);
+const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id);
 void firmware_say(const Firmware *, int op);
 lp_ref entity_named(lp_text *, const char *text, lp_ref *parts, size_t cap, size_t *np);      /* a text's trunk, computed here */
 void   show_ref(const char *label, const lp_ref *r);

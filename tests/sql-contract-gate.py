@@ -10,7 +10,10 @@ MCP_NATIVE = ROOT.parent / "Laplace-MCP" / "native"
 ALLOWED_PQ = {"pg_contract.c", "pg_plan.c", "pg.c"}
 ALLOWED_SQL = {"sql_catalog.def", "pg_contract.c", "pg_plan.c"}
 
-PQ_CALL_RE = re.compile(r"\b(PQexec|PQexecParams|PQprepare|PQexecPrepared)\s*\(")
+PQ_CALL_RE = re.compile(
+    r"\b(PQexec|PQexecParams|PQprepare|PQexecPrepared|PQsendQuery|"
+    r"PQsendQueryParams|PQsendPrepare|PQsendQueryPrepared)\s*\("
+)
 LEGACY_CALL_RE = re.compile(
     r"\b(ask|ask_once|ask_try|db_ask|db_exec|db_exec_params|db_sql|ids_param|over_ids|db_binding|db_command|db_command_binary|arg_int|arg_f64|api_q1|api_q2)\s*\("
 )
@@ -108,7 +111,7 @@ def tokenize_c(text: str):
             if end < 0:
                 break
             newlines = text[i : end + 2].count("\n")
-            code_out.extend("\n" * newlines)
+            code_out.append(" " + "\n" * newlines)
             line += newlines
             i = end + 2
             continue
@@ -144,17 +147,16 @@ def tokenize_c(text: str):
 def check_file(path: Path, violations: list[str]) -> None:
     text = path.read_text(encoding="utf-8", errors="replace")
     code, strings = tokenize_c(text)
-    name = path.name
-
-    for idx, raw_line in enumerate(code.splitlines(), 1):
-        m = PQ_CALL_RE.search(raw_line)
-        if m and name not in ALLOWED_PQ:
+    owner = path.parent == ROOT / "src" / "db"
+    if not (owner and path.name in ALLOWED_PQ):
+        for m in PQ_CALL_RE.finditer(code):
+            idx = code.count("\n", 0, m.start()) + 1
             violations.append(f"{path}:{idx}: direct libpq call {m.group(1)}() outside contract owner")
-        m = LEGACY_CALL_RE.search(raw_line)
-        if m:
-            violations.append(f"{path}:{idx}: forbidden legacy SQL wrapper {m.group(1)}()")
+    for m in LEGACY_CALL_RE.finditer(code):
+        idx = code.count("\n", 0, m.start()) + 1
+        violations.append(f"{path}:{idx}: forbidden legacy SQL wrapper {m.group(1)}()")
 
-    if name not in ALLOWED_SQL:
+    if not (owner and path.name in ALLOWED_SQL):
         for line_no, literal in strings:
             for pat in SQL_PATTERNS:
                 if pat.search(literal):
@@ -184,7 +186,7 @@ def main() -> int:
         return 1
 
     scope = "Laplace-Engine + Laplace-MCP" if MCP_NATIVE.is_dir() else "Laplace-Engine"
-    print(f"sql-contract-gate: OK ({scope}; zero inline SQL, zero legacy wrappers, zero bypasses)")
+    print(f"sql-contract-gate: OK ({scope}; no prohibited source patterns detected)")
     return 0
 
 

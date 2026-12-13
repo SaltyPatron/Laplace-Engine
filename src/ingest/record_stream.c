@@ -360,6 +360,7 @@ static void read_records(RecordPipeline *pipeline){
          * A large file can be making progress before its first rows commit. */
         pipeline->file->records = ordinal;
         if (scopes) consumed = s_scope_stream_consumed(&records);
+        pipeline->file->framed_bytes = byte_at + consumed;
         if (records.file_layout) {
             Layout *next = records.file_layout; records.file_layout = NULL;
             if (!has_header) { header_mark = records.header_mark; has_header = 1; }

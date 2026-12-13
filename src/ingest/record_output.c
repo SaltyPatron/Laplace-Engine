@@ -202,6 +202,8 @@ static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t ro
 
 void record_emit_layers(RecordWorker *worker, const SemanticRecord *record, int32_t root){
     const Say *program=worker->s;
+    if (program->surface.tag[0] && record_field_matches(&record->n[root],program->surface.tier))
+        record_surface_annotations(worker,record,root);
     int selected=0;
     for(int i=0;i<program->nlayers && !selected;i++) selected=record_field_matches(&record->n[root],program->layers[i].tier);
     if(!selected)return;

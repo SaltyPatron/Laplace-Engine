@@ -269,24 +269,18 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     LpForwardResult fres = { 0 };
     int rc = lp_forward_execute(&freq, &fres);
 
-    /* Integer-conserved Fisher attribution over supporting claims and emitted tokens when DB attested them */
-    if (rc == 0 && fres.n_emitted > 0 && pg) {
-        int natt = 0, nattr = 0;
-        lp_id *attr_ids = malloc(sizeof(lp_id) * (size_t)fres.n_emitted * 2);
-        for (int i = 0; i < fres.n_emitted && attr_ids; i++) {
-            const lp_id cand[2] = {
-                fres.emitted_claims ? fres.emitted_claims[i] : fres.emitted[i],
-                fres.emitted[i]
-            };
-            for (int c = 0; c < 2; c++) {
-                if (lp_id_eq(&cand[c], &(lp_id){{0}})) continue;
-                int dup = 0;
-                for (int k = 0; k < nattr && !dup; k++) dup = lp_id_eq(&attr_ids[k], &cand[c]);
-                if (!dup) attr_ids[nattr++] = cand[c];
-            }
+    /* A route and an emitted entity can have unrelated witnesses. Only
+     * realized support claims participate in answer attribution. */
+    if (rc == 0 && fres.n_emitted > 0 && fres.emitted_claims && pg) {
+        int natt = 0;
+        lp_idmap *claims = lp_idmap_new();
+        for (int i = 0; i < fres.n_emitted; i++) {
+            const lp_id *claim = &fres.emitted_claims[i];
+            if (!lp_id_eq(claim, &(lp_id){{0}})) lp_idmap_put(claims, claim, NULL);
         }
-        Attested *att = (attr_ids && nattr > 0) ? attested(pg, attr_ids, nattr, &natt, NULL) : NULL;
-        free(attr_ids);
+        int nattr = (int)lp_idmap_count(claims);
+        Attested *att = nattr ? attested(pg, lp_idmap_keys(claims), nattr, &natt, NULL) : NULL;
+        lp_idmap_free(claims);
         if (att && natt > 0) {
             LpWitnessShare wsh[64];
             int nw = witness_attribution_bp(att, natt,

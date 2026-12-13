@@ -54,19 +54,23 @@ def main():
                                                      '# No provisional entries are currently defined.\n',
                                                      encoding='utf-8', newline='\n')
         fx.forget()
-        log = fx.work / 'logs/ingest' / f'{source}.log'
 
         def ingest(progress=None, **env):
             if progress:
                 env['LAPLACE_INGEST_PROGRESS_PATH'] = str(progress)
-            fx.run('ingest', '-j', '2', source, env=env)
-            return log.read_text(encoding='utf-8', errors='replace')
+            result = fx.run('ingest', '-j', '2', source, env=env)
+            return result.stdout + result.stderr
 
         # Cross grammar-framed windows so the last row updates an earlier cumulative series rather than duplicating
         # or adding its total again.
         progress = fx.scratch / 'progress.jsonl'
         ingest(progress, LAPLACE_RECORD_WINDOW_BYTES='1')
         receipts = frames(progress)
+        offsets = [f['bytes_done'] for f in receipts]
+        assert offsets == sorted(offsets), 'progress went backwards'
+        assert any(0 < f['bytes_done'] < f['bytes_total'] and f['event'] == 'progress'
+                   for f in receipts), 'record windows never reported intermediate byte progress'
+        assert offsets[-1] == sum(p.stat().st_size for p in root.iterdir() if p.is_file()), offsets
         complete = [f for f in receipts if f['event'] == 'complete']
         assert len(complete) == 1, f'no single complete frame: {receipts}'
         last = complete[0]

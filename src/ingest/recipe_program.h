@@ -41,6 +41,7 @@ typedef struct { char tier[32], name[64]; double from, to; int mapped; } Score;
 typedef struct { char name[64]; int op; char val[128]; regex_t re; } Where;
 typedef struct {
     char tier[32], row[32], key[64], form[64], separator[16], adjoining[64], adjoining_value[64], verify[64];
+    char tag[64], tag_bank[64], head[64], relation[64], relation_bank[64];
     uint16_t separator_length, adjoining_length;
     uint8_t thing, linear, preserve_spacing;
     const lp_layout *flags; const lp_field *white_space;

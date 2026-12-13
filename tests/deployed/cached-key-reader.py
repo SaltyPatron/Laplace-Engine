@@ -51,8 +51,7 @@ def main():
 
             def run():
                 result = fx.run('ingest', '-j', '2', name)
-                log = fx.work / 'logs/ingest' / f'{name}.log'
-                return result.stdout + result.stderr + (log.read_text(encoding='utf-8', errors='replace') if log.exists() else '')
+                return result.stdout + result.stderr
 
             run()
             providers = fx.trunks(name)

@@ -10,6 +10,7 @@ static struct {
     int explicit_out;
     uint64_t bytes;
     uint64_t bytes_total;
+    uint64_t *reported;
     double started_at;
     LoadStats *stats;
     const char *source;
@@ -166,19 +167,40 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
     }
 
     ingest_progress.files = files; ingest_progress.stats = stats;
-    ingest_progress.state = calloc((size_t)(nfiles > 0 ? nfiles : 1), 1);
-    if (!ingest_progress.state) { perror("ingest progress state"); fclose(ingest_progress.out); ingest_progress.out = NULL; return 1; }
+    size_t slots = nfiles > 0 ? (size_t)nfiles : 1;
+    ingest_progress.state = calloc(slots, 1);
+    ingest_progress.reported = calloc(slots, sizeof(uint64_t));
+    if (!ingest_progress.state || !ingest_progress.reported) {
+        perror("ingest progress state"); free(ingest_progress.state); free(ingest_progress.reported);
+        fclose(ingest_progress.out); ingest_progress.out = NULL; return 1;
+    }
+    int unknown = 0;
     for (int i = 0; i < nfiles; i++) if (!files[i].skipped) {
         if (!ingest_progress.source && files[i].source) ingest_progress.source = files[i].source->name;
         ingest_progress.total++;
-        if (sizes) ingest_progress.bytes_total += sizes[i];
+        /* The scheduling budget estimates gzip expansion. It is not a byte count. */
+        size_t length = strlen(files[i].path);
+        if (files[i].known) ingest_progress.bytes_total += files[i].bytes;
+        else if (!sizes || !sizes[i] || (length > 3 && !strcmp(files[i].path + length - 3, ".gz"))) unknown = 1;
+        else ingest_progress.bytes_total += sizes[i];
         if (files[i].known) { ingest_progress.state[i] = 2; ingest_progress.done++; ingest_progress.bytes += files[i].bytes; }
     }
     if (!ingest_progress.source && nfiles > 0 && files[0].path) ingest_progress.source = files[0].path;
+    if (unknown) ingest_progress.bytes_total = 0;
     progress_write("inventory", NULL, NULL, NULL);
     for (int i = 0; i < nfiles; i++) if (!files[i].skipped && files[i].known)
         progress_write("file-known", &files[i], NULL, NULL);
     return 0;
+}
+
+/* Count each byte once, even if a deferred file emits more than one frame
+ * at the same offset or a later database flush reports the whole file. */
+static void progress_input(File *file, uint64_t offset) {
+    uint64_t *prior = &ingest_progress.reported[file - ingest_progress.files];
+    if (offset > *prior) {
+        ingest_progress.bytes += offset - *prior;
+        *prior = offset;
+    }
 }
 
 static void progress_file_known(File *file) {
@@ -189,7 +211,7 @@ static void progress_file_known(File *file) {
         if (*state != 2) {
             *state = 2;
             ingest_progress.done++;
-            ingest_progress.bytes += file->bytes;
+            progress_input(file, file->bytes);
             progress_write("file-known", file, NULL, NULL);
         }
     }
@@ -210,10 +232,13 @@ static void progress_file(const char *event, File *file) {
             /* A curated file can be fully read without producing content,
              * as with Unicode's comments-only NamedSequencesProv.txt. */
             if (*state != 2 && !file->partial) {
-                *state = 2; ingest_progress.done++; ingest_progress.bytes += file->bytes;
+                *state = 2; ingest_progress.done++; progress_input(file, file->bytes);
                 progress_write(event, file, NULL, NULL);
             }
-        } else progress_write(event, file, NULL, NULL);
+        } else {
+            if (*state != 2) progress_input(file, file->framed_bytes);
+            progress_write(event, file, NULL, NULL);
+        }
     }
 }
 
@@ -225,6 +250,6 @@ static void progress_phase(const char *event, const lp_id *source_id) {
 static void progress_end(const char *event, const lp_id *source_id, const char *error) {
     if (!ingest_progress.out) return;
     progress_write(event, NULL, source_id, error);
-    fclose(ingest_progress.out); free(ingest_progress.state);
+    fclose(ingest_progress.out); free(ingest_progress.state); free(ingest_progress.reported);
     memset(&ingest_progress, 0, sizeof ingest_progress);
 }

@@ -3,6 +3,7 @@
  * separator and adjacency policy are compiled from the recipe. */
 #include "record_surface.h"
 #include "record_values.h"
+#include "record_output.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,6 +81,67 @@ static SurfaceRows rows_of(RecordWorker *worker, const SemanticRecord *record, i
     }
     if (!previous || covered>previous) invalid_surface(worker,"incomplete surface sequence");
     return out;
+}
+/* A sentence witnesses its ordered analyses. The values of either axis
+ * can be shared across sentences with entirely different vocabulary.
+ * No recursive head expansion, source keys or duplicate lexical votes. */
+static void emit_axis(RecordWorker *worker, Ref sentence, const char *name, Ref *values, uint32_t n){
+    Ref layer=n==1 ? values[0] : compose(values,n,ref_above(values,n));
+    Ref claim[]={sentence,record_text((const uint8_t *)name,strlen(name)),layer};
+    record_emit_claim_once(worker,claim,3);
+}
+
+void record_surface_annotations(RecordWorker *worker,const SemanticRecord *record,int32_t root){
+    const SurfaceProgram *p=&worker->s->surface;
+    Ref sentence;
+    if (!record_thing(worker,record,root,&sentence,0))
+        invalid_surface(worker,"annotations require a sentence");
+    size_t mark=scratch_mark();
+    SurfaceRows rows=rows_of(worker,record,root);
+    uint32_t n=0;
+    for (uint32_t i=0;i<rows.count;i++) if (rows.rows[i].kind==SURFACE_WORD) n++;
+    Ref *tags=scratch_alloc(n*sizeof(Ref)), *arcs=scratch_alloc(n*sizeof(Ref));
+    const lp_bank *bank=HW ? lp_highway_bank(HW,p->relation_bank) : NULL;
+    const lp_bank *tag_bank=HW ? lp_highway_bank(HW,p->tag_bank) : NULL;
+    if (HW && (!bank || strcmp(bank->carrier,"occurrence") || !tag_bank || strcmp(tag_bank->carrier,"entity")))
+        invalid_surface(worker,"unknown annotation bank or incompatible carrier");
+    uint32_t nt=0,na=0;
+    for (uint32_t i=0;i<rows.count;i++){
+        const SurfaceRow *row=&rows.rows[i];
+        /* Multiword forms and enhanced empty nodes are not basic word
+         * positions. rows_of has checked the consecutive word ordinals. */
+        if (row->kind!=SURFACE_WORD) continue;
+        int32_t tag=record_select_first(record,row->scope,p->tag);
+        if (tag>=0 && record_value(worker,record,tag,&tags[nt],0)){
+            tags[nt].said=0;
+            nt++;
+        }
+        const SemanticValue *head=scalar(record,record_select_first(record,row->scope,p->head));
+        uint32_t target=0,at=0;
+        int32_t relation=record_select_first(record,row->scope,p->relation);
+        Ref label;
+        if (!head || !number(head->val,head->vlen,&at,&target) || at!=head->vlen ||
+            relation<0 || !record_value(worker,record,relation,&label,0)) continue;
+        if (target>n) continue; /* existing refer resolution reports the dangling key */
+        if (target==row->first) invalid_surface(worker,"self-referential basic head");
+        int64_t delta=target ? (int64_t)target-row->first : 0;
+        char offset[24];
+        int len=snprintf(offset,sizeof offset,"%lld",(long long)delta);
+        Ref pair[]={label,record_text((const uint8_t *)offset,(size_t)len)};
+        pair[0].said=pair[1].said=0;
+        Ref arc=compose(pair,2,ref_above(pair,2));
+        arc.said=0;
+        if (bank){
+            int64_t slot=lp_highway_slot(HW,bank->list,&label.id);
+            if (slot>=0) table_mark_bank(&arc.id,bank,(uint32_t)slot);
+        }
+        arcs[na++]=arc;
+    }
+    /* A partial layer would shift later occurrences. Token testimony is
+     * independent, including for sources that supply only one axis. */
+    if (nt==n && n) emit_axis(worker,sentence,p->tag_bank,tags,n);
+    if (na==n && n) emit_axis(worker,sentence,p->relation_bank,arcs,n);
+    scratch_restore(mark);
 }
 static int surface_row(const SurfaceRow *row, uint32_t *covered){
     if (row->kind==SURFACE_EMPTY) return 0;

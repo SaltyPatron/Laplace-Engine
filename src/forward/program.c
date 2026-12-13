@@ -48,6 +48,32 @@ static int build_operand_anchor_mask(const State *st, const lp_highway *hw, cons
     return cnt;
 }
 
+/* Identify a shared anchor from separate witnessed path pairs. Never infer it
+ * merely from word order, language, or the union of unrelated routes. */
+static Bits shared_trajectory_anchors(const State *st, const Field *fd, const lp_highway *hw, Bits operands){
+    Bits shared = {0};
+    for (int i = 0; i < st->nocc; i++) {
+        if (!((operands.w[i >> 6] >> (i & 63)) & 1)) continue;
+        Bits peers = {0};
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *x = &fd->c[z];
+            const Bits *sup = &x->trajectory_support;
+            if (x->traj_votes < 2 || !((sup->w[i >> 6] >> (i & 63)) & 1) ||
+                bit_count_and(sup, &operands) != 2 || !lp_program_is_realizable_answer_cell(st, hw, x)) continue;
+            for (int w = 0; w < MAXOCC / 64; w++) peers.w[w] |= sup->w[w] & operands.w[w];
+        }
+        int first = -1, last = -1;
+        for (int j = 0; j < st->nocc; j++) {
+            if (j == i || !((peers.w[j >> 6] >> (j & 63)) & 1)) continue;
+            if (first < 0) first = j;
+            last = j;
+        }
+        if (first >= 0 && last > first && lp_program_prompt_anchors_coordinated(st, hw, first, last))
+            bit_set(&shared, i);
+    }
+    return shared;
+}
+
 /* Check whether all remaining open operand anchors already have non-emitted, non-skipped, non-lateral attested answer cells in fd (Forward 20.12). */
 static int open_anchors_covered_in_field(const State *st, const Field *fd, const lp_highway *hw, const Bits *open_ops,
                                          const lp_id *emitted, int nemit, const lp_id *skipped, int nskipped){
@@ -157,7 +183,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     size_t occurrences = 0;
     Ref pr = text_occurrences(CTX[0], req->prompt_text, req->prompt_len, st->occ, MAXOCC, &occurrences);
-    st->prompt = pr.id;
+    st->prompt = pr.id; st->prompt_tier = pr.tier;
     out->prompt_id = pr.id;
     out->firmware_id = fw.id.image_id;
     if (occurrences > MAXOCC) {
@@ -252,6 +278,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     const char *disposition = "nothing responds";
     Field fd = { 0 }; Curve near[8]; int nnear = 0;
 
+    FrameProjection projection = { .ordinal = -1 };
     int ungrounded_oov = 0;
     {
         double tc = now();
@@ -312,6 +339,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
         if (nb) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
 
+        if (req->receipt_out) {
+            for (int k = 0; k < nb; k++) for (int i = 0; i < st->nocc; i++) {
+                if (!lp_id_eq(&st->occ[i], &bkeys[k])) continue;
+                st->key_probed[i] = 1;
+                st->key_saturated[i] = hub[2*k] != 0;
+            }
+        }
         int *seq_of = malloc(sizeof(int) * (size_t)(nb ? nb : 1));
         for (int i = 0; i < nb; i++) seq_of[i] = i;
         couple_ingest_holds(st, &fd, hh, nh, hub, bkeys, seq_of, nb, bocc, R_CLAIM);
@@ -330,13 +364,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (can_spend_probes(st, 3) && (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST))
             resolve_prompt_langs(st, &fd);
 
+        receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st);
         if (st->trace_out) {
             double couple_ms = (now() - tc) * 1000.0;
             double t_tr = now();
             char idt[33]; lp_id_hex(&pr.id, idt);
             fprintf(st->trace_out, "RESOLVE    prompt %s, tier %d, %d occurrences; session \"%s\" of %s, turn %d (%d before it, %d discourse entities)\n",
                     idt, pr.tier, st->nocc, session, user, ordinal, nturn, st->ndisc);
-            receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn);
             if (!st->prompt_text) {
                 lp_id pref[MAXOCC]; size_t npref = 0;
                 for (int i = 0; i < st->nocc; i++) if (st->composed[i]) pref[npref++] = st->occ[i];
@@ -375,8 +409,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             if (!grounded_i) ungrounded_oov = 1;
         }
+        projection = lp_program_frames(st, req->receipt_out);
         double t_lay0 = now();
-        for (int round = 1; !ungrounded_oov && round < fw.rounds && can_spend_probes(st, 2); round++) {
+        for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && can_spend_probes(st, 2); round++) {
             lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
             int fresh_n = layer_round(st, &fd, round, hm);
             if (st->trace_out) heads_say(st, hm, "heads");
@@ -385,10 +420,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         double t_lay1 = now();
         st->npos = st->nocc;
-        if (!ungrounded_oov && fw.walks > 0 && fw.steps > 0 && can_spend_probes(st, fw.steps + 6))
+        if (!projection.active && !ungrounded_oov && fw.walks > 0 && fw.steps > 0 && can_spend_probes(st, fw.steps + 6))
             lp_program_walk(st, 0, st->nocc);
         double t_wk1 = now();
-        if (!ungrounded_oov && can_spend_probes(st, 2))
+        if (!projection.active && !ungrounded_oov && can_spend_probes(st, 2))
             context(st, 0, st->nocc);
         double t_ctx1 = now();
         if (!ungrounded_oov)
@@ -403,7 +438,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     Readings R; lp_program_readings_build(st, &fd, bind, &R);
     Next nx0[64]; int nn0 = 0;
 
-    if (!ungrounded_oov && can_spend_probes(st, 1) && st->nocc > 0 && !(st->witness_scoped && st->nwitness_scope <= 0)) {
+    if (!projection.active && !ungrounded_oov && can_spend_probes(st, 1) && st->nocc > 0 && !(st->witness_scoped && st->nwitness_scope <= 0)) {
         nn0 = follows(st, nx0, 64);
         for (int p = 0; p < st->nocc; p++) {
             if (bind[p].ncand) {
@@ -462,6 +497,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     int init_fa = -1, init_la = -1;
     int n_init_operands = build_operand_anchor_mask(st, hw, &st->open, mean_role, &init_operand_mask, &init_fa, &init_la);
     int prompt_was_coordinated = (n_init_operands >= 2) ? lp_program_prompt_anchors_coordinated(st, hw, init_fa, init_la) : 0;
+    Bits shared = {0};
+    if (prompt_was_coordinated && fw.combine_clauses && n_init_operands > 2) {
+        shared = shared_trajectory_anchors(st, &fd, hw, init_operand_mask);
+        if (bit_count_and(&shared, &shared) != 1) shared = (Bits){0};
+        bit_clear(&init_operand_mask, &shared);
+    }
 
     double t_sc0 = now();
     int fd_before_scan = fd.n;
@@ -484,11 +525,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 need_scan = 0;
         }
     }
-    if (!ungrounded_oov && need_scan && can_spend_probes(st, 4) && ncentre > 0) {
+    if (!projection.active && !ungrounded_oov && need_scan && can_spend_probes(st, 4) && ncentre > 0) {
         lp_program_scan(st, &fd, centre, ncentre);
         if (fd.n > fd_before_scan) lp_spectral_field_build(st, &fd);
     }
     double t_sc1 = now();
+    lp_program_receipt_frontier(req->receipt_out, st, &fd, hw);
     if (want_times && st->trace_out)
         fprintf(st->trace_out, "[TIME] follows+orient=%.1fms scan=%.1fms\n",
                 (t_sc0 - t_fol0) * 1000.0, (t_sc1 - t_sc0) * 1000.0);
@@ -496,6 +538,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     disposition = ungrounded_oov ? "abstained: unknown entity in prompt has no grounding in substrate" : (nbound || fd.n) ? "unresolved" : (st->refused && !fd.n) ? "refused: blocked by active firmware policy" : capped ? "resource-bounded: no joint binding among the candidates weighed" : "unresolved: nothing responds in scope";
     int budget = ungrounded_oov ? 0 : max_emit_eff;
+    if (projection.active) {
+        if (projection.reason) { budget = 0; disposition = projection.reason; }
+        else budget = max_emit_eff;
+    }
     int owed0 = lp_owed(st, &st->open, &st->open);
     double conf_sum = 0.0;
     double *basis_raw = calloc(LP_NOVELTY_DIM * LP_NOVELTY_DIM, sizeof(double));
@@ -541,10 +587,20 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
         if (!bit_count_and(&content_mask, &content_mask)) content_mask = anchor_mask;
+        Bits clause_operands = content_mask;
+        int shared_clause = bit_count_and(&shared, &st->open) > 0 &&
+                            bit_count_and(&content_mask, &init_operand_mask) > 0;
+        if (shared_clause) {
+            for (int w = 0; w < MAXOCC / 64; w++) content_mask.w[w] |= shared.w[w];
+            anchor_mask = content_mask;
+        }
         int multi_anc_prompt = bit_count_and(&content_mask, &content_mask) >= 2;
 
         size_t pcap = (size_t)fd.n + 192;
         Prop *pp = malloc(sizeof(Prop) * pcap); int np = 0;
+        if (projection.active) {
+            pp[np++] = projection.proposal;
+        } else {
         Next nx[64];
         int nn = (step == 0) ? nn0 : ((!step_in_memory_frontier && can_spend_probes(st, 1)) ? follows(st, nx, 64) : 0);
         if (step == 0 && nn0) memcpy(nx, nx0, sizeof(Next) * (size_t)nn0);
@@ -625,9 +681,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             int got_ok = 0;
             for (int ci = 0; ci < max_try && got_ok < max_ok && np < (int)pcap; ci++) {
                 int idx = cand_occ[ci];
-                lp_id ans; lp_rating rt;
+                lp_id ans; ClaimStanding last;
                 const lp_id *rd_id = (bind[idx].choice >= 0) ? &fd.c[bind[idx].choice].id : NULL;
-                if (chain_from(st, &st->occ[idx], rd_id, &ans, &rt)) {
+                if (chain_from(st, &st->occ[idx], rd_id, &ans, &last)) {
+                    if (!lp_program_is_realizable_id(st, hw, &ans)) continue;
                     int already = 0;
                     for (int k = 0; k < nemit && !already; k++) already = lp_id_eq(&emitted[k], &ans);
                     for (int k = 0; k < nskipped && !already; k++) already = lp_id_eq(&skipped[k], &ans);
@@ -635,7 +692,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     for (int k = 0; k < np && !already; k++) already = lp_id_eq(&pp[k].id, &ans);
                     if (already) continue;
                     Prop cp; memset(&cp, 0, sizeof cp); cp.id = ans; cp.kind = P_CHAIN; cp.occ = idx; cp.shape = INFINITY;
-                    cp.conf = lp_confidence(&rt, fw.k); bit_set(&cp.by[CH_STRAND], idx); cp.agree = 1;
+                    cp.chain_claim = last.claim;
+                    cp.conf = lp_confidence(&last.r, fw.k); bit_set(&cp.by[CH_STRAND], idx); cp.agree = 1;
                     cp.cont = 0; cp.tier = 0;
                     cp.grounds = lp_owed(st, &cp.by[CH_STRAND], &st->open);
                     if (cp.grounds == 0) cp.grounds = (int)(st->role[idx] * 1000.0 + 0.5);
@@ -711,6 +769,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
 
+        }
         if (!np) {
             free(pp);
             if (!nemit && nambig > 0 && fw.tie == FW_TIE_ASK && strncmp(disposition, "abstained:", 10) != 0) {
@@ -724,7 +783,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             break;
         }
         qsort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
-        if (np > 0 && st->rd) {
+        if (np > 0 && !projection.active && st->rd) {
             size_t npre = (size_t)(np < 128 ? np : 128);
             lp_id top_ids[128];
             for (size_t z = 0; z < npre; z++) top_ids[z] = pp[z].id;
@@ -843,7 +902,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 free(csal);
             }
 
-            if (step == 0 && np > 0 && !prompt_was_coordinated) {
+            if (np > 0 && (shared_clause || (step == 0 && !prompt_was_coordinated))) {
                 int pos_anc[MAXOCC], n_pos_anc = 0, first_anc = -1, last_anc = -1;
                 for (int i = 0; i < st->nocc; i++) {
                     if (!((anchor_mask.w[i >> 6] >> (i & 63)) & 1) || st->polarity[i] < 0) continue;
@@ -858,7 +917,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     }
                     if (!dup) pos_anc[n_pos_anc++] = i;
                 }
-                if (n_pos_anc >= 2 && !lp_program_prompt_anchors_coordinated(st, hw, first_anc, last_anc)) {
+                if (n_pos_anc >= 2 && (shared_clause || !lp_program_prompt_anchors_coordinated(st, hw, first_anc, last_anc))) {
                     double max_bridge_df = (double)(fw.fan > 0 ? fw.fan : 4096);
                     int jkeep = 0;
                     int scan_lim = (int)npre < np ? (int)npre : np;
@@ -1009,7 +1068,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         Prop sel = pp[pick]; free(pp);
 
         lp_id realize_id = sel.id;
-        {
+        if (sel.kind != P_BOUND) {
             lp_id rparts[4];
             size_t rnp = reader_parts(st->rd, &sel.id, rparts, 4);
             int rl0 = 0, rl1 = 0; uint32_t rs0 = 0, rs1 = 0;
@@ -1017,14 +1076,42 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             int head_is_tag = hw && rnp == 2 && (lp_highway_bank_of(hw, &rparts[0], NULL) || lp_reading_of(hw, &rparts[0], &rl0, &rs0));
             if (rnp == 2 && tail_is_tag && !head_is_tag) realize_id = rparts[0];
         }
-        reader_want(st->rd, &realize_id);
-        char *tx = reader_text(st->rd, &realize_id, 400);
-        size_t tl = tx ? strlen(tx) : 0;
-        int echo_skip = lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
+        char *tx = NULL;
+        size_t tl = 0;
+        if (sel.kind == P_BOUND) {
+            /* Only the UAX occurrence that supplied the answer may echo. This
+             * works for a novel name without asking the DB to render an OOV ID. */
+            int i = sel.occ;
+            if (i >= 0 && i < st->nocc && req->prompt_text && st->occ_len[i] &&
+                st->occ_off[i] < req->prompt_len && st->occ_len[i] <= req->prompt_len - st->occ_off[i] &&
+                lp_id_eq(&realize_id, &st->occ[i])) {
+                const char *bytes = (const char *)req->prompt_text + st->occ_off[i];
+                lp_id checked;
+                tl = st->occ_len[i];
+                if (lp_text_id(st->c, bytes, tl, &checked) && lp_id_eq(&checked, &realize_id)) {
+                    tx = malloc(tl + 1);
+                    memcpy(tx, bytes, tl);
+                    tx[tl] = 0;
+                }
+            }
+            if (!tx) {
+                disposition = "abstained: bound occurrence failed identity verification";
+                break;
+            }
+        } else {
+            reader_want(st->rd, &realize_id);
+            tx = reader_text(st->rd, &realize_id, 400);
+            tl = tx ? strlen(tx) : 0;
+        }
+        int echo_skip = sel.kind != P_BOUND && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
         if (!echo_skip && lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
         if (!echo_skip && lp_program_is_raw_uri_artifact(tx, tl, req->prompt_text, req->prompt_len)) echo_skip = 1;
         if (echo_skip) {
             free(tx);
+            if (sel.kind == P_BOUND) {
+                disposition = "abstained: the bound participant is ineligible for realization";
+                break;
+            }
             if (nskipped < 64) { skipped[nskipped++] = sel.id; if (step >= 0 && nskipped < 32) step--; }
             continue;
         }
@@ -1034,6 +1121,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (cx && cx->has_r && !is_gloss_rel(st, &cx->rel) && !is_lexical_sense_rel(st, &cx->rel) &&
                 !lp_id_eq(&cx->via, &st->prompt) && !lp_id_eq(&cx->via, &cx->rel) &&
                 !(hw && (lp_highway_bank_of(hw, &cx->via, NULL) || lp_reading_of(hw, &cx->via, &via_l, &via_s))) &&
+                lp_program_is_realizable_id(st, hw, &cx->rel) &&
+                !lp_program_is_lexical_tuple_id(st, hw, &cx->rel) &&
                 !lp_program_is_lexical_tuple_id(st, hw, &cx->via)) {
                 reader_want(st->rd, &cx->via);
                 reader_want(st->rd, &cx->rel);
@@ -1050,17 +1139,21 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         size_t at = outn;
         lp_program_append_out(&out_buf, &outn, tx, sel.kind == P_FOLLOW, fw.combine_clauses);
-        const char *skind = sel.kind == P_FOLLOW ? "follows" : sel.kind == P_SHAPE ? "like" : "answers";
+        const char *skind = sel.kind == P_BOUND ? "bound" : sel.kind == P_FOLLOW ? "follows" : sel.kind == P_SHAPE ? "like" : "answers";
         if (st->trace_out) fprintf(st->trace_out, "STEP %-3d   %s \"%s\"   grounds %.2f, continuity %d, confidence %.3f\n",
                                    step + 1, skind, tx, sel.grounds / 1000.0, sel.cont, sel.conf);
-        receipt_step(req->receipt_out, step + 1, skind, &sel.id, out_buf + at, sel.grounds / 1000.0, sel.cont, sel.conf);
+        const Cell *scx = sel.kind == P_BOUND ? NULL : cell_find(&fd, &sel.id);
+        lp_id attribution = sel.kind == P_CHAIN ? lp_answer_attribution(scx, sel.chain_claim) : (lp_id){{0}};
+        if (req->receipt_out) {
+            const lp_id *claim = lp_id_eq(&attribution, &(lp_id){{0}}) ? NULL : &attribution;
+            receipt_step(req->receipt_out, step + 1, skind, &sel.id, claim, &attribution, scx, out_buf + at, sel.grounds / 1000.0, sel.cont, sel.conf);
+        }
         if (req->on_step) req->on_step(req->on_step_ctx, step + 1, skind, &sel.id, out_buf + at, sel.grounds / 1000.0, sel.cont, sel.conf);
         free(tx);
 
         conf_sum += sel.conf;
         if (nemit < 512) {
-            const Cell *scx = cell_find(&fd, &sel.id);
-            emitted_claims[nemit] = (scx && !lp_id_eq(&scx->claim_id, &(lp_id){{0}})) ? scx->claim_id : sel.id;
+            emitted_claims[nemit] = attribution;
             emitted[nemit] = sel.id;
             nemit++;
         }
@@ -1088,13 +1181,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         if (stopped) { disposition = "stopped: stop sequence reached"; break; }
 
-        if (step == 0 && nt == 1 && fw.fact <= 1.0 && st->pg && can_spend_probes(st, 1)) {
-            const Cell *fcx = cell_find(&fd, &sel.id);
-            lp_id fcid = (fcx && !lp_id_eq(&fcx->claim_id, &(lp_id){{0}})) ? fcx->claim_id : sel.id;
+        int curated_hit = 0;
+        if (step == 0 && nt == 1 && fw.fact <= 1.0 && st->pg &&
+            !lp_id_eq(&attribution, &(lp_id){{0}}) && can_spend_probes(st, 1)) {
             int natt = 0; uint64_t arows = 0;
-            Attested *att = attested(st->pg, &fcid, 1, &natt, &arows);
+            Attested *att = attested(st->pg, &attribution, 1, &natt, &arows);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += arows;
-            int curated_hit = 0;
             for (int aj = 0; aj < natt && !curated_hit; aj++) {
                 if (!att[aj].witness || att[aj].trust < fw.fact) continue;
                 if (att[aj].games > 0.0 && (att[aj].score / att[aj].games) <= 0.5) continue;
@@ -1107,26 +1199,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 curated_hit = 1;
             }
             free(att);
-            if (curated_hit) {
-                if (coord_single_clause) {
-                    bit_clear(&st->open, &content_mask);
-                } else {
-                    if (fcx) bit_clear(&st->open, &fcx->support);
-                    for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
-                }
-                Bits rem_ops = { 0 };
-                for (int w = 0; w < MAXOCC / 64; w++) rem_ops.w[w] = st->open.w[w] & (prompt_was_coordinated ? init_operand_mask.w[w] : anchor_mask.w[w]);
-                if (!fw.combine_clauses || bit_count_and(&rem_ops, &rem_ops) == 0) {
-                    disposition = "complete: curated fact at firmware trust threshold";
-                    break;
-                }
-            }
         }
 
-        if (coord_single_clause) {
-            bit_clear(&st->open, &content_mask);
+        Bits open_before = st->open;
+        if (sel.kind == P_BOUND) {
+            bit_clear(&st->open, &sel.by[CH_STRAND]);
+        } else if (coord_single_clause) {
+            bit_clear(&st->open, &clause_operands);
         } else {
-            { const Cell *x = cell_find(&fd, &sel.id); if (x) bit_clear(&st->open, &x->support); }
+            if (scx) bit_clear(&st->open, &scx->support);
             for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
         }
 
@@ -1135,6 +1216,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         for (int w = 0; w < MAXOCC / 64; w++)
             rem_operand_anchors.w[w] = st->open.w[w] & (prompt_was_coordinated ? init_operand_mask.w[w] : anchor_mask.w[w]);
         int open_anchors = bit_count_and(&rem_operand_anchors, &rem_operand_anchors);
+        if (req->receipt_out)
+            lp_program_receipt_obligations(req->receipt_out, step + 1, st, &open_before,
+                                           &anchor_mask, &content_mask, scx, &sel,
+                                           coord_single_clause, curated_hit, rem, owed0);
+        if (sel.kind == P_BOUND) {
+            disposition = "complete: projected the requested participant from an attested construction";
+            break;
+        }
+        if (curated_hit && (!fw.combine_clauses || open_anchors == 0)) {
+            disposition = "complete: curated fact at firmware trust threshold";
+            break;
+        }
         int open_in_fd = (open_anchors > 0) && open_anchors_covered_in_field(st, &fd, hw, &rem_operand_anchors, emitted, nemit, skipped, nskipped);
         int can_recouple = open_in_fd || !st->envelope || (st->envelope->preset > LP_ENVELOPE_FAST &&
                            (!st->envelope->max_db_probes || st->work.db_probes + 3 < st->envelope->max_db_probes));

@@ -52,6 +52,8 @@ Hold *holds_capped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,i
 Hold *holds_endpoint(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,int endpoint,int *hub,int *nout);
 Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
+Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,int,
+                              const lp_id *,int,int,int *,int *);
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
@@ -150,6 +152,7 @@ void    reader_prefetch(Reader *, const lp_id *ids, size_t count, size_t limit);
 void    reader_prefetch_direct(Reader *, const lp_id *ids, size_t count); /* fetch 1-level direct path children only (zero recursive text expansion) */
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */
 uint64_t reader_trips(const Reader *);                                /* round trips made */
+int reader_is_tuple(Reader *, const lp_id *id);
 size_t  reader_parts(Reader *, const lp_id *id, lp_id *out, size_t cap); /* an entity's constituents, runs written out; 0 for an atom or nothing recorded */
 
 #endif

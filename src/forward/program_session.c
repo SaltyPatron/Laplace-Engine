@@ -52,19 +52,133 @@ int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, R
 static void receipt_id(FILE *R, const char *key, const lp_id *id){ char h[33]; lp_id_hex(id, h); fprintf(R, ",\"%s\":\"%s\"", key, h); }
 static void receipt_end(FILE *R){ fputs("}\n", R); fflush(R); }
 
-void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn){
+static void receipt_slots(FILE *R, uint64_t mask){
+    const lp_highway *hw = lp_highway_map(NULL);
+    if (!hw) return;
+    int comma = 0;
+    fputs(",\"slots\":[", R);
+    for (size_t i = 0; i < hw->nbanks; i++) {
+        const lp_bank *bank = &hw->bank[i];
+        if (!(mask & lp_mask_field(bank))) continue;
+        for (uint32_t slot = 0; slot < bank->list->count; slot++) {
+            if (!lp_mask_has(mask, bank, slot)) continue;
+            if (comma++) fputc(',', R);
+            fputs("{\"bank\":", R); lp_fput_json(R, bank->name);
+            fprintf(R, ",\"slot\":%u", slot);
+            const char *label = lp_highway_identifier(hw, bank->list, slot);
+            if (label) { fputs(",\"name\":", R); lp_fput_json(R, label); }
+            fputc('}', R);
+        }
+    }
+    fputc(']', R);
+}
+
+void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st){
     if (!R) return;
     fputs("{\"event\":\"resolve\"", R);
     if (firmware_id) receipt_id(R, "firmware_id", firmware_id);
     if (program_id) receipt_id(R, "program_id", program_id);
     receipt_id(R, "prompt", prompt); if (response) receipt_id(R, "response", response);
     fputs(",\"user\":", R); lp_fput_json(R, user); fputs(",\"session\":", R); lp_fput_json(R, session);
-    fprintf(R, ",\"ordinal\":%d,\"turns_before\":%d", ordinal, nturn); receipt_end(R);
+    fprintf(R, ",\"ordinal\":%d,\"turns_before\":%d", ordinal, nturn);
+    if (st) {
+        fprintf(R, ",\"prompt_tier\":%u,\"scoped\":%s,\"fan\":%d,\"hops\":%d,\"roles\":[",
+                st->prompt_tier, st->witness_scoped ? "true" : "false", st->fw->fan, st->fw->hops);
+        for (int i = 0; i < st->nocc; i++) {
+            if (i) fputc(',', R);
+            fprintf(R, "{\"index\":%d,\"offset\":%zu,\"length\":%zu,\"sentence\":%u", i, st->occ_off[i], st->occ_len[i], st->sentence[i]);
+            receipt_id(R, "id", &st->occ[i]);
+            fprintf(R, ",\"tier\":%u,\"exact_probed\":%s,\"salience\":%.17g,\"info_bits\":%.17g",
+                    st->occ_tier[i], st->key_probed[i] ? "true" : "false", st->salience[i], st->info_bits[i]);
+            if (st->key_probed[i]) fprintf(R, ",\"claim_saturated\":%s", st->key_saturated[i] ? "true" : "false");
+            if (st->df_ready) fprintf(R, ",\"exact_df\":%ld", st->df_exact[i]);
+            if (st->has_occ_lower[i]) receipt_id(R, "alternative_id", &st->occ_lower[i]);
+            if (st->has_occ_mask[i]) {
+                fprintf(R, ",\"mask\":\"%016llx\"", (unsigned long long)st->occ_mask[i]);
+                receipt_slots(R, st->occ_mask[i]);
+            }
+            if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}})) receipt_id(R, "role_id", &st->role_read[i]);
+            if (!lp_id_eq(&st->role_claim[i], &(lp_id){{0}})) {
+                receipt_id(R, "role_claim", &st->role_claim[i]);
+                fprintf(R, ",\"role_confidence\":%.17g", st->role_confidence[i]);
+            } else if (st->role_confidence[i] > 0.0) fputs(",\"role_tied\":true", R);
+            fprintf(R, ",\"weight\":%.17g}", st->role[i]);
+        }
+        fputc(']', R);
+    }
+    receipt_end(R);
 }
 
-void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence){
+static int receipt_bit(const Bits *b, int i){
+    return (int)((b->w[i >> 6] >> (i & 63)) & 1u);
+}
+
+/* Occurrence indices preserve repeated uses of one ID. No text lookup or extra probe. */
+/* One bounded snapshot before proposal. Use the real field and the same
+ * eligibility rule as SELECT. No new retrieval during inspection. */
+void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, const lp_highway *hw){
+    if (!R) return;
+    fputs("{\"event\":\"frontier\"", R);
+    receipt_id(R, "program_id", &st->program_id);
+    fprintf(R, ",\"cells\":%d,\"probes\":%llu,\"rows\":%llu,\"hops\":%u,\"occurrences\":[",
+            fd->n, (unsigned long long)st->work.db_probes, (unsigned long long)st->work.rows_scanned, st->work.hops);
+    int comma = 0;
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i]) continue;
+        const Cell *x = fd->m ? cell_find(fd, &st->occ[i]) : NULL;
+        const char *reason = lp_program_answer_exclusion(st, hw, x);
+        if (comma++) fputc(',', R);
+        fprintf(R, "{\"index\":%d,\"open\":%d,\"present\":%s", i, receipt_bit(&st->open,i), x ? "true" : "false");
+        receipt_id(R, "id", &st->occ[i]);
+        if (reason) { fputs(",\"exclusion\":", R); lp_fput_json(R, reason); }
+        if (x) {
+            fprintf(R, ",\"open_support\":%d,\"direct_support\":%d",
+                    bit_count_and(&x->support, &st->open), bit_count_and(&x->direct_support, &st->open));
+            if (!lp_id_eq(&x->claim_id, &(lp_id){{0}})) receipt_id(R, "navigation_claim", &x->claim_id);
+            if (!lp_id_eq(&x->evidence, &(lp_id){{0}})) receipt_id(R, "claim_id", &x->evidence);
+        }
+        fputc('}', R);
+    }
+    fputc(']', R);
+    receipt_end(R);
+}
+
+void lp_program_receipt_obligations(FILE *R, int step, const State *st, const Bits *before,
+                                    const Bits *anchors, const Bits *focus, const Cell *x,
+                                    const Prop *sel, int coordinated, int curated, int rem, int owed0){
+    fprintf(R, "{\"event\":\"obligations\",\"step\":%d,\"single_clause\":%d,"
+               "\"curated\":%d,\"remaining\":%d,\"initial\":%d,\"occurrences\":[",
+            step, coordinated, curated, rem, owed0);
+    int comma = 0;
+    for (int i = 0; i < st->nocc; i++) {
+        if (!receipt_bit(before, i)) continue;
+        if (comma++) fputc(',', R);
+        fprintf(R, "{\"index\":%d,\"offset\":%zu,\"length\":%zu,\"sentence\":%u", i, st->occ_off[i], st->occ_len[i], st->sentence[i]);
+        receipt_id(R, "id", &st->occ[i]);
+        fprintf(R, ",\"anchor\":%d,\"focus\":%d,\"support\":%d,\"direct\":%d,"
+                   "\"strand\":%d,\"walk\":%d,\"beside\":%d,\"open\":%d}",
+                receipt_bit(anchors,i), receipt_bit(focus,i), x && receipt_bit(&x->support,i),
+                x && receipt_bit(&x->direct_support,i), receipt_bit(&sel->by[CH_STRAND],i),
+                receipt_bit(&sel->by[CH_WALK],i), receipt_bit(&sel->by[CH_BESIDE],i),
+                receipt_bit(&st->open,i));
+    }
+    fputc(']',R);
+    receipt_end(R);
+}
+
+void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text, double grounds, int continuity, double confidence){
     if (!R) return;
     fprintf(R, "{\"event\":\"step\",\"step\":%d,\"kind\":", step); lp_fput_json(R, kind); receipt_id(R, "id", id);
+    if (claim) receipt_id(R, "claim_id", claim); else fputs(",\"claim_id\":null", R);
+    const lp_id *navigation = cell && !lp_id_eq(&cell->claim_id, &(lp_id){{0}}) ? &cell->claim_id : NULL;
+    if (navigation) receipt_id(R, "navigation_claim", navigation);
+    if (claim) receipt_id(R, "attribution_input", attribution);
+    else fputs(",\"attribution_input\":null", R);
+    if (cell && cell->traj_votes >= 2) {
+        fprintf(R, ",\"trajectory_votes\":%d", cell->traj_votes);
+        receipt_id(R, "trajectory_first", &cell->trajectory[0]);
+        receipt_id(R, "trajectory_second", &cell->trajectory[1]);
+    }
     fputs(",\"text\":", R); lp_fput_json(R, text);
     fprintf(R, ",\"grounds\":%.6g,\"continuity\":%d,\"confidence\":%.6g", grounds, continuity, confidence); receipt_end(R);
 }
@@ -138,7 +252,7 @@ int cmd_said(int argc, char **argv){
     lp_id program_id = lp_program_compute_program_id(CTX[0], &pr.id, &fw.id.image_id, &handle.id, held > 0 ? held : held ? 0 : ordinal);
     char ti[33], pi[33], ri[33]; lp_id_hex(&turn.id, ti); lp_id_hex(&pr.id, pi); lp_id_hex(&resp.id, ri);
     printf("RESOLVE    prompt %s, tier %d; response %s, tier %d; session \"%s\" of %s, %d turn%s before it\n", pi, pr.tier, ri, resp.tier, session, user, nturn, nturn == 1 ? "" : "s");
-    lp_program_receipt_resolve(rcp, &fw.id.image_id, &program_id, &pr.id, &resp.id, user, session, held > 0 ? held : held ? 0 : ordinal, nturn);
+    lp_program_receipt_resolve(rcp, &fw.id.image_id, &program_id, &pr.id, &resp.id, user, session, held > 0 ? held : held ? 0 : ordinal, nturn, NULL);
     if (held) {
         if (held > 0) printf("WITNESS    turn %s is held by the session, at %d: nothing is witnessed again\n", ti, held);
         else printf("WITNESS    turn %s is held by the session: nothing is witnessed again\n", ti);
@@ -156,7 +270,7 @@ int cmd_said(int argc, char **argv){
 int cmd_turn(int argc, char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL, *user = getenv("USER"), *session = NULL, *receipt = NULL;
     const char *code_file = NULL, *code_lang = "c", *verify_cmd = NULL;
-    int read_only = 0, files = 0, write_back = 0; long long seedv = -1;
+    int read_only = 0, files = 0, write_back = 0, stream_receipt = 0; long long seedv = -1;
     int a = opts(argc, argv, (const Opt[]){
         { .flag = "-d", .kind = 's', .at = &conninfo },
         { .flag = "--firmware", .kind = 's', .at = &fwp },
@@ -166,14 +280,22 @@ int cmd_turn(int argc, char **argv){
         { .flag = "--read", .kind = 'b', .at = &read_only },
         { .flag = "--files", .kind = 'b', .at = &files },
         { .flag = "--receipt", .kind = 's', .at = &receipt },
+        { .flag = "--receipt-stdout", .kind = 'b', .at = &stream_receipt },
         { .flag = "--code-file", .kind = 's', .at = &code_file },
         { .flag = "--lang", .kind = 's', .at = &code_lang },
         { .flag = "--verify-cmd", .kind = 's', .at = &verify_cmd },
         { .flag = "--write", .kind = 'b', .at = &write_back },
         { 0 }
     });
-    if (a + 1 != argc) {
-        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read] [--files] [--receipt FILE] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] prompt\n");
+    /* opts stops on unknown flags and on options missing their value.
+     * Neither may enter the session as testimony. Escape literal prompts with --. */
+    if (a < argc && !strcmp(argv[a], "--")) a++;
+    else if (a < argc && (!strncmp(argv[a], "--", 2) || !strcmp(argv[a], "-d"))) {
+        fprintf(stderr, "turn: unknown or incomplete option %s\n", argv[a]);
+        return 2;
+    }
+    if (a + 1 != argc || (stream_receipt && (receipt || code_file || verify_cmd))) {
+        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
         return 2;
     }
     if (!user || !*user) user = "user";
@@ -195,12 +317,21 @@ int cmd_turn(int argc, char **argv){
         .user = user, .session = session, .responder = "Laplace", .seed_value = seedv,
         .read_only = read_only, .temperature = -1.0,
         .envelope = (unbounded && *unbounded) ? NULL : &cli_env,
-        .trace_out = stdout, .receipt_out = rcp,
+        .trace_out = stream_receipt ? NULL : stdout, .receipt_out = stream_receipt ? stdout : rcp,
         .code_path = code_file, .code_lang = code_lang, .verify_cmd = verify_cmd, .write_file = write_back
     };
     LpForwardResult res;
     int rc = lp_forward_execute(&req, &res);
-    if (code_file || verify_cmd) {
+    if (!rc && stream_receipt) {
+        const lp_work_counters *w = &res.work;
+        /* Keep the reproducible file receipt independent of elapsed time. */
+        printf("{\"event\":\"work\",\"wall_us\":%llu,\"db_probes\":%llu,\"rows_scanned\":%llu,"
+               "\"bytes_alloc\":%llu,\"hops\":%u,\"tokens_out\":%u,\"truncated\":%s,\"exhausted_reason\":%d}\n",
+               (unsigned long long)w->wall_us, (unsigned long long)w->db_probes,
+               (unsigned long long)w->rows_scanned, (unsigned long long)w->bytes_alloc,
+               w->hops, w->tokens_out, w->truncated ? "true" : "false", w->exhausted_reason);
+        if (fflush(stdout) || ferror(stdout)) rc = 1;
+    } else if (code_file || verify_cmd) {
         printf("OODA       rounds %d   verified %d   %s\n", res.ooda_rounds_run, res.ooda_verified, res.disposition);
     } else if (rc && res.error[0]) {
         fputs(res.error, stderr);

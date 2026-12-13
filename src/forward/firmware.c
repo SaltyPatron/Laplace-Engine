@@ -4,6 +4,8 @@
  *
  *   $LAPLACE_FIRMWARE, or --firmware FILE on a command: the firmware a pull runs under */
 #include "query.h"
+#include "laplace/os.h"
+#include "laplace/highway.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,9 +13,18 @@
 
 static const char *OPS[FW_OPS] = { "hop", "search", "translate", "follows", "pull" };
 
+/* A directory selects its program. Resolve it before choosing sibling profiles
+ * and before fopen (which can open a directory for reading on POSIX). */
+static const char *firmware_file(const char *path){
+    if (!os_is_dir(path)) return path;
+    static _Thread_local char file[sizeof ((Firmware *)0)->path + sizeof "/program.firmware"];
+    snprintf(file, sizeof file, "%s/program.firmware", path);
+    return file;
+}
+
 const char *firmware_path(void){
-    const char *e = getenv("LAPLACE_FIRMWARE"); if (e && *e) return e;
-    static char p[4200]; snprintf(p, sizeof p, "%s/../firmware/program.firmware", laplace_recipes()); return p;
+    const char *e = getenv("LAPLACE_FIRMWARE"); if (e && *e) return firmware_file(e);
+    static _Thread_local char p[4200]; snprintf(p, sizeof p, "%s/../firmware/program.firmware", laplace_recipes()); return p;
 }
 
 static int fw_fail(char *err, size_t err_cap, int code, const char *fmt, ...){
@@ -75,30 +86,32 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
         static const int E[] = { FW_E_GROUNDS, FW_E_CONTINUITY, FW_E_AGREE, FW_E_HEADS, FW_E_COOCCUR, FW_E_WALKS, FW_E_SHAPE, FW_E_CONFIDENCE, FW_E_SHARED };
         memcpy(fw.elect, E, sizeof E); fw.nelect = FW_E_KEYS;
     }
-    snprintf(fw.path, sizeof fw.path, "%s", path && *path ? path : firmware_path());
+    const char *file = path && *path ? firmware_file(path) : firmware_path();
+    if (strlen(file) >= sizeof fw.path) {
+        free(fw_heap);
+        return fw_fail(err, err_cap, 1, "firmware path too long\n");
+    }
+    snprintf(fw.path, sizeof fw.path, "%s", file);
     FILE *f = fopen(fw.path, "r");
-    if (!f && path && *path && !strchr(path, '/') && !strchr(path, '\\')) {
-        char base[4200];
-        snprintf(base, sizeof base, "%s", firmware_path());
-        char *slash = strrchr(base, '/'), *bslash = strrchr(base, '\\');
-        if (bslash > slash) slash = bslash;
-        if (slash) {
-            *slash = 0;
-            size_t plen = strlen(path);
-            int has_ext = plen > 9 && strcmp(path + plen - 9, ".firmware") == 0;
-            char alt[4300];
-            snprintf(alt, sizeof alt, "%s/%s%s", base, path, has_ext ? "" : ".firmware");
-            f = fopen(alt, "r");
-            if (f) snprintf(fw.path, sizeof fw.path, "%s", alt);
+    if (!f && path && *path && !strchr(fw.path, '/') && !strchr(fw.path, '\\')) {
+        const char *base = firmware_path();
+        const char *slash = strrchr(base, '/'), *bslash = strrchr(base, '\\');
+        if (bslash && (!slash || bslash > slash)) slash = bslash;
+        size_t prefix = slash ? (size_t)(slash + 1 - base) : 0;
+        size_t plen = strlen(path);
+        const char *ext = plen >= 9 && !strcmp(path + plen - 9, ".firmware") ? "" : ".firmware";
+        if (prefix + plen + strlen(ext) >= sizeof fw.path) {
+            free(fw_heap);
+            return fw_fail(err, err_cap, 1, "firmware path too long\n");
         }
+        snprintf(fw.path, sizeof fw.path, "%.*s%s%s", (int)prefix, base, path, ext);
+        f = fopen(fw.path, "r");
     }
     if (!f) {
-        char alt[4200];
-        snprintf(alt, sizeof alt, "%s/program.firmware", fw.path);
-        f = fopen(alt, "r");
-        if (f) snprintf(fw.path, sizeof fw.path, "%s", alt);
+        int failure = fw_fail(err, err_cap, 1, "%s: cannot open firmware (LAPLACE_FIRMWARE names the firmware a pull runs under)\n", fw.path);
+        free(fw_heap);
+        return failure;
     }
-    if (!f) return fw_fail(err, err_cap, 1, "%s: cannot open firmware (LAPLACE_FIRMWARE names the firmware a pull runs under)\n", fw.path);
 
     char buf[1024]; int line = 0, in = -1, rc = 0;
     while (!rc && fgets(buf, sizeof buf, f)) {
@@ -144,6 +157,19 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
                 size_t L = strlen(fw.prevalence);
                 while (L && (fw.prevalence[L - 1] == ' ' || fw.prevalence[L - 1] == '\t')) fw.prevalence[--L] = 0;
             }
+        } else if (!strcmp(tok, "frames")) {
+            if (in != FW_PULL || fw.nframe)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires one declaration under for pull\n", fw.path, line);
+            else {
+                rc = names_chk(fw.frame, &fw.nframe, FB_COUNT, fw.path, line, err, err_cap);
+                if (!rc && fw.nframe != FB_COUNT)
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires %d vocabulary operands\n", fw.path, line, FB_COUNT);
+            }
+        } else if (!strcmp(tok, "internal")) {
+            v = strtok(NULL, " \t\r\n");
+            if (in != FW_PULL || !v || strcmp(v, "bank"))
+                rc = fw_fail(err, err_cap, 2, "%s:%d: expected internal bank NAME... under for pull\n", fw.path, line);
+            else rc = names_chk(fw.internal_bank, &fw.ninternal_bank, FW_NAMES, fw.path, line, err, err_cap);
         } else if (!strcmp(tok, "only")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "predicate")) rc = names_chk(fw.only_predicate, &fw.nonly_predicate, FW_NAMES, fw.path, line, err, err_cap);
@@ -313,12 +339,32 @@ static int firmware_name_chk(lp_text *c, const Firmware *fw, const char *name, l
     return 0;
 }
 
+const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id){
+    if (!hw || !fw->ninternal_bank) return NULL;
+    const lp_bank *bank = lp_highway_bank_of(hw, id, NULL);
+    if (!bank) return NULL;
+    for (int i = 0; i < fw->ninternal_bank; i++)
+        if (bank == lp_highway_bank(hw, fw->internal_bank[i])) return fw->internal_bank[i];
+    return NULL;
+}
+
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     if (fw->id.ready) return 0;
     lp_text *c = lp_text_new(lp_tier0_map(NULL));
     if (!c) return fw_fail(err, err_cap, 1, "cannot open ICU's break iterators\n");
     #define NAMED(name) (entity_named(c, (name), NULL, 0, NULL).id)
     int rc = 0;
+    if (fw->ninternal_bank) {
+        const lp_highway *hw = lp_highway_map(NULL);
+        for (int i = 0; i < fw->ninternal_bank; i++) {
+            if (!hw || !lp_highway_bank(hw, fw->internal_bank[i])) {
+                lp_text_free(c);
+                return fw_fail(err, err_cap, 2, "%s: highway bank unavailable: %s\n", fw->path, fw->internal_bank[i]);
+            }
+        }
+    }
+    for (int i = 0; !rc && i < fw->nframe; i++)
+        rc = firmware_name_chk(c, fw, fw->frame[i], &fw->id.frame[i], err, err_cap);
     for (int i = 0; i < fw->nrefuse_predicate; i++) fw->id.refuse[i] = NAMED(fw->refuse_predicate[i]);
     for (int i = 0; i < fw->nonly_predicate; i++) fw->id.only[i] = NAMED(fw->only_predicate[i]);
     for (int i = 0; i < fw->nrefuse_witness; i++) fw->id.refuse_witness[i] = NAMED(fw->refuse_witness[i]);
@@ -332,6 +378,15 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     for (int a = 0; !rc && a < fw->nalt; a++)
         for (int i = 0; !rc && i < fw->nchain[a]; i++)
             rc = firmware_name_chk(c, fw, fw->chain[a][i], &fw->id.chain[a][i], err, err_cap);
+    /* An explicit answer chain may navigate an internal bank, but may
+     * not designate that same relation as its answer-producing step. */
+    for (int a = 0; !rc && fw->ninternal_bank && a < fw->nalt; a++) {
+        int last = fw->nchain[a] - 1;
+        if (last < 0) continue;
+        const lp_highway *hw = lp_highway_map(NULL);
+        const char *name = firmware_internal_bank(fw, hw, &fw->id.chain[a][last]);
+        if (name) rc = fw_fail(err, err_cap, 2, "%s: chain ends in internal bank %s\n", fw->path, name);
+    }
     for (int i = 0; !rc && i < fw->nup; i++)
         rc = firmware_name_chk(c, fw, fw->up[i], &fw->id.up[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngloss_predicate; i++)
@@ -389,6 +444,16 @@ int cmd_firmware(int argc, char **argv){
     for (int a_=0; a_<fw.nalt; a_++) { if (a_) putchar(','); putchar('[');
         for (int i=0; i<fw.nchain[a_]; i++) { if (i) putchar(','); binding_json(fw.chain[a_][i], &fw.id.chain[a_][i]); }
         putchar(']'); }
+    fputs("],\"frames\":[", stdout);
+    for (int i = 0; i < fw.nframe; i++) {
+        if (i) putchar(',');
+        lp_fput_json(stdout, fw.frame[i]);
+    }
+    fputs("],\"internal_banks\":[", stdout);
+    for (int i = 0; i < fw.ninternal_bank; i++) {
+        if (i) putchar(',');
+        lp_fput_json(stdout, fw.internal_bank[i]);
+    }
     puts("]}"); return 0;
 }
 
@@ -397,6 +462,10 @@ void firmware_say(const Firmware *fw, int op){
     if (fw->top_within > 0) printf(" %g", fw->top_within);
     if (fw->fact <= 1.0) printf(", a fact at trust %g", fw->fact);
     if (fw->nrefuse_predicate) { printf(", refuses"); for (int i = 0; i < fw->nrefuse_predicate; i++) printf(" %s", fw->refuse_predicate[i]); }
+    if (fw->ninternal_bank) {
+        printf(", internal banks");
+        for (int i = 0; i < fw->ninternal_bank; i++) printf(" %s", fw->internal_bank[i]);
+    }
     if (fw->nweigh) printf(", weighs %d kinds of strand", fw->nweigh);
     if (op == FW_PULL) {
         static const char *T[] = { "first", "draw", "ask" };

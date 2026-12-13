@@ -9,7 +9,7 @@ and fingerprinted again. A fingerprint (check.fingerprint) covers only what the 
 physicality rows of every ID under it, its claims' attestation rows by its trunk, their consensus rows and the
 testimony laplace_contained_series reads under the trunk. Where the original counted laplace_merge_stage calls in
 pg_stat_statements (cluster-wide, shared with the running service), the check reads the ingest's own count of shared
-working windows, each one database apply, from the run's source log.
+working windows, each one database apply, from the current child process on stderr.
 """
 import re
 import sys
@@ -39,12 +39,11 @@ def main():
         # One byte forces a checkpoint after every grammar window; one GiB admits this whole small fixture. These are
         # qualification settings, not defaults.
         for lane, budget in (('small', 1), ('shared', 1024 * 1024 * 1024)):
-            fixture.run('ingest', '-j', '2', name,
-                        env={'LAPLACE_WORKING_SET_BYTES': str(budget), 'LAPLACE_RECORD_WINDOW_BYTES': '97'})
-            log = (fixture.work / 'logs' / 'ingest' / f'{name}.log').read_text(encoding='utf-8', errors='replace')
-            found = WINDOWS.search(log)
+            result = fixture.run('ingest', '-j', '2', name,
+                                 env={'LAPLACE_WORKING_SET_BYTES': str(budget), 'LAPLACE_RECORD_WINDOW_BYTES': '97'})
+            found = WINDOWS.search(result.stderr)
             if not found:
-                raise SystemExit(f'stream-working-set: {lane}: the source log says no shared working windows\n{log}')
+                raise SystemExit(f'stream-working-set: {lane}: no shared working window count\n{result.stderr}')
             windows[lane] = int(found[1].replace(',', ''))
             trunks = fixture.trunks(name)
             if len(trunks) != 1:

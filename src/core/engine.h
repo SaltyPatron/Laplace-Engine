@@ -194,7 +194,7 @@ typedef struct { const char *path; Recipe *recipe; Ref trunk, witness, lineage, 
                  Ref file; int has_file;               /* the file in the DAG: its trunk, over its metadata and its content */
                  Ref *said; uint64_t nsaid, csaid;     /* what it witnessed, in the order it was read: a curated file's content */
                  int partial;                          /* more of it is still to come: it is not yet a recorded source */
-                 uint64_t records;
+                 uint64_t records, framed_bytes;       /* layout-consumed input, independent of database commit */
                  uint32_t order;                       /* its place among the run's files, as ingest orders them */
                  uint64_t at;                          /* where the bytes being read begin in it: a stretch's offset */
                  int laid;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The actual query firmware follows producer declarations, including renamed ones."""
+"""Check firmware selection and producer-defined relations through the real CLI."""
 import json
 import os
 from pathlib import Path
@@ -49,6 +49,12 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
 
     fw.write_text("for pull\nup literal\ntake chain 1 literal\n", encoding="utf-8")
     assert policy()["up"][0]["entity"] == entity("literal")
+    fw.write_text("for pull\ninternal bank deprel\ntake chain 1 nsubj literal\n", encoding="utf-8")
+    assert policy()["internal_banks"] == ["deprel"]
+    fw.write_text("for pull\ninternal bank deprel\ntake chain 1 nsubj\n", encoding="utf-8")
+    run("firmware", "--firmware", str(fw), expected=2)
+    fw.write_text("for pull\ninternal bank unknown-bank\n", encoding="utf-8")
+    run("firmware", "--firmware", str(fw), expected=2)
     for invalid in ("@wn-lmf/missing", "@missing/Sense", "@wn-lmf", "@/Sense", "@wn-lmf/"):
         fw.write_text(f"for pull\nup {invalid}\n", encoding="utf-8")
         run("firmware", "--firmware", str(fw), expected=2)
@@ -56,7 +62,18 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
         run("pull", "--firmware", str(fw), "hello", expected=2)
 
 env["LAPLACE_RECIPES"] = str(root / "recipes")
-default = json.loads(run("firmware", "--firmware", str(root / "firmware/program.firmware")))
+profiles = root / "firmware"
+default = json.loads(run("firmware", "--firmware", str(profiles / "program.firmware")))
 assert default["up"][0]["name"] == "@wn-lmf/Sense", default
 assert default["chains"] == [], default
-print("firmware relations: producer wording, chained references, literals and fail-before-connect checks passed")
+assert default["internal_banks"] == ["deprel", "vnrole"], default
+deductive = json.loads(run("firmware", "--firmware", str(profiles / "deductive.firmware")))
+assert deductive["firmware_id"] != default["firmware_id"]
+assert json.loads(run("firmware", "--firmware", str(profiles))) == default
+for base in (str(profiles), str(profiles) + os.sep, str(profiles / "program.firmware")):
+    env["LAPLACE_FIRMWARE"] = base
+    assert json.loads(run("firmware")) == default, base
+    for name in ("deductive", "deductive.firmware"):
+        assert json.loads(run("firmware", "--firmware", name)) == deductive, (base, name)
+run("firmware", "--firmware", "missing-profile", expected=1)
+print("firmware selection, producer relations, literals and fail-before-connect checks passed")

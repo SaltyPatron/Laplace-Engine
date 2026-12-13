@@ -118,6 +118,11 @@ Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int n,int cap,int standin
     if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
     return holders_scoped(pg,keys,n,-1,1,standing,NULL,cap,kinds,0,witnesses,nwitnesses,scoped,hub,nout);
 }
+Hold *holds_relations_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *rel,int cap,
+                              const lp_id *scope,int nscope,int scoped,int *hub,int *nout){
+    if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
+    return holders_scoped(pg,keys,n,-1,1,1,rel,cap,1,0,scope,nscope,scoped,hub,nout);
+}
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
     return holders_scoped(pg,keys,n,-1,1,1,with,-1,3,0,witnesses,nwitnesses,scoped,NULL,nout);
