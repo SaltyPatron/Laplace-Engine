@@ -4,6 +4,17 @@ aliases iso639
 witness ISO 639
 class StandardsDerived
 root $LAPLACE_DATA/ISO639
+# Select the publisher layout. Retained dated SIL bundles and older flat CLDR
+# copies alongside it must not add testimony to this edition.
+files $LAPLACE_DATA/ISO639/iso-639-3*.tab
+files $LAPLACE_DATA/ISO639/ISO-639-2_utf-8.txt
+files $LAPLACE_DATA/ISO639/iso639-5.atom10.xml
+files $LAPLACE_DATA/ISO639/loc/iso639-?.rdf
+files $LAPLACE_DATA/ISO639/iana/language-subtag-registry.txt
+files $LAPLACE_DATA/ISO639/cldr/bcp47/*.xml
+files $LAPLACE_DATA/ISO639/cldr/likelySubtags.xml
+files $LAPLACE_DATA/ISO639/cldr/supplementalData.xml
+files $LAPLACE_DATA/ISO639/cldr/supplementalMetadata.xml
 # Measured when it was loaded: 175,147 compositions from 3.7 MB, at 750 bytes each with their indexes and standings.
 room 36
 after unicode

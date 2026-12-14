@@ -41,7 +41,9 @@ part senses by space
 # stands for the entry it is inside
 refer members LexicalEntry Sense within
 refer synset Synset
-refer SenseRelation.target Sense
+# A SenseRelation may point directly to a Synset (e.g. OEWN 2026
+# exemplifies). Resolve by the declared record ID in this lexicon.
+refer SenseRelation.target Sense Synset
 refer SynsetRelation.target Synset
 refer senses Sense
 # a sense's subcat names the syntactic behaviours it takes, by their keys

@@ -7,10 +7,12 @@ aliases wiktextract
 witness Wiktextract
 lineage Wiktionary
 class UserCuratedResource
-# The edition read is the latest one held (2026-08-28). The older editions beside it are the same witness saying
-# the same entries earlier.
+# The publisher serves a gzip stream. Read it directly, including dated local
+# exports. The release input directory contains a single selected edition.
 root $LAPLACE_DATA/Wiktionary
-files $LAPLACE_DATA/Wiktionary/raw-wiktextract-data-*.jsonl
+files $LAPLACE_DATA/Wiktionary/raw-wiktextract-data*.jsonl
+files $LAPLACE_DATA/Wiktionary/raw-wiktextract-data*.jsonl.gz
+prefer raw-wiktextract-data.jsonl over raw-wiktextract-data.jsonl.gz
 # Measured, not loaded: 1,147,563,067 compositions from 24,537 MB, at 750 bytes each with their indexes and standings.
 room 38
 after unicode iso-639
