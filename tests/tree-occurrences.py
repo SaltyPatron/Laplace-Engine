@@ -48,6 +48,49 @@ with tempfile.TemporaryDirectory(prefix="laplace-tree-occurrences-") as scratch:
         "Distinct occurrence-reference graphs collapsed to one record: "
         + str(identities))
 
+    def graph(rows, *, error=None, workers=1):
+        path = root / "enhanced.conllu"
+        path.write_bytes(("\n".join(rows) + "\n\n").encode("utf-8"))
+        proc = subprocess.run([str(engine), "ingest", "--claims-tsv", "-j", str(workers),
+                               "-s", "universal-dependencies", str(path)], text=True, encoding="utf-8",
+                              capture_output=True, env=dict(os.environ, LAPLACE_RECIPES=str(recipes),
+                                                           LAPLACE_WORK=str(root / "work")))
+        if error:
+            assert proc.returncode and error in proc.stderr, proc.stderr
+            return
+        assert proc.returncode == 0, proc.stderr
+        assert "unresolved obligations: 0 " in proc.stdout, proc.stdout
+        record, = [line.split("\t")[3] for line in proc.stdout.splitlines() if line.startswith("record\t")]
+        claims = [line.split("\t")[3:] for line in proc.stdout.splitlines() if line.startswith("claim\t")]
+        return record, claims
+
+    base = [
+        "1\tCats\tcat\tNOUN\t_\t_\t2\tnsubj\t2:nsubj\t_",
+        "2\trun\trun\tVERB\t_\t_\t0\troot\t0:root\t_",
+        "3\tand\tand\tCCONJ\t_\t_\t4\tcc\t4:cc\t_",
+        "4\tjump\tjump\tVERB\t_\t_\t2\tconj\t2:conj\t_",
+    ]
+    extra = [base[0].replace("2:nsubj", "2:nsubj|4:nsubj"), *base[1:]]
+    initial, normal = graph(base)
+    changed, augmented = graph(extra)
+    assert initial != changed
+    assert (changed, augmented) == graph(extra, workers=4)
+    axis = "enhanced dependencies"
+    assert [v for v in augmented if v[1] != axis] == [v for v in normal if v[1] != axis]
+    assert ["Cats run and jump", axis, "1nsubj21nsubj42root03cc44conj2"] in augmented
+    # A decimal node sits between the second and third surface words.
+    elided = [base[0].replace("2:nsubj", "2:nsubj|2.1:nsubj"), base[1],
+              "2.1\trun\trun\tVERB\t_\t_\t_\t_\t2:conj\t_", *base[2:]]
+    _, with_empty = graph(elided)
+    assert ["Cats run and jump", axis, "1nsubj21nsubj32root03conj24cc55conj2"] in with_empty
+    assert ["Cats run and jump", "empty nodes", "3run"] in with_empty
+    # Cycles in the enhanced graph are allowed even when the basic tree is acyclic.
+    cyclic = [*base[:1], base[1].replace("0:root", "0:root|1:dep"), *base[2:]]
+    assert graph(cyclic)[0] != initial
+    graph([*base[:3], base[3].replace("\t2\tconj", "\t3\tconj")], error="cycle in basic heads")
+    graph([*base[:3], base[3].replace("\t2\tconj", "\t0\troot")], error="multiple basic roots")
+    graph([base[0].replace("2:nsubj", "2.1:nsubj"), *base[1:]], error="missing enhanced endpoint")
+
     # Real Lichess opening rows: an opening names the position its line ends in
     # (the line is the route, recorded as the record). A longer opening is
     # the position after every one of its moves, not after its first.

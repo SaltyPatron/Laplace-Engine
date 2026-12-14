@@ -383,6 +383,20 @@ int say_says(Recipe *r, const char *path, char *tok){
             snprintf(s->layers[i].field[s->layers[i].count++],64,"%s",nm);
         }
         if (!s->layers[i].count) { fprintf(stderr,"%s: layers TIER ROW NAME...\n",path); return -1; } return 1; }
+    if (!strcmp(tok,"dependencies") && LAID) {
+        SurfaceProgram *p=&s->surface; char extra[32]; at=strtok(NULL,"\r\n");
+        if (!p->tag[0] || p->edges[0] ||
+            !name_next(&at,p->edges,sizeof p->edges) || !name_next(&at,p->edge,sizeof p->edge) ||
+            !name_next(&at,p->edge_head,sizeof p->edge_head) || !name_next(&at,p->edge_relation,sizeof p->edge_relation) ||
+            !name_next(&at,p->edge_axis,sizeof p->edge_axis) || !name_next(&at,p->empty_axis,sizeof p->empty_axis) ||
+            name_next(&at,extra,sizeof extra) || !strcmp(p->edge_axis,p->empty_axis) ||
+            !strcmp(p->edge_axis,p->tag_bank) || !strcmp(p->edge_axis,p->relation_bank) ||
+            !strcmp(p->empty_axis,p->tag_bank) || !strcmp(p->empty_axis,p->relation_bank)) {
+            fprintf(stderr,"%s: dependencies FIELD EDGE HEAD RELATION EDGE_AXIS EMPTY_AXIS follows annotations\n",path);
+            return -1;
+        }
+        return 1;
+    }
     if (!strcmp(tok,"annotations") && LAID) {
         SurfaceProgram *p=&s->surface; char extra[32]; at=strtok(NULL,"\r\n");
         if (!p->thing || p->linear || p->tag[0] ||

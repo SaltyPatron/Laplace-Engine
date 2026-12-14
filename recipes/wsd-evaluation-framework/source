@@ -1,19 +1,9 @@
 name wsd-evaluation-framework
-# The unified evaluation framework for word sense disambiguation of Raganato, Camacho-Collados and Navigli (2017):
-# SemCor, SemCor+OMSTI, the five evaluation datasets and their concatenation, every sense annotated with WordNet 3.0;
-# the answers of the systems the framework compared; and, beside the framework, tables made on this machine that map
-# the gold keys to synsets and to the Collaborative Interlingual Index.
-# The framework is one source trunk and one witness; each dataset is a directory of files under it (Laplace-Engine#28).
+# Raganato et al. (2017). Only the combined training pair belongs in this witness.
+# Its first XML corpus and key prefix already contain standalone SemCor.
+# Evaluation_Datasets, its ALL concatenation, the validation sample and system
+# outputs remain available outside the admission root for blind evaluation.
 witness Word Sense Disambiguation: A Unified Evaluation Framework
 class AcademicCurated
-root $LAPLACE_DATA/WSD
-# Acquisition is declared in Laplace-Operations/data.tsv (WSD).
-# Data_Validation/sample-dataset holds semeval2015.data.xml and semeval2015.gold.key.txt, byte for byte the files of
-# Evaluation_Datasets/semeval2015: they are read there, under that directory's name.
-# Output_Systems holds external evaluated system predictions rather than ground-truth framework annotations.
-except */Data_Validation/sample-dataset* */sample-dataset/* */Output_Systems/*
-# Large training XML uses the same grammar-bounded record stream as evaluation
-# XML; its size is not a reason to exclude its sentences from the source trunk.
-# Measured when it was loaded: 6,459,459 compositions from 119 MB, at 750 bytes each with their indexes and standings.
-room 41
+root $LAPLACE_DATA/WSD/WSD_Evaluation_Framework/Training_Corpora/SemCor+OMSTI
 after princeton-wordnet cili iso-639

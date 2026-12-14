@@ -2,8 +2,8 @@ name wsd-data
 # A data set of the framework: texts of sentences, each sentence the words it is made of. The file does not write a
 # sentence as text: a sentence is the path of its words, in order. What is said of a word (its lemma, its pos) is said
 # of the word within its sentence: a sentence's claims are said together. The ids (d000.s000.t000) are the framework's
-# keys to its texts, sentences and instances; the gold keys and system answers that point at them by those ids are
-# not read.
+# keys to its texts, sentences and instances. The paired training keys resolve
+# through wsd-gold. Evaluation data and system answers stay outside the source.
 match *.data.xml
 format xml
 # Upstream SemCor+OMSTI (semcor+omsti.data.xml) concatenates two top-level <corpus>

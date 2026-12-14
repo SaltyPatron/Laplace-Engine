@@ -198,3 +198,6 @@ attest record note:translit note:text_en note:text_ortho note:text_orth note:tex
 # other corpora. Each axis is independently addressable across new wordings.
 # The lexical claims above still carry their own counts and masks.
 annotations UPOS upos HEAD DEPREL deprel
+# Enhanced arcs may have several heads or point to an elided occurrence.
+# Use ordered syntactic positions including empty nodes and excluding ranges.
+dependencies DEPS edge head relation "enhanced dependencies" "empty nodes"

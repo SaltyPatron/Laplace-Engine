@@ -91,6 +91,110 @@ static void emit_axis(RecordWorker *worker, Ref sentence, const char *name, Ref 
     record_emit_claim_once(worker,claim,3);
 }
 
+/* Only the basic axis is a tree. Enhanced dependencies can have multiple
+ * parents and cycles. Check the known portion even when an axis is partial. */
+static void check_parents(RecordWorker *worker, const uint32_t *parent, uint32_t n){
+    uint8_t *state=scratch_alloc((size_t)n+1);
+    memset(state,0,(size_t)n+1);
+    uint32_t roots=0,missing=0;
+    for (uint32_t i=1;i<=n;i++){
+        if (parent[i]==UINT32_MAX) missing++;
+        if (!parent[i] && ++roots>1) invalid_surface(worker,"multiple basic roots");
+        uint32_t j=i;
+        while (j && j!=UINT32_MAX && !state[j]) { state[j]=1; j=parent[j]; }
+        if (j && j!=UINT32_MAX && state[j]==1) invalid_surface(worker,"cycle in basic heads");
+        j=i;
+        while (j && j!=UINT32_MAX && state[j]==1) { state[j]=2; j=parent[j]; }
+    }
+    if (!roots && !missing) invalid_surface(worker,"no basic root");
+}
+
+static Ref position_ref(uint32_t number){
+    char digits[16];
+    int n=snprintf(digits,sizeof digits,"%u",number);
+    Ref ref=record_text((const uint8_t *)digits,(size_t)n);
+    ref.said=0;
+    return ref;
+}
+
+static uint64_t node_key(const SurfaceRow *row){
+    return ((uint64_t)row->first<<32) | (row->kind==SURFACE_EMPTY ? row->last : 0);
+}
+
+static uint32_t endpoint(RecordWorker *worker,const SurfaceRow **nodes,uint32_t count,
+                         const SemanticValue *head){
+    if (head && head->vlen==1 && head->val[0]=='0') return 0;
+    SurfaceRow target={0};
+    if (!index_row(head,&target) || target.kind==SURFACE_RANGE)
+        invalid_surface(worker,"invalid enhanced endpoint");
+    uint64_t key=node_key(&target);
+    uint32_t lo=0,hi=count;
+    while (lo<hi) {
+        uint32_t mid=lo+(hi-lo)/2;
+        if (node_key(nodes[mid])<key) lo=mid+1; else hi=mid;
+    }
+    if (lo==count || node_key(nodes[lo])!=key) invalid_surface(worker,"missing enhanced endpoint");
+    return lo+1;
+}
+
+/* Read the parsed edge fields, never re-split the publisher's text. Number
+ * syntactic nodes in reading order. Decimal source keys remain local to this
+ * record. A sparse ordered edge list preserves gaps and extra heads. */
+static void enhanced_axis(RecordWorker *worker,const SemanticRecord *record,Ref sentence,
+                          SurfaceRows rows,const lp_bank *bank){
+    const SurfaceProgram *p=&worker->s->surface;
+    const SurfaceRow **nodes=scratch_alloc(rows.count*sizeof *nodes);
+    uint32_t count=0,capacity=0,empty_count=0;
+    for (uint32_t i=0;i<rows.count;i++){
+        const SurfaceRow *row=&rows.rows[i];
+        if (row->kind==SURFACE_RANGE) continue;
+        if (count && node_key(nodes[count-1])>=node_key(row))
+            invalid_surface(worker,"duplicate or unordered syntactic position");
+        nodes[count++]=row;
+        if (row->kind==SURFACE_EMPTY) empty_count++;
+        int32_t group=record_select_first(record,row->scope,p->edges);
+        if (group>=0) capacity+=record->n[group].arity;
+    }
+    if (!capacity && !empty_count) return;
+    Ref *edges=capacity ? scratch_alloc(capacity*sizeof *edges) : NULL;
+    Ref *empty=empty_count ? scratch_alloc(empty_count*sizeof *empty) : NULL;
+    uint32_t used=0,ne=0;
+    for (uint32_t i=0;i<count;i++){
+        const SurfaceRow *row=nodes[i];
+        if (row->kind==SURFACE_EMPTY) {
+            Ref item[]={position_ref(i+1),{0}};
+            if (row->form && row->form->vlen) {
+                item[1]=record_text(row->form->val,row->form->vlen);
+                item[1].said=0;
+                empty[ne]=compose(item,2,ref_above(item,2));
+            } else empty[ne]=item[0];
+            empty[ne++].said=0;
+        }
+        int32_t group=record_select_first(record,row->scope,p->edges);
+        if (group<0) continue;
+        for (int32_t edge=record_field_first(&record->n[group]);edge>=0;edge=record_field_next(&record->n[edge])){
+            if (!record_field_matches(&record->n[edge],p->edge)) continue;
+            int32_t key=record_select_first(record,edge,p->edge_head);
+            int32_t relation=record_select_first(record,edge,p->edge_relation);
+            uint32_t target=endpoint(worker,nodes,count,scalar(record,key));
+            Ref label;
+            if (used>=capacity || relation<0 || !record_value(worker,record,relation,&label,0))
+                invalid_surface(worker,"invalid enhanced relation");
+            label.said=0;
+            Ref parts[]={position_ref(i+1),label,position_ref(target)};
+            Ref arc=compose(parts,3,ref_above(parts,3));
+            arc.said=0;
+            if (bank){
+                int64_t slot=lp_highway_slot(HW,bank->list,&label.id);
+                if (slot>=0) table_mark_bank(&arc.id,bank,(uint32_t)slot);
+            }
+            edges[used++]=arc;
+        }
+    }
+    if (ne) emit_axis(worker,sentence,p->empty_axis,empty,ne);
+    if (used) emit_axis(worker,sentence,p->edge_axis,edges,used);
+}
+
 void record_surface_annotations(RecordWorker *worker,const SemanticRecord *record,int32_t root){
     const SurfaceProgram *p=&worker->s->surface;
     Ref sentence;
@@ -105,6 +209,8 @@ void record_surface_annotations(RecordWorker *worker,const SemanticRecord *recor
     const lp_bank *tag_bank=HW ? lp_highway_bank(HW,p->tag_bank) : NULL;
     if (HW && (!bank || strcmp(bank->carrier,"occurrence") || !tag_bank || strcmp(tag_bank->carrier,"entity")))
         invalid_surface(worker,"unknown annotation bank or incompatible carrier");
+    uint32_t *parent=scratch_alloc(((size_t)n+1)*sizeof *parent);
+    memset(parent,0xff,((size_t)n+1)*sizeof *parent);
     uint32_t nt=0,na=0;
     for (uint32_t i=0;i<rows.count;i++){
         const SurfaceRow *row=&rows.rows[i];
@@ -120,9 +226,14 @@ void record_surface_annotations(RecordWorker *worker,const SemanticRecord *recor
         uint32_t target=0,at=0;
         int32_t relation=record_select_first(record,row->scope,p->relation);
         Ref label;
-        if (!head || !number(head->val,head->vlen,&at,&target) || at!=head->vlen ||
-            relation<0 || !record_value(worker,record,relation,&label,0)) continue;
-        if (target>n) continue; /* existing refer resolution reports the dangling key */
+        if (!head || !head->vlen || record_value_empty(worker->s,head)) continue;
+        if (!number(head->val,head->vlen,&at,&target) || at!=head->vlen)
+            invalid_surface(worker,"invalid basic head");
+        /* Leave dangling keys to the recipe's refer diagnostic. No aligned
+         * claims can be made for this record until the target resolves. */
+        if (target>n) { scratch_restore(mark); return; }
+        parent[row->first]=target;
+        if (relation<0 || !record_value(worker,record,relation,&label,0)) continue;
         if (target==row->first) invalid_surface(worker,"self-referential basic head");
         int64_t delta=target ? (int64_t)target-row->first : 0;
         char offset[24];
@@ -139,6 +250,8 @@ void record_surface_annotations(RecordWorker *worker,const SemanticRecord *recor
     }
     /* A partial layer would shift later occurrences. Token testimony is
      * independent, including for sources that supply only one axis. */
+    check_parents(worker,parent,n);
+    if (p->edges[0]) enhanced_axis(worker,record,sentence,rows,bank);
     if (nt==n && n) emit_axis(worker,sentence,p->tag_bank,tags,n);
     if (na==n && n) emit_axis(worker,sentence,p->relation_bank,arcs,n);
     scratch_restore(mark);
