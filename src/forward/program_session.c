@@ -82,6 +82,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
     fputs(",\"user\":", R); lp_fput_json(R, user); fputs(",\"session\":", R); lp_fput_json(R, session);
     fprintf(R, ",\"ordinal\":%d,\"turns_before\":%d", ordinal, nturn);
     if (st) {
+        if (st->witness_scoped) fprintf(R, ",\"scope_count\":%d", st->nwitness_scope);
         fprintf(R, ",\"prompt_tier\":%u,\"scoped\":%s,\"fan\":%d,\"hops\":%d,\"roles\":[",
                 st->prompt_tier, st->witness_scoped ? "true" : "false", st->fw->fan, st->fw->hops);
         for (int i = 0; i < st->nocc; i++) {
@@ -267,7 +268,33 @@ int cmd_said(int argc, char **argv){
     if (rcp) fclose(rcp); free(prompt); free(response); return 0;
 }
 
+/* Select witness trunks for a read-only comparison without changing the
+ * database, firmware, or authority of any other request. Empty input must
+ * never fall back to the unrestricted path. */
+static lp_id *turn_witness_ids(const char *text, int *count){
+    size_t len = strlen(text);
+    if (len % 33 != 32 || len / 33 >= INT_MAX) return NULL;
+    size_t n = len / 33 + 1;
+    lp_id *ids = malloc(n * sizeof *ids);
+    if (!ids) return NULL;
+    for (size_t i = 0; i < n; ++i) {
+        char hex[33];
+        memcpy(hex, text + i*33, 32);
+        hex[32] = 0;
+        if ((i && text[i*33-1] != ',') || !lp_id_unhex(hex, &ids[i])) {
+            free(ids);
+            return NULL;
+        }
+    }
+    lp_sort(ids, n, sizeof *ids, lp_id_cmp);
+    for (size_t i = 1; i < n; ++i)
+        if (lp_id_eq(&ids[i-1], &ids[i])) { free(ids); return NULL; }
+    *count = (int)n;
+    return ids;
+}
+
 int cmd_turn(int argc, char **argv){
+    const char *witness_ids = NULL;
     const char *conninfo = laplace_db(), *fwp = NULL, *user = getenv("USER"), *session = NULL, *receipt = NULL;
     const char *code_file = NULL, *code_lang = "c", *verify_cmd = NULL;
     int read_only = 0, files = 0, write_back = 0, stream_receipt = 0; long long seedv = -1;
@@ -278,6 +305,7 @@ int cmd_turn(int argc, char **argv){
         { .flag = "--session", .kind = 's', .at = &session },
         { .flag = "--seed", .kind = 'l', .at = &seedv },
         { .flag = "--read", .kind = 'b', .at = &read_only },
+        { .flag = "--witness-ids", .kind = 's', .at = &witness_ids },
         { .flag = "--files", .kind = 'b', .at = &files },
         { .flag = "--receipt", .kind = 's', .at = &receipt },
         { .flag = "--receipt-stdout", .kind = 'b', .at = &stream_receipt },
@@ -295,17 +323,28 @@ int cmd_turn(int argc, char **argv){
         return 2;
     }
     if (a + 1 != argc || (stream_receipt && (receipt || code_file || verify_cmd))) {
-        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
+        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read [--witness-ids ID,ID,...]] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
         return 2;
     }
     if (!user || !*user) user = "user";
     if (!session) session = "session";
+    if (witness_ids && (!read_only || code_file || verify_cmd || write_back)) {
+        fprintf(stderr, "turn: --witness-ids selects evidence for --read turns only\n");
+        return 2;
+    }
     size_t prompt_n; uint8_t *prompt_text = said_text(argv[a], files, "prompt", &prompt_n);
     if (!prompt_text) return 1;
 
     Firmware fw = firmware_for(fwp, FW_PULL);
+    int nscope = 0;
+    lp_id *scope = witness_ids ? turn_witness_ids(witness_ids, &nscope) : NULL;
+    if (witness_ids && !scope) {
+        fprintf(stderr, "turn: expected a nonempty comma-separated list of distinct 32-digit hexadecimal witness IDs\n");
+        free(prompt_text);
+        return 2;
+    }
     FILE *rcp = receipt ? fopen(receipt, "wb") : NULL;
-    if (receipt && !rcp) { fprintf(stderr, "the receipt %s: %s\n", receipt, strerror(errno)); free(prompt_text); return 1; }
+    if (receipt && !rcp) { fprintf(stderr, "the receipt %s: %s\n", receipt, strerror(errno)); free(scope); free(prompt_text); return 1; }
     if (getenv("LAPLACE_TIMES")) setvbuf(stdout, NULL, _IONBF, 0);
 
     lp_envelope cli_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
@@ -316,6 +355,7 @@ int cmd_turn(int argc, char **argv){
         .conninfo = conninfo, .fw = &fw, .prompt_text = prompt_text, .prompt_len = prompt_n,
         .user = user, .session = session, .responder = "Laplace", .seed_value = seedv,
         .read_only = read_only, .temperature = -1.0,
+        .witness_scope = scope, .nwitness_scope = nscope, .witness_scoped = scope != NULL,
         .envelope = (unbounded && *unbounded) ? NULL : &cli_env,
         .trace_out = stream_receipt ? NULL : stdout, .receipt_out = stream_receipt ? stdout : rcp,
         .code_path = code_file, .code_lang = code_lang, .verify_cmd = verify_cmd, .write_file = write_back
@@ -338,6 +378,7 @@ int cmd_turn(int argc, char **argv){
     }
     if (rcp) fclose(rcp);
     lp_forward_result_free(&res);
+    free(scope);
     free(prompt_text);
     return rc;
 }

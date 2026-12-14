@@ -67,7 +67,17 @@ static int possible(const Evidence *e, int i, unsigned slot){
     return tag(e, i, slot) || (e->st->has_occ_mask[i] && lp_mask_has(e->st->occ_mask[i], e->upos, slot));
 }
 static int room(Evidence *e){
-    if (e->exhausted || !can_spend_probes(e->st, 1)) { e->exhausted = 1; return 0; }
+    if (e->exhausted) return 0;
+    if (!can_spend_probes(e->st, 1)) {
+        State *st=e->st;
+        e->exhausted=1;
+        st->work.truncated=1;
+        /* A refused next probe leaves the counter exactly at the ceiling.
+         * lp_work_exceeded alone only detects an overrun. */
+        int reason=lp_work_exceeded(st->envelope,&st->work);
+        st->work.exhausted_reason=reason==LP_LIMIT_NONE ? LP_LIMIT_DB_PROBES : reason;
+        return 0;
+    }
     return 1;
 }
 
@@ -403,7 +413,7 @@ static void templates(Evidence *e, Frames *out){
 }
 /* UD feature pairs and dependency arcs are evidence about a construction,
  * not a record of a particular participant in the new event. */
-static int analyze(Evidence *e, Clause *c, int question){
+static int clause_tests(Evidence *e, Clause *c, lp_id *ids){
     State *st=e->st;
     const lp_id *v=e->schema;
     int pred = -1;
@@ -414,7 +424,6 @@ static int analyze(Evidence *e, Clause *c, int question){
     }
     if (pred<0) return 0;
     c->predicate=pred;
-    lp_id ids[MAXOCC*3+1]; uint8_t ok[MAXOCC*3+1];
     ids[0]=pair_id(st->occ[pred],pair_id(v[FB_VOICE],v[FB_PASSIVE]));
     for (int i=0;i<c->n;i++) {
         lp_id word=st->occ[c->word[i]];
@@ -422,7 +431,14 @@ static int analyze(Evidence *e, Clause *c, int question){
         ids[2+3*i]=triple_id(word,v[FB_PASSIVE_AUX],st->occ[pred]);
         ids[3+3*i]=triple_id(word,v[FB_DET],st->occ[c->word[i+1<c->n ? i+1 : i]]);
     }
-    probe(e,ids,3*c->n+1,ok);
+    return 3*c->n+1;
+}
+
+static int analyze(Evidence *e, Clause *c, int question, const lp_id *ids, const uint8_t *ok){
+    if (c->predicate<0) return 0;
+    State *st=e->st;
+    const lp_id *v=e->schema;
+    int pred=c->predicate;
     int keep=0;
     c->auxiliary=-1;
     for (int i=0;i<c->n;i++) {
@@ -729,20 +745,35 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     /* Interrogative evidence belongs to an occurrence. Its position in the
      * clause is not a cross-linguistic invariant. */
     lp_id feature=pair_id(e.schema[FB_PRON_TYPE],e.schema[FB_INTERROGATIVE]);
-    lp_id tests[MAXOCC];
-    uint8_t interrogative[MAXOCC];
+    /* Every occurrence belongs to one clause. At most one focus test,
+     * three local arcs and one voice test per occurrence. Preserve each
+     * clause's offset even when several clauses share identical claims. */
+    lp_id tests[5*MAXOCC];
+    uint8_t seen[5*MAXOCC];
     int candidates[MAXOCC], nt=0, focus=-1;
     for (int i=offsets[n-1];i<st->nocc;i++) if (st->composed[i]) {
         candidates[nt]=i;
         tests[nt++]=pair_id(st->occ[i],feature);
     }
-    probe(&e,tests,nt,interrogative);
+    Clause *cs=calloc((size_t)n,sizeof *cs);
+    int at[MAXOCC], count=nt;
+    for (int k=0;k<n;k++) {
+        Clause *c=&cs[k];
+        c->predicate=-1;
+        c->focus=-1;
+        int end=k+1<n?offsets[k+1]:st->nocc;
+        for (int i=offsets[k];i<end;i++) if (st->composed[i]) c->word[c->n++]=i;
+        at[k]=count;
+        count+=clause_tests(&e,c,tests+count);
+    }
+    probe(&e,tests,count,seen);
     int many=0;
-    for (int i=0;i<nt;i++) if (interrogative[i]) {
+    for (int i=0;i<nt;i++) if (seen[i]) {
         if (focus>=0) many=1;
         else { focus=candidates[i]; e.focus_claim=tests[i]; }
     }
     if (focus<0) {
+        free(cs);
         lp_vec_free(&e.annotations);
         if (e.exhausted) {
             out.active=1;
@@ -753,7 +784,6 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     lp_id test=e.focus_claim;
     out.active=1;
     out.reason="abstained: no attested construction binds the requested role";
-    Clause *cs=calloc((size_t)n,sizeof *cs);
     Frames patterns={0}, premises={0}, questions={0};
     Solution ans={.answer=-1};
     int parsed=0;
@@ -764,10 +794,7 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     for (int k=0;k<n;k++) {
         Clause *c=&cs[k];
         c->focus=k==n-1 ? focus : -1;
-        c->predicate=-1;
-        int end=k+1<n?offsets[k+1]:st->nocc;
-        for (int i=offsets[k];i<end;i++) if (st->composed[i]) c->word[c->n++]=i;
-        if (!analyze(&e,c,k==n-1)) {
+        if (!analyze(&e,c,k==n-1,tests+at[k],seen+at[k])) {
             out.reason="abstained: clause lacks a supported predicate or polarity analysis";
             goto done;
         }
@@ -810,6 +837,7 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     }
 done:
     if (e.saturated) {
+        st->work.truncated=1;
         out.ordinal=-1;
         out.reason="truncated: saturated frame lookup leaves competing bindings unresolved";
     }

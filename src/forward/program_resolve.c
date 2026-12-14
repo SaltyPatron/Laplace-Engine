@@ -323,11 +323,49 @@ static const lp_bank *resolve_role_bank(const lp_highway *hw, const Firmware *fw
     return lp_highway_bank(hw, bn);
 }
 
+/* Trajectory candidates obey the same witness selection as the prompt.
+ * Only unrestricted reads can use the persisted union. Scoped reads build
+ * a transient role mask from the selected witnesses' positive claims. */
+const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
+        const lp_id *ids, int n, lp_mask *masks){
+    const Firmware *fw=st->fw;
+    const lp_bank *bank=resolve_role_bank(hw,fw);
+    if (n<=0) return bank;
+    memset(masks,0,(size_t)n*sizeof *masks);
+    if (!bank || fw->nrole<=0) return NULL;
+    if (!st->witness_scoped) {
+        entity_masks_of(st->pg,ids,n,masks,NULL);
+    } else {
+        if (!st->nwitness_scope) return bank;
+        int count=n*fw->nrole;
+        lp_id *claims=malloc((size_t)count*sizeof *claims);
+        lp_rating *ratings=malloc((size_t)count*sizeof *ratings);
+        uint8_t *has=malloc((size_t)count);
+        for (int i=0;i<n;i++) for (int j=0;j<fw->nrole;j++) {
+            lp_id pair[2]={ids[i],fw->id.role[j]};
+            lp_id_compose(pair,2,&claims[i*fw->nrole+j]);
+        }
+        standings_of_ids(st->pg,claims,count,st->witness_scope,st->nwitness_scope,1,ratings,NULL,has);
+        for (int k=0;k<count;k++) if (has[k]) {
+            st->work.rows_scanned++;
+            if (!(ratings[k].rating > LP_GLICKO_RATING)) continue;
+            int64_t slot=lp_highway_slot(hw,bank->list,&fw->id.role[k%fw->nrole]);
+            if (slot>=0) lp_mask_put(&masks[k/fw->nrole],bank,(uint32_t)slot);
+        }
+        free(has); free(ratings); free(claims);
+    }
+    st->trips++;
+    st->work.db_probes++;
+    return bank;
+}
+
 /* A tag standing already accounts for repeated observations and their
  * lineage. Compare it once, whether read by exact ID or encountered in
  * COUPLE. A firmware weight applies after selection. It is not evidence.
  * Equal support for different tags leaves the occurrence unresolved. */
 static void consider_role(State *st, int i, lp_id tag, lp_id claim, const lp_rating *rating){
+    /* Even a refuted role has a nonzero logistic probability. */
+    if (!(rating->rating > LP_GLICKO_RATING)) return;
     double confidence = lp_confidence(rating, st->fw->k);
     if (!(confidence > 0.0) || confidence < st->role_confidence[i]) return;
     if (confidence == st->role_confidence[i]) {

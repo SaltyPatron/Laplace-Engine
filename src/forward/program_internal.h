@@ -425,6 +425,8 @@ typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 
 /* program_resolve.c */
 void resolve_roles(State *st);
+const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
+    const lp_id *ids, int n, lp_mask *masks);
 void resolve_salience(State *st);
 void resolve_polarity(State *st);
 void contextual_salience_lift(State *st, const Field *fd);

@@ -1005,24 +1005,13 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
             }
         }
         if (ntopv > 0) {
-            lp_id vids[32]; uint64_t vmask[32]; uint8_t vhm[32];
+            lp_id vids[32]; lp_mask vmask[32];
             for (int vi = 0; vi < ntopv; vi++) vids[vi] = topv[vi].id;
-            entity_masks_of(st->pg, vids, ntopv, vmask, vhm);
-            st->trips++; st->work.db_probes++;
+            const lp_highway *vhw = lp_highway_map(NULL);
+            const lp_bank *role_bk = lp_program_candidate_roles(st, vhw, vids, ntopv, vmask);
             int nvsal = 0;
             LpSalienceRow *vsal = salience_df_of(st->pg, vids, ntopv, &nvsal);
             st->trips++; st->work.db_probes++;
-            const lp_highway *vhw = lp_highway_map(NULL);
-            const lp_bank *role_bk = NULL;
-            if (vhw && fw->role_by[0]) {
-                char bn[96]; size_t bi = 0;
-                for (; fw->role_by[bi] && bi + 1 < sizeof bn; bi++) {
-                    unsigned char ch = (unsigned char)fw->role_by[bi];
-                    bn[bi] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 'a' - 'A') : (char)ch;
-                }
-                bn[bi] = 0;
-                role_bk = lp_highway_bank(vhw, bn);
-            }
             double mean_fw_role = lp_clamp01(1.0 - fw->lambda);
             if (fw->nrole > 0) {
                 double rsum = 0.0;
@@ -1031,7 +1020,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
             }
             for (int vi = 0; vi < ntopv; vi++) {
                 double role_w = mean_fw_role;
-                if (role_bk && vhm[vi] && (vmask[vi] & lp_mask_field(role_bk))) {
+                if (role_bk && (vmask[vi] & lp_mask_field(role_bk))) {
                     double min_w = 2.0, max_w = -1.0; int hits = 0;
                     for (int z = 0; z < fw->nrole; z++) {
                         int64_t sl = lp_highway_slot(vhw, role_bk->list, &fw->id.role[z]);
