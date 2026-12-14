@@ -71,6 +71,7 @@ static const Param
     RESPONSE = { "response", NULL, ARG_TEXT, NULL, "response" },
     READ     = { "read", "--read", ARG_FLAG, NULL, "a read: nothing is witnessed" },
     WITNESS_IDS = { "witness_ids", "--witness-ids", ARG_TEXT, NULL, "ID,ID,...: restrict read-only inference to these witness trunk IDs" },
+    WATCH_IDS = { "watch_ids", "--watch-ids", ARG_TEXT, NULL, "ID,ID,...: trace existing field entries in a read-only turn receipt" },
     RECEIPT_STDOUT = { "receipt_stdout", "--receipt-stdout", ARG_FLAG, NULL, "emit turn events and measured work as NDJSON on stdout" },
     SEGMENTS = { "segments", "--segments", ARG_FLAG, NULL, "canonical word-segment occurrence IDs as JSON, including separators; no database" },
     LAYERS   = { "layers", "--layers", ARG_INT, "every layer", "N" },
@@ -142,7 +143,7 @@ static const Arg A_TREE[] = { O(RECIPES), O(GRAMMAR), { &NODES, 0, NULL, "400" }
 static const Arg A_TEXT[] = { O(SEGMENTS), { &TEXT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_FIRMWARE[] = { O(FIRMWARE), O(FW_OPERATION), END };
 static const Arg A_PULL[] = { O(CONNINFO), O(FIRMWARE), O(SEED), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
-static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(WITNESS_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
+static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(WITNESS_IDS), O(WATCH_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_SAID[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(BY), O(AS_FILES), O(RECEIPT), { &PROMPT, ARG_REQUIRED, NULL, NULL }, { &RESPONSE, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_HOP[] = { O(CONNINFO), { &LIMIT, 0, NULL, "24" }, O(FIRMWARE), O(FAN), O(K),
                              { &TEXT, ARG_REQUIRED | ARG_MANY, "text | subject predicate object (? for a part left open)", NULL }, END };

@@ -125,6 +125,14 @@ static void test_predicate_policy(void){
     candidate->direct_support = anchors;
     Prop proposal = { .kind=P_CHAIN, .id=v[2], .occ=-1, .grounds=1 };
     lp_id rel = lp_text_decompose(text, (const uint8_t *)"another", 7, NULL, NULL).id;
+    Bits single = {0};
+    bit_set(&single,0);
+    candidate->claim_id = rel;
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, single));
+    proposal.chain_claim = rel;
+    assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
+    proposal.chain_claim = (lp_id){{0}};
+    candidate->claim_id = (lp_id){{0}};
     lp_id strands[3][3] = {{v[0], rel, v[2]}, {state->occ[3], rel, v[2]}, {v[0], state->occ[3], v[2]}};
     lp_id claim;
     for (int i=0; i<3; i++) {
@@ -134,6 +142,7 @@ static void test_predicate_policy(void){
         assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors) == (i==2));
     }
     assert(lp_id_eq(&candidate->evidence, &claim) && proposal.conf == 0.4);
+    assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
     /* A lower-salience question still needs evidence at its own
      * occurrence. Neither a repeated handle nor pooled support suffices. */
     state->occ[4] = state->occ[0];
@@ -158,6 +167,31 @@ static void test_predicate_policy(void){
     proposal.cont++;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     field_free(&field);
+    /* No corpus name, spelling rule or conventional label is required.
+     * Substitute a different predicate and unrelated Unicode handles. */
+    lp_id saved_form = fw->id.sense_rel[2];
+    assert(fw->nsense_predicate > 2);
+    fw->id.sense_rel[2] = rel;
+    lp_id link[] = {state->occ[0], rel, v[2]};
+    Hold att = { .claim=1, .stood=1, .matches=1, .r=lp_rating_stock() };
+    lp_program_note_form(state,&att,link,3);
+    assert(!lp_program_form_match(state,0,&link[2]));
+    att.r.rating += 100;
+    fw->id.refuse[fw->nrefuse_predicate++] = rel;
+    lp_program_note_form(state,&att,link,3);
+    assert(!lp_program_form_match(state,0,&link[2]));
+    fw->nrefuse_predicate--;
+    lp_id reverse[] = {v[2],rel,state->occ[0]};
+    lp_program_note_form(state,&att,reverse,3);
+    assert(!lp_program_form_match(state,0,&link[2]));
+    lp_program_note_form(state,&att,link,3);
+    assert(lp_program_form_match(state,0,&link[2]));
+    assert(!lp_program_form_match(state,3,&link[2]));
+    lp_id alt = lp_text_decompose(text,(const uint8_t *)"\xe7\x8c\xab",3,NULL,NULL).id;
+    link[2] = alt;
+    lp_program_note_form(state,&att,link,3);
+    assert(lp_program_form_match(state,0,&alt) && lp_program_form_match(state,0,&v[2]));
+    fw->id.sense_rel[2] = saved_form;
     /* The less frequent tag has stronger standing. Reverse input order,
      * then make the evidence tie. No frequency or position tie-break. */
     lp_id word = lp_text_decompose(text, (const uint8_t *)"book", 4, NULL, NULL).id;

@@ -406,17 +406,15 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
     }
     weight_roles(st, best_score);
     apply_salience_roles(st, best_score);
-    if (any_claimed) {
+    /* A missing tag cannot erase measured salience. Only a complete
+     * unscoped mask read can establish absence from the substrate. */
+    if (any_claimed && !st->witness_scoped && st->df_ready) {
         for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i] || st->oov_occ[i] || claim_cnt[i] > 0 || best_score[i] > 0.0) continue;
-            if (st->df_ready && st->df[i] > fw->fan) continue;
-            if (!st->witness_scoped && !st->has_occ_mask[i] && st->df_ready) {
-                st->oov_occ[i] = 1;
-                st->role[i] = 1.0;
-                bit_set(&st->open, i);
-                continue;
-            }
-            st->role[i] = lp_cond_series(st->role[i], fw->lambda);
+            if (!st->composed[i] || st->oov_occ[i] || claim_cnt[i] > 0 || best_score[i] > 0.0 ||
+                st->df[i] > fw->fan || st->has_occ_mask[i]) continue;
+            st->oov_occ[i] = 1;
+            st->role[i] = 1.0;
+            bit_set(&st->open, i);
         }
     }
     double op_tax = fw->lambda > 0.0 ? fw->lambda : fw->salience_floor;
@@ -826,6 +824,7 @@ void resolve_prompt_langs(State *st, Field *fd){
 
 void state_free(State *st){
     if (!st) return;
+    lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
     free(st->salience_rows);
     free(st->owned_witness_scope);

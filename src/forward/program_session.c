@@ -123,6 +123,55 @@ static int receipt_bit(const Bits *b, int i){
 /* Occurrence indices preserve repeated uses of one ID. No text lookup or extra probe. */
 /* One bounded snapshot before proposal. Use the real field and the same
  * eligibility rule as SELECT. No new retrieval during inspection. */
+/* Observe the existing pass without adding an ID to a query, a field, a
+ * candidate set or a witness. The caller selects IDs before the turn. */
+void lp_program_receipt_watch(const LpForwardRequest *req, const State *st, const Field *fd,
+                              const char *stage, int round, const Hold *rows, int nr,
+                              const Prop *proposals, int np){
+    FILE *R = req->receipt_out;
+    if (!R || !req->read_only || !req->nwatch) return;
+    double mean = lp_mean_composed_role(st);
+    Bits anchors = {0};
+    for (int i = 0; i < st->nocc; i++)
+        if (receipt_bit(&st->open,i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st,i,mean))
+            bit_set(&anchors,i);
+    fprintf(R,"{\"event\":\"watch\",\"stage\":\"%s\",\"round\":%d,\"languages\":%d,"
+              "\"probes\":%llu,\"anchors\":[",stage,round,st->nlang,(unsigned long long)st->work.db_probes);
+    int comma = 0;
+    for (int i = 0; i < st->nocc; i++) if (receipt_bit(&anchors,i)) fprintf(R,"%s%d",comma++ ? "," : "",i);
+    fputs("],\"entries\":[",R);
+    for (int i = 0; i < req->nwatch; i++) {
+        const lp_id *id = &req->watch_ids[i];
+        const Cell *x = fd->m ? cell_find(fd,id) : NULL;
+        fprintf(R,"%s{\"present\":%s",i ? "," : "",x ? "true" : "false");
+        receipt_id(R,"id",id);
+        if (rows) {
+            int hits = 0, stood = 0;
+            for (int r = 0; r < nr; r++) if (lp_id_eq(id,&rows[r].entity)) {
+                hits++; stood += rows[r].claim && rows[r].stood;
+            }
+            fprintf(R,",\"hits\":%d,\"stood\":%d",hits,stood);
+        }
+        if (proposals) {
+            int proposed = 0;
+            for (int p = 0; p < np; p++) if (lp_id_eq(id,&proposals[p].id)) { proposed = 1; break; }
+            fprintf(R,",\"in_proposals\":%s",proposed ? "true" : "false");
+        }
+        if (x) {
+            fprintf(R,",\"layer\":%d,\"lateral\":%d,\"bridge\":%d,\"direct\":%d,"
+                       "\"supported\":%d,\"joint_evidence\":%d,\"lexical\":%d",
+                    x->layer,x->lateral_hop,x->bridge,bit_count_and(&x->direct_support,&anchors),
+                    bit_count_and(&x->support,&anchors),bit_count_and(&x->evidence_support,&anchors),
+                    bit_count_and(&x->lexical_support,&anchors));
+            if (!lp_id_eq(&x->claim_id,&(lp_id){{0}})) receipt_id(R,"navigation_claim",&x->claim_id);
+            if (!lp_id_eq(&x->evidence,&(lp_id){{0}})) receipt_id(R,"claim_id",&x->evidence);
+        }
+        fputc('}',R);
+    }
+    fputc(']',R);
+    receipt_end(R);
+}
+
 void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, const lp_highway *hw){
     if (!R) return;
     fputs("{\"event\":\"frontier\"", R);
@@ -283,10 +332,9 @@ int cmd_said(int argc, char **argv){
     if (rcp) fclose(rcp); free(prompt); free(response); return 0;
 }
 
-/* Select witness trunks for a read-only comparison without changing the
- * database, firmware, or authority of any other request. Empty input must
- * never fall back to the unrestricted path. */
-static lp_id *turn_witness_ids(const char *text, int *count){
+/* Parse read-only witness scopes and diagnostic selections. An invalid
+ * selector must never fall back to an unrestricted request. */
+static lp_id *turn_ids(const char *text, int *count){
     size_t len = strlen(text);
     if (len % 33 != 32 || len / 33 >= INT_MAX) return NULL;
     size_t n = len / 33 + 1;
@@ -309,7 +357,7 @@ static lp_id *turn_witness_ids(const char *text, int *count){
 }
 
 int cmd_turn(int argc, char **argv){
-    const char *witness_ids = NULL;
+    const char *witness_ids = NULL, *watch_ids = NULL;
     const char *conninfo = laplace_db(), *fwp = NULL, *user = getenv("USER"), *session = NULL, *receipt = NULL;
     const char *code_file = NULL, *code_lang = "c", *verify_cmd = NULL;
     int read_only = 0, files = 0, write_back = 0, stream_receipt = 0; long long seedv = -1;
@@ -320,6 +368,7 @@ int cmd_turn(int argc, char **argv){
         { .flag = "--session", .kind = 's', .at = &session },
         { .flag = "--seed", .kind = 'l', .at = &seedv },
         { .flag = "--read", .kind = 'b', .at = &read_only },
+        { .flag = "--watch-ids", .kind = 's', .at = &watch_ids },
         { .flag = "--witness-ids", .kind = 's', .at = &witness_ids },
         { .flag = "--files", .kind = 'b', .at = &files },
         { .flag = "--receipt", .kind = 's', .at = &receipt },
@@ -338,11 +387,15 @@ int cmd_turn(int argc, char **argv){
         return 2;
     }
     if (a + 1 != argc || (stream_receipt && (receipt || code_file || verify_cmd))) {
-        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read [--witness-ids ID,ID,...]] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
+        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read [--witness-ids ID,ID,...] [--watch-ids ID,ID,...]] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
         return 2;
     }
     if (!user || !*user) user = "user";
     if (!session) session = "session";
+    if (watch_ids && (!read_only || (!receipt && !stream_receipt) || code_file || verify_cmd || write_back)) {
+        fprintf(stderr,"turn: --watch-ids requires a read-only turn with a receipt\n");
+        return 2;
+    }
     if (witness_ids && (!read_only || code_file || verify_cmd || write_back)) {
         fprintf(stderr, "turn: --witness-ids selects evidence for --read turns only\n");
         return 2;
@@ -352,14 +405,21 @@ int cmd_turn(int argc, char **argv){
 
     Firmware fw = firmware_for(fwp, FW_PULL);
     int nscope = 0;
-    lp_id *scope = witness_ids ? turn_witness_ids(witness_ids, &nscope) : NULL;
+    lp_id *scope = witness_ids ? turn_ids(witness_ids, &nscope) : NULL;
     if (witness_ids && !scope) {
         fprintf(stderr, "turn: expected a nonempty comma-separated list of distinct 32-digit hexadecimal witness IDs\n");
         free(prompt_text);
         return 2;
     }
+    int nwatch = 0;
+    lp_id *watch = watch_ids ? turn_ids(watch_ids, &nwatch) : NULL;
+    if (watch_ids && (!watch || nwatch > MAXOCC)) {
+        fprintf(stderr,"turn: expected up to %d distinct 32-digit hexadecimal watch IDs\n",MAXOCC);
+        free(watch); free(scope); free(prompt_text);
+        return 2;
+    }
     FILE *rcp = receipt ? fopen(receipt, "wb") : NULL;
-    if (receipt && !rcp) { fprintf(stderr, "the receipt %s: %s\n", receipt, strerror(errno)); free(scope); free(prompt_text); return 1; }
+    if (receipt && !rcp) { fprintf(stderr, "the receipt %s: %s\n", receipt, strerror(errno)); free(watch); free(scope); free(prompt_text); return 1; }
     if (getenv("LAPLACE_TIMES")) setvbuf(stdout, NULL, _IONBF, 0);
 
     lp_envelope cli_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
@@ -370,6 +430,7 @@ int cmd_turn(int argc, char **argv){
         .conninfo = conninfo, .fw = &fw, .prompt_text = prompt_text, .prompt_len = prompt_n,
         .user = user, .session = session, .responder = "Laplace", .seed_value = seedv,
         .read_only = read_only, .temperature = -1.0,
+        .watch_ids = watch, .nwatch = nwatch,
         .witness_scope = scope, .nwitness_scope = nscope, .witness_scoped = scope != NULL,
         .envelope = (unbounded && *unbounded) ? NULL : &cli_env,
         .trace_out = stream_receipt ? NULL : stdout, .receipt_out = stream_receipt ? stdout : rcp,
@@ -393,6 +454,7 @@ int cmd_turn(int argc, char **argv){
     }
     if (rcp) fclose(rcp);
     lp_forward_result_free(&res);
+    free(watch);
     free(scope);
     free(prompt_text);
     return rc;

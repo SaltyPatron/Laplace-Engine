@@ -131,6 +131,8 @@ typedef struct LpForwardRequest {
     int                ooda_rounds;
     int                write_file;
     int                in_ooda_probe;
+    const lp_id       *watch_ids;
+    int                nwatch;
 } LpForwardRequest;
 
 typedef struct LpForwardResult {

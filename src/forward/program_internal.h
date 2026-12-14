@@ -119,6 +119,7 @@ static inline void field_free(Field *f){
 typedef struct {
     const Firmware *fw; PGconn *pg; Reader *rd; lp_text *c;
     Lexicalization lexical;
+    lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
     lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
@@ -303,6 +304,29 @@ static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
         if (st->fw->nsense_predicate > 0 && lp_id_eq(rel, &st->fw->id.sense_rel[0])) return 1;
     }
     return 0;
+}
+/* Keep all directed readings allowed by the current firmware and
+ * witness scope. No spelling transformation creates a form edge. */
+static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *tuple, size_t n){
+    const Firmware *fw = st->fw;
+    if (n != 3 || fw->nsense_predicate <= 2 || !h->claim || !h->stood ||
+        h->matches <= 0 || !(h->r.rating > LP_GLICKO_RATING) ||
+        !lp_id_eq(&tuple[1],&fw->id.sense_rel[2]) || lp_id_eq(&tuple[0],&tuple[2]) ||
+        !head_read(fw,tuple,n)) return;
+    for (int j = 0; j < st->nocc; j++) {
+        if (!st->composed[j] || !lp_id_eq(&st->occ[j],&tuple[0])) continue;
+        if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
+        bool added;
+        Bits *forms = lp_idmap_at(st->forms,lp_idmap_put(st->forms,&tuple[2],&added));
+        if (added) memset(forms,0,sizeof *forms);
+        bit_set(forms,j);
+    }
+}
+static inline int lp_program_form_match(const State *st, int occurrence, const lp_id *word){
+    if (lp_id_eq(&st->occ[occurrence],word) ||
+        (st->has_occ_lower[occurrence] && lp_id_eq(&st->occ_lower[occurrence],word))) return 1;
+    const Bits *b = st->forms ? lp_idmap_lookup(st->forms,word) : NULL;
+    return b && ((b->w[occurrence >> 6] >> (occurrence & 63)) & 1);
 }
 static inline int is_gloss_rel(const State *st, const lp_id *rel){
     if (!st || !rel) return 0;
@@ -550,6 +574,8 @@ int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
 int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id);
 int lp_program_is_raw_uri_artifact(const char *tx, size_t tl, const uint8_t *prompt_text, size_t prompt_len);
 const char *lp_program_answer_exclusion(const State *, const lp_highway *, const Cell *);
+void lp_program_receipt_watch(const LpForwardRequest *, const State *, const Field *,
+                              const char *, int, const Hold *, int, const Prop *, int);
 void lp_program_receipt_frontier(FILE *, const State *, const Field *, const lp_highway *);
 int lp_program_is_realizable_answer_cell(const State *st, const lp_highway *hw, const Cell *x);
 int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const lp_id *id);

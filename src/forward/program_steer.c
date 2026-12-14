@@ -332,7 +332,21 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         else if (st->sentence[i] != st->sentence[first_open]) multiple = 1;
     }
     int need = bit_count_and(&anchors, &anchors);
-    if (need < 2 && !multiple) return np;
+    if (need < 2 && !multiple) {
+        /* A single anchor still needs answer evidence. Walks, geometry
+         * and a navigation rating cannot stand in for the terminal claim. */
+        int kept = 0;
+        for (int z = 0; z < np; z++) {
+            const Prop *p = &pp[z];
+            if (p->kind == P_CHAIN && lp_id_eq(&p->chain_claim, &(lp_id){{0}})) {
+                const Cell *x = fd->m ? cell_find(fd, &p->id) : NULL;
+                if (!x || !(x->evidence_conf > 0.0) || lp_id_eq(&x->evidence, &(lp_id){{0}}) ||
+                    (need && !bit_count_and(&x->evidence_support, &anchors))) continue;
+            }
+            pp[kept++] = *p;
+        }
+        return kept;
+    }
     if (multiple && (first < 0 || st->sentence[first] != st->sentence[first_open])) first = first_open;
     int kept = 0;
     for (int z = 0; z < np; z++) {

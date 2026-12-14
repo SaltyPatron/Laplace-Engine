@@ -358,6 +358,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         } else if (st->nocc >= 2 && fw.nearest > 0 && can_spend_probes(st, 2)) {
             nnear = shape_near(st, st->occ, st->nocc, near, 8);
         }
+        lp_program_receipt_watch(req, st, &fd, "couple", 0, hh, nh, NULL, 0);
         free(seq_of); holds_free(hh, nh); free(hub);
         for (int i = 0; i < st->nocc; i++) { Cell *x = cell_find(&fd, &st->occ[i]); if (x) x->force = 0.0; }
         contextual_salience_lift(st, &fd);
@@ -365,6 +366,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             resolve_prompt_langs(st, &fd);
 
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st);
+        lp_program_receipt_watch(req, st, &fd, "resolve", 0, NULL, 0, NULL, 0);
         if (st->trace_out) {
             double couple_ms = (now() - tc) * 1000.0;
             double t_tr = now();
@@ -414,6 +416,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && can_spend_probes(st, 2); round++) {
             lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
             int fresh_n = layer_round(st, &fd, round, hm);
+            lp_program_receipt_watch(req, st, &fd, "layer", round, NULL, 0, NULL, 0);
             if (st->trace_out) heads_say(st, hm, "heads");
             lp_idmap_free(hm);
             if (!fresh_n) break;
@@ -770,7 +773,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         if (np && (shared_clause || (!nemit && !prompt_was_coordinated))) {
             int proposed = np;
+            lp_program_receipt_watch(req, st, &fd, "propose", step+1, NULL, 0, pp, np);
             np = lp_program_joint_proposals(st, &fd, pp, np, anchor_mask);
+            lp_program_receipt_watch(req, st, &fd, "ground", step+1, NULL, 0, pp, np);
             if (req->receipt_out)
                 fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",
                         step + 1, proposed, np);
