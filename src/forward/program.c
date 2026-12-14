@@ -511,13 +511,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int coord_sc = (n_init_operands >= 2) ? prompt_was_coordinated : 1;
         if (!coord_sc) {
             int has_joint = 0;
-            int min_joint = (n_init_operands >= 4) ? (n_init_operands - 1) : n_init_operands;
             for (int z = 0; z < fd.n && !has_joint; z++) {
                 const Cell *cx = &fd.c[z];
                 if (!cx->has_r || cx->lateral_hop || !lp_program_is_realizable_answer_cell(st, hw, cx)) continue;
                 Bits jsup = cx->direct_support;
                 for (int w = 0; w < MAXOCC / 64; w++) jsup.w[w] |= cx->support.w[w];
-                if (bit_count_and(&jsup, &init_operand_mask) >= min_joint) has_joint = 1;
+                if (bit_count_and(&jsup, &init_operand_mask) == n_init_operands) has_joint = 1;
             }
             if (has_joint) need_scan = 0;
         } else {
@@ -769,6 +768,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
 
+        if (np && (shared_clause || (!nemit && !prompt_was_coordinated))) {
+            int proposed = np;
+            np = lp_program_joint_proposals(st, &fd, pp, np, anchor_mask);
+            if (req->receipt_out)
+                fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",
+                        step + 1, proposed, np);
+            if (!np && !envelope_hit(st))
+                disposition = "abstained: no grounded relation connects the prompt's obligations";
+        }
         }
         if (!np) {
             free(pp);
@@ -831,7 +839,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     }
                     if (nlq > 0) {
                         uint8_t lq_has[128 * 4];
-                        standings_ids_of(st->pg, lq_ids, nlq, NULL, NULL, lq_has);
+                        standings_of_ids(st->pg, lq_ids, nlq, st->witness_scope, st->nwitness_scope,
+                                         st->witness_scoped, NULL, NULL, lq_has);
                         st->trips++; st->work.db_probes++;
                         for (int k = 0; k < nlq; k++) {
                             if (lq_has[k]) pp[lq_z[k]].inlang = 1;
@@ -863,6 +872,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
                 double t_cs0 = now();
                 int ncsal = 0;
+                /* Alternative lexicalizations share the concept's fanout.
+                 * A rare spelling does not strengthen its underlying claim. */
+                for (size_t z = 0; z < npre; z++) {
+                    const Cell *x = cell_find(&fd, &pp[z].id);
+                    if (x && !lp_id_eq(&x->lexical_to, &(lp_id){{0}}))
+                        top_ids[z] = x->lexical_concept;
+                }
                 st->work.db_probes++;
                 LpSalienceRow *csal = salience_df_of(st->pg, top_ids, (int)npre, &ncsal);
                 st->trips++;
@@ -883,7 +899,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 int any_specific = 0, any_high_info = 0;
                 for (int r = 0; r < ncsal; r++) {
                     for (size_t z = 0; z < npre; z++) {
-                        if (!lp_id_eq(&pp[z].id, &csal[r].id)) continue;
+                        if (!lp_id_eq(&top_ids[z], &csal[r].id)) continue;
                         pp[z].hub = (double)csal[r].df;
                         pp[z].info_bits = csal[r].info_bits;
                         const Cell *cxz = cell_find(&fd, &pp[z].id);
@@ -895,6 +911,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
                 for (size_t z = 0; z < npre; z++) {
                     const Cell *cxz = cell_find(&fd, &pp[z].id);
+                    if (cxz && cxz->evidence_conf > 0.0 &&
+                        bit_count_and(&cxz->evidence_support, &anchor_mask) >= 2) continue;
                     int has_jtraj = cxz && cxz->traj_votes >= 2;
                     if (global_hub_h > 0.0 && pp[z].info_bits > 0.0 && pp[z].info_bits < global_hub_h && !has_jtraj && pp[z].cont == 0) {
                         pp[z].grounds = 0;
@@ -905,81 +923,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     }
                 }
                 free(csal);
-            }
-
-            if (np > 0 && (shared_clause || (step == 0 && !prompt_was_coordinated))) {
-                int pos_anc[MAXOCC], n_pos_anc = 0, first_anc = -1, last_anc = -1;
-                for (int i = 0; i < st->nocc; i++) {
-                    if (!((anchor_mask.w[i >> 6] >> (i & 63)) & 1) || st->polarity[i] < 0) continue;
-                    if (first_anc < 0) first_anc = i;
-                    last_anc = i;
-                    int dup = 0;
-                    for (int k = 0; k < n_pos_anc && !dup; k++) {
-                        int prev = pos_anc[k];
-                        dup = lp_id_eq(&st->occ[prev], &st->occ[i]) ||
-                              (st->has_occ_lower[prev] && lp_id_eq(&st->occ_lower[prev], &st->occ[i])) ||
-                              (st->has_occ_lower[i] && lp_id_eq(&st->occ[prev], &st->occ_lower[i]));
-                    }
-                    if (!dup) pos_anc[n_pos_anc++] = i;
-                }
-                if (n_pos_anc >= 2 && (shared_clause || !lp_program_prompt_anchors_coordinated(st, hw, first_anc, last_anc))) {
-                    double max_bridge_df = (double)(fw.fan > 0 ? fw.fan : 4096);
-                    int jkeep = 0;
-                    int scan_lim = (int)npre < np ? (int)npre : np;
-                    for (int z = 0; z < scan_lim; z++) {
-                        if (pp[z].grounds <= 0) continue;
-                        if (pp[z].kind == P_FOLLOW && pp[z].cont > (last_anc - first_anc)) {
-                            pp[jkeep++] = pp[z];
-                            continue;
-                        }
-                        const Cell *cx = cell_find(&fd, &pp[z].id);
-                        int joint_traj = cx && (cx->segment || pp[z].cont > 0) &&
-                                         bit_count_and(&cx->direct_support, &anchor_mask) >= n_pos_anc;
-                        if (pp[z].conf <= 0.0 && !joint_traj) continue;
-                        if (pp[z].hub > max_bridge_df && !joint_traj) continue;
-                        Bits csup = { 0 };
-                        if (cx && !cx->lateral_hop && (cx->has_r || cx->routes[R_CLAIM] > 0 || cx->routes[R_LAYER] > 0 || cx->routes[R_SCAN] > 0 || cx->routes[R_DISCOURSE] > 0)) {
-                            csup = cx->direct_support;
-                        } else if (!cx) {
-                            csup = pp[z].by[CH_STRAND];
-                        }
-                        if (cx && (cx->traj_votes >= 2 || cx->segment)) {
-                            for (int w = 0; w < MAXOCC / 64; w++) csup.w[w] |= cx->direct_support.w[w];
-                        }
-                        int cov_anc = 0;
-                        double min_anc_info = 1e9;
-                        for (int a = 0; a < n_pos_anc; a++) {
-                            double ib = st->info_bits[pos_anc[a]];
-                            if (ib > 0.0 && ib < min_anc_info) min_anc_info = ib;
-                        }
-                        if (min_anc_info > 1e8) min_anc_info = 0.0;
-                        int standout_missed = 0;
-                        for (int a = 0; a < n_pos_anc; a++) {
-                            int ai = pos_anc[a], hit_a = 0;
-                            for (int j = 0; j < st->nocc && !hit_a; j++) {
-                                if (!((csup.w[j >> 6] >> (j & 63)) & 1)) continue;
-                                hit_a = (j == ai) || lp_id_eq(&st->occ[j], &st->occ[ai]) ||
-                                        (st->has_occ_lower[ai] && lp_id_eq(&st->occ[j], &st->occ_lower[ai])) ||
-                                        (st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &st->occ[ai]));
-                            }
-                            if (hit_a) cov_anc++;
-                            else if (st->info_bits[ai] > min_anc_info + 4.0) standout_missed = 1;
-                        }
-                        int all_cov = (cov_anc >= n_pos_anc) ||
-                                      (n_pos_anc >= 4 && !standout_missed && cov_anc >= n_pos_anc - 1 &&
-                                       pp[z].conf > 0.0 && cx && cx->has_r && !cx->lateral_hop);
-                        if (all_cov) pp[jkeep++] = pp[z];
-                    }
-                    if (jkeep == 0) {
-                        np = 0;
-                        npre = 0;
-                        if (!envelope_hit(st))
-                            disposition = "abstained: no grounded relation connects the prompt's obligations";
-                    } else {
-                        np = jkeep;
-                        if ((size_t)np < npre) npre = (size_t)np;
-                    }
-                }
             }
 
             if (step > 0 && n_basis > 0) {

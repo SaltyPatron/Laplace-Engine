@@ -83,6 +83,12 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
     fprintf(R, ",\"ordinal\":%d,\"turns_before\":%d", ordinal, nturn);
     if (st) {
         if (st->witness_scoped) fprintf(R, ",\"scope_count\":%d", st->nwitness_scope);
+        fputs(",\"elect\":[", R);
+        for (int i = 0; i < st->fw->nelect; i++) {
+            if (i) fputc(',', R);
+            lp_fput_json(R, lp_election_key[st->fw->elect[i]]);
+        }
+        fputc(']', R);
         fprintf(R, ",\"prompt_tier\":%u,\"scoped\":%s,\"fan\":%d,\"hops\":%d,\"roles\":[",
                 st->prompt_tier, st->witness_scoped ? "true" : "false", st->fw->fan, st->fw->hops);
         for (int i = 0; i < st->nocc; i++) {
@@ -175,6 +181,15 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *i
     if (navigation) receipt_id(R, "navigation_claim", navigation);
     if (claim) receipt_id(R, "attribution_input", attribution);
     else fputs(",\"attribution_input\":null", R);
+    if (claim && cell && lp_id_eq(claim, &cell->evidence) &&
+        !lp_id_eq(&cell->lexical_source, &(lp_id){{0}})) {
+        receipt_id(R, "lexical_concept", &cell->lexical_concept);
+        receipt_id(R, "lexical_source_claim", &cell->lexical_source);
+        receipt_id(R, "lexical_source_sense", &cell->lexical_from);
+        if (!lp_id_eq(&cell->lexical_to, &(lp_id){{0}}))
+            receipt_id(R, "lexical_target_sense", &cell->lexical_to);
+        else fputs(",\"lexical_definition\":true", R);
+    }
     if (cell && cell->traj_votes >= 2) {
         fprintf(R, ",\"trajectory_votes\":%d", cell->traj_votes);
         receipt_id(R, "trajectory_first", &cell->trajectory[0]);

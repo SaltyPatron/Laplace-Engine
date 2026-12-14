@@ -74,7 +74,11 @@ Ends *ends_of(PGconn *pg,const lp_id *ids,size_t n,size_t *nout){
 /* Canonical Tier-0 and Highway coordinates remain mmap reads. Only misses cross the socket;
  * request ordinals distribute each coordinate back to every occurrence. */
 void coords_of(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has){
-    if(n<=0)return;memset(has,0,(size_t)n);
+    (void)coords_bounded(pg,ids,n,out,has,UINT64_MAX,NULL);
+}
+int coords_bounded(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has,uint64_t budget,uint64_t *returned){
+    if(n<=0)return 0;
+    memset(has,0,(size_t)n);
     const lp_highway *highway=lp_highway_map(NULL);
     lp_idmap *wanted=lp_idmap_new();
     for(int i=0;i<n;i++){
@@ -86,12 +90,20 @@ void coords_of(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has){
             else lp_idmap_put(wanted,ids+i,NULL);
         }
     }
-    size_t count=lp_idmap_count(wanted);double *coords=malloc(sizeof(double)*4*(count?count:1));
+    size_t count=lp_idmap_count(wanted);
+    size_t probes=(count+DB_ID_WINDOW-1)/DB_ID_WINDOW;
+    if(probes>budget){
+        lp_idmap_free(wanted);
+        memset(has,0,(size_t)n);
+        return -1;
+    }
+    double *coords=malloc(sizeof(double)*4*(count?count:1));
     uint8_t *found=calloc(count?count:1,1);Args args={0};
     for(size_t at=0;at<count;){
         size_t amount=count-at;if(amount>DB_ID_WINDOW)amount=DB_ID_WINDOW;
         args_reset(&args);arg_ids(&args,lp_idmap_keys(wanted)+at,amount);
         PGresult *rows=db_call(pg,LP_SQL_ENTITY_COORDS,&args);
+        if(returned)*returned+=(uint64_t)PQntuples(rows);
         for(int row=0;row<PQntuples(rows);row++){
             size_t index=at+(size_t)col_i64(rows,row,0)-1;
             for(int d=0;d<4;d++)coords[index*4+(size_t)d]=col_f64(rows,row,d+3);
@@ -104,6 +116,7 @@ void coords_of(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has){
         if(index>=0 && found[index]){memcpy(out+4*(size_t)i,coords+4*(size_t)index,4*sizeof(double));has[i]=1;}
     }
     args_free(&args);free(coords);free(found);lp_idmap_free(wanted);
+    return (int)probes;
 }
 
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,

@@ -88,7 +88,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         double pc[MAXOCC * 4]; uint8_t hc[MAXOCC];
         int nq = st->nocc > 0 ? st->nocc : 0;
         if (nq > 0) {
-            coords_of(st->pg, st->occ, nq, pc, hc);
+            program_coords(st, st->occ, nq, pc, hc);
             double wsum = 0.0;
             for (int i = 0; i < nq; i++) {
                 if (!hc[i] || !st->composed[i]) continue;
@@ -105,8 +105,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         lp_frontier_reach(fr, &centre[i], NULL, NULL, 0.0, 0.0, base_h);
     }
     int rounds = 0; const lp_reached *x;
-    while (rounds++ < fw->hops && !envelope_hit(st)) {
-        st->work.hops++;
+    while (rounds++ < fw->hops && can_spend_probes(st, 1)) {
         lp_reached batch[16]; int n = 0;
         while (n < 16 && (x = lp_frontier_next(fr))) batch[n++] = *x;
         if (!n) break;
@@ -121,6 +120,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             ids[m] = batch[i].id; who[m++] = i;
         }
         if (!m) continue;
+        st->work.hops++;
 
         if (hw) {
             for (int e = 0; e < m; e++) {
@@ -242,8 +242,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             size_t nu = lp_idmap_count(hm);
             double *upts = malloc(sizeof(double) * 4 * (nu ? nu : 1));
             uint8_t *uhas = malloc(nu ? nu : 1);
-            coords_of(st->pg, lp_idmap_keys(hm), (int)nu, upts, uhas);
-            st->trips++; st->work.db_probes++;
+            program_coords(st, lp_idmap_keys(hm), (int)nu, upts, uhas);
             pts = malloc(sizeof(double) * 4 * (size_t)npush);
             has = calloc((size_t)npush, 1);
             for (int i = 0; i < npush; i++) {

@@ -74,9 +74,14 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     }
     Bits u; memset(&u, 0, sizeof u); p->agree = 0;
     for (int c = 0; c < 3; c++) {
-        int any = 0;
-        for (int w = 0; w < MAXOCC / 64; w++) { u.w[w] |= p->by[c].w[w]; any |= p->by[c].w[w] != 0; }
-        p->agree += any;
+        /* The firmware scores walk visits separately. A walk through a
+         * strand already counted at that occurrence adds no new support. */
+        int contributes = 0;
+        for (int w = 0; w < MAXOCC / 64; w++) {
+            contributes |= (p->by[c].w[w] & ~u.w[w]) != 0;
+            u.w[w] |= p->by[c].w[w];
+        }
+        p->agree += contributes;
     }
     int pos_g = 0;
     int use_cmask = content_mask && bit_count_and(content_mask, content_mask) > 0;
@@ -122,6 +127,7 @@ static int key_cmp(const Prop *x, const Prop *y, int k){
     case FW_E_COOCCUR:    return x->cooc != y->cooc ? (x->cooc > y->cooc ? -1 : 1) : 0;
     case FW_E_WALKS:      return x->walk != y->walk ? (x->walk > y->walk ? -1 : 1) : 0;
     case FW_E_SHAPE:      return x->shape != y->shape ? (x->shape < y->shape ? -1 : 1) : 0;
+    case FW_E_LEXICAL:    return y->lexical - x->lexical;
     case FW_E_HEADS:      return x->heads != y->heads ? (x->heads > y->heads ? -1 : 1) : 0;
     case FW_E_CONFIDENCE: return x->conf != y->conf ? (x->conf > y->conf ? -1 : 1) : 0;
     case FW_E_SHARED: {
@@ -287,47 +293,51 @@ int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const
     return (n > 0 && (size_t)n < cap) ? 1 : 0;
 }
 
-/* Detect coordinated multi-anchor obligations using frozen UPOS mask bank slots (manifest/slots/upos.tsv) + Unicode punctuation. */
-int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc){
-    if (!st || first_anc < 0 || last_anc <= first_anc) return 0;
-    const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
-    const lp_tier0_record *cconj_rec = (upos_bk && upos_bk->list) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_CCONJ) : NULL;
-    const lp_tier0_record *verb_rec  = (upos_bk && upos_bk->list) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_VERB)  : NULL;
-    for (int k = first_anc + 1; k < last_anc; k++) {
-        if (st->composed[k]) {
-            if (cconj_rec && lp_id_eq(&st->role_read[k], &cconj_rec->id)) return 1;
-            if (lp_id_eq(&st->role_read[k], &(lp_id){{0}}) && upos_bk && st->has_occ_mask[k] &&
-                lp_mask_has(st->occ_mask[k], upos_bk, LP_UPOS_SLOT_CCONJ))
-                return 1;
-        } else if (st->prompt_text && st->occ_len[k] > 0 && st->occ_off[k] + st->occ_len[k] <= st->prompt_len) {
-            UChar32 scp = 0;
-            if (utf8_first_cp((const char *)(st->prompt_text + st->occ_off[k]), st->occ_len[k], &scp) &&
-                scp != ',' && scp != ':' &&
-                (scp == ';' || scp == '\n' || u_hasBinaryProperty(scp, UCHAR_TERMINAL_PUNCTUATION)))
-                return 1;
-        } else {
-            int64_t t0cp = lp_tier0_codepoint(T0, &st->occ[k]);
-            if (t0cp >= 0 && t0cp != ',' && t0cp != ':' &&
-                (t0cp == ';' || t0cp == '\n' || u_hasBinaryProperty((UChar32)t0cp, UCHAR_TERMINAL_PUNCTUATION)))
-                return 1;
+/* Check the whole proposal set before language projection, salience
+ * prefetch or election. A suffix ends at the active trajectory's tail.
+ * Trajectory votes rank eligible endpoints. Shared containers, including
+ * overlapping subtrees of the same observation, do not prove a relation. */
+int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
+    int first = -1;
+    for (int i = 0; i < st->nocc; i++) {
+        if (st->polarity[i] < 0) anchors.w[i >> 6] &= ~(1ull << (i & 63));
+        if (first < 0 && ((anchors.w[i >> 6] >> (i & 63)) & 1)) first = i;
+    }
+    int need = bit_count_and(&anchors, &anchors);
+    if (need < 2) return np;
+    int kept = 0;
+    for (int z = 0; z < np; z++) {
+        Prop p = pp[z];
+        if (p.grounds <= 0) continue;
+        if (p.kind == P_FOLLOW && p.cont >= st->ntraj - first) {
+            pp[kept++] = p;
+            continue;
         }
+        const Cell *x = cell_find(fd, &p.id);
+        if (!x || x->lateral_hop || p.occ >= 0) continue;
+        if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
+            bit_count_and(&x->evidence_support, &anchors) == need &&
+            bit_count_and(&x->direct_support, &anchors) == need) {
+            p.conf = x->evidence_conf;
+            p.lexical = !lp_id_eq(&x->lexical_to, &(lp_id){{0}});
+        } else continue;
+        pp[kept++] = p;
     }
-    if (first_anc >= 2 && last_anc >= 2 &&
-        st->composed[first_anc - 2] && st->composed[last_anc - 2] &&
-        lp_id_eq(&st->occ[first_anc - 2], &st->occ[last_anc - 2])) {
-        return 1;
-    }
-    int occ0_is_verb = (verb_rec && lp_id_eq(&st->role_read[0], &verb_rec->id)) ||
-                       (lp_id_eq(&st->role_read[0], &(lp_id){{0}}) && upos_bk && st->has_occ_mask[0] &&
-                        lp_mask_has(st->occ_mask[0], upos_bk, LP_UPOS_SLOT_VERB));
-    if (st->fw && st->fw->combine_clauses && first_anc >= 2 && occ0_is_verb) {
-        UChar32 last_pcp = 0;
-        int is_q = (st->prompt_text && st->prompt_len > 0 &&
-                    utf8_last_cp((const char *)st->prompt_text, st->prompt_len, &last_pcp) &&
-                    (last_pcp == '?' || last_pcp == 0xFF1F || last_pcp == 0x061F ||
-                     last_pcp == 0x037E || last_pcp == 0x055E || last_pcp == 0x1367));
-        if (!is_q) return 1;
-    }
+    return kept;
+}
+
+/* A sentence boundary can separate a premise from its question. Only
+ * split operands joined by an in-scope coordination reading within the same
+ * sentence. A possible dictionary tag is insufficient for this occurrence. */
+int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc){
+    if (!st || !hw || first_anc < 0 || last_anc <= first_anc || last_anc >= st->nocc ||
+        st->sentence[first_anc] != st->sentence[last_anc]) return 0;
+    const lp_bank *upos = lp_highway_bank(hw, "upos");
+    const lp_tier0_record *join = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_CCONJ) : NULL;
+    if (!join) return 0;
+    for (int k = first_anc + 1; k < last_anc; k++)
+        if (st->composed[k] && lp_id_eq(&st->role_read[k], &join->id) &&
+            !lp_id_eq(&st->role_claim[k], &(lp_id){{0}})) return 1;
     return 0;
 }
 

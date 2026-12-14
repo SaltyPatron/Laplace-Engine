@@ -77,6 +77,8 @@ void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,
                       lp_rating *out_r,int64_t *out_matches,uint8_t *has);
 void coords_of(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has);
+/* Negative if the complete miss set cannot fit. No partial SQL fetch. */
+int coords_bounded(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has,uint64_t budget,uint64_t *returned);
 void tiers_of(PGconn *pg,const lp_id *ids,int n,int *tiers); /* -1 for absent IDs */
 Hold *paths_of(PGconn *pg,const lp_id *ids,int n,int *nout);
 /* Each recorded ID's first and last constituents and its length (runs written out), without its path: src its place in

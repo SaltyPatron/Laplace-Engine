@@ -84,7 +84,7 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
     fw.ooda_rounds = 0; fw.salience_floor = 0.0; fw.multi_tier = 1; fw.combine_clauses = 1;
     {
         static const int E[] = { FW_E_GROUNDS, FW_E_CONTINUITY, FW_E_AGREE, FW_E_HEADS, FW_E_COOCCUR, FW_E_WALKS, FW_E_SHAPE, FW_E_CONFIDENCE, FW_E_SHARED };
-        memcpy(fw.elect, E, sizeof E); fw.nelect = FW_E_KEYS;
+        memcpy(fw.elect, E, sizeof E); fw.nelect = (int)(sizeof E / sizeof E[0]);
     }
     const char *file = path && *path ? firmware_file(path) : firmware_path();
     if (strlen(file) >= sizeof fw.path) {
@@ -226,11 +226,10 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
             else if (v && !strcmp(v, "session")) fw.seed_session = 1;
             else rc = fw_fail(err, err_cap, 2, "%s:%d: seed observation | session\n", fw.path, line);
         } else if (!strcmp(tok, "elect")) {
-            static const char *K[FW_E_KEYS] = { "grounds", "continuity", "agree", "cooccur", "walks", "shape", "confidence", "shared", "heads" };
             char *nm; fw.nelect = 0;
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
-                int k = -1; for (int i = 0; i < FW_E_KEYS; i++) if (!strcmp(nm, K[i])) k = i;
-                if (k < 0 || fw.nelect >= FW_E_KEYS) { rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY... (grounds continuity agree heads cooccur walks shape confidence shared)\n", fw.path, line); goto done; }
+                int k = -1; for (int i = 0; i < FW_E_KEYS; i++) if (!strcmp(nm, lp_election_key[i])) k = i;
+                if (k < 0 || fw.nelect >= FW_E_KEYS) { rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY... (grounds continuity agree heads cooccur walks shape confidence shared lexical)\n", fw.path, line); goto done; }
                 fw.elect[fw.nelect++] = k;
             }
             if (!fw.nelect) rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY...\n", fw.path, line);
@@ -449,6 +448,11 @@ int cmd_firmware(int argc, char **argv){
         if (i) putchar(',');
         lp_fput_json(stdout, fw.frame[i]);
     }
+    fputs("],\"elect\":[", stdout);
+    for (int i = 0; i < fw.nelect; i++) {
+        if (i) putchar(',');
+        lp_fput_json(stdout, lp_election_key[fw.elect[i]]);
+    }
     fputs("],\"internal_banks\":[", stdout);
     for (int i = 0; i < fw.ninternal_bank; i++) {
         if (i) putchar(',');
@@ -456,6 +460,10 @@ int cmd_firmware(int argc, char **argv){
     }
     puts("]}"); return 0;
 }
+
+const char *const lp_election_key[FW_E_KEYS] = {
+    "grounds", "continuity", "agree", "cooccur", "walks", "shape", "confidence", "shared", "heads", "lexical"
+};
 
 void firmware_say(const Firmware *fw, int op){
     printf("firmware   %s   for %s: k %g, lambda %g, fan %d, hops %d, top %s", fw->path, OPS[op], fw->k, fw->lambda, fw->fan, fw->hops, fw->top_within > 0 ? "within" : "always");

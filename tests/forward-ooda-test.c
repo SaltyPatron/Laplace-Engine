@@ -86,6 +86,60 @@ static void test_predicate_policy(void){
         assert(!head_read(fw, v, 3));
         fw->nrefuse_predicate = nrefuse;
     }
+    /* Separators and repeated token offsets do not create independent
+     * requests. A resolved conjunction is local to its sentence. */
+    state->ntraj = state->nocc = 5;
+    state->prompt_text = (const uint8_t *)"A. B?";
+    state->prompt_len = 5;
+    state->occ_off[1] = state->occ_len[1] = 1;
+    state->sentence[3] = 1;
+    assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
+    state->composed[1] = 1;
+    state->role_read[1] = lp_text_decompose(text, (const uint8_t *)"CCONJ", 5, NULL, NULL).id;
+    state->role_claim[1] = v[0];
+    assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
+    state->sentence[3] = 0;
+    assert(lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
+    state->role_claim[1] = (lp_id){{0}};
+    assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
+    state->prompt_text = NULL;
+    state->prompt_len = 0;
+    state->composed[1] = 0;
+
+    Field field = {0};
+    Cell *candidate = cell(&field, &v[2]);
+    Bits anchors = {0};
+    bit_set(&anchors, 0);
+    bit_set(&anchors, 3);
+    state->open = anchors;
+    state->occ[0] = v[0];
+    state->occ[3] = lp_text_decompose(text, (const uint8_t *)"property", 8, NULL, NULL).id;
+    state->role[0] = state->role[3] = 1;
+    state->composed[0] = state->composed[3] = 1;
+    candidate->direct_support = anchors;
+    Prop proposal = { .kind=P_CHAIN, .id=v[2], .occ=-1, .grounds=1 };
+    lp_id rel = lp_text_decompose(text, (const uint8_t *)"another", 7, NULL, NULL).id;
+    lp_id strands[3][3] = {{v[0], rel, v[2]}, {state->occ[3], rel, v[2]}, {v[0], state->occ[3], v[2]}};
+    lp_id claim;
+    for (int i=0; i<3; i++) {
+        lp_id_compose(strands[i], 3, &claim);
+        note_tuple_evidence(state, candidate, claim, strands[i][0], strands[i][1], 0, i==2,
+                            i==2 ? 0.4 : 0.9, strands[i], 3);
+        assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors) == (i==2));
+    }
+    assert(lp_id_eq(&candidate->evidence, &claim) && proposal.conf == 0.4);
+    candidate->evidence_conf = 0;
+    candidate->traj_votes = 2;
+    bit_set(&candidate->trajectory_support, 0);
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    bit_set(&candidate->trajectory_support, 3);
+    /* Two shared containers still do not establish a relation. */
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    proposal = (Prop){ .kind=P_FOLLOW, .id=v[0], .occ=-1, .grounds=1, .cont=4 };
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    proposal.cont++;
+    assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    field_free(&field);
     /* The less frequent tag has stronger standing. Reverse input order,
      * then make the evidence tie. No frequency or position tie-break. */
     lp_id word = lp_text_decompose(text, (const uint8_t *)"book", 4, NULL, NULL).id;

@@ -23,6 +23,33 @@ static void all_seg_cb(void *sink, size_t offset, size_t length, const lp_ref *v
     }
 }
 
+/* Neighbouring anchors may enclose any number of UAX segments.
+ * Keep every separator and intervening word in the content identity. */
+static void collect_spans(State *st, Bits anchors){
+    int previous = -1;
+    for (int i = 0; i < st->nocc; i++) {
+        if (!((anchors.w[i >> 6] >> (i & 63)) & 1)) continue;
+        if (previous >= 0 && st->sentence[previous] == st->sentence[i]) {
+            lp_id span;
+            lp_id_compose(st->occ + previous, (size_t)(i - previous + 1), &span);
+            int k = 0;
+            while (k < st->nspans && !lp_id_eq(&st->spans[k], &span)) k++;
+            if (k < MAXOCC && !lp_id_eq(&span, &st->prompt)) {
+                if (k == st->nspans) {
+                    st->span_bits[k] = (Bits){0};
+                    st->spans[st->nspans++] = span;
+                }
+                /* One match is not evidence for a second occurrence. */
+                if (!bit_count_and(&st->span_bits[k], &st->span_bits[k])) {
+                    for (int j = previous; j <= i; j++)
+                        if (st->composed[j]) bit_set(&st->span_bits[k], j);
+                }
+            }
+        }
+        previous = i;
+    }
+}
+
 void resolve_salience(State *st){
     free(st->salience_rows); st->salience_rows = NULL; st->nsalience = 0;
     st->max_salience = 0.0; st->max_info_bits = 0.0; st->substrate_total = 0; st->nspans = 0;
@@ -160,7 +187,7 @@ void resolve_salience(State *st){
             for (int i = 0; i < st->nspans && !dup; i++) dup = lp_id_eq(&st->spans[i], &rows[r].id);
             if (!dup) {
                 memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                for (int i = 0; i < st->nocc; i++) if (st->composed[i]) bit_set(&st->span_bits[st->nspans], i);
+                /* A lifted ID alone provides no occurrence offsets. */
                 st->spans[st->nspans++] = rows[r].id;
             }
         }
@@ -207,58 +234,10 @@ void resolve_salience(State *st){
         double mean_sal = sal_cnt > 0 ? (sal_sum / (double)sal_cnt) : st->max_salience;
         double floor_sal = st->fw->salience_floor * st->max_salience;
         double thresh = floor_sal > 0.0 ? floor_sal : mean_sal;
-        for (int i = 0; i + 1 < st->nocc && st->nspans < MAXOCC; i++) {
-            if (st->composed[i] && st->composed[i + 1] && st->salience[i] >= thresh && st->salience[i + 1] >= thresh) {
-                lp_id seg[2] = { st->occ[i], st->occ[i + 1] }, span_id;
-                lp_id_compose(seg, 2, &span_id);
-                if (!lp_id_eq(&span_id, &st->prompt)) {
-                    int dup = 0;
-                    for (int k = 0; k < st->nspans && !dup; k++) dup = lp_id_eq(&st->spans[k], &span_id);
-                    if (!dup) {
-                        memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                        bit_set(&st->span_bits[st->nspans], i);
-                        bit_set(&st->span_bits[st->nspans], i + 1);
-                        st->spans[st->nspans++] = span_id;
-                    }
-                }
-            }
-        }
-        for (int i = 0; i + 2 < st->nocc && st->nspans < MAXOCC; i++) {
-            if (st->composed[i] && !st->composed[i + 1] && st->composed[i + 2] &&
-                st->salience[i] >= thresh && st->salience[i + 2] >= thresh) {
-                lp_id seg[3] = { st->occ[i], st->occ[i + 1], st->occ[i + 2] }, span_id;
-                lp_id_compose(seg, 3, &span_id);
-                if (!lp_id_eq(&span_id, &st->prompt)) {
-                    int dup = 0;
-                    for (int k = 0; k < st->nspans && !dup; k++) dup = lp_id_eq(&st->spans[k], &span_id);
-                    if (!dup) {
-                        memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                        bit_set(&st->span_bits[st->nspans], i);
-                        bit_set(&st->span_bits[st->nspans], i + 2);
-                        st->spans[st->nspans++] = span_id;
-                    }
-                }
-            }
-        }
-        for (int i = 0; i + 4 < st->nocc && st->nspans < MAXOCC; i++) {
-            if (st->composed[i] && !st->composed[i + 1] && st->composed[i + 2] &&
-                !st->composed[i + 3] && st->composed[i + 4] &&
-                st->salience[i] >= thresh && st->salience[i + 4] >= thresh) {
-                lp_id seg[5] = { st->occ[i], st->occ[i + 1], st->occ[i + 2], st->occ[i + 3], st->occ[i + 4] }, span_id;
-                lp_id_compose(seg, 5, &span_id);
-                if (!lp_id_eq(&span_id, &st->prompt)) {
-                    int dup = 0;
-                    for (int k = 0; k < st->nspans && !dup; k++) dup = lp_id_eq(&st->spans[k], &span_id);
-                    if (!dup) {
-                        memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                        bit_set(&st->span_bits[st->nspans], i);
-                        bit_set(&st->span_bits[st->nspans], i + 2);
-                        bit_set(&st->span_bits[st->nspans], i + 4);
-                        st->spans[st->nspans++] = span_id;
-                    }
-                }
-            }
-        }
+        Bits anchors = {0};
+        for (int i = 0; i < st->nocc; i++)
+            if (st->composed[i] && st->salience[i] >= thresh) bit_set(&anchors, i);
+        collect_spans(st, anchors);
     }
 }
 
@@ -511,38 +490,10 @@ void resolve_roles(State *st){
 
     if (st->fw->multi_tier) {
         double mean_r = lp_mean_composed_role(st);
-        for (int i = 0; i + 1 < st->nocc && st->nspans < MAXOCC; i++) {
-            if (lp_is_anchor_occ(st, i, mean_r) && lp_is_anchor_occ(st, i + 1, mean_r)) {
-                lp_id seg[2] = { st->occ[i], st->occ[i + 1] }, span_id;
-                lp_id_compose(seg, 2, &span_id);
-                if (!lp_id_eq(&span_id, &st->prompt)) {
-                    int dup = 0;
-                    for (int k = 0; k < st->nspans && !dup; k++) dup = lp_id_eq(&st->spans[k], &span_id);
-                    if (!dup) {
-                        memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                        bit_set(&st->span_bits[st->nspans], i);
-                        bit_set(&st->span_bits[st->nspans], i + 1);
-                        st->spans[st->nspans++] = span_id;
-                    }
-                }
-            }
-        }
-        for (int i = 0; i + 2 < st->nocc && st->nspans < MAXOCC; i++) {
-            if (lp_is_anchor_occ(st, i, mean_r) && !st->composed[i + 1] && lp_is_anchor_occ(st, i + 2, mean_r)) {
-                lp_id seg[3] = { st->occ[i], st->occ[i + 1], st->occ[i + 2] }, span_id;
-                lp_id_compose(seg, 3, &span_id);
-                if (!lp_id_eq(&span_id, &st->prompt)) {
-                    int dup = 0;
-                    for (int k = 0; k < st->nspans && !dup; k++) dup = lp_id_eq(&st->spans[k], &span_id);
-                    if (!dup) {
-                        memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                        bit_set(&st->span_bits[st->nspans], i);
-                        bit_set(&st->span_bits[st->nspans], i + 2);
-                        st->spans[st->nspans++] = span_id;
-                    }
-                }
-            }
-        }
+        Bits anchors = {0};
+        for (int i = 0; i < st->nocc; i++)
+            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(&anchors, i);
+        collect_spans(st, anchors);
     }
 }
 
@@ -680,6 +631,8 @@ void resolve_prompt_langs(State *st, Field *fd){
         st->trips++; st->work.db_probes++;
         for (int i = 0; i < ns; i++) {
             if (!lex_has[i]) continue;
+            /* The standing already sums games for this exact selection. */
+            if (lx->has_usage && lex_m[i] > sense_uses[i]) sense_uses[i] = lex_m[i];
             double lc = lp_confidence(&lex_r[i], st->fw->k);
             sense_cc[i] = sense_cc[i] > 0.0 ? lp_cond_parallel(sense_cc[i], lc) : lc;
             if (!sense_has_r[i] || lc > lp_confidence(&sense_r[i], st->fw->k)) {
@@ -699,22 +652,17 @@ void resolve_prompt_langs(State *st, Field *fd){
         }
         free(lex_r); free(lex_m); free(lex_has);
     }
-    if (lx->has_usage && ns > 0 && st->pg && can_spend_probes(st, 3)) {
-        long long *uses = calloc((size_t)ns, sizeof(long long));
-        int added = lexicalization_counts(st->pg, st->rd, lx, sense_ids, ns, st->fw->fan, st->fw->k, uses);
-        st->trips += (uint64_t)added;
-        st->work.db_probes += (uint64_t)added;
+    if (lx->has_usage && ns > 0 && st->pg) {
         typedef struct { double tot; int cnt; } LemmaUsage;
         lp_idmap *lu = lp_idmap_sized(sizeof(LemmaUsage));
         for (int i = 0; i < ns; i++) {
-            if (uses[i] > sense_uses[i]) sense_uses[i] = (int64_t)uses[i];
             size_t np = reader_parts(st->rd, &sense_ids[i], parts, 16);
             if ((int)np != lx->np) continue;
             bool fresh = false;
             LemmaUsage *m = lp_idmap_at(lu, lp_idmap_put(lu, &parts[0], &fresh));
             if (fresh) memset(m, 0, sizeof *m);
             m->cnt++;
-            if (uses[i] > 0) m->tot += (double)uses[i];
+            if (sense_uses[i] > 0) m->tot += (double)sense_uses[i];
         }
         for (int i = 0; i < ns; i++) {
             Cell *scx = cell_find(fd, &sense_ids[i]);
@@ -725,14 +673,13 @@ void resolve_prompt_langs(State *st, Field *fd){
             if (sl < 0) continue;
             const LemmaUsage *m = lp_idmap_at(lu, (size_t)sl);
             if (m->tot > 0.0 && m->cnt > 1) {
-                double share = ((double)(uses[i] > 0 ? uses[i] : 0) + 1.0) / (m->tot + (double)m->cnt);
+                double share = ((double)(sense_uses[i] > 0 ? sense_uses[i] : 0) + 1.0) / (m->tot + (double)m->cnt);
                 sense_force[i] = lp_cond_series(sense_force[i], share);
                 sense_cc[i] = lp_cond_parallel(sense_cc[i], share);
                 if (scx) scx->force = sense_force[i];
             }
         }
         lp_idmap_free(lu);
-        free(uses);
     }
 
     typedef struct { Bits b; double force; int64_t uses; double max_cc; } LangVote;
@@ -812,7 +759,28 @@ void resolve_prompt_langs(State *st, Field *fd){
         }
         if (scx) scx->inlang = 1;
         if (lx->concept >= 0 && lx->concept < lx->np) {
+            /* Verify the incoming sense edge before the concept is
+             * promoted. Allocating the concept may relocate the field. */
+            lp_id origin[3] = {parts[0], lx->sense, sense_ids[i]}, joined;
+            lp_id_compose(origin, 3, &joined);
+            Bits coverage = {0};
+            double confidence = 0.0;
+            if (scx && lp_id_eq(&scx->evidence, &joined) &&
+                bit_count_and(&scx->evidence_support, &st->open) > 0) {
+                coverage = scx->evidence_support;
+                confidence = scx->evidence_conf;
+            }
             Cell *cx = cell(fd, &parts[lx->concept]);
+            int covered = bit_count_and(&coverage, &st->open);
+            int prior = bit_count_and(&cx->lexical_support, &st->open);
+            if (confidence > 0.0 && (covered > prior || (covered == prior &&
+                (confidence > cx->lexical_conf || (confidence == cx->lexical_conf &&
+                 memcmp(joined.b, cx->origin_claim.b, sizeof joined.b) < 0))))) {
+                cx->origin_claim = joined;
+                cx->origin_sense = sense_ids[i];
+                cx->lexical_support = coverage;
+                cx->lexical_conf = confidence;
+            }
             cx->layer = 0;
             cx->lateral_hop = 0;
             cx->inlang = 1;

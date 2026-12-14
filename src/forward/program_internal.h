@@ -44,7 +44,12 @@ typedef struct {
      * edge that supported an answer. Never export it as evidence by default. */
     lp_id evidence;
     lp_id trajectory[2];
-    Bits trajectory_support;
+    /* Concept origins and selected terminal proofs are independent. */
+    lp_id origin_claim, origin_sense;
+    lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
+    Bits lexical_support;
+    double lexical_conf;
+    Bits trajectory_support, evidence_support;
     double evidence_conf;
     int evidence_predicate;
     lp_rating r;
@@ -164,23 +169,51 @@ static inline lp_id lp_answer_attribution(const Cell *x, lp_id terminal){
     return terminal;
 }
 
-/* An edge reached entirely through intermediate nodes can guide navigation.
- * Only record a direct claim when its source or predicate occurs in the prompt. */
-static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
-                                 int lateral, int predicate, double confidence){
-    if (lateral || internal_head(st, &rel) || !(confidence > 0.0) || predicate < x->evidence_predicate) return;
-    if (predicate == x->evidence_predicate &&
+/* Keep coverage attached to one eligible edge. A navigation cell may
+ * accumulate unrelated routes to the same endpoint. None of their votes
+ * can be added to the coverage of the claim used for attribution. */
+static inline void note_tuple_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
+                                      int lateral, int predicate, double confidence,
+                                      const lp_id *tuple, size_t n){
+    if (lateral || internal_head(st, &rel) || !(confidence > 0.0)) return;
+    Bits covered = {0};
+    int linked = predicate;
+    for (size_t p = 0; p < n; p++) {
+        if (lp_id_eq(&tuple[p], &x->id)) continue;
+        for (int i = 0; i < st->nocc; i++) {
+            if (!st->composed[i] || !(st->role[i] > 0.0) || st->polarity[i] < 0 ||
+                ((covered.w[i >> 6] >> (i & 63)) & 1)) continue;
+            if (lp_id_eq(&tuple[p], &st->occ[i]) ||
+                (st->has_occ_lower[i] && lp_id_eq(&tuple[p], &st->occ_lower[i]))) {
+                bit_set(&covered, i);
+                if (lp_id_eq(&tuple[p], &via)) linked = 1;
+                break;
+            }
+        }
+        for (int i = 0; i < st->nspans; i++) if (lp_id_eq(&tuple[p], &st->spans[i])) {
+            for (int w = 0; w < MAXOCC / 64; w++) covered.w[w] |= st->span_bits[i].w[w];
+            if (lp_id_eq(&tuple[p], &via)) linked = 1;
+            break;
+        }
+    }
+    if (!linked) return;
+    int coverage = bit_count_and(&covered, &st->open);
+    int previous = bit_count_and(&x->evidence_support, &st->open);
+    if (coverage < previous || (coverage == previous && predicate < x->evidence_predicate)) return;
+    if (coverage == previous && predicate == x->evidence_predicate &&
         (confidence < x->evidence_conf || (confidence == x->evidence_conf &&
          memcmp(claim.b, x->evidence.b, sizeof claim.b) >= 0))) return;
-    int linked = predicate;
-    for (int i = 0; !linked && i < st->nocc; i++)
-        linked = st->composed[i] && st->role[i] > 0.0 &&
-                 (lp_id_eq(&via, &st->occ[i]) ||
-                  (st->has_occ_lower[i] && lp_id_eq(&via, &st->occ_lower[i])));
-    if (!linked) return;
+    x->lexical_source = x->lexical_to = (lp_id){{0}};
     x->evidence = claim;
+    x->evidence_support = covered;
     x->evidence_predicate = predicate;
     x->evidence_conf = confidence;
+}
+
+static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
+                                 int lateral, int predicate, double confidence){
+    const lp_id path[] = {via, rel};
+    note_tuple_evidence(st, x, claim, via, rel, lateral, predicate, confidence, path, 2);
 }
 
 static inline int lp_owed(const State *st, const Bits *support, const Bits *open){
@@ -223,6 +256,21 @@ static inline int can_spend_probes(State *st, uint64_t need){
     if (envelope_hit(st)) return 0;
     if (st->envelope && st->envelope->max_db_probes > 0 &&
         st->work.db_probes + need > st->envelope->max_db_probes) return 0;
+    return 1;
+}
+/* Coordinate batches can be entirely local, or require several transport
+ * windows. Count the actual calls before spending the next probe. */
+static inline int program_coords(State *st, const lp_id *ids, int n, double *out, uint8_t *has){
+    uint64_t budget = UINT64_MAX, rows = 0;
+    if (st->envelope && st->envelope->max_db_probes) {
+        uint64_t max = st->envelope->max_db_probes;
+        budget = max > st->work.db_probes ? max - st->work.db_probes : 0;
+    }
+    int probes = coords_bounded(st->pg, ids, n, out, has, budget, &rows);
+    if (probes < 0) return 0;
+    st->work.rows_scanned += rows;
+    st->trips += (uint64_t)probes;
+    st->work.db_probes += (uint64_t)probes;
     return 1;
 }
 /* Optional probes can be skipped. If required evidence would exceed the
@@ -401,7 +449,7 @@ typedef struct {
     long cooc, walk;
     Bits by[3];
     double shape;
-    int heads, tier, inlang;
+    int heads, tier, inlang, lexical;
 } Prop;
 
 /* A projection from an attested construction keeps the local participant
@@ -496,6 +544,7 @@ void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_foll
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);
 int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int rem, int owed0, double enough, int open_anchors);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
+int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors);
 int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc);
 int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
 int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id);

@@ -1,6 +1,33 @@
 /* Forward multi-round LAYER propagation, deterministic random WALK, CHAIN forks, and Laplacian Eigenmaps SPECTRAL field. */
 #include "program_internal.h"
 
+/* Join the prompt's witnessed sense to an independently attested
+ * definition or lexicalization. Keep the actual terminal and the
+ * incoming sense edge even if navigation later prefers another path. */
+static void project_evidence(const State *st, Cell *value, const Cell *origin, lp_id claim,
+                             lp_id target_sense, double standing){
+    if (!origin || origin == value || !(origin->lexical_conf > 0.0)) return;
+    double conf = lp_cond_series(origin->lexical_conf, standing);
+    int covered = bit_count_and(&origin->lexical_support, &st->open);
+    int prior = bit_count_and(&value->evidence_support, &st->open);
+    if (!covered || !(conf > 0.0) || covered < prior) return;
+    if (covered == prior && (value->evidence_predicate || conf < value->evidence_conf ||
+        (conf == value->evidence_conf && memcmp(claim.b, value->evidence.b, sizeof(lp_id)) >= 0))) return;
+    value->lexical_source = origin->origin_claim;
+    value->lexical_from = origin->origin_sense;
+    value->lexical_to = target_sense;
+    value->lexical_concept = origin->id;
+    value->evidence = claim;
+    value->evidence_support = origin->lexical_support;
+    value->evidence_conf = conf;
+    value->evidence_predicate = 0;
+    value->lateral_hop = 0;
+    for (int w = 0; w < MAXOCC / 64; w++) {
+        value->direct_support.w[w] |= origin->lexical_support.w[w];
+        value->support.w[w] |= origin->lexical_support.w[w];
+    }
+}
+
 static _Thread_local Bits LAYER_ANCHORS;
 static _Thread_local const State *LAYER_ST;
 
@@ -268,7 +295,10 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
         int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || broad_hub_fanout || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
-        note_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c);
+        note_tuple_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, rn.v, rn.n);
+        if (!edge_lat && !flip && rn.n == 3 && other == 2 && lp_id_eq(&keys[s], &rn.v[0]) &&
+            is_gloss_rel(st, &rel) && !internal_head(st, &rel))
+            project_evidence(st, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
         else if (!edge_lat) x->lateral_hop = 0;
         for (int w = 0; w < MAXOCC / 64; w++) {
@@ -346,7 +376,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                     xa->direct_support = cand_ds;
                 }
             }
-            note_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c);
+            note_tuple_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, rn.v, rn.n);
             if (!xa->has_r) { xa->r = h[r].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[r].entity; }
             if (step_c > xa->chain_conf) xa->chain_conf = step_c;
         }
@@ -401,7 +431,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     if (hw && st->nlang > 0 && st->lexical.np >= 3 &&
         st->lexical.concept >= 0 && st->lexical.concept < st->lexical.np &&
         st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np && can_spend_probes(st, 1)) {
-        size_t ccap = (size_t)m + 16;
+        size_t ccap = (size_t)m + (size_t)fd->n;
         lp_id *ckeys = malloc(sizeof(lp_id) * ccap);
         Bits *csup = malloc(sizeof(Bits) * ccap), *cdsup = malloc(sizeof(Bits) * ccap);
         double *cfo = malloc(sizeof(double) * ccap), *cccf = malloc(sizeof(double) * ccap);
@@ -413,6 +443,19 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             if (lat[i] || !is_highway_concept_id(hw, st, &keys[i])) continue;
             ckeys[nc] = keys[i]; csup[nc] = sup[i]; cdsup[nc] = dsup[i];
             cfo[nc] = fo[i]; cccf[nc] = cconf[i]; ccr[nc] = cr[i]; ccid[nc] = ccid_snap[i]; cchr[nc] = chas_r[i];
+            nc++;
+        }
+        /* An exact multi-anchor sense is eligible even when the
+         * concept is outside the single-token breadth ranking. */
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *cx = &fd->c[z];
+            if (!(cx->lexical_conf > 0.0) || bit_count_and(&cx->lexical_support, &st->open) < 2) continue;
+            int dup = 0;
+            for (int k = 0; k < nc && !dup; k++) dup = lp_id_eq(&ckeys[k], &cx->id);
+            if (dup) continue;
+            ckeys[nc] = cx->id; csup[nc] = cdsup[nc] = cx->lexical_support;
+            cfo[nc] = cx->force; cccf[nc] = cx->lexical_conf; ccr[nc] = cx->r;
+            ccid[nc] = cx->origin_claim; cchr[nc] = cx->has_r ? 1 : 0;
             nc++;
         }
         if (round + 1 >= fw->rounds && !lp_program_anchors_coordinated(st, hw)) {
@@ -447,7 +490,6 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 if (nh_lx > 0) {
                     any_lx_hit = 1;
                     size_t n_cand_st = (size_t)nh_lx * 3u;
-                    lp_id *lx_ids = malloc(sizeof(lp_id) * (size_t)nh_lx);
                     lp_id *st_ids = calloc(n_cand_st, sizeof(lp_id));
                     lp_rating *st_rat = calloc(n_cand_st, sizeof(lp_rating));
                     int64_t *st_mat = calloc(n_cand_st, sizeof(int64_t));
@@ -456,7 +498,6 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                     double *ci_tot_uses = calloc((size_t)nc, sizeof(double));
                     int *ci_cnt = calloc((size_t)nc, sizeof(int));
                     for (int r = 0; r < nh_lx; r++) {
-                        lx_ids[r] = hlx[r].entity;
                         st_ids[(size_t)r * 3u + 0u] = hlx[r].entity;
                         path_into(&rn, lp_path_of(hlx[r].path, (size_t)hlx[r].path_len));
                         if ((int)rn.n == st->lexical.np) {
@@ -478,10 +519,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                             st->witness_scope, st->nwitness_scope, st->witness_scoped, st_rat, st_mat, st_has);
                         st->trips++; st->work.db_probes++;
                     }
-                    if (st->lexical.has_usage && can_spend_probes(st, (!st->envelope || st->envelope->preset > LP_ENVELOPE_STANDARD) ? (round >= 2 ? 10 : 5) : 14)) {
-                        int uadd = lexicalization_counts(st->pg, st->rd, &st->lexical, lx_ids, nh_lx, fw->fan, fw->k, lx_uses);
-                        st->trips += (uint64_t)uadd; st->work.db_probes += (uint64_t)uadd;
-                    }
+                    if (st->lexical.has_usage)
+                        for (int r = 0; r < nh_lx; r++) lx_uses[r] = st_mat[(size_t)r * 3u];
                     for (int r = 0; r < nh_lx; r++) {
                         int ci = hlx[r].src;
                         if (ci < 0 || ci >= nc) continue;
@@ -577,12 +616,23 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                                 has_best = 1;
                             }
                         }
+                        /* Only the target's own attested sense licenses the
+                         * surface. Concept membership or a route rating alone
+                         * cannot supply an answer claim. */
+                        const Cell *origin = cell_find(fd, &ckeys[ci]);
+                        size_t target = (size_t)r * 3u + 1u;
+                        lp_id terminal[3] = {rn.v[0], st->lexical.sense, hlx[r].entity};
+                        if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
+                            !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
+                            head_read(fw, terminal, 3) && !internal_head(st, &terminal[1]))
+                            project_evidence(st, lx_c, origin, st_ids[target], hlx[r].entity,
+                                             lp_confidence(&st_rat[target], fw->k));
                         if (has_best && (!lx_c->has_r || lx_step_c > lx_c->chain_conf)) {
                             lx_c->r = best_r; lx_c->has_r = 1; lx_c->via = ckeys[ci]; lx_c->rel = st->lexical.sense; lx_c->claim_id = best_cid;
                         }
                         if (lx_step_c > lx_c->chain_conf) lx_c->chain_conf = lx_step_c;
                     }
-                    free(lx_ids); free(st_ids); free(st_rat); free(st_mat); free(st_has); free(lx_uses); free(ci_tot_uses); free(ci_cnt);
+                    free(st_ids); free(st_rat); free(st_mat); free(st_has); free(lx_uses); free(ci_tot_uses); free(ci_cnt);
                 }
                 holds_free(hlx, nh_lx);
             }
@@ -842,8 +892,12 @@ static int fork_choice(void *vc, const Claim *cl, int n){
 
     double *prev = calloc((size_t)n, sizeof(double)); double ptotal = 0.0;
     if (st->lexical.has_usage) {
-        long long *uses = calloc((size_t)n, sizeof(long long));
-        st->trips += (uint64_t)lexicalization_counts(st->pg, st->rd, &st->lexical, ends, n, fw->fan, fw->k, uses);
+        int64_t *uses = calloc((size_t)n, sizeof(int64_t));
+        if (n && can_spend_probes(st, 1)) {
+            standings_of_ids(st->pg, ends, n, st->witness_scope, st->nwitness_scope, st->witness_scoped, NULL, uses, NULL);
+            st->trips++;
+            st->work.db_probes++;
+        }
         for (int branch = 0; branch < n; branch++) { prev[branch] = (double)uses[branch]; ptotal += prev[branch]; }
         free(uses);
     } else if (fw->prevalence[0]) {

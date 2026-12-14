@@ -85,8 +85,7 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
         int knn_k = (st->envelope && fw->nearest > 64) ? 64 : fw->nearest;
         double *pc = malloc(sizeof(double) * 4 * (size_t)n);
         uint8_t *hc = malloc((size_t)n);
-        coords_of(st->pg, ids, n, pc, hc);
-        st->trips++; st->work.db_probes++;
+        program_coords(st, ids, n, pc, hc);
         double cen[4] = { 0 }, raw_cen[4] = { 0 }, wsum = 0.0;
         int m = 0;
         for (int k = 0; k < n; k++) {
@@ -162,8 +161,7 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     }
     double *xyz = malloc(sizeof(double) * 4 * (nv ? nv : 1));
     uint8_t *has = malloc(nv ? nv : 1);
-    coords_of(st->pg, lp_idmap_keys(verts), (int)nv, xyz, has);
-    if (nv > 0) { st->trips++; st->work.db_probes++; }
+    program_coords(st, lp_idmap_keys(verts), (int)nv, xyz, has);
     double *pa = malloc(sizeof(double) * 4 * (size_t)n);
     size_t npa = 0;
     for (int k = 0; k < n; k++) {
@@ -365,7 +363,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             x->force = lp_cond_parallel(x->force, step_g);
             x->routes[eff_kind]++;
             int edge_lat = ((rn.n == 2) || edge_lat_rel) && !has_pred_occ;
-            note_evidence(st, x, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf);
+            note_tuple_evidence(st, x, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
             if (is_new || first_claim) x->lateral_hop = edge_lat;
             else if (!edge_lat) x->lateral_hop = 0;
             int recouple_direct = 0;
@@ -386,15 +384,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                         }
                     }
                 }
-                if (!bit_count_and(&span_sup, &span_sup)) {
-                    int best_j = -1; double best_sal = -1.0;
-                    for (int j = 0; j < st->nocc; j++) {
-                        if (!((st->open.w[j >> 6] >> (j & 63)) & 1)) continue;
-                        double sc = st->salience[j] > 0.0 ? st->salience[j] : st->role[j];
-                        if (sc > best_sal) { best_sal = sc; best_j = j; }
-                    }
-                    if (best_j >= 0) bit_set(&span_sup, best_j);
-                }
+                /* A recoupled edge with no prompt intersection is still
+                 * navigable. Salience cannot supply the missing occurrence. */
             }
             if (occ >= 0) {
                 int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ flip_occ;
@@ -450,7 +441,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                         xa->neg_support.w[w] |= pred_nsup.w[w];
                     }
                 }
-                note_evidence(st, xa, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf);
+                note_tuple_evidence(st, xa, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
                 if (!xa->has_r || conf > lp_confidence(&xa->r, fw->k)) {
                     xa->r = h[i].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[i].entity;
                 }
@@ -555,7 +546,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 }
                 x->force = lp_cond_parallel(x->force, step_g); x->routes[eff_kind]++;
                 int edge_lat = (rn.n == 2) || is_lateral_hop_rel(st, &rel);
-                note_evidence(st, x, h2[i].entity, hk[s], rel, edge_lat, 0, conf);
+                note_tuple_evidence(st, x, h2[i].entity, hk[s], rel, edge_lat, 0, conf, rn.v, rn.n);
                 if (occ >= 0) {
                     int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ is_neg_rel(st, &rel);
                     if (neg) bit_set(&x->neg_support, occ);
@@ -886,7 +877,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
                     Cell *x = cell(fd, &prn.v[p]);
                     x->layer = 0; x->lateral_hop = 0;
                     x->force = lp_cond_parallel(x->force, lp_cond_series(sc, pair_pull));
-                    note_evidence(st, x, ph[r].entity, st->occ[piv_occ], prn.v[1], 0, predicate, sc);
+                    note_tuple_evidence(st, x, ph[r].entity, st->occ[piv_occ], prn.v[1], 0, predicate, sc, prn.v, prn.n);
                     x->routes[R_CLAIM]++;
                     bit_set(&x->support, piv_occ); bit_set(&x->support, p_occ);
                     bit_set(&x->direct_support, piv_occ); bit_set(&x->direct_support, p_occ);

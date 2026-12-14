@@ -95,6 +95,12 @@ int main(int argc,char **argv){
         }
         assert(tuple && reader_trips(reader)==0);
         lp_id ids[3]={noun,noun};lp_id_codepoint('N',ids+2);double coords[12];uint8_t has[3];
+        uint64_t returned=0;
+        assert(coords_bounded(NULL,ids,3,coords,has,0,&returned)==0 && !returned);
+        assert(has[0] && has[1] && has[2]);
+        lp_id misses[2]={ids[0],{{0}}};
+        assert(coords_bounded(NULL,misses,2,coords,has,0,&returned)==-1);
+        assert(!has[0] && !has[1] && !returned);
         coords_of(NULL,ids,3,coords,has);assert(has[0] && has[1] && has[2]);
         assert(!memcmp(coords,coords+4,4*sizeof(double)));
         reader_free(reader);lp_text_free(text);

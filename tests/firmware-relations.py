@@ -53,6 +53,8 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
     assert policy()["internal_banks"] == ["deprel"]
     fw.write_text("for pull\ninternal bank deprel\ntake chain 1 nsubj\n", encoding="utf-8")
     run("firmware", "--firmware", str(fw), expected=2)
+    fw.write_text("for pull\nelect lexical grounds\n", encoding="utf-8")
+    assert policy()["elect"] == ["lexical", "grounds"]
     fw.write_text("for pull\ninternal bank unknown-bank\n", encoding="utf-8")
     run("firmware", "--firmware", str(fw), expected=2)
     for invalid in ("@wn-lmf/missing", "@missing/Sense", "@wn-lmf", "@/Sense", "@wn-lmf/"):
@@ -66,6 +68,7 @@ profiles = root / "firmware"
 default = json.loads(run("firmware", "--firmware", str(profiles / "program.firmware")))
 assert default["up"][0]["name"] == "@wn-lmf/Sense", default
 assert default["chains"] == [], default
+assert default["elect"] == "grounds shared continuity lexical agree cooccur confidence walks shape heads".split()
 assert default["internal_banks"] == ["deprel", "vnrole"], default
 deductive = json.loads(run("firmware", "--firmware", str(profiles / "deductive.firmware")))
 assert deductive["firmware_id"] != default["firmware_id"]
