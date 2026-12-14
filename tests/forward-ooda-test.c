@@ -100,6 +100,12 @@ static void test_predicate_policy(void){
     assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
     state->sentence[3] = 0;
     assert(lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
+    state->sentence[4] = 1;
+    state->composed[4] = 1;
+    bit_set(&state->open, 4);
+    assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
+    state->open = (Bits){0};
+    assert(lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
     state->role_claim[1] = (lp_id){{0}};
     assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
     state->prompt_text = NULL;
@@ -128,6 +134,18 @@ static void test_predicate_policy(void){
         assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors) == (i==2));
     }
     assert(lp_id_eq(&candidate->evidence, &claim) && proposal.conf == 0.4);
+    /* A lower-salience question still needs evidence at its own
+     * occurrence. Neither a repeated handle nor pooled support suffices. */
+    state->occ[4] = state->occ[0];
+    bit_set(&state->open, 4);
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    bit_set(&candidate->direct_support, 4);
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    bit_set(&candidate->evidence_support, 4);
+    assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    state->open = anchors;
+    state->composed[4] = 0;
+    state->sentence[4] = 0;
     candidate->evidence_conf = 0;
     candidate->traj_votes = 2;
     bit_set(&candidate->trajectory_support, 0);

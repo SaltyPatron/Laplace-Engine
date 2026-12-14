@@ -293,18 +293,47 @@ int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const
     return (n > 0 && (size_t)n < cap) ? 1 : 0;
 }
 
+/* Ranking can leave a whole sentence below the global anchor threshold.
+ * It still carries obligations. Keep this check occurrence-based so a
+ * repeated handle cannot discharge a different sentence by itself. */
+static int open_word(const State *st, int i){
+    return st->composed[i] && ((st->open.w[i >> 6] >> (i & 63)) & 1);
+}
+
+static int covers_open_sentences(const State *st, const Cell *x){
+    int required = 0, covered = 0;
+    for (int i = 0; i < st->nocc; i++) {
+        if (i && st->sentence[i] != st->sentence[i-1]) {
+            if (required && !covered) return 0;
+            required = covered = 0;
+        }
+        if (!open_word(st, i) || st->polarity[i] < 0) continue;
+        required = 1;
+        if ((x->evidence_support.w[i >> 6] & x->direct_support.w[i >> 6]) & (1ull << (i & 63)))
+            covered = 1;
+    }
+    return !required || covered;
+}
+
 /* Check the whole proposal set before language projection, salience
  * prefetch or election. A suffix ends at the active trajectory's tail.
  * Trajectory votes rank eligible endpoints. Shared containers, including
  * overlapping subtrees of the same observation, do not prove a relation. */
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
-    int first = -1;
+    int first = -1, first_open = -1, multiple = 0;
     for (int i = 0; i < st->nocc; i++) {
-        if (st->polarity[i] < 0) anchors.w[i >> 6] &= ~(1ull << (i & 63));
+        if (st->polarity[i] < 0) {
+            anchors.w[i >> 6] &= ~(1ull << (i & 63));
+            continue;
+        }
         if (first < 0 && ((anchors.w[i >> 6] >> (i & 63)) & 1)) first = i;
+        if (!open_word(st, i)) continue;
+        if (first_open < 0) first_open = i;
+        else if (st->sentence[i] != st->sentence[first_open]) multiple = 1;
     }
     int need = bit_count_and(&anchors, &anchors);
-    if (need < 2) return np;
+    if (need < 2 && !multiple) return np;
+    if (multiple && (first < 0 || st->sentence[first] != st->sentence[first_open])) first = first_open;
     int kept = 0;
     for (int z = 0; z < np; z++) {
         Prop p = pp[z];
@@ -317,7 +346,8 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         if (!x || x->lateral_hop || p.occ >= 0) continue;
         if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
             bit_count_and(&x->evidence_support, &anchors) == need &&
-            bit_count_and(&x->direct_support, &anchors) == need) {
+            bit_count_and(&x->direct_support, &anchors) == need &&
+            (!multiple || covers_open_sentences(st, x))) {
             p.conf = x->evidence_conf;
             p.lexical = !lp_id_eq(&x->lexical_to, &(lp_id){{0}});
         } else continue;
@@ -332,6 +362,10 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
 int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc){
     if (!st || !hw || first_anc < 0 || last_anc <= first_anc || last_anc >= st->nocc ||
         st->sentence[first_anc] != st->sentence[last_anc]) return 0;
+    /* A conjunction in the premise cannot split off a later question,
+     * even if no word in that question ranked as a global anchor. */
+    for (int i = 0; i < st->nocc; i++)
+        if (open_word(st, i) && st->sentence[i] != st->sentence[first_anc]) return 0;
     const lp_bank *upos = lp_highway_bank(hw, "upos");
     const lp_tier0_record *join = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_CCONJ) : NULL;
     if (!join) return 0;
