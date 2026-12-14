@@ -67,18 +67,8 @@ static int possible(const Evidence *e, int i, unsigned slot){
     return tag(e, i, slot) || (e->st->has_occ_mask[i] && lp_mask_has(e->st->occ_mask[i], e->upos, slot));
 }
 static int room(Evidence *e){
-    if (e->exhausted) return 0;
-    if (!can_spend_probes(e->st, 1)) {
-        State *st=e->st;
-        e->exhausted=1;
-        st->work.truncated=1;
-        /* A refused next probe leaves the counter exactly at the ceiling.
-         * lp_work_exceeded alone only detects an overrun. */
-        int reason=lp_work_exceeded(st->envelope,&st->work);
-        st->work.exhausted_reason=reason==LP_LIMIT_NONE ? LP_LIMIT_DB_PROBES : reason;
-        return 0;
-    }
-    return 1;
+    if (!e->exhausted && !require_probes(e->st, 1)) e->exhausted = 1;
+    return !e->exhausted;
 }
 
 /* An indexed probe, batched by operand. Keep the exact claim behind every

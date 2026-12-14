@@ -225,6 +225,15 @@ static inline int can_spend_probes(State *st, uint64_t need){
         st->work.db_probes + need > st->envelope->max_db_probes) return 0;
     return 1;
 }
+/* Optional probes can be skipped. If required evidence would exceed the
+ * envelope, stop before the read and record why even at the exact ceiling. */
+static inline int require_probes(State *st, uint64_t need){
+    if (can_spend_probes(st, need)) return 1;
+    int reason = lp_work_exceeded(st->envelope, &st->work);
+    st->work.truncated = 1;
+    st->work.exhausted_reason = reason == LP_LIMIT_NONE ? LP_LIMIT_DB_PROBES : reason;
+    return 0;
+}
 static inline PGresult *call_st(State *st, LpSqlId id, Args *a){
     st->trips++; st->work.db_probes++;
     PGresult *r = db_call(st->pg, id, a);

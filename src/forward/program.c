@@ -856,6 +856,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             double global_hub_h = 0.0;
             if (st->pg && npre >= 1 &&
                 (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST)) {
+                if (!require_probes(st, 1)) {
+                    free(pp);
+                    disposition = "truncated: candidate salience budget exhausted";
+                    break;
+                }
                 double t_cs0 = now();
                 int ncsal = 0;
                 st->work.db_probes++;
