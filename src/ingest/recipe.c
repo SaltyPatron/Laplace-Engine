@@ -16,6 +16,7 @@
  *   ignore NAME                   files of this name found under what is walked (.gitignore) say, in gitignore's
  *                                 notation, which files beside and below them are not the source
  *   except PATTERN...             files under its root that are not the source
+ *   zip ARCHIVE_PATTERN MEMBER_PATTERN    select matching record streams directly inside ZIP packages
  *   prefer NAME over NAME         use a preferred sibling file when it exists; otherwise read the fallback
  *   room N                        what it takes in the database, in times what its files hold, as it was measured
  *   called NAME                   the source's record, where its witness is named file by file: its trunk is
@@ -370,6 +371,17 @@ static int source_parse(const char *path, Source *s, int metadata){
             if (metadata) snprintf(s->files[s->nfiles++], 512, "%s", tok);
             else if (!path_expand(tok, s->files[s->nfiles++], 512, s->unset, sizeof s->unset)) s->nfiles--; } }
         else if (!strcmp(tok, "room")) { tok = strtok(NULL, " \t\r\n"); if (tok) s->room = atof(tok); }
+        else if (!strcmp(tok, "zip")) {
+            const char *pattern = strtok(NULL, " \t\r\n");
+            const char *members = strtok(NULL, " \t\r\n");
+            if (s->zip_pattern[0] || !pattern || !members || strtok(NULL, " \t\r\n") ||
+                strlen(pattern) >= sizeof s->zip_pattern || strlen(members) >= sizeof s->zip_members) {
+                fprintf(stderr, "%s: expected zip ARCHIVE_PATTERN MEMBER_PATTERN once\n", path);
+                fclose(f); return 0;
+            }
+            strcpy(s->zip_pattern, pattern);
+            strcpy(s->zip_members, members);
+        }
         else if (!strcmp(tok, "supersede")) s->supersede = 1;
         else if (!strcmp(tok, "sniff")) s->sniff = 1;                       /* a file no pattern matches is read by what it holds */               /* its newest whole reading is what it says: the earlier ones go */
         else if (!strcmp(tok, "tier0")) s->tier0 = 1;                       /* it records every codepoint, tier 0, as its ingest's first act */
@@ -681,6 +693,10 @@ int recipes_catalog(const char *dir, FILE *out, int json){
         fputs(",\"held\":", out); lp_fput_json(out, s->held);
         fputs(",\"roots\":", out); catalog_strings(out, (const char *)s->root, sizeof s->root[0], s->nroot);
         fputs(",\"files\":", out); catalog_strings(out, (const char *)s->files, sizeof s->files[0], s->nfiles);
+        if (s->zip_pattern[0]) {
+            fputs(",\"zip\":{\"archive\":",out); lp_fput_json(out,s->zip_pattern);
+            fputs(",\"members\":",out); lp_fput_json(out,s->zip_members); fputc('}',out);
+        }
         fputs(",\"after\":", out); catalog_strings(out, (const char *)s->after, sizeof s->after[0], s->nafter);
         fputs(",\"reads\":", out); catalog_strings(out, (const char *)s->reads, sizeof s->reads[0], s->nreads);
         fputs(",\"recipes\":[", out); int first = 1;

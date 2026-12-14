@@ -1,4 +1,5 @@
 #include "ingest_internal.h"
+#include "zip_input.h"
 #include <sys/statvfs.h>
 /* ---- recomposition: an entity back to its bytes, from the node table and tier 0 */
 typedef struct { uint8_t *b; size_t n, cap; } Buf;
@@ -231,7 +232,11 @@ static uint64_t source_bytes(const Source *sc, Recipe *rec, int nrec){
     int from = npaths; const Source *was = walking; walking = sc;
     source_walk(sc);
     walking = was; uint64_t sum = 0;
-    for (int i = from; i < npaths; i++) { struct stat st; if (recipe_for(rec, nrec, paths[i], sc) && !stat(paths[i], &st)) { size_t l = strlen(paths[i]); sum += (uint64_t)st.st_size * (l > 3 && !strcmp(paths[i] + l - 3, ".gz") ? 8 : 1); } free(paths[i]); }
+    int count;
+    File *files = ingest_inputs(from, rec, nrec, &count, 1);
+    for (int i = 0; i < count; i++) sum += input_bytes(&files[i]);
+    release_inputs(files, count);
+    for (int i = from; i < npaths; i++) free(paths[i]);
     npaths = from; return sum;
 }
 /* A source's files its recipes read, in the order they are read: what refers to another recipe's keys after it, and

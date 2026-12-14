@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "engine.h"
 #include "structure.h"
+#include "zip_input.h"
 #include "laplace/os.h"
 #include <tree_sitter/api.h>
 #include <omp.h>
@@ -147,10 +148,11 @@ void ev_push(Events *e, const Event *x){                         /* by address: 
 }
 
 /* ---- one file */
-typedef struct { FILE *plain; gzFile compressed; const InputDecoder *decoder; void *decoded; File *file; const char *path; int failed; } RecipeInput;
+typedef struct { FILE *plain; ZipStream *zip; gzFile compressed; const InputDecoder *decoder; void *decoded; File *file; const char *path; int failed; } RecipeInput;
 static size_t recipe_input_read(void *context, uint8_t *out, size_t capacity){
     RecipeInput *input = context; size_t n;
-    if (input->decoded) n = input->decoder->read(input->decoded, out, capacity);
+    if (input->zip) n = zip_stream_read(input->zip, out, capacity);
+    else if (input->decoded) n = input->decoder->read(input->decoded, out, capacity);
     else if (input->compressed) {
         unsigned take = capacity > INT_MAX ? INT_MAX : (unsigned)capacity;
         int got = gzread(input->compressed, out, take);
@@ -162,7 +164,8 @@ static size_t recipe_input_read(void *context, uint8_t *out, size_t capacity){
 }
 static int recipe_input_error(void *context){
     RecipeInput *input = context;
-    if (input->decoded) { if (input->decoder->error(input->decoded)) input->failed = 1; }
+    if (input->zip) input->failed = zip_stream_error(input->zip);
+    else if (input->decoded) { if (input->decoder->error(input->decoded)) input->failed = 1; }
     else if (input->compressed) {
         int status; const char *message = gzerror(input->compressed, &status);
         if (status != Z_OK && status != Z_STREAM_END) {
@@ -174,6 +177,10 @@ static int recipe_input_error(void *context){
 static int open_recipe_reader(const Recipe *r, const char *path, File *f, RecipeInput *reader){
     memset(reader, 0, sizeof *reader); reader->file = f; reader->path = path;
     size_t length = strlen(path);
+    if (f && f->zip) {
+        reader->zip = zip_stream_open(f->zip);
+        return reader->zip != NULL;
+    }
     if (r && r->decoder) {
         reader->decoder = r->decoder;
         reader->decoded = r->decoder->open(path);
@@ -188,7 +195,8 @@ static int open_recipe_reader(const Recipe *r, const char *path, File *f, Recipe
     return reader->plain != NULL;
 }
 static int close_recipe_reader(RecipeInput *reader){
-    if (reader->decoded) { if (reader->decoder->error(reader->decoded)) reader->failed = 1; reader->decoder->close(reader->decoded); }
+    if (reader->zip) { if (!zip_stream_close(reader->zip)) reader->failed = 1; }
+    else if (reader->decoded) { if (reader->decoder->error(reader->decoded)) reader->failed = 1; reader->decoder->close(reader->decoded); }
     else if (reader->compressed) { if (gzclose(reader->compressed) != Z_OK) reader->failed = 1; }
     else if (reader->plain && fclose(reader->plain)) reader->failed = 1;
     return !reader->failed;

@@ -8,6 +8,7 @@
 #include "laplace/highway.h"
 #include <blake3.h>
 #include <ctype.h>
+#include <unicode/uloc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -22,89 +23,35 @@ typedef struct {
     char iso3[8];
 } PairBinding;
 
-static inline int lp_recipe_iso639_3(const char *raw, char out[8]){
-    if (!raw || !*raw) return 0;
-    char low[32], norm[32];
-    size_t len = strlen(raw);
-    if (!len || len >= sizeof low) return 0;
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)raw[i];
-        low[i] = (char)tolower(c);
-        norm[i] = low[i] == '-' ? '_' : low[i];
+/* Preserve the complete publisher tag in the path and pair domain. An
+ * unregistered region/script variant does not identify a spoken variety.
+ * Resolve exact aliases first, then the primary subtag. ICU also serves the
+ * initial file inventory before the installed highway is mapped. */
+static inline int lp_recipe_iso639_3(const char *tag, char out[8]){
+    if (!tag || !*tag || strlen(tag) >= 32) return 0;
+    char code[32];
+    strcpy(code, tag);
+    for (size_t i=0; code[i]; i++) {
+        if (isalnum((unsigned char)code[i])) continue;
+        if ((code[i]!='-' && code[i]!='_') || !i || !isalnum((unsigned char)code[i+1])) return 0;
     }
-    low[len] = 0;
-    norm[len] = 0;
-
-    static const struct { const char *code, *iso3; } OVERRIDES[] = {
-        {"zh_cn", "cmn"}, {"zh_hans", "cmn"}, {"zh_sg", "cmn"},
-        {"zh_tw", "zho"}, {"zh_hant", "zho"}, {"zh_hk", "zho"},
-        {"pt_br", "por"}, {"pt_pt", "por"},
-        {"ze_en", "eng"}, {"ze_zh", "zho"}
-    };
-    for (size_t i = 0; i < sizeof OVERRIDES / sizeof OVERRIDES[0]; i++) {
-        if (!strcmp(norm, OVERRIDES[i].code)) {
-            snprintf(out, 8, "%s", OVERRIDES[i].iso3);
-            return 1;
-        }
-    }
-
-    if (HW) {
-        const lp_tier0_record *rec = lp_highway_resolve(HW, "language", low);
-        if (rec) {
+    for (;;) {
+        const lp_tier0_record *record = HW ? lp_highway_resolve(HW, "language", code) : NULL;
+        if (record) {
             const char *const *parts = NULL;
-            size_t np = lp_highway_identifier_parts_for_id(HW, &rec->id, &parts);
-            if (np == 1 && parts && parts[0] && strlen(parts[0]) == 3) {
-                memcpy(out, parts[0], 4);
-                return 1;
-            }
-        }
-    }
-
-    static const struct { const char *iso1, *iso3; } FALLBACK[] = {
-        {"aa", "aar"}, {"ab", "abk"}, {"ae", "ave"}, {"af", "afr"}, {"ak", "aka"}, {"am", "amh"},
-        {"an", "arg"}, {"ar", "ara"}, {"as", "asm"}, {"av", "ava"}, {"ay", "aym"}, {"az", "aze"},
-        {"ba", "bak"}, {"be", "bel"}, {"bg", "bul"}, {"bh", "bih"}, {"bi", "bis"}, {"bm", "bam"},
-        {"bn", "ben"}, {"bo", "bod"}, {"br", "bre"}, {"bs", "bos"}, {"ca", "cat"}, {"ce", "che"},
-        {"ch", "cha"}, {"co", "cos"}, {"cr", "cre"}, {"cs", "ces"}, {"cu", "chu"}, {"cv", "chv"},
-        {"cy", "cym"}, {"da", "dan"}, {"de", "deu"}, {"dv", "div"}, {"dz", "dzo"}, {"ee", "ewe"},
-        {"el", "ell"}, {"en", "eng"}, {"eo", "epo"}, {"es", "spa"}, {"et", "est"}, {"eu", "eus"},
-        {"fa", "fas"}, {"ff", "ful"}, {"fi", "fin"}, {"fj", "fij"}, {"fo", "fao"}, {"fr", "fra"},
-        {"fy", "fry"}, {"ga", "gle"}, {"gd", "gla"}, {"gl", "glg"}, {"gn", "grn"}, {"gu", "guj"},
-        {"gv", "glv"}, {"ha", "hau"}, {"he", "heb"}, {"hi", "hin"}, {"ho", "hmo"}, {"hr", "hrv"},
-        {"ht", "hat"}, {"hu", "hun"}, {"hy", "hye"}, {"hz", "her"}, {"ia", "ina"}, {"id", "ind"},
-        {"ie", "ile"}, {"ig", "ibo"}, {"ii", "iii"}, {"ik", "ipk"}, {"in", "ind"}, {"io", "ido"},
-        {"is", "isl"}, {"it", "ita"}, {"iu", "iku"}, {"iw", "heb"}, {"ja", "jpn"}, {"ji", "yid"},
-        {"jv", "jav"}, {"jw", "jav"}, {"ka", "kat"}, {"kg", "kon"}, {"ki", "kik"}, {"kj", "kua"},
-        {"kk", "kaz"}, {"kl", "kal"}, {"km", "khm"}, {"kn", "kan"}, {"ko", "kor"}, {"kr", "kau"},
-        {"ks", "kas"}, {"ku", "kur"}, {"kv", "kom"}, {"kw", "cor"}, {"ky", "kir"}, {"la", "lat"},
-        {"lb", "ltz"}, {"lg", "lug"}, {"li", "lim"}, {"ln", "lin"}, {"lo", "lao"}, {"lt", "lit"},
-        {"lu", "lub"}, {"lv", "lav"}, {"mg", "mlg"}, {"mh", "mah"}, {"mi", "mri"}, {"mk", "mkd"},
-        {"ml", "mal"}, {"mn", "mon"}, {"mo", "ron"}, {"mr", "mar"}, {"ms", "msa"}, {"mt", "mlt"},
-        {"my", "mya"}, {"na", "nau"}, {"nb", "nob"}, {"nd", "nde"}, {"ne", "nep"}, {"ng", "ndo"},
-        {"nl", "nld"}, {"nn", "nno"}, {"no", "nor"}, {"nr", "nbl"}, {"nv", "nav"}, {"ny", "nya"},
-        {"oc", "oci"}, {"oj", "oji"}, {"om", "orm"}, {"or", "ori"}, {"os", "oss"}, {"pa", "pan"},
-        {"pi", "pli"}, {"pl", "pol"}, {"ps", "pus"}, {"pt", "por"}, {"qu", "que"}, {"rm", "roh"},
-        {"rn", "run"}, {"ro", "ron"}, {"ru", "rus"}, {"rw", "kin"}, {"sa", "san"}, {"sc", "srd"},
-        {"sd", "snd"}, {"se", "sme"}, {"sg", "sag"}, {"sh", "hbs"}, {"si", "sin"}, {"sk", "slk"},
-        {"sl", "slv"}, {"sm", "smo"}, {"sn", "sna"}, {"so", "som"}, {"sq", "sqi"}, {"sr", "srp"},
-        {"ss", "ssw"}, {"st", "sot"}, {"su", "sun"}, {"sv", "swe"}, {"sw", "swa"}, {"ta", "tam"},
-        {"te", "tel"}, {"tg", "tgk"}, {"th", "tha"}, {"ti", "tir"}, {"tk", "tuk"}, {"tl", "tgl"},
-        {"tn", "tsn"}, {"to", "ton"}, {"tr", "tur"}, {"ts", "tso"}, {"tt", "tat"}, {"tw", "twi"},
-        {"ty", "tah"}, {"ug", "uig"}, {"uk", "ukr"}, {"ur", "urd"}, {"uz", "uzb"}, {"ve", "ven"},
-        {"vi", "vie"}, {"vo", "vol"}, {"wa", "wln"}, {"wo", "wol"}, {"xh", "xho"}, {"yi", "yid"},
-        {"yo", "yor"}, {"za", "zha"}, {"zh", "zho"}, {"zu", "zul"}
-    };
-    for (size_t i = 0; i < sizeof FALLBACK / sizeof FALLBACK[0]; i++) {
-        if (!strcmp(low, FALLBACK[i].iso1)) {
-            snprintf(out, 8, "%s", FALLBACK[i].iso3);
+            size_t n = lp_highway_identifier_parts_for_id(HW, &record->id, &parts);
+            if (n != 1 || !parts || !parts[0] || strlen(parts[0]) != 3) return 0;
+            memcpy(out, parts[0], 4);
             return 1;
         }
+        char *suffix = strpbrk(code, "-_");
+        if (!suffix) break;
+        *suffix = 0;
     }
-    if (len == 3 && isalpha((unsigned char)low[0]) && isalpha((unsigned char)low[1]) && isalpha((unsigned char)low[2])) {
-        memcpy(out, low, 4);
-        return 1;
-    }
-    return 0;
+    const char *iso = uloc_getISO3Language(code);
+    if (!iso || strlen(iso) != 3) return 0;
+    memcpy(out, iso, 4);
+    return 1;
 }
 
 static inline int lp_recipe_pair_bind(const char *pattern, const char *path, PairBinding *out){
@@ -116,7 +63,8 @@ static inline int lp_recipe_pair_bind(const char *pattern, const char *path, Pai
     const char *b0 = path;
     for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') b0 = p + 1;
     char base[1024];
-    snprintf(base, sizeof base, "%s", b0);
+    if (strlen(b0) >= sizeof base) return 0;
+    strcpy(base, b0);
     size_t bl = strlen(base);
     if (bl > 3 && !strcmp(base + bl - 3, ".gz")) base[bl -= 3] = 0;
     if (bl <= prefix_len || memcmp(base, pattern, prefix_len)) return 0;
@@ -244,6 +192,7 @@ static inline lp_id lp_pair_effective_domain(lp_id base, const PairBinding *pair
 }
 
 int lp_say_pair_match(const Recipe *recipe, const char *path);
+int lp_say_pair_binding(const Recipe *recipe, const char *path, PairBinding *pair);
 size_t lp_say_file_dependency(const Recipe *recipe, const char *path);
 
 #endif

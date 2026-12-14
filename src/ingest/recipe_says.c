@@ -687,6 +687,10 @@ int say_part_native(const Recipe *r, const struct NativeGrammar *g){
     for (int i = 0; i < s->lay.npart; i++) if (s->lay.part[i].native == g) return 1;
     return 0;
 }
+int lp_say_pair_binding(const Recipe *r, const char *path, PairBinding *pair){
+    const Say *s = r ? r->say : NULL;
+    return s && s->has_pair && lp_recipe_pair_bind(s->pair_pattern, path, pair);
+}
 int lp_say_pair_match(const Recipe *r, const char *path){
     const Say *s = r ? r->say : NULL;
     if (!s || !s->has_pair) return 1;

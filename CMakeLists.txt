@@ -55,6 +55,8 @@ set(ENGINE_SOURCES
     src/core/table.c
     src/ingest/recipe.c
     src/ingest/recipe_decompose.c
+    src/ingest/input_plan.c
+    src/ingest/zip_input.c
     src/ingest/input_frame.c
     src/ingest/ingest_probe.c
     src/ingest/ingest.c
@@ -103,7 +105,11 @@ else()
   list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query.c)
 endif()
 
-add_library(laplace_media_tp STATIC src/codecs/third_party/media_impl.c)
+# Read-only MiniZip, from the pinned zlib 1.3.2 sources. Build it into both
+# the CLI and ABI with the same flags. No platform ZIP executable or DLL.
+set(ZIP_READER src/codecs/third_party/minizip/ioapi.c src/codecs/third_party/minizip/unzip.c)
+set_source_files_properties(${ZIP_READER} PROPERTIES COMPILE_DEFINITIONS "NOUNCRYPT;_LARGEFILE64_SOURCE")
+add_library(laplace_media_tp STATIC src/codecs/third_party/media_impl.c ${ZIP_READER})
 set_target_properties(laplace_media_tp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(laplace_media_tp PRIVATE ${LP_C_FLAGS})
 if(MSVC)
@@ -142,6 +148,7 @@ endif()
 if(WIN32)
   get_filename_component(LAPLACE_ZLIB_DIR ${LAPLACE_ZLIB} DIRECTORY)
   target_include_directories(laplace_engine_core PRIVATE ${LAPLACE_ZLIB_DIR}/../include)
+  target_include_directories(laplace_media_tp PRIVATE ${LAPLACE_ZLIB_DIR}/../include)
 endif()
 if(NOT TARGET zstd::libzstd_static AND NOT TARGET zstd::libzstd_shared AND EXISTS "D:/Libraries/zstd/1.5.7/include")
   target_include_directories(laplace_engine_core PRIVATE "D:/Libraries/zstd/1.5.7/include")

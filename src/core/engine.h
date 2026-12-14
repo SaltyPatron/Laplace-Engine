@@ -140,6 +140,7 @@ typedef struct {
     char except[8][128]; int nexcept;                 /* files of its roots that are not the source */
     struct { char preferred[128], fallback[128]; } prefer[8]; int nprefer; /* sibling representations, preferred when present */
     char files[16][512]; int nfiles;                  /* the files it is, by pattern, when it is not everything under a root; a directory is every file under it */
+    char zip_pattern[128], zip_members[128];           /* declared ZIP container and member names */
     int supersede;                                    /* supersede: a whole reading of it replaces the readings before it (a working tree, not an edition) */
     int sniff;                                        /* a file no pattern matches is read by what it holds, through the recipes it reads */
     char ignore[64];                                  /* ignore NAME: files of that name, found while walking, say in gitignore's notation which files under them are not the source */
@@ -197,6 +198,7 @@ typedef struct { const char *path; Recipe *recipe; Ref trunk, witness, lineage, 
                  uint64_t records, framed_bytes;       /* layout-consumed input, independent of database commit */
                  uint32_t order;                       /* its place among the run's files, as ingest orders them */
                  uint64_t at;                          /* where the bytes being read begin in it: a stretch's offset */
+                 struct ZipMember *zip;
                  int laid;
                  record_batch_fn emit; void *emit_context; struct FileAssembly *assembly;
                  } File;                     /* laid: its trunk, metadata tree and content tree came from the recipe's layout (say.c) */

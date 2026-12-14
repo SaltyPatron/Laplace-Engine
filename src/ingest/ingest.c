@@ -6,6 +6,7 @@
  * trunk in the DAG, over its metadata and its content (file.c); a file whose trunk is recorded already is recorded,
  * and nothing of it is written again. Then new nodes are written, and what was attested is played and recorded. Live counters go to stderr, phase times to stdout. */
 #include "ingest_internal.h"
+#include "zip_input.h"
 #include "chess_cache.h"
 #include <sys/wait.h>
 #include <unistd.h>
@@ -333,17 +334,18 @@ int cmd_ingest(int argc, char **argv){
     table_init();
     printf("laplace ingest   %d threads   cpu: %s   dispatch: %s   %d recipes\n", threads, lp_cpu_describe(lp_cpu_features()), lp_cpu_describe(lp_cpu_active()), nrec);
 
-    File *files = calloc(nfiles, sizeof(File));
+    File *files = ingest_inputs(0, rec, nrec, &nfiles, do_load < 0);
     int uncovered = 0;
-    for (int i = 0; i < nfiles; i++) { files[i].path = paths[i]; files[i].recipe = recipe_select(rec, nrec, files[i].path, path_of[i], &files[i].coverage); files[i].source = path_of[i]; files[i].order=(uint32_t)i;
-                                       if (files[i].recipe) files[i].trust = path_of[i] && files[i].recipe->source < 0 ? path_of[i]->trust : files[i].recipe->trust;
-                                       if (!files[i].recipe) {
-                                           files[i].skipped = 1; uncovered += files[i].coverage == RECIPE_UNCOVERED;
-                                           if (do_load < 0) {
-                                               printf("%s\t",files[i].coverage == RECIPE_OMITTED ? "omitted" : "uncovered");
-                                               tsv_escaped((const uint8_t *)files[i].path,strlen(files[i].path)); putchar('\n');
-                                           }
-                                       } }     /* a source takes the files its recipes name */
+    for (int i = 0; i < nfiles; i++) {
+        if (files[i].skipped) uncovered += files[i].coverage == RECIPE_UNCOVERED;
+        if (do_load < 0 && (files[i].skipped || files[i].zip)) {
+            const char *kind = files[i].skipped ?
+                (files[i].coverage == RECIPE_OMITTED ? "omitted" : "uncovered") : "member";
+            printf("%s\t", kind);
+            tsv_escaped((const uint8_t *)files[i].path, strlen(files[i].path));
+            putchar('\n');
+        }
+    }
     /* Providers first, then stated witness trust, then original declaration
      * order. One stable ordering replaces per-file recursive graph walks and
      * two quadratic insertion sorts. Cyclic recipe groups share a level. */
@@ -365,6 +367,7 @@ int cmd_ingest(int argc, char **argv){
     }
     if (do_load < 0) {                                                                /* the plan: which recipe takes what */
         for (int k = 0; k < nrec; k++) { int n = 0; for (int i = 0; i < nfiles; i++) n += files[i].recipe == &rec[k]; if (n) printf("  %-24s %d files\n", rec[k].name, n); }
+        release_inputs(files, nfiles);
         return 0;
     }
 
@@ -400,8 +403,7 @@ int cmd_ingest(int argc, char **argv){
         if (!files[i].skipped && (say_has_keys(files[i].recipe) || say_refers(files[i].recipe,0))) preview_streaming=0;
     say_source_begin();
     uint64_t *size = calloc((size_t)nfiles, 8);
-    for (int i = 0; i < nfiles; i++) { struct stat sb; if (files[i].known || files[i].skipped || stat(files[i].path, &sb)) continue;
-        size_t l = strlen(files[i].path); size[i] = (uint64_t)sb.st_size * (l > 3 && !strcmp(files[i].path + l - 3, ".gz") ? 8 : 1); }
+    for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
     if (progress_open(files, nfiles, &st, size, do_load)) return 1;
     #define CLOSE_BATCH_PG() do { if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
     if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);}   /* what of the chess perf-cache it holds: asked once, when chess first wants it */
@@ -593,7 +595,8 @@ int cmd_ingest(int argc, char **argv){
     printf("\n== decomposition: %d files, %.1f MB, content recomposed byte for byte or curated %d, mismatched %d%s\n", nfiles, bytes / 1e6, exact, mism, batches > 1 ? ", a batch at a time" : "");
     if (do_load) printf("   files whose trunk was already recorded, which say nothing again: %'llu\n", (unsigned long long)st.known);
     printf("   %'llu compositions, %'llu reused; %'llu claims said by records\n",(unsigned long long)table_total(), (unsigned long long)table_hits(), (unsigned long long)nev);
-    uint64_t incomplete=0; for (int i=0; i<nfiles; i++) incomplete+=files[i].incomplete;
+    uint64_t incomplete = !aligned_inputs(files, nfiles);
+    for (int i=0; i<nfiles; i++) incomplete+=files[i].incomplete;
     uint64_t omissions=say_obligations(stdout);
     extern uint64_t records_differ(void), say_unplaced(void), say_refused(void);
     uint64_t conflicts=records_differ(), unplaced=say_unplaced(), refused=say_refused();
@@ -674,5 +677,6 @@ int cmd_ingest(int argc, char **argv){
     #undef CLOSE_BATCH_PG
     printf("\n== total %.1f s\n", now() - T);
     progress_end("complete",has_witness_trunk ? &witness_trunk : NULL, NULL);
+    release_inputs(files, nfiles);
     return mism ? 1 : 0;
 }
