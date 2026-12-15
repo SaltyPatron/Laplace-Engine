@@ -1,6 +1,7 @@
 /* The forward program: one stateful program answers a turn of a session (Sequence: Forward, Sessions). */
 #include "program_internal.h"
 #include "ooda.h"
+#include "chess/chess_ooda.h"
 
 int lp_program_cli_times = 0;
 
@@ -124,6 +125,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     refuse_named(&fw);
     double elect_horizon = 0.0;
     lp_program_set_elect_ctx(&fw, 0.0);
+
+    if (!req->in_ooda_probe && lp_chess_ooda_try_turn(req, fw_ptr, out)) {
+        return out->exit_code;
+    }
 
     if (is_ooda) {
         char *prompt_copy = NULL;

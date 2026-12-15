@@ -351,6 +351,14 @@ int lp_chess_laws_load(const char *path){
             }
             continue;
         }
+        if (!strcmp(w, "tier") || !strcmp(w, "verifier") || !strcmp(w, "shape") || !strcmp(w, "ooda") ||
+            !strcmp(w, "require") || !strcmp(w, "forbid") || !strcmp(w, "for") || !strcmp(w, "k") ||
+            !strcmp(w, "lambda") || !strcmp(w, "fan") || !strcmp(w, "hops") || !strcmp(w, "emit") ||
+            !strcmp(w, "enough") || !strcmp(w, "rounds") || !strcmp(w, "breadth") || !strcmp(w, "walks") ||
+            !strcmp(w, "steps") || !strcmp(w, "walkfan") || !strcmp(w, "nearest") || !strcmp(w, "restart") ||
+            !strcmp(w, "sure") || !strcmp(w, "lift") || !strcmp(w, "tie") || !strcmp(w, "seed") ||
+            !strcmp(w, "elect") || !strcmp(w, "multitier") || !strcmp(w, "combine") || !strcmp(w, "salience") ||
+            !strcmp(w, "top") || !strcmp(w, "order") || !strcmp(w, "fact")) continue;
         if (strcmp(w, "variant")) { fprintf(stderr, "chess: %s: \"%s\" is not something the chess firmware says\n", path, w); continue; }
         if (n >= 32) { fprintf(stderr, "chess: %s: more than 32 variants\n", path); break; }
         LpChessLaw x; memset(&x, 0, sizeof x); x.castles = 1; int bad = 0; char also[16][64]; int nalso = 0;

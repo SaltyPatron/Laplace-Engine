@@ -297,6 +297,40 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: language HELD-BY SAYS\n", fw.path, line);
             else { snprintf(fw.language[0], 96, "%s", a_); snprintf(fw.language[1], 96, "%s", b_); }
+        } else if (!strcmp(tok, "tier")) {
+            char *a_ = strtok(NULL, " \t\r\n");
+            if (!a_) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MIN [MAX]\n", fw.path, line);
+            else {
+                char *e1 = NULL; long lo = strtol(a_, &e1, 10);
+                if (*e1 || lo < 0 || lo > 32767) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MIN must be 0..32767\n", fw.path, line);
+                else {
+                    fw.min_tier = (int)lo;
+                    char *b_ = strtok(NULL, " \t\r\n");
+                    if (b_ && b_[0] != '#') {
+                        char *e2 = NULL; long hi = strtol(b_, &e2, 10);
+                        if (*e2 || hi < lo || hi > 32767) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MAX must be >= MIN\n", fw.path, line);
+                        else fw.max_tier = (int)hi;
+                    }
+                }
+            }
+        } else if (!strcmp(tok, "verifier")) {
+            char *a_ = strtok(NULL, " \t\r\n");
+            if (!a_ || a_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: verifier NAME\n", fw.path, line);
+            else snprintf(fw.verifier, sizeof fw.verifier, "%s", a_);
+        } else if (!strcmp(tok, "require") || !strcmp(tok, "forbid")) {
+            int is_req = !strcmp(tok, "require");
+            char *what = strtok(NULL, " \t\r\n"), *bk = strtok(NULL, " \t\r\n"), *val = strtok(NULL, " \t\r\n");
+            if (!what || strcmp(what, "mask") || !bk || !val || val[0] == '#') {
+                rc = fw_fail(err, err_cap, 2, "%s:%d: %s mask BANK VALUE\n", fw.path, line, tok);
+            } else if (is_req) {
+                if (fw.nrequire_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many require mask directives\n", fw.path, line);
+                else { snprintf(fw.require_mask_bank[fw.nrequire_mask], 32, "%s", bk); snprintf(fw.require_mask_val[fw.nrequire_mask], 64, "%s", val); fw.nrequire_mask++; }
+            } else {
+                if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", fw.path, line);
+                else { snprintf(fw.forbid_mask_bank[fw.nforbid_mask], 32, "%s", bk); snprintf(fw.forbid_mask_val[fw.nforbid_mask], 64, "%s", val); fw.nforbid_mask++; }
+            }
+        } else if (!strcmp(tok, "default") || !strcmp(tok, "search") || !strcmp(tok, "variant")) {
+            /* Modality law/search policy lines (e.g. unified chess.firmware) are parsed by their modality loader. */
         } else {
             rc = fw_fail(err, err_cap, 2, "%s:%d: %s is not a decision a firmware makes\n", fw.path, line, tok);
         }
@@ -358,12 +392,36 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     if (!c) return fw_fail(err, err_cap, 1, "cannot open ICU's break iterators\n");
     #define NAMED(name) (entity_named(c, (name), NULL, 0, NULL).id)
     int rc = 0;
-    if (fw->ninternal_bank) {
+    if (fw->ninternal_bank || fw->nrequire_mask || fw->nforbid_mask) {
         const lp_highway *hw = lp_highway_map(NULL);
         for (int i = 0; i < fw->ninternal_bank; i++) {
             if (!hw || !lp_highway_bank(hw, fw->internal_bank[i])) {
                 lp_text_free(c);
                 return fw_fail(err, err_cap, 2, "%s: highway bank unavailable: %s\n", fw->path, fw->internal_bank[i]);
+            }
+        }
+        lp_mask256_zero(&fw->id.require_mask_bits);
+        lp_mask256_zero(&fw->id.forbid_mask_bits);
+        for (int kind = 0; kind < 2; kind++) {
+            int n = kind == 0 ? fw->nrequire_mask : fw->nforbid_mask;
+            lp_mask256 *dst = kind == 0 ? &fw->id.require_mask_bits : &fw->id.forbid_mask_bits;
+            for (int i = 0; i < n; i++) {
+                const char *bn = kind == 0 ? fw->require_mask_bank[i] : fw->forbid_mask_bank[i];
+                const char *vn = kind == 0 ? fw->require_mask_val[i] : fw->forbid_mask_val[i];
+                const lp_bank *bk = hw ? lp_highway_bank(hw, bn) : NULL;
+                if (!bk || !bk->list) {
+                    lp_text_free(c);
+                    return fw_fail(err, err_cap, 2, "%s: unknown mask bank: %s\n", fw->path, bn);
+                }
+                int32_t slot = -1;
+                for (uint32_t s = 0; s < bk->list->count; s++) {
+                    const char *id_str = lp_highway_identifier(hw, bk->list, s);
+                    if (id_str && !strcmp(id_str, vn)) { slot = (int32_t)s; break; }
+                }
+                if (slot < 0 || !lp_mask256_put(dst, bk, (uint32_t)slot)) {
+                    lp_text_free(c);
+                    return fw_fail(err, err_cap, 2, "%s: unknown value %s in mask bank %s\n", fw->path, vn, bn);
+                }
             }
         }
     }
@@ -465,7 +523,9 @@ int cmd_firmware(int argc, char **argv){
         if (i) putchar(',');
         lp_fput_json(stdout, fw.internal_bank[i]);
     }
-    puts("]}"); return 0;
+    printf("],\"min_tier\":%d,\"max_tier\":%d,\"verifier\":", fw.min_tier, fw.max_tier);
+    lp_fput_json(stdout, fw.verifier[0] ? fw.verifier : "none");
+    puts("}"); return 0;
 }
 
 const char *const lp_election_key[FW_E_KEYS] = {

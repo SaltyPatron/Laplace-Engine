@@ -42,6 +42,9 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program.c
     src/forward/ooda.h
     src/forward/ooda.c
+    src/chess/chess_ooda.h
+    src/chess/chess_ooda.c
+    src/chess/chess_uci.c
     src/core/bench.c
     src/db/provenance.c
     src/forward/query.h

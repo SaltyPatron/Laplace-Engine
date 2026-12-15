@@ -201,6 +201,7 @@ const Op OPS[] = {
     { "mold",      cmd_mold,      "compile a GGUF or SafeTensors checkpoint from substrate consensus and eigenmaps with zero gradient descent", A_MOLD, R_DB | R_F | W_F, "checkpoint" },
     { "pgn",       cmd_pgn,       "a PGN file's games written again from the database alone: the read edge of chess", A_PGN, R_DB | R_F, "PGN" },
     { "tablebase", cmd_tablebase, "a position's endgame tablebase verdict, its legal moves ranked and its best-play line, read from the Syzygy tables alone", A_TABLEBASE, R_F, "text" },
+    { "uci",       cmd_uci,       "Universal Chess Interface (UCI) protocol over stdio backed by pure substrate trajectories, 4D Frechet and Syzygy", (const Arg[]){ { &CONNINFO, 0 }, { &FIRMWARE, 0 }, { &TABLES, 0 }, { 0 } }, R_DB | R_F, "UCI" },
 };
 const size_t NOPS = sizeof OPS / sizeof *OPS;
 

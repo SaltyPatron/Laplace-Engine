@@ -34,6 +34,10 @@ typedef struct {
     int elect[FW_E_KEYS], nelect;                     /* the election order: the evidence keys a proposal is compared by, first to last */
     int tie, seed_session;                            /* what a real tie gets (first, draw, ask); whether the seed holds the session and turn */
     int ooda_rounds, multi_tier, combine_clauses;
+    int min_tier, max_tier;
+    char verifier[64];
+    char require_mask_bank[FW_NAMES][32], require_mask_val[FW_NAMES][64]; int nrequire_mask;
+    char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
     char refuse_predicate[FW_NAMES][96], refuse_witness[FW_NAMES][96]; int nrefuse_predicate, nrefuse_witness;
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
@@ -51,7 +55,7 @@ typedef struct {
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
-    struct { int ready; lp_id image_id; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
+    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */
 typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t matches; double conf; int position; } Claim;   /* a claim is a tuple: a pair, three parts, or a longer path */
@@ -97,6 +101,7 @@ int cmd_turn(int argc, char **argv);
 int cmd_said(int argc, char **argv);                 /* program.c: a turn said elsewhere, witnessed as laplace turn witnesses its own */
 int cmd_text(int argc, char **argv);
 int cmd_firmware(int argc, char **argv);
+int cmd_uci(int argc, char **argv);
 void   refuse_named(const Firmware *fw);                                 /* the predicates this pass's firmware refuses */
 
 typedef struct LpForwardRequest {
@@ -134,6 +139,9 @@ typedef struct LpForwardRequest {
     int                in_ooda_probe;
     const lp_id       *watch_ids;
     int                nwatch;
+    const lp_id       *input_ids;
+    size_t             n_input_ids;
+    const char        *chess_fen;
 } LpForwardRequest;
 
 typedef struct LpForwardResult {

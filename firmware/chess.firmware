@@ -36,6 +36,11 @@
 #                              search policy for lp_chess_search (depth, quiescence, node & wall budget, 4D kNN & Fréchet)
 #
 # A record whose Variant no line here names is not replayed: its movetext is kept as its text and said.
+# Unified personality firmware control board for chess (Firmware.md §18.7 + Sequence 28 Games).
+tier 4 6
+verifier chess
+shape frechet
+ooda 1
 default Standard
 search depth 6 quiesce 4 nodes 200000 wall_ms 250 syzygy 7 book_weight 100 eval_scale 0.0 knn_k 12 frechet_weight 100
 variant Standard castling standard also standard chess
