@@ -378,10 +378,18 @@ int lp_chess_laws_load(const char *path){
         LAWS[n++] = x; }
     fclose(f); NLAWS = n; __atomic_store_n(&laws_state, 2, __ATOMIC_RELEASE); return n;
 }
+static char abi_chess_firmware[4096];
+
+void lp_chess_set_firmware_path(const char *path){
+    if (path && *path) snprintf(abi_chess_firmware, sizeof abi_chess_firmware, "%s", path);
+    else abi_chess_firmware[0] = 0;
+    __atomic_store_n(&laws_state, 0, __ATOMIC_RELEASE);
+}
+
 const LpChessLaw *lp_chess_law_named(const char *v, size_t l){
-    if (__atomic_load_n(&laws_state, __ATOMIC_ACQUIRE) != 2) {                       /* chess_firmware from config/env, else chess.firmware beside firmware */
+    if (__atomic_load_n(&laws_state, __ATOMIC_ACQUIRE) != 2) {                       /* ABI override, then chess_firmware from config/env, else chess.firmware beside firmware */
         const os_config_t *cfg = os_config();
-        const char *e = cfg->chess_firmware[0] ? cfg->chess_firmware : NULL;
+        const char *e = abi_chess_firmware[0] ? abi_chess_firmware : (cfg->chess_firmware[0] ? cfg->chess_firmware : NULL);
         const char *pf = cfg->firmware[0] ? cfg->firmware : NULL;
         char p[4300] = "";
         if (e && *e) snprintf(p, sizeof p, "%s", e);

@@ -68,6 +68,8 @@ int lp_chess_laws_load(const char *path);
 const LpChessLaw *lp_chess_law_named(const char *v, size_t n);
 /* The i-th name a law goes by (a law's own name, then those it is also called), or NULL past the last. */
 const char *lp_chess_law_name(int i);
+/* Override the chess firmware path used by lp_chess_law_named / lp_chess_search_policy and force reload on next access. */
+void lp_chess_set_firmware_path(const char *path);
 /* 1 when law is Standard chess (NULL or castling standard with all variant axes off); 0 for Chess960 and variants. */
 int lp_chess_is_standard_law(const LpChessLaw *law);
 /* Canonical UAX #29 entity ID of a non-Standard law's primary name (matching chess.c's r_text); 0 if law is Standard. */

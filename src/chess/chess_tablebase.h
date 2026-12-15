@@ -16,8 +16,10 @@ typedef struct LpTablebase LpTablebase;
 /* The tables under root (NULL: lp_tablebase_root's). NULL when no table is there (said on stderr). max_open <= 0: 64. */
 LpTablebase *lp_tablebase_open(const char *root, int max_open);
 void lp_tablebase_close(LpTablebase *);
-/* The default root: $LAPLACE_SYZYGY, else $LAPLACE_DATA/Games/Chess/syzygy (the syzygy source's root). */
+/* The default root: ABI override, else $LAPLACE_SYZYGY, else $LAPLACE_DATA/Games/Chess/syzygy (the syzygy source's root). */
 const char *lp_tablebase_root(char *out, size_t cap);
+/* Override the Syzygy tablebase root directory and reset the shared handle so it reloads from path. */
+void lp_tablebase_set_dir(const char *path);
 /* One handle for a process's reads (a reader such as Laplace-MCP), opened at the default root the first time. */
 LpTablebase *lp_tablebase_shared(void);
 typedef struct { int tables, pieces, mapped, peak, max_open; uint64_t maps, unmaps; } LpTablebaseStats;   /* pieces: the most any table holds; peak: the most mapped at once */

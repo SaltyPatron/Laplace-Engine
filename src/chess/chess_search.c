@@ -834,36 +834,7 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
             }
         }
 
-        /* Probe 1: FORWARD_SUFFIX(_SCOPED) trajectory continuations (variant-prefixed when non-Standard) */
-        Args a = { 0 };
-        if (is_std) {
-            arg_ids(&a, &out->position_id, 1);
-        } else {
-            lp_id pfx2[2] = { var_id, out->position_id };
-            arg_ids(&a, pfx2, 2);
-        }
-        arg_i64(&a, 256);
-        if (scoped) arg_ids(&a, witnesses, (size_t)nwitnesses);
-        PGresult *q = db_call_try(pg, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a, NULL, 0);
-        if (q) {
-            int nr = PQntuples(q);
-            for (int r = 0; r < nr; r++) {
-                const lp_id *nid = col_id(q, r, 2);
-                int64_t times = col_i64(q, r, 3);
-                if (times <= 0) continue;
-                for (int i = 0; i < nm; i++) {
-                    if (lp_id_eq(nid, &child_ids[i])) {
-                        rm[i].traj += times;
-                        break;
-                    }
-                }
-            }
-            PQclear(q);
-        }
-        args_free(&a);
-        out->db_probes++;
-
-        /* Probe 2: Wave 2B variant-scoped game-altitude trajectory standings via GIN intersection + curve capture */
+        /* Probe 1: Wave 2B variant-scoped game-altitude trajectory standings via GIN intersection + curve capture */
         double *alt_ev = calloc((size_t)nm, sizeof(double));
         double *pov_rats = calloc((size_t)nm, sizeof(double));
         int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
@@ -878,16 +849,43 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
         for (int i = 0; i < nm; i++) {
             if (has[i] && matches[i] > 0) {
                 covered_moves++;
-                if (!is_std || rm[i].traj == 0) rm[i].traj += matches[i];
+                rm[i].traj += matches[i];
             }
         }
-        if (is_std && covered_moves > 0) {
-            /* Guard against non-Standard opening moves leaking through un-prefixed FORWARD_SUFFIX([P0]). */
-            for (int i = 0; i < nm; i++) if (!has[i]) rm[i].traj = 0;
+
+        /* Probe 2: FORWARD_SUFFIX(_SCOPED) only when game-altitude claims leave moves sparse (avoids redundant P0 mega-hub scan) */
+        int target_cov = nm < 4 ? nm : 4;
+        if (covered_moves < target_cov) {
+            Args a = { 0 };
+            if (is_std) {
+                arg_ids(&a, &out->position_id, 1);
+            } else {
+                lp_id pfx2[2] = { var_id, out->position_id };
+                arg_ids(&a, pfx2, 2);
+            }
+            arg_i64(&a, 256);
+            if (scoped) arg_ids(&a, witnesses, (size_t)nwitnesses);
+            PGresult *q = db_call_try(pg, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a, NULL, 0);
+            if (q) {
+                int nr = PQntuples(q);
+                for (int r = 0; r < nr; r++) {
+                    const lp_id *nid = col_id(q, r, 2);
+                    int64_t times = col_i64(q, r, 3);
+                    if (times <= 0) continue;
+                    for (int i = 0; i < nm; i++) {
+                        if (lp_id_eq(nid, &child_ids[i])) {
+                            if (!is_std || !has[i]) rm[i].traj += times;
+                            break;
+                        }
+                    }
+                }
+                PQclear(q);
+            }
+            args_free(&a);
+            out->db_probes++;
         }
 
         /* Probe 3: Out-of-book / sparse-coverage 4D GiST KNN4D nomination + variant-scoped game trajectories */
-        int target_cov = nm < 4 ? nm : 4;
         if (has_root_coord && pol.knn_k > 0 && covered_moves < target_cov) {
             probe_knn4d_trajectories(pg, &root_coord, root_tier, pol.knn_k,
                                      is_std, has_var_id ? &var_id : NULL,

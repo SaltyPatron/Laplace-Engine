@@ -249,7 +249,10 @@ static void table_add(LpTablebase *tb, const char *wdl_path){
     if (tb->n == tb->cap) { tb->cap = tb->cap ? tb->cap * 2 : 256; tb->t = realloc(tb->t, sizeof(Table *) * (size_t)tb->cap); }
     tb->t[tb->n++] = t;
 }
+static char abi_syzygy_dir[4096];
+
 const char *lp_tablebase_root(char *out, size_t cap){
+    if (abi_syzygy_dir[0]) { snprintf(out, cap, "%s", abi_syzygy_dir); return out; }
     const os_config_t *c = os_config();
     if (c->syzygy[0]) { snprintf(out, cap, "%s", c->syzygy); return out; }
     const char *d = c->data[0] ? c->data : NULL;
@@ -272,6 +275,14 @@ void lp_tablebase_close(LpTablebase *tb){
     free(tb->t); pthread_mutex_destroy(&tb->mu); free(tb);
 }
 static LpTablebase *shared; static int shared_tried; static pthread_mutex_t shared_mu = PTHREAD_MUTEX_INITIALIZER;
+void lp_tablebase_set_dir(const char *path){
+    pthread_mutex_lock(&shared_mu);
+    if (path && *path) snprintf(abi_syzygy_dir, sizeof abi_syzygy_dir, "%s", path);
+    else abi_syzygy_dir[0] = 0;
+    if (shared) { lp_tablebase_close(shared); shared = NULL; }
+    shared_tried = 0;
+    pthread_mutex_unlock(&shared_mu);
+}
 LpTablebase *lp_tablebase_shared(void){
     pthread_mutex_lock(&shared_mu); if (!shared_tried) { shared = lp_tablebase_open(NULL, 0); shared_tried = 1; } LpTablebase *tb = shared; pthread_mutex_unlock(&shared_mu); return tb;
 }

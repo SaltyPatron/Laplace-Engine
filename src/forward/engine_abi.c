@@ -4,12 +4,15 @@
 #include "ooda.h"
 #include "codecs/codecs.h"
 #include "chess/chess_search.h"
+#include "chess/chess_tablebase.h"
 #include "laplace_config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static char abi_recipes[4096], abi_grammars[4096], abi_ucd[4096], abi_firmware[4096];
+static char abi_manifest[4096], abi_data[4096], abi_work[4096];
+static int abi_threads = 0;
 static int abi_trace_enabled = 0;
 
 const char *laplace_recipes(void){
@@ -66,18 +69,30 @@ static void resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, siz
         return;
     }
     const char *base = abi_firmware[0] ? abi_firmware : firmware_path();
-    if (req->model_name && *req->model_name &&
-        (!strcmp(req->model_name, "coding") || !strcmp(req->model_name, "deductive") ||
-         !strcmp(req->model_name, "inductive") || !strcmp(req->model_name, "abductive") ||
-         !strcmp(req->model_name, "constructive") || !strcmp(req->model_name, "adversarial") ||
-         !strcmp(req->model_name, "critical") || !strcmp(req->model_name, "executive") ||
-         !strcmp(req->model_name, "program"))) {
-        snprintf(buf, cap, "%s", base);
-        char *slash = strrchr(buf, '/'), *bslash = strrchr(buf, '\\');
-        if (bslash > slash) slash = bslash;
-        if (slash) {
-            snprintf(slash + 1, cap - (size_t)(slash + 1 - buf), "%s.firmware", req->model_name);
-            return;
+    if (req->model_name && *req->model_name) {
+        int safe_name = 1;
+        for (const char *p = req->model_name; *p; p++) {
+            unsigned char ch = (unsigned char)*p;
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) {
+                safe_name = 0;
+                break;
+            }
+        }
+        if (safe_name) {
+            char cand[4200];
+            snprintf(cand, sizeof cand, "%s", base);
+            char *slash = strrchr(cand, '/'), *bslash = strrchr(cand, '\\');
+            if (bslash > slash) slash = bslash;
+            if (slash) {
+                snprintf(slash + 1, sizeof cand - (size_t)(slash + 1 - cand), "%s.firmware", req->model_name);
+                FILE *probe = fopen(cand, "rb");
+                if (probe) {
+                    fclose(probe);
+                    snprintf(buf, cap, "%s", cand);
+                    return;
+                }
+            }
         }
     }
     snprintf(buf, cap, "%s", base);
@@ -108,6 +123,26 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
         if (cfg->grammars_path && *cfg->grammars_path) snprintf(abi_grammars, sizeof abi_grammars, "%s", cfg->grammars_path);
         if (cfg->ucd_path && *cfg->ucd_path) snprintf(abi_ucd, sizeof abi_ucd, "%s", cfg->ucd_path);
         if (cfg->firmware_path && *cfg->firmware_path) snprintf(abi_firmware, sizeof abi_firmware, "%s", cfg->firmware_path);
+        if (cfg->chess_firmware_path && *cfg->chess_firmware_path) {
+            FILE *cf = fopen(cfg->chess_firmware_path, "rb");
+            if (!cf) {
+                if (err && err_cap) snprintf(err, err_cap, "chess_firmware_path not found: %s", cfg->chess_firmware_path);
+                return NULL;
+            }
+            fclose(cf);
+            lp_chess_set_firmware_path(cfg->chess_firmware_path);
+        }
+        if (cfg->syzygy_path && *cfg->syzygy_path) {
+            if (!os_is_dir(cfg->syzygy_path)) {
+                if (err && err_cap) snprintf(err, err_cap, "syzygy_path directory not found: %s", cfg->syzygy_path);
+                return NULL;
+            }
+            lp_tablebase_set_dir(cfg->syzygy_path);
+        }
+        if (cfg->manifest_path && *cfg->manifest_path) snprintf(abi_manifest, sizeof abi_manifest, "%s", cfg->manifest_path);
+        if (cfg->data_path && *cfg->data_path) snprintf(abi_data, sizeof abi_data, "%s", cfg->data_path);
+        if (cfg->work_path && *cfg->work_path) snprintf(abi_work, sizeof abi_work, "%s", cfg->work_path);
+        if (cfg->threads > 0) abi_threads = cfg->threads;
         abi_trace_enabled = cfg->abi_trace ? 1 : os_config()->abi_trace;
     } else {
         abi_trace_enabled = os_config()->abi_trace;
