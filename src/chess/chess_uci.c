@@ -51,6 +51,9 @@ int cmd_uci(int argc, char **argv){
     char variant[64] = "Standard";
     Bd board;
     lp_chess_board_start(&board);
+    uint64_t hist[512];
+    int nhist = 0;
+    hist[nhist++] = lp_chess_board_hash(&board);
 
     char line[8192];
     while (fgets(line, sizeof line, stdin)) {
@@ -79,6 +82,8 @@ int cmd_uci(int argc, char **argv){
             fflush(stdout);
         } else if (!strcmp(p, "ucinewgame")) {
             lp_chess_board_start(&board);
+            nhist = 0;
+            hist[nhist++] = lp_chess_board_hash(&board);
         } else if (!strncmp(p, "setoption ", 10)) {
             char *nm = strstr(p, "name ");
             char *vl = strstr(p, " value ");
@@ -106,12 +111,16 @@ int cmd_uci(int argc, char **argv){
                 if (!lp_chess_board_law_fen(&board, q, fl, law)) lp_chess_board_law_start(&board, law);
                 q = mv ? mv : q + fl;
             }
+            nhist = 0;
+            hist[nhist++] = lp_chess_board_hash(&board);
             char *mv = strstr(q, "moves ");
             if (mv) {
                 mv += 6;
                 char *save = NULL;
-                for (char *t = strtok_r(mv, " \t", &save); t; t = strtok_r(NULL, " \t", &save))
-                    apply_uci_move(&board, t);
+                for (char *t = strtok_r(mv, " \t", &save); t; t = strtok_r(NULL, " \t", &save)) {
+                    if (apply_uci_move(&board, t) && nhist < 512)
+                        hist[nhist++] = lp_chess_board_hash(&board);
+                }
             }
         } else if (!strncmp(p, "go", 2) && (p[2] == 0 || p[2] == ' ')) {
             LpChessSearchPolicy pol = lp_chess_search_policy();
@@ -150,7 +159,8 @@ int cmd_uci(int argc, char **argv){
             lp_chess_fen_of(&board, fen);
             LpChessSearchResult sr;
             memset(&sr, 0, sizeof sr);
-            int rc = lp_chess_search(pg, fen, variant, NULL, 0, 0, &pol, &sr);
+            int rc = lp_chess_search_with_history(pg, fen, variant, NULL, 0, 0,
+                                                  hist, nhist > 0 ? nhist - 1 : 0, &pol, &sr);
             if (rc == 0 && sr.best_uci[0]) {
                 uint64_t ms = sr.wall_us / 1000ULL;
                 uint64_t nps = ms > 0 ? (sr.nodes_searched * 1000ULL) / ms : sr.nodes_searched;

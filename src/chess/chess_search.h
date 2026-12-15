@@ -25,8 +25,13 @@ typedef struct LpChessSearchResult {
 } LpChessSearchResult;
 
 int lp_chess_move_uci(const Mv *m, const Bd *b, char out[8]);
+uint64_t lp_chess_board_hash(const Bd *b);
 int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
                     const lp_id *witnesses, int nwitnesses, int scoped,
                     const LpChessSearchPolicy *policy_override, LpChessSearchResult *out);
+int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *variant,
+                                 const lp_id *witnesses, int nwitnesses, int scoped,
+                                 const uint64_t *history_hashes, int n_history,
+                                 const LpChessSearchPolicy *policy_override, LpChessSearchResult *out);
 
 #endif

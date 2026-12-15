@@ -41,6 +41,10 @@ static uint64_t board_hash(const Bd *b){
     return h;
 }
 
+uint64_t lp_chess_board_hash(const Bd *b){
+    return b ? board_hash(b) : 0;
+}
+
 int lp_chess_move_uci(const Mv *m, const Bd *b, char out[8]){
     if (!m || !out) return 1;
     if (m->drop) {
@@ -158,6 +162,9 @@ typedef struct {
     const TrajField    *tf;
     double              line_coords[MAX_SEARCH_LINE * 4];
     uint64_t            line_hash[MAX_SEARCH_LINE];
+    uint64_t            pos_hash[MAX_SEARCH_LINE];
+    const uint64_t     *history_hashes;
+    int                 n_history;
     int                 has_line_coords;
     uint64_t            nodes;
     double              start_s;
@@ -557,11 +564,46 @@ static int substrate_eval_leaf(const SearchCtx *ctx, const Bd *b, int ply, doubl
     return (int)llround(scaled);
 }
 
+/* Governed structural form-mask contrast from manifest/banks.tsv Word 1 (chess_white @ 80..103 vs chess_black @ 104..127).
+ * Strictly boolean tactical/structural predicates (zero piece-value tables, zero PSQTs). */
+static int form_mask_side_score(uint64_t f){
+    int s = 0;
+    if (f & (1ull << 23)) s += 160; /* material_ahead (pure structural count dominance) */
+    if (f & (1ull << 14)) s -= 180; /* hanging_piece (undefended piece en prise) */
+    if (f & (1ull << 9))  s += 95;  /* fork */
+    if (f & (1ull << 11)) s += 85;  /* skewer */
+    if (f & (1ull << 10)) s += 45;  /* pin */
+    if (f & (1ull << 12)) s += 50;  /* discovered_attack */
+    if (f & (1ull << 7))  s += 120; /* promo_threat */
+    if (f & (1ull << 6))  s += 40;  /* passed_pawn */
+    if (f & (1ull << 15)) s += 55;  /* back_rank_threat */
+    if (f & (1ull << 8))  s += 25;  /* giving_check */
+    if (f & (1ull << 13)) s += 35;  /* king_ring_attack */
+    if (f & (1ull << 22)) s -= 55;  /* king_exposed */
+    if (f & (1ull << 16)) s += 30;  /* center_control */
+    if (f & (1ull << 5))  s += 25;  /* pair_bishops */
+    if (f & (1ull << 17)) s += 20;  /* open_file_rook */
+    if (f & (1ull << 18)) s += 35;  /* seventh_rank_rook */
+    if (f & (1ull << 21)) s += 20;  /* connected_rooks */
+    if (f & (1ull << 19)) s -= 15;  /* isolated_pawn */
+    if (f & (1ull << 20)) s -= 15;  /* doubled_pawn */
+    return s;
+}
+
+static int form_mask_eval(const Bd *b){
+    lp_mask256 fm = lp_chess_board_form_mask(b);
+    uint64_t wf = (fm.w[1] >> 16) & 0xFFFFFFull;
+    uint64_t bf = (fm.w[1] >> 40) & 0xFFFFFFull;
+    int white_cp = form_mask_side_score(wf) - form_mask_side_score(bf);
+    return b->side ? -white_cp : white_cp;
+}
+
 static int leaf_eval(const SearchCtx *ctx, const Bd *b, int ply){
     int p_idx = ply < MAX_SEARCH_LINE ? ply : MAX_SEARCH_LINE - 1;
     int sub_cp = substrate_eval_leaf(ctx, b, p_idx, NULL);
+    int form_cp = form_mask_eval(b);
     int law_cp = variant_law_eval(b);
-    int total = sub_cp + law_cp;
+    int total = sub_cp + form_cp + law_cp;
     if (total > 15000) total = 15000;
     if (total < -15000) total = -15000;
     return total;
@@ -576,11 +618,23 @@ static int time_or_node_limit(SearchCtx *ctx){
     return 0;
 }
 
+static int piece_rank_ord(int8_t p){
+    switch (abs(p)) {
+        case PAWN: return 1; case KNIGHT: case BISHOP: return 2;
+        case ROOK: return 3; case QUEEN: return 4; case KING: return 5;
+        default: return 0;
+    }
+}
+
 static int move_order_key(const Bd *b, const Mv *m, const Mv *ttm, int prior){
     if (ttm && memcmp(m, ttm, sizeof *m) == 0) return 10000000;
     int k = prior;
-    if (m->promo) k += 4000;
-    if (is_capture(b, m)) k += 2000;
+    if (m->promo) k += 4000 + piece_rank_ord((int8_t)m->promo) * 100;
+    if (is_capture(b, m)) {
+        int vic = m->ep ? 1 : piece_rank_ord(b->sq[m->to]);
+        int atk = piece_rank_ord(b->sq[m->from]);
+        k += 2000 + vic * 100 - atk * 10;
+    }
     if (m->drop) k += 1000;
     return k;
 }
@@ -656,6 +710,17 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
 
     uint64_t bhash = board_hash(b);
     int p_idx = ply < MAX_SEARCH_LINE ? ply : MAX_SEARCH_LINE - 1;
+    if (ply > 0) {
+        for (int i = 0; i < ply && i < MAX_SEARCH_LINE; i++) {
+            if (ctx->pos_hash[i] == bhash) return 0; /* 2-fold in search tree -> draw */
+        }
+        if (ctx->history_hashes && ctx->n_history > 0) {
+            for (int i = 0; i < ctx->n_history; i++) {
+                if (ctx->history_hashes[i] == bhash) return 0; /* repeat of played game position -> draw */
+            }
+        }
+    }
+    if (ply < MAX_SEARCH_LINE) ctx->pos_hash[ply] = bhash;
     if (ply > 0 && ply < MAX_SEARCH_LINE) {
         ctx->line_hash[ply] = splitmix64(ctx->line_hash[ply - 1] ^ (bhash + (uint64_t)ply * 0x9e3779b97f4a7c15ULL));
     }
@@ -742,9 +807,47 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
     return best_score;
 }
 
+/* Unbiased game-altitude continuation probe via laplace_chess_continuations (GIN posting order, zero rating DESC bias). */
+static void probe_unbiased_continuations(
+    PGconn *pg, const lp_id *pid, int side, const lp_id *child_ids, int nm,
+    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out)
+{
+    if (!pg || !pid || !child_ids || nm <= 0) return;
+    Args a = { 0 };
+    arg_raw(&a, pid->b, sizeof(lp_id));
+    arg_ids(&a, child_ids, (size_t)nm);
+    arg_i32(&a, 128);
+    PGresult *q = db_call_try(pg, LP_SQL_CHESS_CONTINUATIONS, &a, NULL, 0);
+    args_free(&a);
+    if (!q) return;
+    double side_sign = (side == 0) ? 1.0 : -1.0;
+    int nr = PQntuples(q);
+    for (int r = 0; r < nr; r++) {
+        int ord = (int)col_i64(q, r, 0);
+        if (ord < 1 || ord > nm) continue;
+        int idx = ord - 1;
+        int64_t g = col_i64(q, r, 2);
+        double avg_white = col_f64(q, r, 3);
+        if (g <= 0 || !isfinite(avg_white)) continue;
+        double pov_rating = LP_GLICKO_RATING + side_sign * (avg_white - LP_GLICKO_RATING);
+        matches_out[idx] = g;
+        rating_out[idx] = pov_rating;
+        ev_out[idx] = (pov_rating - LP_GLICKO_RATING) * 0.5;
+        has_out[idx] = 1;
+    }
+    PQclear(q);
+}
+
 int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
                     const lp_id *witnesses, int nwitnesses, int scoped,
                     const LpChessSearchPolicy *policy_override, LpChessSearchResult *out){
+    return lp_chess_search_with_history(pg, fen, variant, witnesses, nwitnesses, scoped, NULL, 0, policy_override, out);
+}
+
+int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *variant,
+                                 const lp_id *witnesses, int nwitnesses, int scoped,
+                                 const uint64_t *history_hashes, int n_history,
+                                 const LpChessSearchPolicy *policy_override, LpChessSearchResult *out){
     if (!fen || !*fen || !out) return 2;
     memset(out, 0, sizeof *out);
     double t0 = now();
@@ -834,16 +937,22 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
             }
         }
 
-        /* Probe 1: Wave 2B variant-scoped game-altitude trajectory standings via GIN intersection + curve capture */
+        /* Probe 1: Unbiased game-altitude continuations (Standard unscoped) or variant-scoped trajectory standings */
         double *alt_ev = calloc((size_t)nm, sizeof(double));
         double *pov_rats = calloc((size_t)nm, sizeof(double));
         int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
         uint8_t *has = calloc((size_t)nm, 1);
-        probe_game_altitude_standings(pg, &out->position_id, root.side, is_std, has_var_id ? &var_id : NULL,
-                                      child_ids, nm,
-                                      witnesses, nwitnesses, scoped,
-                                      alt_ev, matches, pov_rats, has, tf);
-        out->db_probes++;
+        if (is_std && !scoped) {
+            probe_unbiased_continuations(pg, &out->position_id, root.side, child_ids, nm,
+                                         alt_ev, matches, pov_rats, has);
+            out->db_probes++;
+        } else {
+            probe_game_altitude_standings(pg, &out->position_id, root.side, is_std, has_var_id ? &var_id : NULL,
+                                          child_ids, nm,
+                                          witnesses, nwitnesses, scoped,
+                                          alt_ev, matches, pov_rats, has, tf);
+            out->db_probes++;
+        }
 
         int covered_moves = 0;
         for (int i = 0; i < nm; i++) {
@@ -909,7 +1018,7 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
                 ev += alt_ev[i];
             }
             if (rm[i].traj > 0) {
-                ev += log1p((double)rm[i].traj) * 4.0;
+                ev += log1p((double)rm[i].traj) * 18.0;
             }
             /* Direct TrajPosHash hit (covers transpositions & kNN-nominated continuations) */
             double pos_wev = 0.0, pos_w = 0.0;
@@ -954,11 +1063,15 @@ int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
 
     SearchCtx ctx = {
         .pol = pol, .tb = tb, .tf = tf,
+        .history_hashes = history_hashes,
+        .n_history = n_history,
         .has_line_coords = has_root_coord,
         .nodes = 0, .start_s = t0, .aborted = 0,
         .tt = calloc(TT_SIZE, sizeof(TTEntry))
     };
-    ctx.line_hash[0] = board_hash(&root);
+    uint64_t rhash = board_hash(&root);
+    ctx.pos_hash[0] = rhash;
+    ctx.line_hash[0] = rhash;
     if (has_root_coord) memcpy(ctx.line_coords, root_xyzm, sizeof(double) * 4u);
 
     RootMove best_root = rm[0];
