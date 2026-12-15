@@ -37,15 +37,20 @@ jobs:
           echo "LAPLACE_GRAMMARS=$RUNNER_TEMP/engine/inputs/grammars" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with: { path: Laplace-Engine }
-      # Whether this change, merged, is deployed (tools/ci/deploy-needed.sh says which paths can move the deployed system or
-      # its database checks); the deploy job dispatches only then. A change that cannot be listed deploys.
+      - uses: actions/checkout@v4
+        with: { repository: "${{ github.repository_owner }}/Laplace-Operations", path: Laplace-Operations, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
+      - name: Sibling revisions from the version lock
+        id: lock
+        run: awk -F'\t' '!/^#/ && NF == 3 { print $1 "=" $3 }' Laplace-Operations/components.lock.tsv | tee -a "$GITHUB_OUTPUT"
+      # A failed or cancelled push can leave earlier source changes undeployed.
+      # Compare against the revision staging actually verified, including on a test-only retry.
       - name: changes
         id: changes
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ steps.lock.outputs.engine }}
         run: |
           case "$EVENT" in
             pull_request) files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') || files='*' ;;
@@ -56,12 +61,6 @@ jobs:
           deploys=$(printf '%s\n' "$files" | bash Laplace-Engine/tools/ci/deploy-needed.sh)
           echo "deploys=$deploys" >> "$GITHUB_OUTPUT"
           echo "deploys: $deploys ($EVENT)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/Laplace-Operations", path: Laplace-Operations, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
-      # Siblings at the revisions staging last verified (Laplace-Operations components.lock.tsv), never at their main.
-      - name: Sibling revisions from the version lock
-        id: lock
-        run: awk -F'\t' '!/^#/ && NF == 3 { print $1 "=" $3 }' Laplace-Operations/components.lock.tsv | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with: { repository: "${{ github.repository_owner }}/Laplace-Native", ref: "${{ steps.lock.outputs.native }}", path: Laplace-Native, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
       - name: Select qualified Native inputs for the exact source revision

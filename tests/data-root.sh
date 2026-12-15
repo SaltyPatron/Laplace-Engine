@@ -10,6 +10,10 @@ L=${1:?usage: tests/data-root.sh path/to/laplace}; here=$(cd "$(dirname "$0")" &
 export LAPLACE_RECIPES=${LAPLACE_RECIPES:-$here/../recipes}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/data-root.XXXXXX"); trap 'rm -rf "$scratch"' EXIT
 export LAPLACE_WORK=$scratch
+# Missing means absent from every source. The runner's installed client and
+# machine settings can otherwise supply real roots even after env -u.
+unset LAPLACE_CONFIG LAPLACE_CLIENT_CONFIG LAPLACE_PROFILE
+export LAPLACE_MACHINE_ENV="$scratch/absent.env"
 fail(){ echo "data-root: $*" >&2; exit 1; }
 
 set +e; out=$(env -u LAPLACE_DATA "$L" ingest --plan iso-639 2>&1); code=$?; set -e
@@ -22,7 +26,14 @@ set +e; out=$(env -u LAPLACE_MODELS "$L" ingest --plan tokenizers 2>&1); code=$?
 [ "$code" = 2 ] || fail "LAPLACE_MODELS unset: exit $code, not 2: $out"
 grep -q '\$LAPLACE_MODELS' <<<"$out" || fail "LAPLACE_MODELS unset: not said: $out"
 
-# the PGN recipe, read through the native grammar it names: every game of the fixture a record
+# An explicit root overrides the host. An empty directory is a missing dataset
+# (exit 1), distinct from a missing root setting (exit 2) or a live dataset.
+python3 -c 'import json,sys; print(json.dumps({"schema":"laplace.config/v1","paths":{"data":sys.argv[1]}}))' "$scratch" > "$scratch/client.json"
+code=0
+out=$("$L" --config "$scratch/client.json" ingest --plan --one iso-639 2>&1) || code=$?
+[[ $code == 1 && $out == *'source iso-639 is not at any of its roots'* ]] || fail "empty configured data root: exit $code: $out"
+
+# Read the PGN fixture through the native grammar declared by the recipe.
 out=$(LAPLACE_DATA=$scratch "$L" ingest --claims -s chess-com "$here/chess/kinds.pgn" 2>&1) || fail "chess-com's recipe did not read kinds.pgn: $out"
 grep -q 'games:' <<<"$out" || fail "kinds.pgn: no games read: $out"
 echo "data-root: unset roots stop the ingest; the PGN recipe reads through its native grammar"
