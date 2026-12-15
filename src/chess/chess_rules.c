@@ -301,7 +301,11 @@ static LpChessSearchPolicy LSEARCH = {
     .book_weight = 100,
     .eval_scale = 0.0,
     .knn_k = 12,
-    .frechet_weight = 100
+    .frechet_weight = 100,
+    .law_check_cp = 0,
+    .law_goal_cp = 0,
+    .law_race_cp = 0,
+    .form_w = { 0 }
 };
 /* Every name a law goes by, as each source writes it (a PGN Variant tag, Lichess's API key, a UCI_Variant value), the
  * law's own name first: name i is the law at NAME_LAW[i]. */
@@ -348,6 +352,34 @@ int lp_chess_laws_load(const char *path){
                 else if (!strcmp(k_, "knn_k")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.knn_k = (int32_t)x; }
                 else if (!strcmp(k_, "frechet_weight")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.frechet_weight = (int32_t)x; }
                 else fprintf(stderr, "chess: %s: search: \"%s\" is not a search policy key\n", path, k_);
+            }
+            continue;
+        }
+        if (!strcmp(w, "eval")) {
+            static const char *const FORM_KEYS[24] = {
+                "has_q", "has_r", "has_b", "has_n", "has_p",
+                "pair_bishops", "passed_pawn", "promo_threat", "giving_check",
+                "fork", "pin", "skewer", "discovered_attack", "king_ring_attack",
+                "hanging_piece", "back_rank_threat", "center_control",
+                "open_file_rook", "seventh_rank_rook", "isolated_pawn",
+                "doubled_pawn", "connected_rooks", "king_exposed", "material_ahead"
+            };
+            char k_[64], v_[64];
+            while (word(&c, k_, sizeof k_)) {
+                if (!word(&c, v_, sizeof v_)) break;
+                char *e_ = NULL;
+                long x = strtol(v_, &e_, 10);
+                if (*e_) { fprintf(stderr, "chess: %s: eval: invalid integer \"%s\" for \"%s\"\n", path, v_, k_); continue; }
+                if (!strcmp(k_, "law_check")) LSEARCH.law_check_cp = (int32_t)x;
+                else if (!strcmp(k_, "law_goal")) LSEARCH.law_goal_cp = (int32_t)x;
+                else if (!strcmp(k_, "law_race")) LSEARCH.law_race_cp = (int32_t)x;
+                else {
+                    int matched = 0;
+                    for (int fi = 0; fi < 24; fi++) {
+                        if (!strcmp(k_, FORM_KEYS[fi])) { LSEARCH.form_w[fi] = (int32_t)x; matched = 1; break; }
+                    }
+                    if (!matched) fprintf(stderr, "chess: %s: eval: \"%s\" is not an eval weight key\n", path, k_);
+                }
             }
             continue;
         }

@@ -445,7 +445,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (!projection.active && !ungrounded_oov && can_spend_probes(st, 2))
             context(st, 0, st->nocc);
         double t_ctx1 = now();
-        if (!ungrounded_oov)
+        if (!projection.active && !ungrounded_oov)
             lp_spectral_field_build(st, &fd);
         if (want_times && st->trace_out)
             fprintf(st->trace_out, "[TIME] layers=%.1fms walk=%.1fms context=%.1fms\n",
@@ -454,7 +454,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     double t_fol0 = now();
     Bind *bind = calloc((size_t)st->nocc + 1, sizeof(Bind));
-    Readings R; lp_program_readings_build(st, &fd, bind, &R);
+    Readings R = { 0 };
+    if (projection.active) {
+        for (int i = 0; i < st->nocc; i++) bind[i].choice = -1;
+    } else {
+        lp_program_readings_build(st, &fd, bind, &R);
+    }
     Next nx0[64]; int nn0 = 0;
 
     if (!projection.active && !ungrounded_oov && can_spend_probes(st, 1) && st->nocc > 0 && !(st->witness_scoped && st->nwitness_scope <= 0)) {
@@ -491,7 +496,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     for (int i = 0; i < nnear; i++) free(near[i].v);
 
-    int nambig = 0, nbound = lp_program_orient(st, &fd, bind, &R, &nambig), ncentre = 0, capped = 0;
+    int nambig = 0, nbound = projection.active ? 0 : lp_program_orient(st, &fd, bind, &R, &nambig), ncentre = 0, capped = 0;
     lp_id centre[MAXOCC];
     for (int i = 0; i < st->nocc; i++) {
         capped |= bind[i].capped;
@@ -796,7 +801,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",
                         step + 1, proposed, np);
             if (!np && !envelope_hit(st))
-                disposition = "abstained: no grounded relation connects the prompt's obligations";
+                disposition = proposed > 0
+                    ? "abstained: no attested property or relation grounds the prompt's obligations"
+                    : "abstained: no grounded relation connects the prompt's obligations";
         }
         }
         if (!np) {
@@ -811,7 +818,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             break;
         }
-        qsort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
+        lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
         if (np > 0 && !projection.active && st->rd) {
             size_t npre = (size_t)(np < 128 ? np : 128);
             lp_id top_ids[128];
@@ -979,7 +986,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     disposition = !envelope_hit(st) ? "abstained: no grounded answer in substrate" : disposition;
                 break;
             }
-            qsort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
+            lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
             if (st->trace_out && step == 0) {
                 lp_id dbg_ids[5]; size_t ndbg = (size_t)(np < 5 ? np : 5);
                 for (size_t dz = 0; dz < ndbg; dz++) dbg_ids[dz] = pp[dz].id;

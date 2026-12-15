@@ -60,7 +60,7 @@ int witness_attribution_bp(const Attested *att, int natt, const lp_id *witness_s
 
     const Attested **ord = malloc(sizeof(*ord) * (size_t)natt);
     for (int i = 0; i < natt; i++) ord[i] = &att[i];
-    qsort(ord, (size_t)natt, sizeof(*ord), att_ptr_cmp);
+    lp_sort(ord, (size_t)natt, sizeof(*ord), att_ptr_cmp);
 
     lp_authority_scope sc = {
         .witnesses = witness_scope,
@@ -129,7 +129,7 @@ int witness_attribution_bp(const Attested *att, int natt, const lp_id *witness_s
             all[u].fisher_info = w->info;
             all[u].games = w->games;
         }
-        qsort(all, nw, sizeof *all, share_info_cmp);
+        lp_sort(all, nw, sizeof *all, share_info_cmp);
         nout = (int)(nw < (size_t)cap ? nw : (size_t)cap);
         double *weights = malloc(sizeof(double) * (size_t)nout);
         lp_id *ids = malloc(sizeof(lp_id) * (size_t)nout);

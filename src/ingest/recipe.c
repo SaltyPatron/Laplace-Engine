@@ -445,7 +445,7 @@ static int by_name(const void *a, const void *b){ return strcmp(*(char *const *)
 static int recipes_in(const char *dir, int source, Recipe **out, RecipeOverlay **ov_out, int n, int metadata){
     os_list ls; if (os_list_dir(dir, &ls)) { perror(dir); return n; }
     char **names = ls.item; int nn = (int)ls.n;
-    qsort(names, (size_t)nn, sizeof(char *), by_name);
+    lp_sort(names, (size_t)nn, sizeof(char *), by_name);
     for (int i = 0; i < nn; i++) {
         size_t l = strlen(names[i]); char p[2048]; snprintf(p, sizeof p, "%s/%s", dir, names[i]);
         if (l >= 8 && !strcmp(names[i] + l - 7, ".recipe")) {

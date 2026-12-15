@@ -85,7 +85,7 @@ static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int
         lp_push(&out,hold);
     }
     PQclear(rows);args_free(&args);
-    if(out.n>1)qsort(out.v,out.n,sizeof(Hold),hold_order);
+    if(out.n>1)lp_sort(out.v,out.n,sizeof(Hold),hold_order);
     if(!each && standing && out.n)standings_of(pg,out.v,(int)out.n);
     *nout=(int)out.n;return out.v;
 }

@@ -114,6 +114,11 @@ typedef struct LpChessSearchPolicy {
     double   eval_scale;
     int32_t  knn_k;
     int32_t  frechet_weight;
+    /* Variant terminal-axis & form-mask policy weights loaded from chess.firmware (zero hardcoded C magic numbers). */
+    int32_t  law_check_cp;
+    int32_t  law_goal_cp;
+    int32_t  law_race_cp;
+    int32_t  form_w[24];
 } LpChessSearchPolicy;
 LpChessSearchPolicy lp_chess_search_policy(void);
 /* Whether colour c's king is attacked where it stands. */

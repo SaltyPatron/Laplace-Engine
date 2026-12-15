@@ -536,7 +536,7 @@ static int source_drain(source_file_ready_fn ready, void *context, int final){
     RecordWorker *evaluation = count ? calloc(max_eval, sizeof *evaluation) : NULL;
     if (count && (!files || !evaluation)) { perror("source continuations"); exit(2); }
     size_t at = 0; for (RecordPipeline *p = head; p; p = p->next) { files[at++] = p; p->evaluators = evaluation; }
-    if (count) qsort(files, count, sizeof *files, pending_file_order);
+    if (count) lp_sort(files, count, sizeof *files, pending_file_order);
     uint64_t before;
     do {
         before = keys_revision();

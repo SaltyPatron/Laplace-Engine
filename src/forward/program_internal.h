@@ -18,9 +18,14 @@
 
 /* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
 #define LP_UPOS_SLOT_ADP   1u
+#define LP_UPOS_SLOT_AUX   3u
 #define LP_UPOS_SLOT_CCONJ 4u
+#define LP_UPOS_SLOT_DET   5u
+#define LP_UPOS_SLOT_NOUN  7u
 #define LP_UPOS_SLOT_PRON  10u
+#define LP_UPOS_SLOT_PROPN 11u
 #define LP_UPOS_SLOT_PUNCT 12u
+#define LP_UPOS_SLOT_SCONJ 13u
 #define LP_UPOS_SLOT_VERB  15u
 
 #define LP_NOVELTY_DIM 64
@@ -328,12 +333,25 @@ static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *t
         !lp_id_eq(&tuple[1],&fw->id.sense_rel[2]) || lp_id_eq(&tuple[0],&tuple[2]) ||
         !head_read(fw,tuple,n)) return;
     for (int j = 0; j < st->nocc; j++) {
-        if (!st->composed[j] || !lp_id_eq(&st->occ[j],&tuple[0])) continue;
-        if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
-        bool added;
-        Bits *forms = lp_idmap_at(st->forms,lp_idmap_put(st->forms,&tuple[2],&added));
-        if (added) memset(forms,0,sizeof *forms);
-        bit_set(forms,j);
+        if (!st->composed[j]) continue;
+        int m0 = lp_id_eq(&st->occ[j], &tuple[0]) ||
+                 (st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &tuple[0]));
+        int m2 = lp_id_eq(&st->occ[j], &tuple[2]) ||
+                 (st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &tuple[2]));
+        if (m0) {
+            if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
+            bool added;
+            Bits *forms = lp_idmap_at(st->forms, lp_idmap_put(st->forms, &tuple[2], &added));
+            if (added) memset(forms, 0, sizeof *forms);
+            bit_set(forms, j);
+        }
+        if (m2) {
+            if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
+            bool added;
+            Bits *forms = lp_idmap_at(st->forms, lp_idmap_put(st->forms, &tuple[0], &added));
+            if (added) memset(forms, 0, sizeof *forms);
+            bit_set(forms, j);
+        }
     }
 }
 static inline int lp_program_form_match(const State *st, int occurrence, const lp_id *word){
@@ -414,30 +432,55 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     double floor_r = st->fw ? st->fw->salience_floor : 0.0;
     if (mean_role > floor_r) floor_r = mean_role;
     if (st->role[i] + 1e-12 >= floor_r) return 1;
-    if (st->fw && st->fw->nrole > 0 && st->salience[i] > 0.0 &&
-        st->salience[i] + 1e-12 >= st->fw->salience_floor &&
+    if (st->fw && st->fw->nrole > 0 &&
         !(st->df_ready && st->df[i] <= 0) &&
         !lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
+        double info_keep = (st->fw->enough > 0.0 && st->fw->enough < 1.0) ? (1.0 - st->fw->enough) : 0.5;
+        int sal_ok = (st->salience[i] > 0.0 && st->salience[i] + 1e-12 >= st->fw->salience_floor) ||
+                     (st->max_info_bits > 0.0 && st->info_bits[i] + 1e-12 >= info_keep * st->max_info_bits);
+        if (!sal_ok) return 0;
+        const lp_highway *hw = lp_highway_map(NULL);
+        const lp_bank *ub = hw ? lp_highway_bank(hw, "upos") : NULL;
         double fw_sum = 0.0, tok_fw_r = -1.0;
         for (int z = 0; z < st->fw->nrole; z++) {
             fw_sum += st->fw->role[z];
             if (lp_id_eq(&st->role_read[i], &st->fw->id.role[z])) tok_fw_r = st->fw->role[z];
         }
         double fw_mean = fw_sum / (double)st->fw->nrole;
-        if (tok_fw_r > fw_mean + 1e-9) {
-            if (st->has_occ_mask[i] && st->df_ready && st->fw->fan > 0 && st->df[i] > (long)st->fw->fan) {
-                const lp_highway *hw = lp_highway_map(NULL);
-                const lp_bank *ub = hw ? lp_highway_bank(hw, "upos") : NULL;
+        const lp_tier0_record *verb_rec = (ub && ub->list) ? lp_highway_at(hw, ub->list, LP_UPOS_SLOT_VERB) : NULL;
+        int is_open_verb = verb_rec && lp_id_eq(&st->role_read[i], &verb_rec->id) &&
+                           !(ub && st->has_occ_mask[i] && lp_mask_has(st->occ_mask[i], ub, LP_UPOS_SLOT_AUX));
+        if (tok_fw_r > fw_mean + 1e-9 || is_open_verb) {
+            if (st->df_ready && st->fw->fan > 0 && st->df[i] > (long)st->fw->fan) {
+                if (!st->has_occ_mask[i]) return 0;
                 if (ub && (st->occ_mask[i] & lp_mask_field(ub))) {
-                    for (int z = 0; z < st->fw->nrole; z++) {
-                        int64_t sl = lp_highway_slot(hw, ub->list, &st->fw->id.role[z]);
-                        if (sl >= 0 && lp_mask_has(st->occ_mask[i], ub, (uint32_t)sl) &&
-                            st->fw->role[z] <= fw_mean + 1e-9)
+                    static const uint32_t closed_fn[] = {
+                        LP_UPOS_SLOT_ADP, LP_UPOS_SLOT_AUX, LP_UPOS_SLOT_DET, LP_UPOS_SLOT_PRON
+                    };
+                    for (size_t c = 0; c < sizeof closed_fn / sizeof closed_fn[0]; c++) {
+                        if (lp_mask_has(st->occ_mask[i], ub, closed_fn[c]))
                             return 0;
                     }
                 }
             }
             return 1;
+        }
+        const lp_tier0_record *pron_rec = (ub && ub->list) ? lp_highway_at(hw, ub->list, LP_UPOS_SLOT_PRON) : NULL;
+        if (pron_rec && lp_id_eq(&st->role_read[i], &pron_rec->id)) {
+            const lp_tier0_record *noun_rec = (ub && ub->list) ? lp_highway_at(hw, ub->list, LP_UPOS_SLOT_NOUN) : NULL;
+            const lp_tier0_record *propn_rec = (ub && ub->list) ? lp_highway_at(hw, ub->list, LP_UPOS_SLOT_PROPN) : NULL;
+            int first_comp = -1, has_clause_nominal = 0;
+            for (int k = 0; k < st->nocc; k++) {
+                if (!st->composed[k] || st->sentence[k] != st->sentence[i]) continue;
+                if (first_comp < 0) first_comp = k;
+                if ((noun_rec && lp_id_eq(&st->role_read[k], &noun_rec->id)) ||
+                    (propn_rec && lp_id_eq(&st->role_read[k], &propn_rec->id)))
+                    has_clause_nominal = 1;
+            }
+            int initial_aux = (first_comp >= 0 && ub && st->has_occ_mask[first_comp] &&
+                               lp_mask_has(st->occ_mask[first_comp], ub, LP_UPOS_SLOT_AUX));
+            if (first_comp >= 0 && first_comp < i && (!has_clause_nominal || initial_aux))
+                return 1;
         }
     }
     return 0;

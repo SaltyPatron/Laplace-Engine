@@ -123,7 +123,7 @@ static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,in
     ProbeKey *sorted=malloc((size_t)n*sizeof *sorted);
     if(!sorted){perror("recorded sort");exit(1);}
     for(uint64_t i=0;i<n;i++)sorted[i]=(ProbeKey){.id=ids[i],.orig=i};
-    qsort(sorted,(size_t)n,sizeof *sorted,probe_key_cmp);
+    lp_sort(sorted,(size_t)n,sizeof *sorted,probe_key_cmp);
     int workers=npg;
     if((uint64_t)workers>n/1024u)workers=(int)(n/1024u);
     if(workers<1)workers=1;

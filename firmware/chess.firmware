@@ -43,6 +43,8 @@ shape frechet
 ooda 1
 default Standard
 search depth 6 quiesce 4 nodes 200000 wall_ms 250 syzygy 7 book_weight 100 eval_scale 0.0 knn_k 12 frechet_weight 100
+eval law_check 350 law_goal 140 law_race 45
+eval material_ahead 160 hanging_piece -180 fork 95 skewer 85 pin 45 discovered_attack 50 promo_threat 120 passed_pawn 40 back_rank_threat 55 giving_check 25 king_ring_attack 35 king_exposed -55 center_control 30 pair_bishops 25 open_file_rook 20 seventh_rank_rook 35 connected_rooks 20 isolated_pawn -15 doubled_pawn -15
 variant Standard castling standard also standard chess
 variant "From Position" castling standard also fromPosition
 variant Chess960 castling chess960 also chess960 fischerandom

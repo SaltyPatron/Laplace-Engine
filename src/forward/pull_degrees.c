@@ -161,7 +161,7 @@ int cmd_degrees(int argc, char **argv){
         lp_reached *near = NULL; size_t nn = 0, cn = 0;
         for (;;) {
             if (nn >= (size_t)limit) {                                        /* the N nearest are known once nothing open is nearer */
-                qsort(near, nn, sizeof *near, by_cost);
+                lp_sort(near, nn, sizeof *near, by_cost);
                 if (lp_frontier_least(fw.f) >= near[limit - 1].cost) break;
             }
             int n = expand(pg, &fw, batch, fan, hops, k, per_hop, NULL, NULL, closed, hub, &w, &way, wids); if (!n) break;
@@ -169,7 +169,7 @@ int cmd_degrees(int argc, char **argv){
                 if (nn == cn) { cn = cn ? cn * 2 : 256; near = xrealloc(near, cn * sizeof *near); } near[nn++] = closed[i]; }
         }
         double t_search = (now() - T) * 1000;
-        qsort(near, nn, sizeof *near, by_cost);
+        lp_sort(near, nn, sizeof *near, by_cost);
         printf("\n%10s %5s   %s\n", "confidence", "hops", "reached");
         for (size_t i = 0; i < nn && i < (size_t)limit; i++) { lp_id chain[66], via[66]; int n = chain_to(fw.f, &near[i].id, chain, via, 66); show_chain(pg, rd, chain, via, n, near[i].cost, per_hop); }
         printf("\n%llu entities expanded in %llu round trips, %llu claims crossed, %zu entities reached, %llu not read through; search %.1f ms, total %.1f ms\n",
@@ -297,8 +297,8 @@ void roles_of(PGconn *pg, Firmware *fw, const lp_id *seq, const uint8_t *word, i
         holds_free(h, nh);
     }
     /* each observation of the run, at the word's place, in each layer laid along it: one reading */
-    if (spots.n > 1) qsort(spots.v, spots.n, sizeof(RoleSpot), spot_order);
-    if (links.n > 1) qsort(links.v, links.n, sizeof(RoleLink), link_order);
+    if (spots.n > 1) lp_sort(spots.v, spots.n, sizeof(RoleSpot), spot_order);
+    if (links.n > 1) lp_sort(links.v, links.n, sizeof(RoleLink), link_order);
     RoleTally tally[16]; int nt = 0, occ = -1;
     for (size_t s = 0; s <= spots.n; s++) {
         if (s == spots.n || spots.v[s].occ != occ) {                          /* a word's readings are all in: take the one most give */

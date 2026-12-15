@@ -85,15 +85,15 @@ static int cheb_dist(int a, int b){
 }
 
 /* Exact variant terminal-axis progression declared in chess.firmware (Three-check checks given & goal-square proximity;
- * zero piece-value tables, zero PSQTs, zero classical material heuristics). */
-static int variant_law_eval(const Bd *b){
+ * weights strictly read from LpChessSearchPolicy loaded from chess.firmware). */
+static int variant_law_eval(const LpChessSearchPolicy *pol, const Bd *b){
     const LpChessLaw *w = b ? b->law : NULL;
-    if (!w || (!w->checks && !w->goal)) return 0;
+    if (!pol || !w || (!w->checks && !w->goal)) return 0;
     int score = 0;
-    if (w->checks) {
-        score += ((int)b->checks[0] - (int)b->checks[1]) * 350;
+    if (w->checks && pol->law_check_cp) {
+        score += ((int)b->checks[0] - (int)b->checks[1]) * pol->law_check_cp;
     }
-    if (w->goal) {
+    if (w->goal && (pol->law_goal_cp || pol->law_race_cp)) {
         int kw = -1, kb = -1;
         for (int s = 0; s < 64; s++) {
             if (b->sq[s] == KING) kw = s;
@@ -105,11 +105,11 @@ static int variant_law_eval(const Bd *b){
             if (kw >= 0) { int d = cheb_dist(kw, g); if (d < wdist) wdist = d; }
             if (kb >= 0) { int d = cheb_dist(kb, g); if (d < bdist) bdist = d; }
         }
-        if (wdist < 10) score += (6 - wdist) * 140;
-        if (bdist < 10) score -= (6 - bdist) * 140;
-        if (w->goal_answered) {
-            if (kw >= 0) score += (kw >> 3) * 45;
-            if (kb >= 0) score -= (kb >> 3) * 45;
+        if (wdist < 10) score += (6 - wdist) * pol->law_goal_cp;
+        if (bdist < 10) score -= (6 - bdist) * pol->law_goal_cp;
+        if (w->goal_answered && pol->law_race_cp) {
+            if (kw >= 0) score += (kw >> 3) * pol->law_race_cp;
+            if (kb >= 0) score -= (kb >> 3) * pol->law_race_cp;
         }
     }
     return b->side ? -score : score;
@@ -565,44 +565,29 @@ static int substrate_eval_leaf(const SearchCtx *ctx, const Bd *b, int ply, doubl
 }
 
 /* Governed structural form-mask contrast from manifest/banks.tsv Word 1 (chess_white @ 80..103 vs chess_black @ 104..127).
- * Strictly boolean tactical/structural predicates (zero piece-value tables, zero PSQTs). */
-static int form_mask_side_score(uint64_t f){
+ * All weights are declared in firmware/chess.firmware (zero hardcoded C magic multipliers). */
+static int form_mask_side_score(const LpChessSearchPolicy *pol, uint64_t f){
+    if (!pol || !f) return 0;
     int s = 0;
-    if (f & (1ull << 23)) s += 160; /* material_ahead (pure structural count dominance) */
-    if (f & (1ull << 14)) s -= 180; /* hanging_piece (undefended piece en prise) */
-    if (f & (1ull << 9))  s += 95;  /* fork */
-    if (f & (1ull << 11)) s += 85;  /* skewer */
-    if (f & (1ull << 10)) s += 45;  /* pin */
-    if (f & (1ull << 12)) s += 50;  /* discovered_attack */
-    if (f & (1ull << 7))  s += 120; /* promo_threat */
-    if (f & (1ull << 6))  s += 40;  /* passed_pawn */
-    if (f & (1ull << 15)) s += 55;  /* back_rank_threat */
-    if (f & (1ull << 8))  s += 25;  /* giving_check */
-    if (f & (1ull << 13)) s += 35;  /* king_ring_attack */
-    if (f & (1ull << 22)) s -= 55;  /* king_exposed */
-    if (f & (1ull << 16)) s += 30;  /* center_control */
-    if (f & (1ull << 5))  s += 25;  /* pair_bishops */
-    if (f & (1ull << 17)) s += 20;  /* open_file_rook */
-    if (f & (1ull << 18)) s += 35;  /* seventh_rank_rook */
-    if (f & (1ull << 21)) s += 20;  /* connected_rooks */
-    if (f & (1ull << 19)) s -= 15;  /* isolated_pawn */
-    if (f & (1ull << 20)) s -= 15;  /* doubled_pawn */
+    for (int i = 0; i < 24; i++) {
+        if (f & (1ull << i)) s += pol->form_w[i];
+    }
     return s;
 }
 
-static int form_mask_eval(const Bd *b){
+static int form_mask_eval(const LpChessSearchPolicy *pol, const Bd *b){
     lp_mask256 fm = lp_chess_board_form_mask(b);
     uint64_t wf = (fm.w[1] >> 16) & 0xFFFFFFull;
     uint64_t bf = (fm.w[1] >> 40) & 0xFFFFFFull;
-    int white_cp = form_mask_side_score(wf) - form_mask_side_score(bf);
+    int white_cp = form_mask_side_score(pol, wf) - form_mask_side_score(pol, bf);
     return b->side ? -white_cp : white_cp;
 }
 
 static int leaf_eval(const SearchCtx *ctx, const Bd *b, int ply){
     int p_idx = ply < MAX_SEARCH_LINE ? ply : MAX_SEARCH_LINE - 1;
     int sub_cp = substrate_eval_leaf(ctx, b, p_idx, NULL);
-    int form_cp = form_mask_eval(b);
-    int law_cp = variant_law_eval(b);
+    int form_cp = form_mask_eval(&ctx->pol, b);
+    int law_cp = variant_law_eval(&ctx->pol, b);
     int total = sub_cp + form_cp + law_cp;
     if (total > 15000) total = 15000;
     if (total < -15000) total = -15000;

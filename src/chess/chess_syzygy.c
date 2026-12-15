@@ -270,7 +270,7 @@ static void *syzygy_open(const char *path){
         for (int q = 0; q < 64; q++) { int8_t p = s->b.sq[q]; if (p > 0) sw[p]++; else if (p < 0) sk[-p]++; }
         if (!memcmp(sw, w, sizeof sw) && !memcmp(sk, k, sizeof sk)) lp_push(&mine, s);
         else if (!memcmp(sw, k, sizeof sw) && !memcmp(sk, w, sizeof sk)) lp_push(&mine, s); }
-    if (mine.n > 1) qsort(mine.v, mine.n, sizeof(Start *), start_order);
+    if (mine.n > 1) lp_sort(mine.v, mine.n, sizeof(Start *), start_order);
     uint64_t plies = 0;
     for (size_t i = 0; i < mine.n; i++) { const Start *s = mine.v[i]; uint8_t *o = lp_buf_room(&d->out, 128 + 16 * (size_t)s->plies);
         size_t n = lp_tablebase_pgn(&s->b, s->line, s->plies, s->result, (char *)o); d->out.n -= 128 + 16 * (size_t)s->plies - n; plies += (uint64_t)s->plies; }

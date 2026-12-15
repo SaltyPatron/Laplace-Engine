@@ -27,6 +27,14 @@ static void queue_node(Nodes *frontier,Node *node){
 static void queue_root(Nodes *frontier,const lp_id *id){
     queue_node(frontier,table_find(id));
 }
+static inline int pmask_any(const lp_mask256 *m){ return (m->w[0] | m->w[1] | m->w[2] | m->w[3]) != 0; }
+static inline int pmask_has(const lp_mask256 *have, const lp_mask256 *want){
+    return ((have->w[0] & want->w[0]) == want->w[0]) && ((have->w[1] & want->w[1]) == want->w[1]) &&
+           ((have->w[2] & want->w[2]) == want->w[2]) && ((have->w[3] & want->w[3]) == want->w[3]);
+}
+static inline void pmask_or(lp_mask256 *dst, const lp_mask256 *src){
+    for (int i = 0; i < LP_MASK256_WORDS; i++) dst->w[i] |= src->w[i];
+}
 static void prune(File *files,int nfiles,LoadStats *st){
     /* Tiers are uint8_t. Queue a selected node once, in its actual tier,
      * instead of scanning the complete working table at every altitude. */
@@ -41,7 +49,7 @@ static void prune(File *files,int nfiles,LoadStats *st){
         x->keep=lp_idmap_find(writer.known,&x->id)>=0 || lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) ? 2 : 0;
     }
     TABLE_EACH(x) if(x->keep==2) known_tree(x);
-    TABLE_EACH(x) if(x->pin || x->mask) queue_node(frontier,x);
+    TABLE_EACH(x) if(x->pin || pmask_any(&x->mask)) queue_node(frontier,x);
     for(int i=0;i<nfiles;i++){
         File *f=&files[i]; if(f->known || f->skipped) continue;
         if(f->has_file) queue_root(frontier,&f->file.id); else {
@@ -88,7 +96,7 @@ static void prune(File *files,int nfiles,LoadStats *st){
     for(unsigned tier=0;tier<=UINT8_MAX;tier++)free(frontier[tier].item);
 }
 
-typedef struct { Node *node; uint64_t hilbert, ann_lo, ann_hi; lp_mask lexical, pmask; uint32_t wave; uint16_t lane; uint8_t annotations; } Row;
+typedef struct { Node *node; uint64_t hilbert, ann_lo, ann_hi; lp_mask lexical; lp_mask256 pmask; uint32_t wave; uint16_t lane; uint8_t annotations; } Row;
 /* A dependency edge is about the newly admitted in-memory DAG, not domain tier.
  * Recorded descendants and perf-cache leaves need no publication dependency.
  * Repeated path vertices are visited as stored; their runs are never expanded. */
@@ -133,17 +141,33 @@ static lp_mask carrier_field_mask(const char *carrier){
     if (!HW) return 0;
     lp_mask out = 0;
     for (size_t i = 0; i < HW->nbanks; i++)
-        if (!strcmp(HW->bank[i].carrier, carrier)) out |= lp_mask_field(&HW->bank[i]);
+        if (!strcmp(HW->bank[i].carrier, carrier) && lp_bank_word(&HW->bank[i]) == 0) out |= lp_mask_field(&HW->bank[i]);
+    return out;
+}
+static lp_mask256 carrier_field_mask256(const char *carrier){
+    lp_mask256 out; lp_mask256_zero(&out);
+    if (!HW) return out;
+    for (size_t i = 0; i < HW->nbanks; i++) {
+        if (!strcmp(HW->bank[i].carrier, carrier)) {
+            uint32_t w = lp_bank_word(&HW->bank[i]);
+            if (w < LP_MASK256_WORDS) out.w[w] |= lp_bank_word_field(&HW->bank[i]);
+        }
+    }
     return out;
 }
 static lp_mask entity_bank_mask(const Node *node){
-    return node->mask & carrier_field_mask("entity");
+    return node->mask.w[0] & carrier_field_mask("entity");
 }
-static lp_mask phys_bank_mask(const Node *node){
-    lp_mask out = (lp_mask)node->kind | (node->mask & carrier_field_mask("occurrence"));
+static lp_mask256 phys_bank_mask(const Node *node){
+    lp_mask256 out; lp_mask256_zero(&out);
+    lp_mask256 occ = carrier_field_mask256("occurrence");
+    lp_mask256 phys = carrier_field_mask256("physicality");
+    for (int w = 0; w < LP_MASK256_WORDS; w++)
+        out.w[w] = node->mask.w[w] & (occ.w[w] | phys.w[w]);
+    out.w[0] |= (lp_mask)node->kind;
     if (HW && (node->kind & (1u << LP_KIND_CLAIM))) {
         const lp_bank *upos = lp_highway_bank(HW, "upos");
-        if (upos && upos->flags) out |= node->mask & lp_mask_field(upos);
+        if (upos && upos->flags && lp_bank_word(upos) == 0) out.w[0] |= node->mask.w[0] & lp_mask_field(upos);
     }
     return out;
 }
@@ -275,7 +299,7 @@ static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi){
         lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);lp_copy_i16(&copy,x->tier);
         if(present && !rows[i].annotations)lp_copy_null(&copy);
         else{size_t size=encode_node_path(x,&path);lp_copy_field(&copy,path.bytes,(uint32_t)size);}
-        lp_copy_i64(&copy,(int64_t)rows[i].pmask);lp_copy_field(&copy,&present,1);
+        lp_copy_field(&copy,rows[i].pmask.w,sizeof rows[i].pmask.w);lp_copy_field(&copy,&present,1);
     }
     copy_close(&copy);lp_buf_free(&copy.buf);
     free(path.ids);free(path.runs);free(path.spare);free(path.bytes);
@@ -303,7 +327,7 @@ static int partition_order(const void *a,const void *b){
 }
 static void deduplicate_partitions(IndexPartitions *partitions){
     if(partitions->n<=1)return;
-    qsort(partitions->v,partitions->n,sizeof *partitions->v,partition_order);
+    lp_sort(partitions->v,partitions->n,sizeof *partitions->v,partition_order);
     size_t n=0;
     for(size_t i=0;i<partitions->n;i++)
         if(!i || partitions->v[i]!=partitions->v[i-1])partitions->v[n++]=partitions->v[i];
@@ -342,14 +366,14 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     double begin=now();prune(files,nfiles,st);st->t_dedup+=now()-begin;begin=now();
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        lp_mask lexical=entity_bank_mask(x),pmask=phys_bank_mask(x);
+        lp_mask lexical=entity_bank_mask(x);lp_mask256 pmask=phys_bank_mask(x);
         uint64_t ann_lo=0,ann_hi=0;
         uint8_t annotations=(uint8_t)path_annotation_digest(x,&ann_lo,&ann_hi);
         if(x->keep==2){
-            if(!pmask && !lexical && !annotations)continue;
+            if(!pmask_any(&pmask) && !lexical && !annotations)continue;
             const Published *seen=lp_idmap_lookup(writer.known,&x->id);
             if(seen && seen->metadata && seen->tier<=x->tier
-                && (seen->pmask & pmask)==pmask && (seen->lexical & lexical)==lexical
+                && pmask_has(&seen->pmask,&pmask) && (seen->lexical & lexical)==lexical
                 && (!annotations || (seen->ann_valid && seen->ann_lo==ann_lo && seen->ann_hi==ann_hi)))continue;
         }
         uint64_t hilbert=0;
@@ -389,7 +413,7 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         rows[i].lane=(uint16_t)((unsigned)rows[i].node->id.b[0]*lanes/256u);
     }
     free(levels);
-    qsort(rows,count,sizeof *rows,publish_order);
+    lp_sort(rows,count,sizeof *rows,publish_order);
     st->t_prepare+=now()-begin;
     size_t *bounds=malloc(((size_t)lanes+1)*sizeof *bounds);
     if(!bounds){perror("publication lane bounds");exit(1);}
@@ -451,7 +475,7 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
                 hi=next_hi;
                 merged_bytes+=next_bytes;
             }
-            qsort(rows+lo,hi-lo,sizeof *rows,tail_tier_id_order);
+            lp_sort(rows+lo,hi-lo,sizeof *rows,tail_tier_id_order);
             double phase=now();
             copy_rows(writer.copy[0],0,rows,lo,hi);
             st->t_transfer+=now()-phase;phase=now();
@@ -489,16 +513,16 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         const Row *row=rows+i;Published *seen=lp_idmap_get(writer.known,&row->node->id,NULL);
         if(!seen->metadata || row->node->tier<seen->tier)seen->tier=row->node->tier;
         if(row->lexical)seen->lexical|=row->lexical;
-        if(row->pmask)seen->pmask|=row->pmask;
+        if(pmask_any(&row->pmask))pmask_or(&seen->pmask,&row->pmask);
         if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
         seen->kind|=row->node->kind;seen->metadata=1;
     }
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
         Published *seen=lp_idmap_get(writer.known,&x->id,NULL);
         if(!seen->metadata || x->tier<seen->tier)seen->tier=x->tier;
-        lp_mask lexical=entity_bank_mask(x),pmask=phys_bank_mask(x);
+        lp_mask lexical=entity_bank_mask(x);lp_mask256 pmask=phys_bank_mask(x);
         if(lexical)seen->lexical|=lexical;
-        if(pmask)seen->pmask|=pmask;
+        if(pmask_any(&pmask))pmask_or(&seen->pmask,&pmask);
         seen->kind|=x->kind;seen->metadata=1;
     }
     lp_vec_free(&selected);
@@ -750,8 +774,8 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     prune(files,nfiles,st);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        lp_mask lexical=entity_bank_mask(x),pmask=phys_bank_mask(x);uint8_t annotations=x->keep==2?path_annotations(x):0;
-        if(x->keep==2 && !pmask && !lexical && !annotations)continue;
+        lp_mask lexical=entity_bank_mask(x);lp_mask256 pmask=phys_bank_mask(x);uint8_t annotations=x->keep==2?path_annotations(x):0;
+        if(x->keep==2 && !pmask_any(&pmask) && !lexical && !annotations)continue;
         uint64_t hilbert=0;
         if(x->keep==1){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
@@ -770,7 +794,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
             rows[i].lane=0;
         }
         free(levels);
-        qsort(rows,count,sizeof *rows,publish_order);
+        lp_sort(rows,count,sizeof *rows,publish_order);
         for(size_t lo=0;lo<count;){
             size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
             copy_rows(pg,0,rows,lo,hi);

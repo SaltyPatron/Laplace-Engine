@@ -112,7 +112,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     }
     if (!m) { free(c); return 0; }
     LAYER_ST = st;
-    qsort(c, (size_t)m, sizeof(Cell *), by_force_layer);
+    lp_sort(c, (size_t)m, sizeof(Cell *), by_force_layer);
     int want_times = lp_program_cli_times || os_config()->times;
     double t_lr0 = now();
     int cap_b = fw->breadth;
@@ -730,7 +730,7 @@ void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int n
     for (int e = 0; e < nk; e++) {
         Adj *x = &st->walk_adj[idx_of[e]];
         x->hub = (hub[2 * e] || counts[e] > fw->walk_fan);
-        if (x->n > 1) qsort(x->h, (size_t)x->n, sizeof(Hop_), hop_cmp);
+        if (x->n > 1) lp_sort(x->h, (size_t)x->n, sizeof(Hop_), hop_cmp);
     }
     st->walk_read += nk;
     lp_vec_free(&rn); free(counts); free(idx_of);
@@ -806,7 +806,7 @@ void lp_program_walk(State *st, int from, int to){
                 }
                 free(hk);
             }
-            for (int e = 0; e < nn; e++) { Adj *x = &adj[lp_idmap_find(am, &need[e])]; if (x->n > 1) qsort(x->h, (size_t)x->n, sizeof(Hop_), hop_cmp); }
+            for (int e = 0; e < nn; e++) { Adj *x = &adj[lp_idmap_find(am, &need[e])]; if (x->n > 1) lp_sort(x->h, (size_t)x->n, sizeof(Hop_), hop_cmp); }
             st->walk_read += nn; free(held); free(hub); holds_free(hh, nh);
         }
         for (int o = 0; o < no; o++) for (int w = 0; w < W; w++) {
@@ -1041,7 +1041,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
         LAYER_ST = st;
         const Cell **sorted = malloc(sizeof(const Cell *) * (size_t)fd->n);
         for (int i = 0; i < fd->n; i++) sorted[i] = &fd->c[i];
-        qsort(sorted, (size_t)fd->n, sizeof(const Cell *), by_force_layer);
+        lp_sort(sorted, (size_t)fd->n, sizeof(const Cell *), by_force_layer);
         for (int i = 0; i < fd->n && nr < LP_SPEC_MAX_NODES; i++) {
             const Cell *x = sorted[i];
             if (x->hub || !(x->force > 0.0)) continue;

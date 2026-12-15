@@ -310,6 +310,7 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
     Bd b = *b0;
     RV traj = { 0 }, note_entries = { 0 };
     Ref P = r_position(r->rc, &b);
+    { lp_mask256 fm = lp_chess_board_form_mask(&b); table_mark_mask256(&P.id, &fm); }
     rv(&traj, P);
     *has_clocks = 0;
     *has_notes = 0;
@@ -342,6 +343,7 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
         Ref M = chess_capture ? r_move(r->rc, &b, &all[k]) : (Ref){ 0 };
         make(&b, &all[k]);
         P = r_position(r->rc, &b);
+        { lp_mask256 fm = lp_chess_board_form_mask(&b); table_mark_mask256(&P.id, &fm); }
         rv(&traj, P);
         r->plies++;
         r->castles += all[k].castle;
@@ -538,6 +540,56 @@ static int game_content(Rd *rd, const Game *g, Start *st, Ref *rec){
     int has_clocks = 0, has_notes = 0;
     if (st->ok && !g->bad) {
         st->ok = replay(rd, &g->main, &st->b0, 1, &st->line, &clocks, &has_clocks, &notes, &has_notes, &st->end, &st->traj, &st->ntraj);
+        if (st->ok && HW) {
+            /* Stamp Word-2 game-level form banks on the Tier-5 game line entity. */
+            const lp_bank *b_var = lp_highway_bank(HW, "chess_variant");
+            if (b_var) {
+                uint32_t vslot = 0; /* standard */
+                if (st->rules && !lp_chess_is_standard_law(st->rules)) {
+                    const char *vn = st->rules->name;
+                    if (!strcmp(vn, "Chess960")) vslot = 1;
+                    else if (!strcmp(vn, "Crazyhouse")) vslot = 2;
+                    else if (!strcmp(vn, "King of the Hill")) vslot = 3;
+                    else if (!strcmp(vn, "Three-check")) vslot = 4;
+                    else if (!strcmp(vn, "Atomic")) vslot = 5;
+                    else if (!strcmp(vn, "Antichess")) vslot = 6;
+                    else if (!strcmp(vn, "Horde")) vslot = 7;
+                    else if (!strcmp(vn, "Racing Kings")) vslot = 8;
+                    else vslot = 9;
+                }
+                table_mark_bank(&st->line.id, b_var, vslot);
+            }
+            const lp_bank *b_str = lp_highway_bank(HW, "chess_strength");
+            unsigned avg_elo = (w_elo && b_elo) ? (w_elo + b_elo) / 2u : (w_elo ? w_elo : b_elo);
+            if (b_str && avg_elo > 0) {
+                uint32_t sslot = avg_elo < 1200 ? 0 : avg_elo < 1600 ? 1 : avg_elo < 2000 ? 2
+                               : avg_elo < 2300 ? 3 : avg_elo < 2500 ? 4 : avg_elo < 2700 ? 5 : 6;
+                table_mark_bank(&st->line.id, b_str, sslot);
+            }
+            const lp_bank *b_spd = lp_highway_bank(HW, "chess_speed");
+            if (b_spd && t_tc && non_empty_val(t_tc)) {
+                unsigned base = 0, inc = 0;
+                const char *plus = memchr(t_tc->val, '+', t_tc->vl);
+                int ok_tc = plus ? (parse_uint_span(t_tc->val, (size_t)(plus - t_tc->val), &base) &&
+                                    parse_uint_span(plus + 1, t_tc->vl - (size_t)(plus - t_tc->val) - 1, &inc))
+                                 : parse_uint_span(t_tc->val, t_tc->vl, &base);
+                if (ok_tc) {
+                    unsigned est = base + 40u * inc;
+                    uint32_t tslot = est < 30 ? 0 : est < 180 ? 1 : est < 480 ? 2 : est < 1500 ? 3 : 4;
+                    table_mark_bank(&st->line.id, b_spd, tslot);
+                }
+            }
+            const lp_bank *b_game = lp_highway_bank(HW, "chess_game");
+            if (b_game) {
+                if (res_cp == '1') { table_mark_bank(&st->line.id, b_game, 0); table_mark_bank(&st->line.id, b_game, 1); }
+                else if (res_cp == '0') { table_mark_bank(&st->line.id, b_game, 0); table_mark_bank(&st->line.id, b_game, 2); }
+                else if (res_cp == '=') { table_mark_bank(&st->line.id, b_game, 3); }
+                if (st->ntraj <= 51) table_mark_bank(&st->line.id, b_game, 4); /* short_game (<=25 moves) */
+                if (st->ntraj >= 161) table_mark_bank(&st->line.id, b_game, 5); /* long_game (>=80 moves) */
+                if (has_clocks) table_mark_bank(&st->line.id, b_game, 15);
+                if (avg_elo >= 2300) table_mark_bank(&st->line.id, b_game, 17);
+            }
+        }
     } else if (st->ok) {
         st->ok = 0; snprintf(rd->err, sizeof rd->err, "its variations are not closed");
     } else if (!st->rules) {

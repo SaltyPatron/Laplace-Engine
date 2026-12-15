@@ -15,7 +15,7 @@
 
 typedef struct { lp_id claim, witness, lineage; lp_tally t; double trust; uint8_t has_lineage, dirty; } Series;
 struct Fold { lp_strmap *series; lp_vec(size_t) dirty; };
-typedef struct { lp_mask lexical, pmask; uint64_t ann_lo, ann_hi; uint8_t tier,kind,metadata,ann_valid; } Published;
+typedef struct { lp_mask lexical; lp_mask256 pmask; uint64_t ann_lo, ann_hi; uint8_t tier,kind,metadata,ann_valid; } Published;
 typedef lp_vec(uint32_t) IndexPartitions;
 typedef struct {
     PGconn **copy, *series; int ncopy, from_ingest, witness_changed, series_changed, window_index, bucket_publish, direct_pending, has_single_witness;

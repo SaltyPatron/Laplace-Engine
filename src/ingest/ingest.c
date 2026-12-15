@@ -361,7 +361,7 @@ int cmd_ingest(int argc, char **argv){
     /* Providers first, then stated witness trust, then original declaration
      * order. One stable ordering replaces per-file recursive graph walks and
      * two quadratic insertion sorts. Cyclic recipe groups share a level. */
-    qsort(files,(size_t)nfiles,sizeof *files,file_reading_order);
+    lp_sort(files,(size_t)nfiles,sizeof *files,file_reading_order);
     size_t *depth=calloc((size_t)nfiles,sizeof *depth);
     for(int i=0;i<nfiles;i++)depth[i]=file_dependency(files+i);
     for (int i = 0; i < nfiles; i++) files[i].order = (uint32_t)i;              /* the order a key defined in two files is kept by */
@@ -487,7 +487,7 @@ int cmd_ingest(int argc, char **argv){
         } else {
         /* the longest first: a long file begun last is decomposed on one core while every other waits for it */
         int *order = malloc(sizeof(int) * (size_t)(b0 - a0)); for (int i = a0; i < b0; i++) order[i - a0] = i;
-        by_size_of = size; qsort(order, (size_t)(b0 - a0), sizeof(int), by_size);
+        by_size_of = size; lp_sort(order, (size_t)(b0 - a0), sizeof(int), by_size);
         #pragma omp parallel
         #pragma omp single
         for (int o = 0; o < b0 - a0; o++) {

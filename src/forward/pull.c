@@ -122,7 +122,7 @@ Claim *claims_like_n(PGconn *pg, const lp_id *part, const int *have, int np, int
         c[m++] = *x;
     }
     holds_free(h, nh); *n = m;
-    qsort(c, (size_t)m, sizeof(Claim), claim_by_conf);
+    lp_sort(c, (size_t)m, sizeof(Claim), claim_by_conf);
     if (capped) *capped = fan >= 0 && m > fan;
     if (fan >= 0 && m > fan) *n = fan;
     return c;
@@ -157,7 +157,7 @@ Claim *claims_each(PGconn *pg, const lp_id *keys, int nk, const lp_id *rel, Clai
         }
     }
     free(seen);lp_idmap_free(km);free(head);free(link);
-    qsort(s, (size_t)m, sizeof(SrcClaim), by_src_conf);
+    lp_sort(s, (size_t)m, sizeof(SrcClaim), by_src_conf);
     size_t operands=0;int kept=0,per=0;
     for(int j=0;j<m;j++){
         per=j && s[j].src==s[j-1].src?per+1:0;if(fan>=0 && per>=fan)continue;
@@ -253,7 +253,7 @@ void weighed(Ctx *c, const Firmware *fw, Claim *cl, int n){
     if (!n || !fw->nweigh) return;
     lp_id ids[FW_WEIGHS]; weights_named(c, fw, ids);
     for (int i = 0; i < n; i++) cl[i].conf *= strand_weight(fw, ids, cl[i].part, cl[i].np);
-    qsort(cl, (size_t)n, sizeof(Claim), claim_by_conf);
+    lp_sort(cl, (size_t)n, sizeof(Claim), claim_by_conf);
 }
 int cmd_hop(int argc, char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL; int limit = 24, fan = -1, a = 1; double k = -1;
@@ -279,7 +279,7 @@ int cmd_hop(int argc, char **argv){
     }
     double t_claims = (now() - t) * 1000;
     n = refused(pg, c, &fw, cl, n); weighed(c, &fw, cl, n);
-    if (!whole && fw.order_witness) { positions_of(pg, cl, n); qsort(cl, (size_t)n, sizeof(Claim), claim_by_position); }
+    if (!whole && fw.order_witness) { positions_of(pg, cl, n); lp_sort(cl, (size_t)n, sizeof(Claim), claim_by_position); }
     else positions_of(pg, cl, n < limit ? n : limit);
     Reader *rd = reader_new(pg);
     lp_vec(lp_id) display={0};
@@ -439,7 +439,7 @@ int cmd_translate(int argc, char **argv){
     Codes fromc, *toc = malloc(sizeof(Codes) * (size_t)nto); codes_of(pg, &lx, &from, &fromc, &steps); for (int g = 0; g < nto; g++) codes_of(pg, &lx, &to[g], &toc[g], &steps);
 
     /* up: the word's lexicalizations, in its witness's order, and of each its language and its concept */
-    int n; Claim *first = one_open_claims(pg, &word, &lx.sense, fan, &n); steps++; positions_of(pg, first, n); qsort(first, (size_t)n, sizeof(Claim), claim_by_position);
+    int n; Claim *first = one_open_claims(pg, &word, &lx.sense, fan, &n); steps++; positions_of(pg, first, n); lp_sort(first, (size_t)n, sizeof(Claim), claim_by_position);
     lp_id *ls = malloc(sizeof(lp_id) * (size_t)(n ? n : 1)); for (int i = 0; i < n; i++) ls[i] = first[i].part[first[i].np - 1];
     /* by observed usages, most first; then as above, the witness's order, then standing (Laplace-Wiki Sequence/Web.md
      * 15.6): the number the usage relation states of each lexicalization, one set */

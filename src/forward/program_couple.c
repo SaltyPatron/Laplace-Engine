@@ -49,7 +49,7 @@ static int *rows_in_order(const PGresult *q, const int *cols, int ncols){
     int n = PQntuples(q), *o = malloc(sizeof(int) * (size_t)(n ? n : 1));
     for (int i = 0; i < n; i++) o[i] = i;
     ORD_Q = q; ORD_C = cols; ORD_N = ncols;
-    qsort(o, (size_t)n, sizeof(int), row_cmp);
+    lp_sort(o, (size_t)n, sizeof(int), row_cmp);
     return o;
 }
 
@@ -186,7 +186,7 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
         all[na].d = shape_measure(fw->shape, fw->shape_n, pa, npa, b, (size_t)m);
         all[na].v = cv[c]; all[na].nv = cn[c]; cv[c] = NULL; na++;
     }
-    qsort(all, (size_t)na, sizeof(Curve), curve_order);
+    lp_sort(all, (size_t)na, sizeof(Curve), curve_order);
     int k = 0;
     for (int i = 0; i < na; i++) {
         if (k < keep && isfinite(all[i].d)) near[k++] = all[i];
@@ -290,7 +290,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         lp_id rel = rn.n >= 3 ? rn.v[1] : keys[s];
         /* Index every allowed, directed form claim before visiting observations.
          * A later winning navigation route cannot erase an alternate reading. */
-        if (kind == R_CLAIM && occ_of && lp_id_eq(&keys[s],&rn.v[0]))
+        if (kind == R_CLAIM && occ_of)
             lp_program_note_form(st,&h[i],rn.v,rn.n);
         uint8_t sr_key[20];
         memcpy(sr_key, &s, 4);
@@ -750,7 +750,7 @@ int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep){
         const uint8_t *v = (const uint8_t *)PQgetvalue(q, r, 10); size_t vl = (size_t)PQgetlength(q, r, 10), na = lp_pg_ids_read(v, vl, NULL, 0);
         c->v = malloc(sizeof(lp_id) * (na ? na : 1)); c->nv = (int)lp_pg_ids_read(v, vl, c->v, na);
     }
-    qsort(all, (size_t)nn, sizeof(Curve), curve_order);
+    lp_sort(all, (size_t)nn, sizeof(Curve), curve_order);
     int k = nn < keep ? nn : keep;
     for (int i = 0; i < k; i++) near[i] = all[i];
     for (int i = k; i < nn; i++) free(all[i].v);

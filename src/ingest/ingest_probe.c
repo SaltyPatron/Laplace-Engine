@@ -254,7 +254,7 @@ int source_files(const Source *sc, Recipe *rec, int nrec, char ***out, Recipe **
         Recipe *recipe=recipe_for(rec,nrec,paths[i],sc);
         if(recipe)selected[n++]=(OrderedSourceFile){paths[i],recipe};else free(paths[i]);
     }
-    npaths=from;qsort(selected,(size_t)n,sizeof *selected,by_depth);
+    npaths=from;lp_sort(selected,(size_t)n,sizeof *selected,by_depth);
     char **p=malloc((size_t)(n+1)*sizeof *p);Recipe **r=malloc((size_t)(n+1)*sizeof *r);
     for(int i=0;i<n;i++){p[i]=selected[i].path;r[i]=selected[i].recipe;}p[n]=NULL;r[n]=NULL;free(selected);
     walking = was; *out = p; *of = r; return n;

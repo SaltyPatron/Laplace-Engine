@@ -261,7 +261,7 @@ static int by_key(const void *a, const void *b){ const lp_pair *x = a, *y = b; i
 /* An admitted section: sorted by ID, each ID once, rank its place. */
 static void admitted(Records *r){
     if (!r->n) return;
-    qsort(r->v, r->n, sizeof *r->v, by_id); size_t k = 0;
+    lp_sort(r->v, r->n, sizeof *r->v, by_id); size_t k = 0;
     for (size_t i = 0; i < r->n; i++) if (!k || !lp_id_eq(&r->v[k - 1].id, &r->v[i].id)) r->v[k++] = r->v[i];
     r->n = k; for (size_t i = 0; i < k; i++) r->v[i].rank = (uint32_t)i;
 }
@@ -374,7 +374,7 @@ int cmd_chess(int argc, char **argv){
     }
     if (fail("played moves the decomposer composed otherwise than the law and chess_rules", bad)) return 1;
     admitted(&board); admitted(&position); admitted(&transition);
-    if (next.n) qsort(next.v, next.n, sizeof *next.v, by_key);
+    if (next.n) lp_sort(next.v, next.n, sizeof *next.v, by_key);
     Records *sparse[3] = { &board, &position, &transition };
     for (int s = S_BOARD; s <= S_TRANSITION; s++) {
         snprintf(sec[s].name, sizeof sec[s].name, "%s", SECTION[s]); sec[s].kind = LP_PERFCACHE_SPARSE; sec[s].count = (uint32_t)sparse[s - S_BOARD]->n;

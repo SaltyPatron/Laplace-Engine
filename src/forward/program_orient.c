@@ -385,7 +385,7 @@ void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
         }
         bind[i].ncand = R->nc - R->first[i];
         CAND_FD = fd;
-        if (bind[i].ncand > 1) qsort(R->cand + R->first[i], (size_t)bind[i].ncand, sizeof(Cand), cand_by_id);
+        if (bind[i].ncand > 1) lp_sort(R->cand + R->first[i], (size_t)bind[i].ncand, sizeof(Cand), cand_by_id);
     }
     R->first[st->nocc] = R->nc;
 }

@@ -376,7 +376,7 @@ int cmd_highway(int argc, char **argv){
     if (forward>SIZE_MAX/2/sizeof *ed) return 1;
     if (ecap<2*forward) { ecap=2*forward; ed=xrealloc(ed,sizeof *ed*ecap); }
     for (size_t i=0; i<forward; i++) ed[ne++]=(Edge){ed[i].lb,ed[i].la,ed[i].to,ed[i].from};
-    qsort(ed, ne, sizeof(Edge), edge_cmp); size_t m = 0;
+    lp_sort(ed, ne, sizeof(Edge), edge_cmp); size_t m = 0;
     for (size_t i = 0; i < ne; i++) if (!m || edge_cmp(&ed[i], &ed[m - 1])) ed[m++] = ed[i];
     ne = m;
     /* no resource at any of its roots writes nothing: the highway that is there stays (a run under the wrong LAPLACE_DATA

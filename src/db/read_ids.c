@@ -51,7 +51,7 @@ Hold *paths_of(PGconn *pg,const lp_id *ids,int n,int *nout){
         }
         PQclear(rows);at+=amount;
     }
-    args_free(&args);if(bag.n>1)qsort(bag.v,(size_t)bag.n,sizeof(Hold),hold_order);
+    args_free(&args);if(bag.n>1)lp_sort(bag.v,(size_t)bag.n,sizeof(Hold),hold_order);
     *nout=bag.n;return bag.v;
 }
 /* A path's ends without the path: its first and last vertices (a path of one vertex is both) and its length, runs
