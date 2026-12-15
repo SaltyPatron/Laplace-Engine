@@ -733,3 +733,336 @@ done:
 }
 size_t lp_chess_pgn_positions(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, lp_id *line){ return pgn_replay(ts_language, text, n, positions, cap, line, NULL); }
 size_t lp_chess_pgn_end(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, Bd *end){ return pgn_replay(ts_language, text, n, positions, cap, NULL, end); }
+
+/* ---- Governed 256-bit chess structural form mask (manifest/banks.tsv Word 1: bits 64..127)
+ * Pure geometric/structural predicates: zero centipawn weights or classical evaluation tables. */
+static inline int piece_tier_order(int kind){
+    /* Structural piece hierarchy for tactical ray/fork predicates: P < N == B < R < Q < K. */
+    switch (kind) {
+        case PAWN:   return 1;
+        case KNIGHT: return 2;
+        case BISHOP: return 2;
+        case ROOK:   return 3;
+        case QUEEN:  return 4;
+        case KING:   return 5;
+        default:     return 0;
+    }
+}
+
+static uint64_t piece_attacks_from(const Bd *b, int s){
+    int8_t p = b->sq[s]; if (!p) return 0;
+    int c = colour_of(p), a = abs(p), f = s & 7, r = s >> 3;
+    uint64_t atk = 0;
+    if (a == PAWN) {
+        int dr = c ? -1 : 1;
+        for (int df = -1; df <= 1; df += 2)
+            if (on(f + df, r + dr)) atk |= bit((r + dr) * 8 + f + df);
+    } else if (a == KNIGHT || a == KING) {
+        const int (*d)[2] = a == KNIGHT ? KN : KG;
+        for (int i = 0; i < 8; i++) {
+            int ff = f + d[i][0], rr = r + d[i][1];
+            if (on(ff, rr)) atk |= bit(rr * 8 + ff);
+        }
+    } else {
+        for (int k = 0; k < 2; k++) {
+            if ((k == 0 && a == ROOK) || (k == 1 && a == BISHOP)) continue;
+            const int (*d)[2] = k ? ORTH : DIAG;
+            for (int i = 0; i < 4; i++) {
+                for (int ff = f + d[i][0], rr = r + d[i][1]; on(ff, rr); ff += d[i][0], rr += d[i][1]) {
+                    int sq = rr * 8 + ff;
+                    atk |= bit(sq);
+                    if (b->sq[sq]) break;
+                }
+            }
+        }
+    }
+    return atk;
+}
+
+lp_mask256 lp_chess_board_form_mask(const Bd *b){
+    lp_mask256 m;
+    memset(&m, 0, sizeof m);
+    if (!b) return m;
+
+    int counts[2][7];
+    memset(counts, 0, sizeof counts);
+    int total_pieces = 0;
+    int bishop_colors[2] = {0, 0}; /* bit 0 = dark (f+r even), bit 1 = light (f+r odd) */
+    int pawn_files[2][8];
+    memset(pawn_files, 0, sizeof pawn_files);
+    uint64_t attacks_by[2] = {0, 0};
+
+    for (int s = 0; s < 64; s++) {
+        int8_t p = b->sq[s];
+        if (!p) continue;
+        int c = colour_of(p), a = abs(p), f = s & 7, r = s >> 3;
+        counts[c][a]++;
+        total_pieces++;
+        if (a == BISHOP) bishop_colors[c] |= 1 << ((f + r) & 1);
+        if (a == PAWN) pawn_files[c][f]++;
+        attacks_by[c] |= piece_attacks_from(b, s);
+    }
+
+    /* 1. chess_phase (enum, 3 bits @ 64: slot + 1) */
+    uint64_t phase_slot = 0; /* 0=opening, 1=middlegame, 2=endgame, 3=syzygy_7, 4=syzygy_5, 5=endgame_pawn, 6=endgame_minor */
+    int non_pawn_all = counts[0][QUEEN] + counts[0][ROOK] + counts[0][BISHOP] + counts[0][KNIGHT] +
+                       counts[1][QUEEN] + counts[1][ROOK] + counts[1][BISHOP] + counts[1][KNIGHT];
+    int majors_all = counts[0][QUEEN] + counts[0][ROOK] + counts[1][QUEEN] + counts[1][ROOK];
+    if (total_pieces <= 5) phase_slot = 4;      /* syzygy_5 */
+    else if (total_pieces <= 7) phase_slot = 3; /* syzygy_7 */
+    else if (total_pieces >= 28) phase_slot = 0; /* opening */
+    else if (total_pieces >= 13) phase_slot = 1; /* middlegame */
+    else if (non_pawn_all == 0) phase_slot = 5;  /* endgame_pawn */
+    else if (majors_all == 0) phase_slot = 6;    /* endgame_minor */
+    else phase_slot = 2;                         /* endgame */
+    m.w[1] |= ((phase_slot + 1u) & 7u) << 0;     /* offset 64 -> word 1 bit 0 */
+
+    /* 2. chess_state (flags, 13 bits @ 67..79 -> word 1 bits 3..15) */
+    uint64_t st = 0;
+    int w_chk = in_check(b, 0), b_chk = in_check(b, 1);
+    if (b->side == 0) st |= 1ull << 0; /* white_to_move */
+    else              st |= 1ull << 1; /* black_to_move */
+    if (w_chk) st |= 1ull << 2;        /* white_in_check */
+    if (b_chk) st |= 1ull << 3;        /* black_in_check */
+
+    Mv all_moves[LP_CHESS_MOVES];
+    int n_legal = gen(b, all_moves);
+    if (n_legal == 0 && !ended(b)) {
+        if (b->side == 0 ? w_chk : b_chk) st |= 1ull << 4; /* checkmate */
+        else                              st |= 1ull << 5; /* stalemate */
+    }
+
+    int wks = king_sq(b, 0), bks = king_sq(b, 1);
+    if (wks >= 0 && b->rights[0]) {
+        int kf = wks & 7;
+        for (int rf = 0; rf < 8; rf++) if (b->rights[0] & (1u << rf)) {
+            if (rf > kf) st |= 1ull << 6; /* white_castles_k */
+            if (rf < kf) st |= 1ull << 7; /* white_castles_q */
+        }
+    }
+    if (bks >= 0 && b->rights[1]) {
+        int kf = bks & 7;
+        for (int rf = 0; rf < 8; rf++) if (b->rights[1] & (1u << rf)) {
+            if (rf > kf) st |= 1ull << 8; /* black_castles_k */
+            if (rf < kf) st |= 1ull << 9; /* black_castles_q */
+        }
+    }
+    if (lp_chess_ep_square(b) >= 0) st |= 1ull << 10; /* en_passant */
+    if (counts[0][QUEEN] > 0 || counts[1][QUEEN] > 0) st |= 1ull << 11; /* has_queens */
+    if ((bishop_colors[0] == 1 && bishop_colors[1] == 2) ||
+        (bishop_colors[0] == 2 && bishop_colors[1] == 1))
+        st |= 1ull << 12; /* opposite_bishops */
+    m.w[1] |= st << 3; /* offset 67 -> word 1 bit 3 */
+
+    /* 3. Symmetric chess_white (24 bits @ 80 -> word 1 bits 16..39) and chess_black (24 bits @ 104 -> word 1 bits 40..63) */
+    static const int CENTER_SQ[4] = { 27, 28, 35, 36 }; /* d4, e4, d5, e5 */
+    for (int c = 0; c < 2; c++) {
+        uint64_t fbits = 0;
+        int opp = !c;
+        int my_ks = c ? bks : wks;
+        int opp_ks = c ? wks : bks;
+
+        if (counts[c][QUEEN]  > 0) fbits |= 1ull << 0; /* has_q */
+        if (counts[c][ROOK]   > 0) fbits |= 1ull << 1; /* has_r */
+        if (counts[c][BISHOP] > 0) fbits |= 1ull << 2; /* has_b */
+        if (counts[c][KNIGHT] > 0) fbits |= 1ull << 3; /* has_n */
+        if (counts[c][PAWN]   > 0) fbits |= 1ull << 4; /* has_p */
+        if (bishop_colors[c] == 3) fbits |= 1ull << 5; /* pair_bishops */
+        if (opp == 0 ? w_chk : b_chk) fbits |= 1ull << 8; /* giving_check */
+
+        /* Pawn structure: passed, promo_threat, isolated, doubled */
+        for (int f = 0; f < 8; f++) {
+            if (pawn_files[c][f] >= 2) fbits |= 1ull << 20; /* doubled_pawn */
+            if (pawn_files[c][f] > 0) {
+                int adj = (f > 0 ? pawn_files[c][f - 1] : 0) + (f < 7 ? pawn_files[c][f + 1] : 0);
+                if (adj == 0) fbits |= 1ull << 19; /* isolated_pawn */
+            }
+        }
+        int seventh_rank = c ? 1 : 6;
+        int rook_sqs[10]; int n_rooks = 0;
+
+        for (int s = 0; s < 64; s++) {
+            int8_t p = b->sq[s];
+            if (!p || colour_of(p) != c) continue;
+            int a = abs(p), f = s & 7, r = s >> 3;
+
+            if (a == PAWN) {
+                if (r == seventh_rank) fbits |= 1ull << 7; /* promo_threat */
+                int blocked_by_enemy_pawn = 0;
+                int dr = c ? -1 : 1;
+                for (int rr = r + dr; rr >= 0 && rr < 8 && !blocked_by_enemy_pawn; rr += dr) {
+                    for (int df = -1; df <= 1; df++) {
+                        if (!on(f + df, rr)) continue;
+                        int8_t q = b->sq[rr * 8 + f + df];
+                        if (q && colour_of(q) == opp && abs(q) == PAWN) { blocked_by_enemy_pawn = 1; break; }
+                    }
+                }
+                if (!blocked_by_enemy_pawn) fbits |= 1ull << 6; /* passed_pawn */
+            }
+
+            if (a == ROOK) {
+                if (n_rooks < 10) rook_sqs[n_rooks++] = s;
+                if (pawn_files[0][f] == 0 && pawn_files[1][f] == 0) fbits |= 1ull << 17; /* open_file_rook */
+                if (r == seventh_rank) fbits |= 1ull << 18; /* seventh_rank_rook */
+            }
+
+            /* hanging_piece: non-king piece attacked by opponent and not defended by own side */
+            if (a != KING && (attacks_by[opp] & bit(s)) && !(attacks_by[c] & bit(s)))
+                fbits |= 1ull << 14;
+
+            /* fork: single piece attacking >= 2 valuable/undefended enemy targets */
+            uint64_t patk = piece_attacks_from(b, s);
+            int my_ord = piece_tier_order(a);
+            int fork_targets = 0;
+            uint64_t tmp = patk;
+            while (tmp) {
+                int t = __builtin_ctzll(tmp); tmp &= tmp - 1;
+                int8_t q = b->sq[t];
+                if (!q || colour_of(q) != opp) continue;
+                int qa = abs(q);
+                int q_ord = piece_tier_order(qa);
+                int undefended = !(attacks_by[opp] & bit(t));
+                if (qa == KING || q_ord > my_ord || (qa != PAWN && undefended))
+                    fork_targets++;
+            }
+            if (fork_targets >= 2) fbits |= 1ull << 9; /* fork */
+
+            /* Sliding ray predicates: pin, skewer, discovered_attack */
+            if (a == BISHOP || a == ROOK || a == QUEEN) {
+                for (int k = 0; k < 2; k++) {
+                    if ((k == 0 && a == ROOK) || (k == 1 && a == BISHOP)) continue;
+                    const int (*d)[2] = k ? ORTH : DIAG;
+                    for (int i = 0; i < 4; i++) {
+                        int first_sq = -1, second_sq = -1;
+                        for (int ff = f + d[i][0], rr = r + d[i][1]; on(ff, rr); ff += d[i][0], rr += d[i][1]) {
+                            int sq = rr * 8 + ff;
+                            if (!b->sq[sq]) continue;
+                            if (first_sq < 0) first_sq = sq;
+                            else { second_sq = sq; break; }
+                        }
+                        if (first_sq < 0 || second_sq < 0) continue;
+                        int8_t p1 = b->sq[first_sq], p2 = b->sq[second_sq];
+                        int c1 = colour_of(p1), c2 = colour_of(p2);
+                        int o1 = piece_tier_order(abs(p1)), o2 = piece_tier_order(abs(p2));
+                        if (c1 == opp && c2 == opp) {
+                            if (o2 > o1) fbits |= 1ull << 10; /* pin: enemy piece shields higher-order enemy piece/king */
+                            else if (o1 >= 3 && o2 >= 2 && o1 >= o2) fbits |= 1ull << 11; /* skewer: K/Q/R shields non-pawn */
+                        } else if (c1 == c && c2 == opp) {
+                            if (abs(p2) == KING || o2 >= 3 || (abs(p2) != PAWN && !(attacks_by[opp] & bit(second_sq))))
+                                fbits |= 1ull << 12; /* discovered_attack */
+                        }
+                    }
+                }
+            }
+        }
+
+        /* connected_rooks */
+        for (int i = 0; i < n_rooks; i++) {
+            for (int j = i + 1; j < n_rooks; j++) {
+                int s1 = rook_sqs[i], s2 = rook_sqs[j];
+                int f1 = s1 & 7, r1 = s1 >> 3, f2 = s2 & 7, r2 = s2 >> 3;
+                if (f1 != f2 && r1 != r2) continue;
+                int df = (f2 > f1) - (f2 < f1), dr = (r2 > r1) - (r2 < r1);
+                int clear = 1;
+                for (int ff = f1 + df, rr = r1 + dr; ff != f2 || rr != r2; ff += df, rr += dr)
+                    if (b->sq[rr * 8 + ff]) { clear = 0; break; }
+                if (clear) fbits |= 1ull << 21;
+            }
+        }
+
+        /* king_ring_attack & back_rank_threat against opponent king */
+        if (opp_ks >= 0) {
+            int okf = opp_ks & 7, okr = opp_ks >> 3;
+            int ring_atk = 0;
+            for (int i = 0; i < 8; i++) {
+                int ff = okf + KG[i][0], rr = okr + KG[i][1];
+                if (on(ff, rr) && (attacks_by[c] & bit(rr * 8 + ff))) ring_atk++;
+            }
+            if (ring_atk >= 2) fbits |= 1ull << 13; /* king_ring_attack */
+
+            int opp_back = opp ? 7 : 0;
+            int opp_fwd  = opp ? 6 : 1;
+            uint64_t opp_back_mask = 0xFFull << (opp_back * 8);
+            if (okr == opp_back && (counts[c][ROOK] > 0 || counts[c][QUEEN] > 0) &&
+                (b->rights[opp] == 0 || (attacks_by[c] & opp_back_mask) != 0)) {
+                int trapped = 1;
+                for (int df = -1; df <= 1; df++) {
+                    if (!on(okf + df, opp_fwd)) continue;
+                    int8_t q = b->sq[opp_fwd * 8 + okf + df];
+                    if (!q || colour_of(q) != opp) { trapped = 0; break; }
+                }
+                if (trapped) fbits |= 1ull << 15; /* back_rank_threat */
+            }
+        }
+
+        /* center_control: occupy or attack >= 3 of {d4,e4,d5,e5} */
+        int ctrl = 0;
+        for (int i = 0; i < 4; i++) {
+            int sq = CENTER_SQ[i];
+            if ((attacks_by[c] & bit(sq)) || (b->sq[sq] && colour_of(b->sq[sq]) == c)) ctrl++;
+        }
+        if (ctrl >= 3) fbits |= 1ull << 16; /* center_control */
+
+        /* king_exposed: <= 1 friendly pawn shield in front of king with enemy majors on board */
+        if (my_ks >= 0 && (counts[opp][QUEEN] > 0 || counts[opp][ROOK] > 0)) {
+            int mkf = my_ks & 7, mkr = my_ks >> 3;
+            int fwd = c ? -1 : 1;
+            int shield = 0;
+            for (int df = -1; df <= 1; df++) {
+                int ff = mkf + df, rr = mkr + fwd;
+                if (on(ff, rr)) {
+                    int8_t q = b->sq[rr * 8 + ff];
+                    if (q && colour_of(q) == c && abs(q) == PAWN) shield++;
+                }
+            }
+            if (shield <= 1 && pawn_files[c][mkf] == 0) fbits |= 1ull << 22; /* king_exposed */
+        }
+
+        /* material_ahead: pure structural piece-count comparison (zero centipawn weights) */
+        int my_non_pawn  = counts[c][QUEEN] + counts[c][ROOK] + counts[c][BISHOP] + counts[c][KNIGHT];
+        int opp_non_pawn = counts[opp][QUEEN] + counts[opp][ROOK] + counts[opp][BISHOP] + counts[opp][KNIGHT];
+        int my_majors    = counts[c][QUEEN] + counts[c][ROOK];
+        int opp_majors   = counts[opp][QUEEN] + counts[opp][ROOK];
+        if (my_non_pawn > opp_non_pawn ||
+            (my_non_pawn == opp_non_pawn && my_majors > opp_majors) ||
+            (my_non_pawn == opp_non_pawn && my_majors == opp_majors && counts[c][QUEEN] > counts[opp][QUEEN]) ||
+            (my_non_pawn == opp_non_pawn && my_majors == opp_majors && counts[c][QUEEN] == counts[opp][QUEEN] && counts[c][PAWN] > counts[opp][PAWN]))
+            fbits |= 1ull << 23; /* material_ahead */
+
+        m.w[1] |= fbits << (c ? 40u : 16u);
+    }
+
+    return m;
+}
+
+size_t lp_chess_form_mask_describe(const lp_mask256 *m, char *out, size_t cap){
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (!m) return 0;
+    static const char *const PHASE[] = {
+        "none", "opening", "middlegame", "endgame", "syzygy_7", "syzygy_5", "endgame_pawn", "endgame_minor"
+    };
+    static const char *const STATE[13] = {
+        "white_to_move", "black_to_move", "white_in_check", "black_in_check",
+        "checkmate", "stalemate", "white_castles_k", "white_castles_q",
+        "black_castles_k", "black_castles_q", "en_passant", "has_queens", "opposite_bishops"
+    };
+    static const char *const SIDE_FLAG[24] = {
+        "has_q", "has_r", "has_b", "has_n", "has_p", "pair_bishops",
+        "passed_pawn", "promo_threat", "giving_check", "fork", "pin", "skewer",
+        "discovered_attack", "king_ring_attack", "hanging_piece", "back_rank_threat",
+        "center_control", "open_file_rook", "seventh_rank_rook", "isolated_pawn",
+        "doubled_pawn", "connected_rooks", "king_exposed", "material_ahead"
+    };
+    size_t pos = 0;
+    uint64_t w1 = m->w[1];
+    unsigned ph = (unsigned)(w1 & 7u);
+    if (ph > 0 && ph < 8) pos += (size_t)snprintf(out + pos, pos < cap ? cap - pos : 0, "phase=%s", PHASE[ph]);
+    for (int i = 0; i < 13; i++) if ((w1 >> (3 + i)) & 1ull)
+        pos += (size_t)snprintf(out + pos, pos < cap ? cap - pos : 0, "%s%s", pos ? " " : "", STATE[i]);
+    for (int i = 0; i < 24; i++) if ((w1 >> (16 + i)) & 1ull)
+        pos += (size_t)snprintf(out + pos, pos < cap ? cap - pos : 0, "%sw_%s", pos ? " " : "", SIDE_FLAG[i]);
+    for (int i = 0; i < 24; i++) if ((w1 >> (40 + i)) & 1ull)
+        pos += (size_t)snprintf(out + pos, pos < cap ? cap - pos : 0, "%sb_%s", pos ? " " : "", SIDE_FLAG[i]);
+    return pos;
+}

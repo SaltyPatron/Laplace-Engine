@@ -146,6 +146,13 @@ size_t lp_chess_pgn_positions(const void *ts_language, const char *text, size_t 
 /* The same replay, with the position the line ends in as a board (its law with it), for lp_chess_result. */
 size_t lp_chess_pgn_end(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, Bd *end);
 
+/* Pure deterministic structural/tactical form mask for a chess board position (Word 1 of lp_mask256:
+ * chess_phase 3@64, chess_state 13@67, chess_white 24@80, chess_black 24@104).
+ * Zero classical evaluation heuristics; strictly governed by manifest/banks.tsv. */
+lp_mask256 lp_chess_board_form_mask(const Bd *b);
+/* Format the active Word-1 chess form bank flags of m into a space-separated string in out (for diagnostics/tests). */
+size_t lp_chess_form_mask_describe(const lp_mask256 *m, char *out, size_t cap);
+
 #define make lp_chess_make
 #define gen lp_chess_gen
 #define san_of lp_chess_san_of

@@ -86,19 +86,18 @@ typedef struct { char name[32], list[32], group[16], carrier[16]; unsigned width
 static int banks_read(Hw *h, BankSpec banks[64]){
     char path[4200], line[1024]; snprintf(path, sizeof path, "%s/banks.tsv", manifest_dir());
     FILE *f = fopen(path, "r"); if (!f) { perror(path); return -1; }
-    int count = 0, bad = 0; uint64_t occupied[4] = {0};
+    int count = 0, bad = 0; uint64_t occupied[LP_MASK256_WORDS] = {0};
     while (fgets(line, sizeof line, f)) {
         if (line[0] == '#' || !strncmp(line, "bank\t", 5) || line[0] == '\n' || line[0] == '\r') continue;
         char *v[8], *save = NULL; int n = 0;
         for (char *p = strtok_r(line, "\t\r\n", &save); p && n < 8; p = strtok_r(NULL, "\t\r\n", &save)) v[n++] = p;
         if (n != 7 || count == 64 || strlen(v[0]) >= 32 || strlen(v[1]) >= 32 || strlen(v[2]) >= 16 || strlen(v[3]) >= 16) { bad = 1; break; }
         char *end; unsigned long width = strtoul(v[4], &end, 10); if (!*v[4] || *end || width < 1 || width > 64) { bad = 1; break; }
-        unsigned long offset = strtoul(v[5], &end, 10); if (!*v[5] || *end || offset >= 256u || (offset & 63u) + width > 64u) { bad = 1; break; }
+        unsigned long offset = strtoul(v[5], &end, 10); if (!*v[5] || *end || offset >= LP_MASK256_BITS || (offset & 63u) + width > 64u) { bad = 1; break; }
         if (strcmp(v[6], "enum") && strcmp(v[6], "flags")) { bad = 1; break; }
-        unsigned widx = (unsigned)(offset >> 6);
-        uint64_t field = ((width == 64u) ? UINT64_MAX : ((UINT64_C(1) << width) - 1u)) << (offset & 63u);
-        if (occupied[widx] & field) { bad = 1; break; }
-        occupied[widx] |= field;
+        lp_bank descriptor = { .width = (uint16_t)width, .offset = (uint16_t)offset };
+        unsigned widx = lp_bank_word(&descriptor);
+        uint64_t field = lp_bank_word_field(&descriptor); if (occupied[widx] & field) { bad = 1; break; } occupied[widx] |= field;
         for (int i = 0; i < count; i++) if (!strcmp(banks[i].name, v[0]) || !strcmp(banks[i].list, v[1])) bad = 1;
         if (bad) break;
         BankSpec *b = banks + count++; memset(b, 0, sizeof *b);

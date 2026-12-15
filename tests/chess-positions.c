@@ -64,6 +64,14 @@ int main(void){
             LpChessSuccessor next[256]; lp_id p; int k = lp_chess_successors(input + 6, n - 6, &p, next, 256); if (k < 0) { puts("-"); continue; }
             lp_id_hex(&p, hex); fputs(hex, stdout); for (int i = 0; i < k; i++) { lp_id_hex(&next[i].position, hex); printf("\t%s\t%s", next[i].san, hex); } putchar('\n'); continue; }
         if (!strncmp(input, "fen ", 4)) { lp_id p; if (!lp_chess_fen_position(input + 4, n - 4, &p)) { puts("-"); continue; } lp_id_hex(&p, hex); puts(hex); continue; }
+        if (!strncmp(input, "form ", 5)) {
+            Bd b; if (!lp_chess_board_fen(&b, input + 5, n - 5, 0)) { puts("-"); continue; }
+            lp_mask256 fm = lp_chess_board_form_mask(&b);
+            char desc[2048]; lp_chess_form_mask_describe(&fm, desc, sizeof desc);
+            printf("%016llx%016llx%016llx%016llx\t%s\n",
+                   (unsigned long long)fm.w[3], (unsigned long long)fm.w[2],
+                   (unsigned long long)fm.w[1], (unsigned long long)fm.w[0], desc);
+            continue; }
         char *name = strchr(input, '\t'), *eco = NULL; if (name) { *name++ = 0; eco = strchr(name, '\t'); if (eco) *eco++ = 0; }
         lp_id positions[1024], line; size_t count = lp_chess_pgn_positions(moves, input, strlen(input), positions, 1024, &line);
         if (!count) { puts("-"); continue; }
