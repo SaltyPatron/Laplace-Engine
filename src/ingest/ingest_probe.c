@@ -356,7 +356,7 @@ static void after_recorded(PGconn **pg_slot, const char *conninfo, const char *t
 }
 int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int nrec, const int *want){
     char self[4096]; if (os_self_exe(self, sizeof self) < 0) { perror("os_self_exe"); return 1; }
-    const char *work = getenv("LAPLACE_WORK");
+    const char *work = os_config_var("LAPLACE_WORK");
     setlocale(LC_NUMERIC, "en_US.UTF-8");
     const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0;
     for (int a = 1; a < argc; a++) { if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1]; if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1]; if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0; if (!strcmp(argv[a], "--plan")) plans = 1; }

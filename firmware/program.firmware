@@ -114,6 +114,9 @@ for pull
   # An occurrence relation may guide the search. Its endpoint in another
   # observation cannot by itself justify an answer about this occurrence.
   internal bank deprel vnrole
+  # Infer a possible activity from a class and a witnessed verb phrase.
+  # Form, upward class edge, predicate membership and permitted activity heads.
+  activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
   # Attested construction vocabulary. A slot's alias is scoped to its sense.
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*"
   fan 4096

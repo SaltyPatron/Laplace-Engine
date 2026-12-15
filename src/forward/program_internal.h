@@ -25,6 +25,8 @@
 
 #define LP_NOVELTY_DIM 64
 
+extern int lp_program_cli_times;
+
 typedef struct { uint64_t w[MAXOCC / 64]; } Bits;
 static inline void bit_set(Bits *b, int i){ if (i >= 0 && i < MAXOCC) b->w[i >> 6] |= 1ull << (i & 63); }
 static inline int bit_count_and(const Bits *a, const Bits *b){ int n = 0; for (int i = 0; i < MAXOCC / 64; i++) n += __builtin_popcountll(a->w[i] & b->w[i]); return n; }
@@ -32,6 +34,15 @@ static inline void bit_clear(Bits *a, const Bits *b){ for (int i = 0; i < MAXOCC
 
 enum { R_CLAIM, R_FOLLOWS, R_DISCOURSE, R_SCAN, R_CONTAIN, R_LAYER, R_KINDS };
 #define CELL_HEADS 8
+typedef struct {
+    int subject, predicate, object;
+    lp_id definition, description, activity, phrase;
+    lp_id subject_form, object_form, predicate_form, example_form;
+    lp_id subject_entry, subject_sense, subtype;
+    lp_id object_entry, object_sense, generalization, category_entry, category_sense;
+    lp_id membership, example_membership;
+} ActivityProof;
+
 typedef struct {
     lp_id id;
     double force, cost, chain_conf;
@@ -46,6 +57,7 @@ typedef struct {
     lp_id trajectory[2];
     /* Concept origins and selected terminal proofs are independent. */
     lp_id origin_claim, origin_sense;
+    const ActivityProof *activity_origin, *activity_evidence;
     lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
     Bits lexical_support;
     double lexical_conf;
@@ -119,6 +131,7 @@ static inline void field_free(Field *f){
 typedef struct {
     const Firmware *fw; PGconn *pg; Reader *rd; lp_text *c;
     Lexicalization lexical;
+    lp_vec(ActivityProof *) activities;
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
@@ -204,6 +217,7 @@ static inline void note_tuple_evidence(const State *st, Cell *x, lp_id claim, lp
     if (coverage == previous && predicate == x->evidence_predicate &&
         (confidence < x->evidence_conf || (confidence == x->evidence_conf &&
          memcmp(claim.b, x->evidence.b, sizeof claim.b) >= 0))) return;
+    x->activity_evidence = NULL;
     x->lexical_source = x->lexical_to = (lp_id){{0}};
     x->evidence = claim;
     x->evidence_support = covered;
@@ -508,7 +522,7 @@ typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 void resolve_roles(State *st);
 const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
     const lp_id *ids, int n, lp_mask *masks);
-void resolve_salience(State *st);
+int resolve_salience(State *st);
 void resolve_polarity(State *st);
 void contextual_salience_lift(State *st, const Field *fd);
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
@@ -540,6 +554,8 @@ void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *respo
 void lp_program_receipt_unwitnessed(FILE *R, const lp_id *turn, int held, const char *reason);
 lp_id lp_program_compute_program_id(lp_text *c, const lp_id *prompt, const lp_id *firmware_id, const lp_id *handle, int ordinal);
 
+typedef struct { lp_id concept, definition, description; double confidence; } Description;
+void lp_program_activities(State *, Field *, const lp_highway *, Bits, const Description *, size_t);
 /* program_layer.c */
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 void heads_say(State *st, lp_idmap *hm, const char *label);

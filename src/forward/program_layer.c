@@ -13,6 +13,10 @@ static void project_evidence(const State *st, Cell *value, const Cell *origin, l
     if (!covered || !(conf > 0.0) || covered < prior) return;
     if (covered == prior && (value->evidence_predicate || conf < value->evidence_conf ||
         (conf == value->evidence_conf && memcmp(claim.b, value->evidence.b, sizeof(lp_id)) >= 0))) return;
+    /* An activity identifies a class. Its description isn't an answer
+     * to the question, only a witnessed name can be projected. */
+    if (origin->activity_origin && lp_id_eq(&target_sense, &(lp_id){{0}})) return;
+    value->activity_evidence = origin->activity_origin;
     value->lexical_source = origin->origin_claim;
     value->lexical_from = origin->origin_sense;
     value->lexical_to = target_sense;
@@ -109,10 +113,10 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     if (!m) { free(c); return 0; }
     LAYER_ST = st;
     qsort(c, (size_t)m, sizeof(Cell *), by_force_layer);
-    int want_times = getenv("LAPLACE_TIMES") != NULL;
+    int want_times = lp_program_cli_times || os_config()->times;
     double t_lr0 = now();
     int cap_b = fw->breadth;
-    if (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) {
+    if (st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD) {
         if (cap_b > 48) cap_b = 48;
     }
     if (round >= 1 && m > 0 && st->pg && can_spend_probes(st, 2) &&
@@ -169,7 +173,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     int layer_fan = fw->fan;
     if (st->envelope && st->envelope->preset == LP_ENVELOPE_FAST) {
         if (layer_fan > 512) layer_fan = 512;
-    } else if (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) {
+    } else if (st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD) {
         if (layer_fan > 1024) layer_fan = 1024;
     }
     Hold *h = holds_capped_scoped(st->pg, keys, m, layer_fan, 1, 1,
@@ -209,6 +213,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     for (int i = 0; i < m; i++) if (role_mul[i] > 0.0) fo[i] *= role_mul[i];
     free(role_mul);
     typedef struct { lp_id claim, subj, target; } GlossOrd;
+    lp_vec(Description) descriptions = {0};
     GlossOrd gloss_ord[128];
     int ngloss_ord = 0;
     int fresh_n = 0;
@@ -264,6 +269,12 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
          * or explicitly requested prompt predicates (has_pred_occ). */
         int unattested_seg_hop = (cseg[s] && !is_gloss_subj && !has_pred_occ);
 
+        if (fw->nactivity && is_gloss_subj && rn.n == 3 && !flip && !lat[s] &&
+            h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING && sw > 0 &&
+            bit_count_and(&dsup[s], &LAYER_ANCHORS) >= 2 && is_highway_concept_id(hw, st, &x->id)) {
+            Description d = {x->id,h[r].entity,keys[s],lp_cond_series(edge_c,sw)};
+            lp_push(&descriptions,d);
+        }
         int prev_anc = is_new ? 0 : bit_count_and(&x->support, &LAYER_ANCHORS);
         int prev_danc = is_new ? 0 : bit_count_and(&x->direct_support, &LAYER_ANCHORS);
         int prev_lat = (is_new || first_claim) ? 1 : x->lateral_hop;
@@ -382,6 +393,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         }
     }
 
+    if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
+    lp_vec_free(&descriptions);
+
     if (fw->order_witness && ngloss_ord >= 2 && st->pg && can_spend_probes(st, 1)) {
         lp_id gclaims[128];
         for (int k = 0; k < ngloss_ord; k++) gclaims[k] = gloss_ord[k].claim;
@@ -478,7 +492,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             const lp_id *synonym_rel = (fw->nsense_predicate > 3) ? &fw->id.sense_rel[3] : NULL;
             int any_lx_hit = 0;
             for (int y = 0; y < st->nlang && can_spend_probes(st, 1); y++) {
-                if (y >= 1 && any_lx_hit && (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) && !can_spend_probes(st, 12))
+                if (y >= 1 && any_lx_hit && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && !can_spend_probes(st, 12))
                     break;
                 double t_lx0 = now();
                 int nh_lx = 0;
@@ -623,6 +637,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         size_t target = (size_t)r * 3u + 1u;
                         lp_id terminal[3] = {rn.v[0], st->lexical.sense, hlx[r].entity};
                         if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
+                            st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
                             !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
                             head_read(fw, terminal, 3) && !internal_head(st, &terminal[1]))
                             project_evidence(st, lx_c, origin, st_ids[target], hlx[r].entity,

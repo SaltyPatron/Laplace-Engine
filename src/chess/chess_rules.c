@@ -7,6 +7,7 @@
  * a name this code branches on. Standard is the law of all axes off but castling; a NULL law is Standard. */
 #include "chess_rules.h"
 #include "laplace/tier0.h"
+#include "laplace/os.h"
 #include <stdio.h>
 #include <string.h>
 #include <tree_sitter/api.h>
@@ -378,8 +379,11 @@ int lp_chess_laws_load(const char *path){
     fclose(f); NLAWS = n; __atomic_store_n(&laws_state, 2, __ATOMIC_RELEASE); return n;
 }
 const LpChessLaw *lp_chess_law_named(const char *v, size_t l){
-    if (__atomic_load_n(&laws_state, __ATOMIC_ACQUIRE) != 2) {                       /* a reader's: LAPLACE_CHESS_FIRMWARE, else chess.firmware beside LAPLACE_FIRMWARE */
-        const char *e = getenv("LAPLACE_CHESS_FIRMWARE"), *pf = getenv("LAPLACE_FIRMWARE"); char p[4300] = "";
+    if (__atomic_load_n(&laws_state, __ATOMIC_ACQUIRE) != 2) {                       /* chess_firmware from config/env, else chess.firmware beside firmware */
+        const os_config_t *cfg = os_config();
+        const char *e = cfg->chess_firmware[0] ? cfg->chess_firmware : NULL;
+        const char *pf = cfg->firmware[0] ? cfg->firmware : NULL;
+        char p[4300] = "";
         if (e && *e) snprintf(p, sizeof p, "%s", e);
         else if (pf && *pf) { snprintf(p, sizeof p, "%s", pf); char *s = strrchr(p, '/'), *b = strrchr(p, '\\'); if (b > s) s = b; if (s) snprintf(s + 1, sizeof p - (size_t)(s + 1 - p), "chess.firmware"); else p[0] = 0; }
         lp_chess_laws_load(p[0] ? p : NULL); }

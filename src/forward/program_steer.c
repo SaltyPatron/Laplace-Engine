@@ -321,8 +321,18 @@ static int covers_open_sentences(const State *st, const Cell *x){
  * overlapping subtrees of the same observation, do not prove a relation. */
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
     int first = -1, first_open = -1, multiple = 0;
+    Bits negated = {0};
+    double mean = lp_mean_composed_role(st);
     for (int i = 0; i < st->nocc; i++) {
         if (st->polarity[i] < 0) {
+            /* Removing a negative operand from the positive anchor set
+             * must not turn the question into a different, unary one. */
+            if (open_word(st,i) && lp_is_anchor_occ(st,i,mean)) {
+                int operator_word=0;
+                for (int k=0; st->fw && k<st->fw->nnegate; k++)
+                    operator_word |= lp_id_eq(&st->occ[i],&st->fw->id.negate[k]);
+                if (!operator_word) bit_set(&negated,i);
+            }
             anchors.w[i >> 6] &= ~(1ull << (i & 63));
             continue;
         }
@@ -330,6 +340,20 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         if (!open_word(st, i)) continue;
         if (first_open < 0) first_open = i;
         else if (st->sentence[i] != st->sentence[first_open]) multiple = 1;
+    }
+    int required = bit_count_and(&negated,&negated);
+    if (required) {
+        /* Only a signed strand that flipped polarity can support the
+         * negated occurrence. An ordinary positive edge opposes it. */
+        int kept=0;
+        for (int z=0; z<np; z++) {
+            const Cell *x=fd->m ? cell_find(fd,&pp[z].id) : NULL;
+            if (!x || bit_count_and(&x->support,&negated)!=required ||
+                bit_count_and(&x->direct_support,&negated)!=required ||
+                bit_count_and(&x->neg_support,&negated)) continue;
+            pp[kept++]=pp[z];
+        }
+        np=kept;
     }
     int need = bit_count_and(&anchors, &anchors);
     if (need < 2 && !multiple) {

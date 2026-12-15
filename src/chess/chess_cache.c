@@ -31,6 +31,7 @@
  * on its first admission. */
 #include "chess_internal.h"
 #include "chess_cache.h"
+#include "laplace/os.h"
 #include "laplace/tier0.h"
 #include <errno.h>
 #include <stdio.h>
@@ -154,7 +155,12 @@ static Ref dense_ref(int s, uint32_t slot, int *rules){
 /* ---- the mapped module */
 static const lp_perfcache *PC; static const lp_section *SEC[NSECTIONS];
 static int mapped_done; static pthread_mutex_t map_mu = PTHREAD_MUTEX_INITIALIZER;
-const char *chess_cache_path(void){ static char path[4096]; return lp_perfcache_beside_tier0("LAPLACE_CHESS", ".chess", path, sizeof path); }
+const char *chess_cache_path(void){
+    static char path[4096];
+    const os_config_t *cfg = os_config();
+    if (cfg->chess[0]) return cfg->chess;
+    return lp_perfcache_beside_tier0("LAPLACE_CHESS", ".chess", path, sizeof path);
+}
 /* The module's sections as the law declares them, or the reason it is not this law's module. */
 static const char *conforms(const lp_perfcache *pc, const lp_section **sec){
     law();
@@ -168,7 +174,14 @@ static const char *conforms(const lp_perfcache *pc, const lp_section **sec){
 }
 static void map_once_run(void){
     const char *path = chess_cache_path(); struct stat st;
-    if (stat(path, &st)) { if (getenv("LAPLACE_CHESS") && *getenv("LAPLACE_CHESS")) { fprintf(stderr, "chess cache: LAPLACE_CHESS names %s, which is not there (laplace chess makes it)\n", path); exit(1); } return; }
+    if (stat(path, &st)) {
+        const os_config_t *cfg = os_config();
+        if ((getenv("LAPLACE_CHESS") && *getenv("LAPLACE_CHESS")) || (cfg->explicit_config && cfg->chess[0])) {
+            fprintf(stderr, "chess cache: LAPLACE_CHESS names %s, which is not there (laplace chess makes it)\n", path);
+            exit(1);
+        }
+        return;
+    }
     const lp_perfcache *pc = lp_perfcache_map(path);
     if (!pc) { fprintf(stderr, "chess cache: %s does not load (truncated, changed or not a perf-cache module); make it again: laplace chess\n", path); exit(1); }
     const char *why = conforms(pc, SEC);

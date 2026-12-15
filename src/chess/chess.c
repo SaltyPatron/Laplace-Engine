@@ -29,7 +29,9 @@
 
 void rules_load(void){
     static int loaded; if (__atomic_load_n(&loaded, __ATOMIC_ACQUIRE)) return;
-    char p[4300]; const char *e = getenv("LAPLACE_CHESS_FIRMWARE");
+    char p[4300];
+    const os_config_t *cfg = os_config();
+    const char *e = cfg->chess_firmware[0] ? cfg->chess_firmware : NULL;
     if (e && *e) snprintf(p, sizeof p, "%s", e);
     else { snprintf(p, sizeof p, "%s", firmware_path()); char *s = strrchr(p, '/'), *b = strrchr(p, '\\'); if (b > s) s = b; if (s) snprintf(s + 1, sizeof p - (size_t)(s + 1 - p), "chess.firmware"); }
     lp_chess_laws_load(p); __atomic_store_n(&loaded, 1, __ATOMIC_RELEASE);
@@ -720,11 +722,19 @@ static void chess_read(const Recipe *recipe, File *file, const uint8_t *source, 
 }
 static void chess_input(const Recipe *recipe, File *file, const SInput *input){
     const ChessRecipe *compiled = recipe->native_recipe; lp_buf buffer = { 0 }; SayScratch headers = { 0 };
-    size_t quantum = (size_t)8 << 20; const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
-    if (configured && *configured) {
-        char *end; unsigned long long value = strtoull(configured, &end, 10);
-        if (*end || !value || value > UINT32_MAX) { fputs("invalid PGN record window\n", stderr); exit(2); }
-        quantum = (size_t)value;
+    size_t quantum = (size_t)8 << 20;
+    const os_config_t *cfg = os_config();
+    if (cfg->explicit_config && cfg->record_window_bytes > 0 && cfg->record_window_bytes <= UINT32_MAX) {
+        quantum = (size_t)cfg->record_window_bytes;
+    } else {
+        const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
+        if (configured && *configured) {
+            char *end; unsigned long long value = strtoull(configured, &end, 10);
+            if (*end || !value || value > UINT32_MAX) { fputs("invalid PGN record window\n", stderr); exit(2); }
+            quantum = (size_t)value;
+        } else if (cfg->record_window_bytes > 0 && cfg->record_window_bytes <= UINT32_MAX) {
+            quantum = (size_t)cfg->record_window_bytes;
+        }
     }
     int ended = 0; uint64_t offset = 0;
     table_pin(&file->witness.id); if (file->has_lineage) table_pin(&file->lineage.id);

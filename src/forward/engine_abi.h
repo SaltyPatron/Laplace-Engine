@@ -175,7 +175,29 @@ typedef struct {
     char     error[256];
 } LpEngineMoldResponse;
 
+typedef struct {
+    const char *config_path;
+    const char *profile;
+    const char *conninfo;
+    const char *tier0_path;
+    const char *flags_path;
+    const char *highway_path;
+    const char *chess_path;
+    const char *recipes_path;
+    const char *grammars_path;
+    const char *firmware_path;
+    const char *chess_firmware_path;
+    const char *manifest_path;
+    const char *ucd_path;
+    const char *syzygy_path;
+    const char *data_path;
+    const char *work_path;
+    int32_t     threads;
+    int32_t     abi_trace;
+} LpEngineConfig;
+
 LP_ENGINE_API LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap);
+LP_ENGINE_API LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap);
 LP_ENGINE_API int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out);
 LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);

@@ -42,6 +42,8 @@ void arg_oid_array(Args *a, const uint32_t *vals, size_t n);
 const DbBinding *db_contract_binding(PGconn *pg, char *err, size_t errsz);
 PGresult *db_call(PGconn *pg, LpSqlId id, Args *a);
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz);
+/* Use a single row from LP_SQL_READ_OPERATIONS on this read snapshot. */
+PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const char *json, int64_t max_rows);
 int db_exec_contract(PGconn *pg, LpSqlId id, Args *a);
 int db_exec_contract_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz);
 int db_tx(PGconn *pg, LpSqlId id);

@@ -250,8 +250,11 @@ static void table_add(LpTablebase *tb, const char *wdl_path){
     tb->t[tb->n++] = t;
 }
 const char *lp_tablebase_root(char *out, size_t cap){
-    const char *e = getenv("LAPLACE_SYZYGY"); if (e && *e) { snprintf(out, cap, "%s", e); return out; }
-    const char *d = getenv("LAPLACE_DATA"); snprintf(out, cap, "%s/Games/Chess/syzygy", d && *d ? d : "."); return out;
+    const os_config_t *c = os_config();
+    if (c->syzygy[0]) { snprintf(out, cap, "%s", c->syzygy); return out; }
+    const char *d = c->data[0] ? c->data : NULL;
+    snprintf(out, cap, "%s/Games/Chess/syzygy", d && *d ? d : ".");
+    return out;
 }
 LpTablebase *lp_tablebase_open(const char *root, int max_open){
     pthread_mutex_lock(&once_mu); if (!indices_ready) { indices_init(); indices_ready = 1; } pthread_mutex_unlock(&once_mu);

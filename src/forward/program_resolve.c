@@ -50,7 +50,15 @@ static void collect_spans(State *st, Bits anchors){
     }
 }
 
-void resolve_salience(State *st){
+/* Only the mask and alternate-frequency lookups are sets. At most one
+ * original and one Unicode case variant can be inserted per occurrence. */
+static int salience_key(lp_id *keys, int *count, const lp_id *id){
+    for (int i = 0; i < *count; i++) if (lp_id_eq(&keys[i], id)) return i;
+    keys[*count] = *id;
+    return (*count)++;
+}
+
+int resolve_salience(State *st){
     free(st->salience_rows); st->salience_rows = NULL; st->nsalience = 0;
     st->max_salience = 0.0; st->max_info_bits = 0.0; st->substrate_total = 0; st->nspans = 0;
     st->df_ready = 0; st->df_max = 0;
@@ -64,7 +72,7 @@ void resolve_salience(State *st){
     memset(st->occ_mask, 0, sizeof st->occ_mask);
     memset(st->has_occ_mask, 0, sizeof st->has_occ_mask);
     memset(st->oov_occ, 0, sizeof st->oov_occ);
-    if (!st->pg || st->nocc <= 0) return;
+    if (!st->pg || st->nocc <= 0) return 0;
 
     init_composed_words(st);
 
@@ -80,16 +88,16 @@ void resolve_salience(State *st){
         }
     }
 
-    lp_id q_occ[MAXOCC * 2]; int nq = 0;
-    lp_id cand_lower[MAXOCC]; int has_cand_lower[MAXOCC];
-    memset(has_cand_lower, 0, sizeof has_cand_lower);
+    lp_id keys[MAXOCC * 2]; int nkeys = 0;
+    int exact[MAXOCC], lower[MAXOCC];
+    for (int i = 0; i < st->nocc; i++) {
+        exact[i] = st->composed[i] ? salience_key(keys, &nkeys, &st->occ[i]) : -1;
+        lower[i] = -1;
+    }
+    int nexact = nkeys;
 
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
-        int dup = 0;
-        for (int k = 0; k < nq && !dup; k++) dup = lp_id_eq(&q_occ[k], &st->occ[i]);
-        if (!dup && nq < MAXOCC * 2) q_occ[nq++] = st->occ[i];
-
         /* Unicode case-variant probe (preserves exact content-addressed occ[i]; "King" != "king"). */
         if (st->prompt_text && st->occ_len[i] > 0 && st->occ_off[i] + st->occ_len[i] <= st->prompt_len) {
             const uint8_t *seg = st->prompt_text + st->occ_off[i];
@@ -111,102 +119,59 @@ void resolve_salience(State *st){
                     }
                     lp_id lid = lp_text_decompose(st->c, lbuf, ln, NULL, NULL).id;
                     free(lbuf);
-                    if (!lp_id_eq(&lid, &st->occ[i])) {
-                        cand_lower[i] = lid;
-                        has_cand_lower[i] = 1;
-                        int ldup = 0;
-                        for (int k = 0; k < nq && !ldup; k++) ldup = lp_id_eq(&q_occ[k], &lid);
-                        if (!ldup && nq < MAXOCC * 2) q_occ[nq++] = lid;
-                    }
+                    if (!lp_id_eq(&lid, &st->occ[i])) lower[i] = salience_key(keys, &nkeys, &lid);
                 }
             }
         }
     }
-    if (nq == 0) return;
+    if (!nkeys) return 0;
 
-    int nsal = 0;
-    st->work.db_probes++;
-    LpSalienceRow *rows = salience_of(st->pg, q_occ, nq,
+    int nsal = 0, nvariants = nkeys - nexact;
+    int64_t frequencies[MAXOCC * 2] = {0};
+    /* The server already shares posting lists by ID. It needs every
+     * occurrence, in order, to form neighboring pairs and normalize once. */
+    LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
         st->witness_scoped ? st->witness_scope : NULL,
-        st->witness_scoped ? st->nwitness_scope : 0, &nsal);
-    st->trips++;
-    st->work.rows_scanned += (uint64_t)nsal;
+        st->witness_scoped ? st->nwitness_scope : 0,
+        keys + nexact, nvariants, frequencies + nexact, &nsal);
+    st->trips++; st->work.db_probes++;
+    if (!rows || nsal != st->nocc) { free(rows); return -1; }
+    st->work.rows_scanned += (uint64_t)(nsal + nvariants);
     st->salience_rows = rows;
     st->nsalience = nsal;
+    st->df_ready = 1;
+    for (int i = 0; i < nsal; i++) {
+        if (rows[i].total > st->substrate_total) st->substrate_total = rows[i].total;
+        if (exact[i] >= 0) frequencies[exact[i]] = rows[i].df;
+    }
 
-    uint64_t q_masks[MAXOCC * 2]; uint8_t q_has_mask[MAXOCC * 2] = {0};
+    uint64_t masks[MAXOCC * 2]; uint8_t masked[MAXOCC * 2] = {0};
     /* A shared lexical union includes evidence outside a restricted view.
      * In that view only the scoped standing probes can resolve a role. */
     if (!st->witness_scoped) {
-        entity_masks_of(st->pg, q_occ, nq, q_masks, q_has_mask);
+        entity_masks_of(st->pg, keys, nkeys, masks, masked);
         st->trips++; st->work.db_probes++;
-    }
-    for (int k = 0; k < nq; k++) {
-        if (!q_has_mask[k]) continue;
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i]) continue;
-            if (lp_id_eq(&q_occ[k], &st->occ[i])) {
-                st->occ_mask[i] = q_masks[k];
-                st->has_occ_mask[i] = 1;
-            } else if (has_cand_lower[i] && lp_id_eq(&q_occ[k], &cand_lower[i]) && (!st->has_occ_mask[i] || st->occ_mask[i] == 0)) {
-                st->occ_mask[i] = q_masks[k];
-                st->has_occ_mask[i] = 1;
-            }
-        }
-    }
-
-    long lower_df[MAXOCC]; double lower_sal[MAXOCC]; double lower_ib[MAXOCC]; int found_lower[MAXOCC];
-    memset(lower_df, 0, sizeof lower_df);
-    memset(lower_sal, 0, sizeof lower_sal);
-    memset(lower_ib, 0, sizeof lower_ib);
-    memset(found_lower, 0, sizeof found_lower);
-
-    for (int r = 0; r < nsal; r++) {
-        if (rows[r].total > st->substrate_total) st->substrate_total = rows[r].total;
-        long row_df = rows[r].df > LONG_MAX ? LONG_MAX : (rows[r].df < 0 ? 0L : (long)rows[r].df);
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i]) continue;
-            if (lp_id_eq(&rows[r].id, &st->occ[i])) {
-                st->salience[i] = row_df > 0 ? rows[r].salience : 0.0;
-                st->info_bits[i] = row_df > 0 ? rows[r].info_bits : 0.0;
-                st->df[i] = row_df;
-                st->df_exact[i] = row_df;
-                st->df_ready = 1;
-            }
-            if (has_cand_lower[i] && lp_id_eq(&rows[r].id, &cand_lower[i])) {
-                found_lower[i] = 1;
-                lower_df[i] = row_df;
-                lower_sal[i] = row_df > 0 ? rows[r].salience : 0.0;
-                lower_ib[i] = row_df > 0 ? rows[r].info_bits : 0.0;
-            }
-        }
-        if (st->fw->multi_tier && rows[r].tier >= 2 && rows[r].span_lift > 0.0 &&
-            !lp_id_eq(&rows[r].id, &st->prompt) && st->nspans < MAXOCC) {
-            int dup = 0;
-            for (int i = 0; i < st->nocc && !dup; i++) dup = lp_id_eq(&st->occ[i], &rows[r].id);
-            for (int i = 0; i < st->nspans && !dup; i++) dup = lp_id_eq(&st->spans[i], &rows[r].id);
-            if (!dup) {
-                memset(&st->span_bits[st->nspans], 0, sizeof(Bits));
-                /* A lifted ID alone provides no occurrence offsets. */
-                st->spans[st->nspans++] = rows[r].id;
-            }
-        }
-    }
-    for (int i = 0; i < st->nocc; i++) {
-        if (!st->composed[i] || !has_cand_lower[i] || !found_lower[i] || lower_df[i] <= 0) continue;
-        if (st->df_exact[i] == 0 || (i == 0 && lower_df[i] > st->df_exact[i])) {
-            st->occ_lower[i] = cand_lower[i];
-            st->has_occ_lower[i] = 1;
-            if (st->df_exact[i] == 0 || (i == 0 && lower_ib[i] <= st->info_bits[i])) {
-                st->df[i] = lower_df[i];
-                if (st->df_exact[i] == 0 || lower_sal[i] < st->salience[i])
-                    st->salience[i] = lower_sal[i];
-                st->info_bits[i] = lower_ib[i];
-            }
-        }
     }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
+        int k = exact[i], alt = lower[i];
+        if ((!masked[k] || !masks[k]) && alt >= 0 && masked[alt]) k = alt;
+        if (masked[k]) {
+            st->occ_mask[i] = masks[k];
+            st->has_occ_mask[i] = 1;
+        }
+        const LpSalienceRow *row = &rows[i];
+        st->df_exact[i] = st->df[i] = row->df > LONG_MAX ? LONG_MAX : (long)row->df;
+        st->salience[i] = row->salience;
+        st->info_bits[i] = row->info_bits;
+        /* A case variant can supply a route for the original position.
+         * Its frequency does not replace the exact position's score. */
+        if (alt >= 0 && frequencies[alt] > 0 &&
+            (row->df == 0 || (i == 0 && frequencies[alt] > row->df))) {
+            st->occ_lower[i] = keys[alt];
+            st->has_occ_lower[i] = 1;
+            st->df[i] = frequencies[alt] > LONG_MAX ? LONG_MAX : (long)frequencies[alt];
+        }
         if (st->df[i] <= 0) {
             if (!st->witness_scoped || !st->has_occ_mask[i]) {
                 st->oov_occ[i] = 1;
@@ -239,6 +204,7 @@ void resolve_salience(State *st){
             if (st->composed[i] && st->salience[i] >= thresh) bit_set(&anchors, i);
         collect_spans(st, anchors);
     }
+    return 0;
 }
 
 static void apply_salience_roles(State *st, const double *best_upos_score){
@@ -721,7 +687,7 @@ void resolve_prompt_langs(State *st, Field *fd){
     if (st->nlang > 0 && lx->neq > 0 && st->pg && can_spend_probes(st, 1)) {
         int base_nl = st->nlang;
         for (int k = 0; k < lx->neq && st->nlang < 8; k++) {
-            if (st->nlang >= 2 && (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) && !can_spend_probes(st, 12))
+            if (st->nlang >= 2 && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && !can_spend_probes(st, 12))
                 break;
             int neq_h = 0;
             Hold *eh = holds_both_scoped(st->pg, st->lang, base_nl, &lx->eq[k],
@@ -824,6 +790,8 @@ void resolve_prompt_langs(State *st, Field *fd){
 
 void state_free(State *st){
     if (!st) return;
+    for (size_t i=0; i<st->activities.n; i++) free(st->activities.v[i]);
+    lp_vec_free(&st->activities);
     lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
     free(st->salience_rows);

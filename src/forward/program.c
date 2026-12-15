@@ -2,6 +2,8 @@
 #include "program_internal.h"
 #include "ooda.h"
 
+int lp_program_cli_times = 0;
+
 static const char *RK[R_KINDS] = { "strand", "follows", "discourse", "reached", "containment", "a later layer" };
 
 #define session_handle lp_program_session_handle
@@ -253,11 +255,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         blake3_hasher_finalize(&h, st->seed, 32);
     }
 
-    int want_times = getenv("LAPLACE_TIMES") != NULL;
+    int want_times = lp_program_cli_times || os_config()->times;
     double t_p0 = now();
     st->prompt_text = req->prompt_text;
     st->prompt_len = req->prompt_len;
-    resolve_salience(st);
+    if (resolve_salience(st)) {
+        snprintf(out->error, sizeof out->error, "turn: invalid or incomplete occurrence salience result");
+        reader_free(st->rd);
+        if (owns_pg) PQfinish(pg);
+        state_free(st); lp_text_free(c);
+        out->exit_code = 1;
+        return 1;
+    }
     elect_horizon = lp_fan_info_horizon(st->substrate_total, fw.fan);
     lp_program_set_elect_ctx(&fw, elect_horizon);
     double t_sal = now();
@@ -286,14 +295,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_id bkeys[MAXOCC * 3 + 2];
         int bocc[MAXOCC * 3 + 2];
         int nb = 0;
-        double sal_floor = fw.salience_floor > 0.0 ? fw.salience_floor : fw.lambda;
+        /* The same occurrence salience governs both passes, including
+         * when the caller selects unlimited work for a scoped read. */
+        double sal_floor = (fw.salience_floor > 0.0 ? fw.salience_floor : fw.lambda) * st->max_salience;
         double mean_r0 = lp_mean_composed_role(st);
         int n_anchor = 0;
         for (int i = 0; i < st->nocc; i++) {
             if (!st->composed[i]) continue;
             if (!st->witness_scoped && st->df_ready && st->df[i] == 0) continue;
             if (st->df_ready && st->df[i] > fw.fan && st->max_salience > 0.0 &&
-                st->salience[i] < sal_floor * st->max_salience) continue;
+                st->salience[i] < sal_floor) continue;
             n_anchor++;
         }
         for (int i = 0; i < st->nocc; i++) {
@@ -306,7 +317,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                                     (st->df_ready && st->df[i] > 0 && st->df[i] <= fw.fan) ||
                                     lp_is_anchor_occ(st, i, mean_r0);
             if (n_anchor > 0 && !is_salient_anchor && st->df_ready && st->df[i] > fw.fan &&
-                ((!st->witness_scoped) || (st->envelope && st->max_salience > 0.0 && st->salience[i] < sal_floor * st->max_salience))) {
+                (!st->witness_scoped || (st->max_salience > 0.0 && st->salience[i] < sal_floor))) {
                 st->ctx_hub[i] = 1;
                 continue;
             }
@@ -352,7 +363,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         if (can_spend_probes(st, 2))
             lp_program_couple_joint_anchors(st, &fd, elect_horizon);
-        if (st->nocc >= 2 && fw.nearest > 0 && can_spend_probes(st, 1) && !getenv("LAPLACE_COUPLE_SQL")) {
+        if (st->nocc >= 2 && fw.nearest > 0 && can_spend_probes(st, 1) && !os_config()->couple_sql) {
             int p_occ[MAXOCC]; for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
             nnear = shape_measured(st, st->occ, st->nocc, p_occ, hh, nh, near, 8);
         } else if (st->nocc >= 2 && fw.nearest > 0 && can_spend_probes(st, 2)) {

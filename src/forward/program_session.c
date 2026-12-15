@@ -1,5 +1,6 @@
 /* Session turn witnessing, deterministic NDJSON receipts, and CLI commands (`laplace said`, `laplace turn`). */
 #include "program_internal.h"
+#include <unistd.h>
 
 Ref lp_program_session_handle(const char *user, const char *session, Ref *who){
     *who = text_ref(CTX[0], (const uint8_t *)user, strlen(user));
@@ -97,6 +98,10 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             receipt_id(R, "id", &st->occ[i]);
             fprintf(R, ",\"tier\":%u,\"exact_probed\":%s,\"salience\":%.17g,\"info_bits\":%.17g",
                     st->occ_tier[i], st->key_probed[i] ? "true" : "false", st->salience[i], st->info_bits[i]);
+            if (i < st->nsalience && st->salience_rows) {
+                const LpSalienceRow *row = &st->salience_rows[i];
+                fprintf(R, ",\"span_lift\":%.17g,\"loss_contrast\":%.17g", row->span_lift, row->loss_contrast);
+            }
             if (st->key_probed[i]) fprintf(R, ",\"claim_saturated\":%s", st->key_saturated[i] ? "true" : "false");
             if (st->df_ready) fprintf(R, ",\"exact_df\":%ld", st->df_exact[i]);
             if (st->has_occ_lower[i]) receipt_id(R, "alternative_id", &st->occ_lower[i]);
@@ -233,8 +238,33 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *i
     if (claim && cell && lp_id_eq(claim, &cell->evidence) &&
         !lp_id_eq(&cell->lexical_source, &(lp_id){{0}})) {
         receipt_id(R, "lexical_concept", &cell->lexical_concept);
-        receipt_id(R, "lexical_source_claim", &cell->lexical_source);
-        receipt_id(R, "lexical_source_sense", &cell->lexical_from);
+        const ActivityProof *a=cell->activity_evidence;
+        if (a) {
+            fprintf(R,",\"inference\":{\"kind\":\"class_activity\",\"subject\":%d,\"predicate\":%d,\"object\":%d",
+                    a->subject,a->predicate,a->object);
+            receipt_id(R, "definition", &a->definition);
+            receipt_id(R, "description", &a->description);
+            receipt_id(R, "activity", &a->activity);
+            receipt_id(R, "phrase", &a->phrase);
+            if (!lp_id_eq(&a->subject_form, &(lp_id){{0}})) receipt_id(R, "subject_form", &a->subject_form);
+            if (!lp_id_eq(&a->object_form, &(lp_id){{0}})) receipt_id(R, "object_form", &a->object_form);
+            if (!lp_id_eq(&a->predicate_form, &(lp_id){{0}})) receipt_id(R, "predicate_form", &a->predicate_form);
+            if (!lp_id_eq(&a->example_form, &(lp_id){{0}})) receipt_id(R, "example_form", &a->example_form);
+            receipt_id(R, "subject_entry", &a->subject_entry);
+            receipt_id(R, "subject_sense", &a->subject_sense);
+            receipt_id(R, "subtype", &a->subtype);
+            receipt_id(R, "object_entry", &a->object_entry);
+            receipt_id(R, "object_sense", &a->object_sense);
+            receipt_id(R, "generalization", &a->generalization);
+            receipt_id(R, "category_entry", &a->category_entry);
+            receipt_id(R, "category_sense", &a->category_sense);
+            receipt_id(R, "membership", &a->membership);
+            receipt_id(R, "example_membership", &a->example_membership);
+            fputc('}',R);
+        } else {
+            receipt_id(R, "lexical_source_claim", &cell->lexical_source);
+            receipt_id(R, "lexical_source_sense", &cell->lexical_from);
+        }
         if (!lp_id_eq(&cell->lexical_to, &(lp_id){{0}}))
             receipt_id(R, "lexical_target_sense", &cell->lexical_to);
         else fputs(",\"lexical_definition\":true", R);
@@ -293,8 +323,17 @@ static uint8_t *said_text(const char *arg, int files, const char *what, size_t *
     return text;
 }
 
+static const char *default_turn_user(void){
+    const os_config_t *c = os_config();
+    if (c->db_role[0]) return c->db_role;
+    const char *u = getenv("USER");
+    if (u && *u) return u;
+    u = getenv("USERNAME");
+    return (u && *u) ? u : "user";
+}
+
 int cmd_said(int argc, char **argv){
-    const char *conninfo = laplace_db(), *fwp = NULL, *user = getenv("USER"), *session = NULL, *by = "Laplace", *receipt = NULL; int files = 0;
+    const char *conninfo = laplace_db(), *fwp = NULL, *user = default_turn_user(), *session = NULL, *by = "Laplace", *receipt = NULL; int files = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "--firmware", .kind = 's', .at = &fwp }, { .flag = "--as", .kind = 's', .at = &user }, { .flag = "--session", .kind = 's', .at = &session },
                                             { .flag = "--by", .kind = 's', .at = &by }, { .flag = "--files", .kind = 'b', .at = &files }, { .flag = "--receipt", .kind = 's', .at = &receipt }, { 0 } });
     if (a + 2 != argc) { fprintf(stderr, "usage: laplace said [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--by NAME] [--files] [--receipt FILE] prompt response\n"); return 2; }
@@ -358,9 +397,9 @@ static lp_id *turn_ids(const char *text, int *count){
 
 int cmd_turn(int argc, char **argv){
     const char *witness_ids = NULL, *watch_ids = NULL;
-    const char *conninfo = laplace_db(), *fwp = NULL, *user = getenv("USER"), *session = NULL, *receipt = NULL;
+    const char *conninfo = laplace_db(), *fwp = NULL, *user = default_turn_user(), *session = NULL, *receipt = NULL;
     const char *code_file = NULL, *code_lang = "c", *verify_cmd = NULL;
-    int read_only = 0, files = 0, write_back = 0, stream_receipt = 0; long long seedv = -1;
+    int read_only = 0, files = 0, write_back = 0, stream_receipt = 0, show_times = 0, want_unbounded = 0; long long seedv = -1;
     int a = opts(argc, argv, (const Opt[]){
         { .flag = "-d", .kind = 's', .at = &conninfo },
         { .flag = "--firmware", .kind = 's', .at = &fwp },
@@ -368,6 +407,8 @@ int cmd_turn(int argc, char **argv){
         { .flag = "--session", .kind = 's', .at = &session },
         { .flag = "--seed", .kind = 'l', .at = &seedv },
         { .flag = "--read", .kind = 'b', .at = &read_only },
+        { .flag = "--times", .kind = 'b', .at = &show_times },
+        { .flag = "--unbounded", .kind = 'b', .at = &want_unbounded },
         { .flag = "--watch-ids", .kind = 's', .at = &watch_ids },
         { .flag = "--witness-ids", .kind = 's', .at = &witness_ids },
         { .flag = "--files", .kind = 'b', .at = &files },
@@ -420,19 +461,23 @@ int cmd_turn(int argc, char **argv){
     }
     FILE *rcp = receipt ? fopen(receipt, "wb") : NULL;
     if (receipt && !rcp) { fprintf(stderr, "the receipt %s: %s\n", receipt, strerror(errno)); free(watch); free(scope); free(prompt_text); return 1; }
-    if (getenv("LAPLACE_TIMES")) setvbuf(stdout, NULL, _IONBF, 0);
+    lp_program_cli_times = show_times;
+    if (show_times || os_config()->times) setvbuf(stdout, NULL, _IONBF, 0);
 
-    lp_envelope cli_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
-    cli_env.max_wall_us = 10000000;
-    if (fw.emit > (int)cli_env.max_tokens_out) cli_env.max_tokens_out = (uint32_t)fw.emit;
-    const char *unbounded = getenv("LAPLACE_UNBOUNDED");
+    int unbounded = want_unbounded || os_config()->unbounded;
+    lp_envelope cli_env = lp_envelope_preset(unbounded
+                                            ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD);
+    if (cli_env.preset == LP_ENVELOPE_STANDARD) {
+        cli_env.max_wall_us = 10000000;
+        if (fw.emit > (int)cli_env.max_tokens_out) cli_env.max_tokens_out = (uint32_t)fw.emit;
+    }
     LpForwardRequest req = {
         .conninfo = conninfo, .fw = &fw, .prompt_text = prompt_text, .prompt_len = prompt_n,
         .user = user, .session = session, .responder = "Laplace", .seed_value = seedv,
         .read_only = read_only, .temperature = -1.0,
         .watch_ids = watch, .nwatch = nwatch,
         .witness_scope = scope, .nwitness_scope = nscope, .witness_scoped = scope != NULL,
-        .envelope = (unbounded && *unbounded) ? NULL : &cli_env,
+        .envelope = &cli_env,
         .trace_out = stream_receipt ? NULL : stdout, .receipt_out = stream_receipt ? stdout : rcp,
         .code_path = code_file, .code_lang = code_lang, .verify_cmd = verify_cmd, .write_file = write_back
     };

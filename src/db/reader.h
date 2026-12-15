@@ -16,7 +16,8 @@ typedef struct Reader Reader;
 
 /* Connections (pg.c), the one way a program that links the reader opens the database. */
 void db_conninfo_default(const char *conninfo);      /* the program's built-in conninfo, set once at its start */
-const char *laplace_db(void);                        /* LAPLACE_CONNINFO, else that default: a libpq connection string */
+void db_conninfo_override(const char *conninfo);     /* explicit CLI -d override (bare dbname or full conninfo) */
+const char *laplace_db(void);                        /* resolved conninfo: CLI -d, config/env, else built-in default */
 PGconn *db_connect(const char *conninfo);            /* exits with the server's message if it cannot */
 void db_connect_many(const char *conninfo, int n, PGconn **out);   /* n of them, opened together */
 const char *db_noted(void);                          /* the conninfo of the last db_connect (or db_note) */
@@ -70,6 +71,9 @@ typedef struct {
     double  info_bits, span_lift, loss_contrast, salience;
 } LpSalienceRow;
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout);
+/* One row per occurrence, in input order. Variant counts are separate from the trajectory. */
+LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,
+                                         const lp_id *variants,int nvariants,int64_t *variant_df,int *nout);
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout);
 void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out);
 void entity_masks_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has);

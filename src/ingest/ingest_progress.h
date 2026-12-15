@@ -115,9 +115,16 @@ static void progress_write(const char *event, File *file, const lp_id *source_id
     fputs("}\n", out); fflush(out);
 }
 
+static const char *ingest_cli_run_id = NULL;
+static const char *ingest_cli_progress_path = NULL;
+static void ingest_progress_set_cli(const char *run_id, const char *progress_path) {
+    ingest_cli_run_id = (run_id && *run_id) ? run_id : NULL;
+    ingest_cli_progress_path = (progress_path && *progress_path) ? progress_path : NULL;
+}
+
 static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64_t *sizes, int do_load) {
     memset(&ingest_progress, 0, sizeof ingest_progress);
-    const char *env_run = getenv("LAPLACE_INGEST_RUN_ID");
+    const char *env_run = ingest_cli_run_id ? ingest_cli_run_id : getenv("LAPLACE_INGEST_RUN_ID");
     if (env_run && *env_run && strlen(env_run) < sizeof ingest_progress.run_id)
         snprintf(ingest_progress.run_id, sizeof ingest_progress.run_id, "%s", env_run);
     else
@@ -136,7 +143,7 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
     ingest_progress.host[sizeof ingest_progress.host - 1] = 0;
 #endif
 
-    const char *path = getenv("LAPLACE_INGEST_PROGRESS_PATH");
+    const char *path = ingest_cli_progress_path ? ingest_cli_progress_path : getenv("LAPLACE_INGEST_PROGRESS_PATH");
     char auto_path[4200];
     if (path && *path) {
         ingest_progress.explicit_out = 1;
@@ -150,8 +157,7 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
         if (!ingest_progress.out) { perror("ingest progress"); return 1; }
     } else if (do_load > 0) {
         ingest_progress.explicit_out = 0;
-        const char *work = getenv("LAPLACE_WORK");
-        if (!work || !*work) work = getenv("LAPLACE_WORK_ROOT");
+        const char *work = os_config_var("LAPLACE_WORK");
         char runs_dir[4100];
         snprintf(runs_dir, sizeof runs_dir, "%s/logs/ingest/runs", (work && *work) ? work : ".");
         progress_mkdirs(runs_dir);

@@ -21,10 +21,10 @@ void start_loader(const char *conninfo, int requested){
     int available = col_i32(q, 0, 0); PQclear(q);
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
-    const char *pool = getenv("LAPLACE_DB_POOL_SIZE");
+    int pool_cfg = os_config()->db_pool_size;
     int default_cap = 8;
-    if (pool && atoi(pool) > 0) {
-        if (requested > atoi(pool)) requested = atoi(pool);
+    if (pool_cfg > 0) {
+        if (requested > pool_cfg) requested = pool_cfg;
     } else if (requested > default_cap) {
         /* Cap at 8 concurrent PG backends by default so live GiST/GIN indexes stay
          * contention-free while serving concurrent readers. */

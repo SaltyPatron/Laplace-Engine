@@ -75,8 +75,7 @@ static inline uint64_t hkey(const lp_id *id);
 static inline uint64_t tag_of(const lp_id *id);
 uint64_t table_end(void);
 void table_size(uint64_t bytes){
-    const char *e = getenv("LAPLACE_NODES_PER_MB");     /* measured: Universal Dependencies made 9,100 a MB */
-    uint64_t per = e ? strtoull(e, NULL, 10) : 32768;
+    uint64_t per = os_config()->nodes_per_mb ? os_config()->nodes_per_mb : 32768; /* measured: Universal Dependencies made 9,100 a MB */
     uint64_t want=2 * ((bytes >> 20) + 1) * per;
     uint64_t old=smask+1,end=slot ? table_end() : 0;
     if (want<2*end) want=2*end;

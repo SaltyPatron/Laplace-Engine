@@ -8,15 +8,18 @@
 #>
 param([string]$Exe = '', [string[]]$Heads = @(), [string[]]$Prompts = @('the bank of the river', 'I put my money in the bank', 'a dog barked at the cat', 'what is a dog'))
 $ErrorActionPreference = 'Stop'
-. D:\Libraries\load-env.ps1 *> $null; . D:\Repositories\Laplace\Laplace-Operations\laplace.env.ps1 *> $null
-$exe = if ($Exe) { $Exe } else { Join-Path $env:LAPLACE_BUILD 'Laplace-Engine\icx-release\laplace.exe' }
+$exe = if ($Exe) { $Exe } else {
+    $cmd = Get-Command laplace -ErrorAction SilentlyContinue
+    if ($cmd) { $cmd.Source } else { 'laplace' }
+}
+$where = & $exe --where | ConvertFrom-Json
+$work = if ($where.work) { $where.work } elseif ($env:LAPLACE_WORK) { $env:LAPLACE_WORK } else { [IO.Path]::GetTempPath() }
 $base = Get-Content (Join-Path $PSScriptRoot '..\firmware\program.firmware') -Raw
-$out = Join-Path $env:LAPLACE_WORK ("logs\ablate-" + (Get-Date).ToString('yyyyMMddTHHmmss')); New-Item -ItemType Directory -Force $out | Out-Null
-$env:LAPLACE_TIMES = '1'
+$out = Join-Path $work ("logs\ablate-" + (Get-Date).ToString('yyyyMMddTHHmmss')); New-Item -ItemType Directory -Force $out | Out-Null
 
 function Run([string]$label, [string]$fwText, [string]$prompt) {
     $fw = Join-Path $out ("$label.firmware"); Set-Content -Path $fw -Value $fwText -NoNewline
-    $t = Get-Date; $lines = & $exe turn --read --firmware $fw $prompt 2>&1 | ForEach-Object { "$_" }; $ms = ((Get-Date) - $t).TotalMilliseconds
+    $t = Get-Date; $lines = & $exe turn --read --times --firmware $fw $prompt 2>&1 | ForEach-Object { "$_" }; $ms = ((Get-Date) - $t).TotalMilliseconds
     $lines | Set-Content (Join-Path $out ("$label--" + ($prompt -replace '\W', '_') + '.txt'))
     $heads = ($lines | Where-Object { $_ -match '^\s+heads: (\d+) relations' } | Select-Object -First 1) -replace '.*heads: (\d+) relations.*', '$1'
     $picks = ($lines | Where-Object { $_ -match '^fork: \* ' } | ForEach-Object { ($_ -replace '^fork: \* ', '').Substring(0, [Math]::Min(48, ($_ -replace '^fork: \* ', '').Length)).Trim() }) -join ' | '

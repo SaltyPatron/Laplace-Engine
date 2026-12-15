@@ -5,15 +5,14 @@
   laplace_proto_* is refused before anything runs; the compiled-in default of both builds is laplace_proto_none.
 #>
 $ErrorActionPreference = 'Continue'                                      # the engine writes its progress on stderr
-if (-not $env:LAPLACE_SRC) { $env:LAPLACE_SRC = 'D:\Repositories\Laplace' }      # a task started on its own has no environment of ours
-. D:\Libraries\load-env.ps1 *> $null                                      # the developer shell: oneAPI's run-time DLLs
+if (-not $env:LAPLACE_SRC) { $env:LAPLACE_SRC = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) }
+. (Join-Path $env:LAPLACE_SRC 'Laplace-Operations\toolchain\windows\devshell.ps1') *> $null
 . (Join-Path $env:LAPLACE_SRC 'Laplace-Operations\laplace.env.ps1') *> $null
-$env:LAPLACE_DATA = 'D:/Data/Ingest'                                        # the corpora, whatever the environment held before
 $env:LAPLACE_CONNINFO = 'host=127.0.0.1 port=5432 user=laplace dbname=laplace_proto_none'
 $env:PATH = "$env:LAPLACE_PG_DIR\bin;$env:LAPLACE_ICU_DIR\bin64;$env:LAPLACE_ZLIB_DIR\bin;$env:PATH"
 $script:Psql = Join-Path $env:LAPLACE_PG_DIR 'bin\psql.exe'
-$script:BuildA = 'D:\Libraries\build\Laplace\wt-engine-asbuilt'           # origin/main as built: provenance in the attestation table
-$script:BuildB = 'D:\Libraries\build\Laplace\wt-engine-contain2'          # this branch: provenance by containment
+$script:BuildA = Join-Path $env:LAPLACE_BUILD 'wt-engine-asbuilt'         # origin/main as built: provenance in the attestation table
+$script:BuildB = Join-Path $env:LAPLACE_BUILD 'wt-engine-contain2'        # this branch: provenance by containment
 
 function Conn([string]$db) {
     if ($db -notmatch '^laplace_proto_[a-z0-9_]+$') { throw "not a scratch database: $db" }

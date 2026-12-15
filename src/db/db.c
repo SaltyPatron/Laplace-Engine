@@ -367,9 +367,8 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
      * This sizes concurrency only; it never excludes input or changes identity. */
     uint64_t payload=0;
     for(size_t i=0;i<count;i++) payload+=row_payload_bytes(rows+i);
-    /* LAPLACE_PUBLISH_GRAIN_BYTES sizes that window (as the record and working-set windows are sized); 4 MiB by default. */
-    uint64_t grain=(uint64_t)1<<22;const char *grain_setting=getenv("LAPLACE_PUBLISH_GRAIN_BYTES");
-    if(grain_setting && *grain_setting){char *end;unsigned long long g=strtoull(grain_setting,&end,10);if(!*end && g)grain=g;}
+    /* publish_grain_bytes / LAPLACE_PUBLISH_GRAIN_BYTES sizes that window; 4 MiB by default. */
+    uint64_t grain = os_config()->publish_grain_bytes ? os_config()->publish_grain_bytes : ((uint64_t)1 << 22);
     uint64_t wanted=payload/grain;
     unsigned lanes=wanted<(uint64_t)writer.ncopy?(unsigned)wanted:(unsigned)writer.ncopy;
     if(!lanes)lanes=1;

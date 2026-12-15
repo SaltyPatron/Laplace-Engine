@@ -116,7 +116,14 @@ static const Param
     MOLD_TIED = { "tie_embeddings", "--tie-embeddings", ARG_FLAG, NULL, "tie output unembedding to token embeddings" },
     CODE_FILE  = { "code_file", "--code-file", ARG_PATH, NULL, "source file for closed-loop OODA verification & repair" },
     CODE_LANG  = { "lang", "--lang", ARG_TEXT, "c", "source grammar language (c, cpp, csharp, python)" },
-    VERIFY_CMD = { "verify_cmd", "--verify-cmd", ARG_TEXT, NULL, "toolchain verification command (ToolchainVerification = 0.90)" };
+    VERIFY_CMD = { "verify_cmd", "--verify-cmd", ARG_TEXT, NULL, "toolchain verification command (ToolchainVerification = 0.90)" },
+    TIMES      = { "times", "--times", ARG_FLAG, NULL, "print per-stage timings during the forward pass" },
+    UNBOUNDED  = { "unbounded", "--unbounded", ARG_FLAG, NULL, "run with the unlimited execution envelope" },
+    BATCH_MB   = { "batch_mb", "--batch-mb", ARG_INT, NULL, "ingest batch memory budget in MiB" },
+    TRUNKS     = { "trunks", "--trunks", ARG_FLAG, NULL, "print each ingested file trunk ID to stderr" },
+    INGEST_ONE = { "one", "--one", ARG_FLAG, NULL, "ingest named sources directly without spawning prerequisite runs" },
+    RUN_ID     = { "run_id", "--run-id", ARG_TEXT, NULL, "explicit ingest run UUID for journal tracking" },
+    PROGRESS   = { "progress", "--progress", ARG_PATH, NULL, "explicit JSONL progress journal output path" };
 
 /* ---- the operations */
 #define END { NULL, 0, NULL, NULL }
@@ -127,7 +134,7 @@ static const Arg A_TIER0[] = { O(UCD), O(OUT_T0), END };
 static const Arg A_FLAGS[] = { O(UCD), O(OUT_FL), END };
 static const Arg A_HIGHWAY[] = { O(OUT_HW), O(FINGERPRINT), O(IDENTITIES), END };
 static const Arg A_CHESS[] = { O(OUT_CH), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(CH_VERIFY), O(CH_PRINT), { &CH_WHAT, ARG_MANY, NULL, NULL }, END };
-static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES),
+static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES), O(BATCH_MB), O(TRUNKS), O(INGEST_ONE), O(RUN_ID), O(PROGRESS),
                                 { &WHAT, ARG_MANY, NULL, NULL }, END };
 static const Arg A_WITNESS[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), { &WITNESS_AS, ARG_REQUIRED, NULL, NULL }, { &CLASS, ARG_REQUIRED, NULL, NULL }, O(LINEAGE), O(WITNESS_ROOT), O(NO_LOAD), O(CLAIMS),
                                  { &STATED, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
@@ -142,8 +149,8 @@ static const Arg A_STRUCTURE[] = { { &NODES, 0, NULL, "60" }, { &LAYOUT, ARG_REQ
 static const Arg A_TREE[] = { O(RECIPES), O(GRAMMAR), { &NODES, 0, NULL, "400" }, { &FILE_, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_TEXT[] = { O(SEGMENTS), { &TEXT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_FIRMWARE[] = { O(FIRMWARE), O(FW_OPERATION), END };
-static const Arg A_PULL[] = { O(CONNINFO), O(FIRMWARE), O(SEED), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
-static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(WITNESS_IDS), O(WATCH_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
+static const Arg A_PULL[] = { O(CONNINFO), O(FIRMWARE), O(SEED), O(TIMES), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
+static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(TIMES), O(UNBOUNDED), O(WITNESS_IDS), O(WATCH_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_SAID[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(BY), O(AS_FILES), O(RECEIPT), { &PROMPT, ARG_REQUIRED, NULL, NULL }, { &RESPONSE, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_HOP[] = { O(CONNINFO), { &LIMIT, 0, NULL, "24" }, O(FIRMWARE), O(FAN), O(K),
                              { &TEXT, ARG_REQUIRED | ARG_MANY, "text | subject predicate object (? for a part left open)", NULL }, END };

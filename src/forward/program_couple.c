@@ -81,7 +81,9 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     }
     int allow_knn = fw->nearest > 0 && obs_in_h0 < 4 && can_spend_probes(st, 4);
     if (allow_knn) {
-        int knn_k = (st->envelope && fw->nearest > 64) ? 64 : fw->nearest;
+        /* The forward pass has already applied the caller's row budget to
+         * this copy of the firmware. Unlimited also has an envelope. */
+        int knn_k = fw->nearest;
         double *pc = malloc(sizeof(double) * 4 * (size_t)n);
         uint8_t *hc = malloc((size_t)n);
         program_coords(st, ids, n, pc, hc);
@@ -117,7 +119,10 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
             PQclear(q); args_free(&a);
             int ng = 0; Hold *g = nq ? paths_of(st->pg, gid, nq, &ng) : NULL;
             if (nq) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ng; }
-            for (int i = 0; i < ng && nh < nh0 + fw->fan + 1; i++) h[nh++] = g[i];
+            for (int i = 0; i < ng; i++) {
+                if (nh < nh0 + fw->fan + 1) h[nh++] = g[i];
+                else free(g[i].path);
+            }
             free(g); free(gid);
         }
         free(pc); free(hc);
@@ -126,7 +131,7 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     lp_idmap *seen = lp_idmap_new();
     int *pick = malloc(sizeof(int) * (size_t)(nh ? nh : 1)), np_ = 0;
     lp_idmap *verts = lp_idmap_new();
-    int max_cand = (st->envelope && fw->nearest > 0) ? fw->nearest : 256;
+    int max_cand = fw->nearest > 0 ? fw->nearest : 256;
     for (int i = 0; i < nh && np_ < max_cand; i++) {
         if (h[i].claim || lp_id_eq(&h[i].entity, &st->prompt) ||
             lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len))
@@ -634,7 +639,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep){
     if (!n) return 0;
     const Firmware *fw = st->fw;
-    if (!getenv("LAPLACE_COUPLE_SQL")) {
+    if (!os_config()->couple_sql) {
         lp_id *keys = malloc(sizeof(lp_id) * (size_t)n);
         int *of = malloc(sizeof(int) * (size_t)n), nk = 0;
         for (int o = 0; o < n; o++) {
@@ -721,7 +726,7 @@ int follows(State *st, Next *out, int cap){
 int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep){
     if (n < 2 || keep <= 0) return 0;
     const Firmware *fw = st->fw;
-    if (!getenv("LAPLACE_COUPLE_SQL")) {
+    if (!os_config()->couple_sql) {
         lp_id *keys = malloc(sizeof(lp_id) * (size_t)n); int nk = 0;
         for (int i = 0; i < n; i++) if (lp_tier0_codepoint(T0, &ids[i]) < 0) keys[nk++] = ids[i];
         int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;

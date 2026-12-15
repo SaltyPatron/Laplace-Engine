@@ -9,13 +9,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *abi_env_or(const char *name, const char *dflt){
-    const char *v = getenv(name);
-    return v && *v ? v : dflt;
+static char abi_recipes[4096], abi_grammars[4096], abi_ucd[4096], abi_firmware[4096];
+static int abi_trace_enabled = 0;
+
+const char *laplace_recipes(void){
+    if (abi_recipes[0]) return abi_recipes;
+    const os_config_t *c = os_config();
+    return c->recipes[0] ? c->recipes : LAPLACE_RECIPES_DEFAULT;
 }
-const char *laplace_recipes(void){ return abi_env_or("LAPLACE_RECIPES", LAPLACE_RECIPES_DEFAULT); }
-const char *laplace_grammars(void){ return abi_env_or("LAPLACE_GRAMMARS", LAPLACE_GRAMMARS_DEFAULT); }
-const char *laplace_ucd(void){ return abi_env_or("LAPLACE_UCD", LAPLACE_UCD_DEFAULT); }
+const char *laplace_grammars(void){
+    if (abi_grammars[0]) return abi_grammars;
+    const os_config_t *c = os_config();
+    return c->grammars[0] ? c->grammars : LAPLACE_GRAMMARS_DEFAULT;
+}
+const char *laplace_ucd(void){
+    if (abi_ucd[0]) return abi_ucd;
+    const os_config_t *c = os_config();
+    return c->ucd[0] ? c->ucd : LAPLACE_UCD_DEFAULT;
+}
 
 struct LpEngineHandle {
     pthread_mutex_t mu;
@@ -54,7 +65,7 @@ static void resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, siz
         snprintf(buf, cap, "%s", req->firmware_path);
         return;
     }
-    const char *base = firmware_path();
+    const char *base = abi_firmware[0] ? abi_firmware : firmware_path();
     if (req->model_name && *req->model_name &&
         (!strcmp(req->model_name, "coding") || !strcmp(req->model_name, "deductive") ||
          !strcmp(req->model_name, "inductive") || !strcmp(req->model_name, "abductive") ||
@@ -80,9 +91,27 @@ static PGconn *ensure_pg_locked(LpEngineHandle *h){
     return h->pg;
 }
 
-LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap){
+LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap){
     if (err && err_cap) err[0] = 0;
     db_conninfo_default(LAPLACE_CONNINFO_DEFAULT);
+    const char *cfg_path = (cfg && cfg->config_path && *cfg->config_path) ? cfg->config_path : NULL;
+    const char *cfg_prof = (cfg && cfg->profile && *cfg->profile) ? cfg->profile : NULL;
+    if (!os_config_init(cfg_path, cfg_prof, err, err_cap)) {
+        if (err && err_cap && !err[0]) snprintf(err, err_cap, "configuration initialization failed");
+        return NULL;
+    }
+    if (cfg) {
+        if (cfg->tier0_path || cfg->flags_path || cfg->highway_path || cfg->chess_path) {
+            lp_configure_caches(cfg->tier0_path, cfg->flags_path, cfg->highway_path, cfg->chess_path, 1);
+        }
+        if (cfg->recipes_path && *cfg->recipes_path) snprintf(abi_recipes, sizeof abi_recipes, "%s", cfg->recipes_path);
+        if (cfg->grammars_path && *cfg->grammars_path) snprintf(abi_grammars, sizeof abi_grammars, "%s", cfg->grammars_path);
+        if (cfg->ucd_path && *cfg->ucd_path) snprintf(abi_ucd, sizeof abi_ucd, "%s", cfg->ucd_path);
+        if (cfg->firmware_path && *cfg->firmware_path) snprintf(abi_firmware, sizeof abi_firmware, "%s", cfg->firmware_path);
+        abi_trace_enabled = cfg->abi_trace ? 1 : os_config()->abi_trace;
+    } else {
+        abi_trace_enabled = os_config()->abi_trace;
+    }
     tier0_open(NULL);
     table_init();
     ctx_open(1);
@@ -93,10 +122,13 @@ LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap){
         return NULL;
     }
     pthread_mutex_init(&h->mu, NULL);
+    const char *conninfo = (cfg && cfg->conninfo && *cfg->conninfo) ? cfg->conninfo : laplace_db();
     if (conninfo && *conninfo) {
-        h->conninfo = strdup(conninfo);
+        char resolved[4096];
+        os_config_resolve_conninfo(conninfo, resolved, sizeof resolved);
+        h->conninfo = strdup(resolved);
         char derr[256] = "";
-        h->pg = db_try_err(conninfo, derr, sizeof derr);
+        h->pg = db_try_err(h->conninfo, derr, sizeof derr);
         if (!h->pg) {
             if (err && err_cap) snprintf(err, err_cap, "%s", derr[0] ? derr : "failed to connect to PostgreSQL");
             free(h->conninfo);
@@ -104,9 +136,15 @@ LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap){
             free(h);
             return NULL;
         }
-        db_note(conninfo);
+        db_note(h->conninfo);
     }
     return h;
+}
+
+LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap){
+    LpEngineConfig cfg = { 0 };
+    cfg.conninfo = conninfo;
+    return lp_engine_init_config(&cfg, err, err_cap);
 }
 
 typedef struct {
@@ -257,7 +295,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .ndiscourse = ndisc,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
-        .trace_out = getenv("LAPLACE_ABI_TRACE") ? stderr : NULL,
+        .trace_out = (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
         .code_path = req->code_path,
         .code_text = req->code_text,
         .code_len = req->code_len,

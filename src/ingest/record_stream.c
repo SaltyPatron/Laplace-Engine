@@ -70,7 +70,7 @@ static int has_cross_record_keys(const Say *s){
     return 0;
 }
 static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint64_t byte_at){
-    int prof = getenv("LAPLACE_PROFILE_INGEST") != NULL;
+    int prof = os_config()->profile_ingest;
     double tp_next = 0, tp_collect = 0, tp_bind = 0, tp_dbind = 0, tp_exec = 0, tp_merge = 0, tp_dfin = 0;
     uint64_t n_recs = 0, n_wins = 0, n_bind_iters = 0;
     SRecord batch[RECORD_WINDOW];
@@ -301,16 +301,23 @@ static void read_records(RecordPipeline *pipeline){
     if (independent && layout->g.scope_count && !scopes) { fputs("cannot create packaging scope stream\n", stderr); pipeline->failed = 1; }
     if (independent && !scopes && layout->g.has_context && !context) { fputs("cannot create packaging header stream\n", stderr); pipeline->failed = 1; }
     size_t quantum = (size_t)32 << 20;
-    const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
-    if (configured && *configured) {
-        char *end; unsigned long long value = strtoull(configured, &end, 10);
-        if (*end || !value || value > UINT32_MAX) { fputs("LAPLACE_RECORD_WINDOW_BYTES must be in 1..UINT32_MAX\n", stderr); exit(2); }
-        quantum = (size_t)value;
+    const os_config_t *rcfg = os_config();
+    if (rcfg->explicit_config && rcfg->record_window_bytes > 0 && rcfg->record_window_bytes <= UINT32_MAX) {
+        quantum = (size_t)rcfg->record_window_bytes;
+    } else {
+        const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
+        if (configured && *configured) {
+            char *end; unsigned long long value = strtoull(configured, &end, 10);
+            if (*end || !value || value > UINT32_MAX) { fputs("LAPLACE_RECORD_WINDOW_BYTES must be in 1..UINT32_MAX\n", stderr); exit(2); }
+            quantum = (size_t)value;
+        } else if (rcfg->record_window_bytes > 0 && rcfg->record_window_bytes <= UINT32_MAX) {
+            quantum = (size_t)rcfg->record_window_bytes;
+        }
     }
     uint64_t ordinal = 0, source_row = 0, byte_at = 0;
     size_t header_mark = 0; int has_header = 0, first = 1;
     SayScratch headers = {0}; lp_buf buffer = {0};
-    int rprof = getenv("LAPLACE_PROFILE_INGEST") != NULL;
+    int rprof = os_config()->profile_ingest;
     double rt_fill = 0, rt_parse = 0, rt_win = 0, rt_eof_dfin = 0;
     do {
         size_t target = independent ? quantum : UINT32_MAX;

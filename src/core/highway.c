@@ -68,7 +68,7 @@ static int edge_cmp(const void *x, const void *y){ const Edge *a = x, *b = y; in
  * their own, versioned with the manifests (manifest/slots/LIST.tsv): a type the registry holds keeps its slot; a type
  * no resource lists any longer keeps its slot, retired (a tombstone: never reused); a new type takes the next slot.
  * The order the resources happen to be read in decides nothing. */
-static const char *manifest_dir(void){ const char *e = getenv("LAPLACE_MANIFEST"); return e && *e ? e : LAPLACE_MANIFEST_DEFAULT; }
+static const char *manifest_dir(void){ const os_config_t *c = os_config(); return c->manifest[0] ? c->manifest : LAPLACE_MANIFEST_DEFAULT; }
 static int lists_read(Hw *h){
     char path[4200],line[1024]; snprintf(path,sizeof path,"%s/slots/lists.tsv",manifest_dir());
     FILE *f=fopen(path,"r"); if (!f) { perror(path); return 0; }

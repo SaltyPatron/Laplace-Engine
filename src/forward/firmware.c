@@ -23,7 +23,8 @@ static const char *firmware_file(const char *path){
 }
 
 const char *firmware_path(void){
-    const char *e = getenv("LAPLACE_FIRMWARE"); if (e && *e) return firmware_file(e);
+    const os_config_t *c = os_config();
+    if (c->firmware[0]) return firmware_file(c->firmware);
     static _Thread_local char p[4200]; snprintf(p, sizeof p, "%s/../firmware/program.firmware", laplace_recipes()); return p;
 }
 
@@ -277,6 +278,10 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
             else fw.nequiv = k_ - 1;
         } else if ((!strcmp(tok, "up") || !strcmp(tok, "language")) && in == FW_TRANSLATE) {
             rc = fw_fail(err, err_cap, 2, "%s:%d: %s: translate reads its way from the recipe's own declarations: lexicalization RECIPE THING LANGUAGE CONCEPT\n", fw.path, line, tok);
+        } else if (!strcmp(tok, "activity") && in == FW_PULL) {
+            rc = names_chk(fw.activity, &fw.nactivity, FW_CHAIN, fw.path, line, err, err_cap);
+            if (!rc && fw.nactivity < 4)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: activity FORM SUPERCLASS MEMBERSHIP RELATION...\n", fw.path, line);
         } else if (!strcmp(tok, "up") && in == FW_PULL) {
             char *nm; fw.nup = 0;
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
@@ -390,6 +395,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->up[i], &fw->id.up[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngloss_predicate; i++)
         rc = firmware_name_chk(c, fw, fw->gloss_predicate[i], &fw->id.gloss_rel[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nactivity; i++)
+        rc = firmware_name_chk(c, fw, fw->activity[i], &fw->id.activity[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nsense_predicate; i++)
         rc = firmware_name_chk(c, fw, fw->sense_predicate[i], &fw->id.sense_rel[i], err, err_cap);
     for (int i = 0; i < 2; i++) if (fw->language[i][0]) fw->id.language[i] = NAMED(fw->language[i]);

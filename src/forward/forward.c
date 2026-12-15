@@ -8,6 +8,7 @@
  * The lookups are the ones hop and fills make: the container index finds what holds an entity, O(log N), and the set
  * is read, O(K). Nothing here changes a standing, and nothing here is a record: the choice is the firmware's. */
 #include "query.h"
+#include <unistd.h>
 #include <inttypes.h>
 #include <arpa/inet.h>
 #include <math.h>
@@ -22,12 +23,14 @@ static void show_claim(Reader *rd, const Claim *c, const char *lead){
     printf("]\n");
 }
 int cmd_pull(int argc, char **argv){
-    const char *conninfo = laplace_db(), *fwp = NULL; int a = 1; unsigned seed = 0; int seeded = 0;
+    const char *conninfo = laplace_db(), *fwp = NULL; int a = 1; unsigned seed = 0; int seeded = 0, show_times = 0;
     for (; a < argc - 1 && argv[a][0] == '-' && argv[a][1]; a++) {
         if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
         else if (!strcmp(argv[a], "--firmware") && a + 1 < argc) fwp = argv[++a];
         else if (!strcmp(argv[a], "--seed") && a + 1 < argc) { seed = (unsigned)strtoul(argv[++a], NULL, 10); seeded = 1; }
+        else if (!strcmp(argv[a], "--times")) show_times = 1;
     }
+    if (show_times) setenv("LAPLACE_TIMES", "1", 1);
     if (a >= argc) { fprintf(stderr, "usage: laplace pull [-d conninfo] [--firmware FILE] [--seed N] prompt\n"); return 2; }
     double T = now(); if (!seeded) seed = (unsigned)(T * 1e6);
     Firmware fw = firmware_for(fwp, FW_PULL);

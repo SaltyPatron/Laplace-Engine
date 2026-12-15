@@ -1,0 +1,101 @@
+/* Shared scoped evidence reads for construction and lexical projection. */
+#ifndef LAPLACE_PROGRAM_EVIDENCE_H
+#define LAPLACE_PROGRAM_EVIDENCE_H
+#include "program_internal.h"
+
+typedef struct {
+    lp_id id, a, rel, b;
+    double confidence, policy_weight;
+} Strand;
+typedef lp_vec(Strand) Strands;
+typedef struct {
+    const Strand *label, *role, *class_link, *mapping;
+    int alias;
+} RolePath;
+typedef struct {
+    State *st;
+    const lp_id *schema;
+    const lp_bank *upos;
+    const lp_highway *hw;
+    Strands lemmas, senses, slots, links, predicates, mappings, pairs, annotations;
+    lp_id focus_claim;
+    lp_vec(RolePath) roles;
+    int exhausted, saturated;
+} Evidence;
+
+static inline int eq(lp_id a, lp_id b){ return lp_id_eq(&a, &b); }
+static inline int missing(lp_id id){ return eq(id, (lp_id){{0}}); }
+static inline lp_id pair_id(lp_id a, lp_id b){
+    lp_id parts[2] = {a,b}, id;
+    lp_id_compose(parts, 2, &id);
+    return id;
+}
+static inline lp_id triple_id(lp_id a, lp_id r, lp_id b){
+    lp_id parts[3] = {a,r,b}, id;
+    lp_id_compose(parts, 3, &id);
+    return id;
+}
+static inline int allowed(const Evidence *e, lp_id rel){
+    lp_id parts[3] = { {{0}}, rel, {{0}} };
+    return head_read(e->st->fw, parts, 3) && strand_weight(e->st->fw, e->st->fw->id.weigh, parts, 3) > 0;
+}
+static inline int tag(const Evidence *e, int i, unsigned slot){
+    const lp_tier0_record *r = lp_highway_at(e->hw, e->upos->list, slot);
+    return r && eq(e->st->role_read[i], r->id);
+}
+static inline int possible(const Evidence *e, int i, unsigned slot){
+    return tag(e, i, slot) || (e->st->has_occ_mask[i] && lp_mask_has(e->st->occ_mask[i], e->upos, slot));
+}
+static inline int room(Evidence *e){
+    if (!e->exhausted && !require_probes(e->st, 1)) e->exhausted = 1;
+    return !e->exhausted;
+}
+
+/* An indexed probe, batched by operand. Keep the exact claim behind every
+ * usable edge. A restricted turn never falls back to global standings. */
+static inline void collect(Evidence *e, lp_idmap *keys, const lp_id *rel, Strands *dest){
+    State *st = e->st;
+    int nk = (int)lp_idmap_count(keys);
+    if (!nk || (rel && !allowed(e, *rel)) || !room(e)) return;
+    int nh = 0;
+    int *hub = calloc((size_t)nk * 2, sizeof *hub);
+    Hold *h = holds_relations_scoped(st->pg, lp_idmap_keys(keys), nk, rel, st->fw->fan,
+        st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
+    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
+    for (int i = 0; i < nk; i++) if (hub[i*2]) e->saturated = 1;
+    for (int i = 0; i < nh; i++) {
+        if (!h[i].claim || !h[i].stood || h[i].matches <= 0 || h[i].r.rating <= LP_GLICKO_RATING) continue;
+        lp_path p = lp_path_of(h[i].path, (size_t)h[i].path_len);
+        if (p.n != 2 && p.n != 3) continue;
+        lp_id v[3];
+        for (uint32_t j = 0; j < p.n; j++) v[j] = lp_path_id(p, j);
+        if (!head_read(st->fw, v, p.n) || (rel && (p.n != 3 || !eq(v[1], *rel)))) continue;
+        double w = strand_weight(st->fw, st->fw->id.weigh, v, (int)p.n);
+        if (!(w > 0)) continue;
+        Strand x = { h[i].entity, v[0], p.n == 3 ? v[1] : (lp_id){{0}}, v[p.n-1],
+                     lp_confidence(&h[i].r, st->fw->k), w };
+        lp_push(dest, x);
+    }
+    free(hub);
+    holds_free(h, nh);
+}
+static inline void remember_annotation(Evidence *e,lp_id claim, const lp_rating *rating){
+    Strand s={.id=claim,.confidence=lp_confidence(rating,e->st->fw->k),.policy_weight=1};
+    lp_push(&e->annotations,s);
+}
+static inline void probe(Evidence *e, lp_id *ids, int n, uint8_t *yes){
+    State *st = e->st;
+    memset(yes, 0, (size_t)n);
+    if (!n || !room(e)) return;
+    lp_rating *rs = malloc((size_t)n * sizeof *rs);
+    standings_of_ids(st->pg, ids, n, st->witness_scope, st->nwitness_scope, st->witness_scoped, rs, NULL, yes);
+    st->work.db_probes++; st->trips++;
+    for (int i = 0; i < n; i++) {
+        if (yes[i]) st->work.rows_scanned++;
+        if (!yes[i] || !(rs[i].rating > LP_GLICKO_RATING)) yes[i] = 0;
+        else remember_annotation(e,ids[i],&rs[i]);
+    }
+    free(rs);
+}
+
+#endif

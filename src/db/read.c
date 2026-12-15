@@ -139,52 +139,64 @@ Hold *holds_pair_capped_scoped(PGconn *pg,const lp_id *a,const lp_id *b,int cap,
                                const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
     return holds_both_capped_scoped(pg,a,1,b,cap,witnesses,nwitnesses,scoped,nout);
 }
-LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout){
+static LpSalienceRow *read_salience(PGconn *pg,LpSqlId query,const lp_id *ids,int n,
+                                     const lp_id *scope,int nscope,const lp_id *variants,
+                                     int nv,int64_t *variant_df,int *nout){
     *nout=0;
-    if(!pg || !occ || nocc<=0)return NULL;
+    if(!pg || !ids || n<=0 || nv<0 || (nv && (!variants || !variant_df)))return NULL;
     Args args={0};
-    arg_ids(&args,occ,(size_t)nocc);
-    arg_ids(&args,scope,(size_t)(scope && nscope>0?nscope:0));
-    PGresult *rows=db_call(pg,LP_SQL_SALIENCE,&args);
+    arg_ids(&args,ids,(size_t)n);
+    if(query!=LP_SQL_SALIENCE_DF)arg_ids(&args,scope,(size_t)(scope && nscope>0?nscope:0));
+    if(nv)arg_ids(&args,variants,(size_t)nv);
+    PGresult *rows=db_call(pg,query,&args);
+    args_free(&args);
+    if(!rows)return NULL;
     int nr=PQntuples(rows);
-    LpSalienceRow *out=calloc((size_t)(nr?nr:1),sizeof *out);
+    LpSalienceRow *out=nr==n+nv?calloc((size_t)n,sizeof *out):NULL;
+    if(!out){ PQclear(rows);return NULL; }
+    for(int i=0;i<nv;i++)variant_df[i]=-1;
+    /* A repeated handle can have a different span lift at each position.
+     * Neither ID equality alone nor physical result order identifies a row. */
     for(int r=0;r<nr;r++){
-        out[r].ord=col_i32(rows,r,0);
-        out[r].id=*col_id(rows,r,1);
-        out[r].tier=col_i16(rows,r,2);
-        out[r].df=col_i64(rows,r,3);
-        out[r].total=col_i64(rows,r,4);
-        out[r].info_bits=col_f64(rows,r,5);
-        out[r].span_lift=col_f64(rows,r,6);
-        out[r].loss_contrast=col_f64(rows,r,7);
-        out[r].salience=col_f64(rows,r,8);
+        int variant=nv && col_bool(rows,r,9);
+        int ord=col_i32(rows,r,0);
+        if(ord<=0 || ord>(variant?nv:n))goto invalid;
+        int i=ord-1;
+        const lp_id *id=col_id(rows,r,1);
+        if(!lp_id_eq(id,variant?&variants[i]:&ids[i]))goto invalid;
+        if(variant){
+            if(variant_df[i]!=-1)goto invalid;
+            variant_df[i]=col_i64(rows,r,3);
+            if(variant_df[i]<0)goto invalid;
+            continue;
+        }
+        if(out[i].ord)goto invalid;
+        out[i].ord=ord;
+        out[i].id=*id;
+        out[i].tier=col_i16(rows,r,2);
+        out[i].df=col_i64(rows,r,3);
+        out[i].total=col_i64(rows,r,4);
+        out[i].info_bits=col_f64(rows,r,5);
+        out[i].span_lift=col_f64(rows,r,6);
+        out[i].loss_contrast=col_f64(rows,r,7);
+        out[i].salience=col_f64(rows,r,8);
     }
-    PQclear(rows);args_free(&args);
-    *nout=nr;
+    PQclear(rows);
+    *nout=n;
     return out;
+invalid:
+    free(out);PQclear(rows);return NULL;
+}
+LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,
+                                         const lp_id *variants,int nvariants,int64_t *variant_df,int *nout){
+    LpSqlId query=nvariants?LP_SQL_SALIENCE_WITH_VARIANTS:LP_SQL_SALIENCE;
+    return read_salience(pg,query,occ,nocc,scope,nscope,variants,nvariants,variant_df,nout);
+}
+LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout){
+    return salience_with_variants_of(pg,occ,nocc,scope,nscope,NULL,0,NULL,nout);
 }
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout){
-    *nout=0;
-    if(!pg || !ids || nids<=0)return NULL;
-    Args args={0};
-    arg_ids(&args,ids,(size_t)nids);
-    PGresult *rows=db_call(pg,LP_SQL_SALIENCE_DF,&args);
-    int nr=PQntuples(rows);
-    LpSalienceRow *out=calloc((size_t)(nr?nr:1),sizeof *out);
-    for(int r=0;r<nr;r++){
-        out[r].ord=col_i32(rows,r,0);
-        out[r].id=*col_id(rows,r,1);
-        out[r].tier=col_i16(rows,r,2);
-        out[r].df=col_i64(rows,r,3);
-        out[r].total=col_i64(rows,r,4);
-        out[r].info_bits=col_f64(rows,r,5);
-        out[r].span_lift=col_f64(rows,r,6);
-        out[r].loss_contrast=col_f64(rows,r,7);
-        out[r].salience=col_f64(rows,r,8);
-    }
-    PQclear(rows);args_free(&args);
-    *nout=nr;
-    return out;
+    return read_salience(pg,LP_SQL_SALIENCE_DF,ids,nids,NULL,0,NULL,0,NULL,nout);
 }
 void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out){
     if(claims_out && n>0)memset(claims_out,0,sizeof(int64_t)*(size_t)n);

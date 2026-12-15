@@ -143,6 +143,14 @@ static void test_predicate_policy(void){
     }
     assert(lp_id_eq(&candidate->evidence, &claim) && proposal.conf == 0.4);
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
+    state->polarity[3]=-1;
+    assert(!lp_program_joint_proposals(state,&field,&proposal,1,single));
+    bit_set(&candidate->support,3);
+    assert(lp_program_joint_proposals(state,&field,&proposal,1,single));
+    bit_set(&candidate->neg_support,3);
+    assert(!lp_program_joint_proposals(state,&field,&proposal,1,single));
+    candidate->support=candidate->neg_support=(Bits){0};
+    state->polarity[3]=1;
     /* A lower-salience question still needs evidence at its own
      * occurrence. Neither a repeated handle nor pooled support suffices. */
     state->occ[4] = state->occ[0];
@@ -497,15 +505,15 @@ static AbiVtable load_abi_dll(const char *path){
 
 /* Read-only comparison against a selected installed or candidate DLL.
  * Never pass a database credential in argv or return private text. */
-static int abi_read(const char *library, const char *session, const char *prompt){
+static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset){
     AbiVtable abi = load_abi_dll(library);
     const char *conn = getenv("LAPLACE_CONNINFO");
     if (!conn || !*conn) return 2;
     char err[512] = "", hex[33];
     LpEngineHandle *h = abi.init(conn, err, sizeof err);
     if (!h) { fputs("Failed to open the selected Engine database\n", stderr); return 1; }
-    lp_envelope env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
-    env.max_wall_us = 10000000;
+    lp_envelope env = lp_envelope_preset(preset);
+    if (preset == LP_ENVELOPE_STANDARD) env.max_wall_us = 10000000;
     LpEngineTurnRequest req = { .user="transfer-check", .session=session, .prompt=prompt,
         .firmware_path=firmware_path(), .read_only=1, .seed=1, .temperature=-1, .envelope=&env };
     LpEngineTurnResponse out = {0};
@@ -514,6 +522,9 @@ static int abi_read(const char *library, const char *session, const char *prompt
         printf("ABI_RESULT {\"prompt\":\"%s\",", (lp_id_hex(&out.prompt_id, hex), hex));
         lp_id_hex(&out.decision_id, hex);
         printf("\"decision\":\"%s\",", hex);
+        printf("\"probes\":%llu,\"rows\":%llu,\"truncated\":%s,",
+               (unsigned long long)out.work.db_probes, (unsigned long long)out.work.rows_scanned,
+               out.work.truncated ? "true" : "false");
         lp_id_hex(&out.program_id, hex);
         printf("\"program\":\"%s\",\"steps\":[", hex);
         for (uint32_t i = 0; i < out.nsteps; i++) {
@@ -1331,20 +1342,28 @@ static void test_forward_unicode_and_multiclause(void){
         assert(firmware_load_checked("program", FW_PULL, &pfw, perr, sizeof perr) == 0 && perr[0] == 0);
         assert(pfw.nlateral_relation >= 10);
     }
-    printf("[PASS] Language-agnostic Unicode realization/echo, firmware lateral, & multi-clause RECOUPLE verified\n");
+    printf("[PASS] Unicode realization and echo, clause formatting, stopping rule and lateral firmware parsing\n");
 }
 
 int main(int argc, char **argv){
-    int chess_only = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--chess-only")) chess_only = 1;
+    int chess_only = argc == 2 && !strcmp(argv[1], "--chess-only");
+    int policy_only = argc == 2 && !strcmp(argv[1], "--predicate-policy");
+    int read_standard = argc == 5 && !strcmp(argv[1], "--abi-read");
+    int read_unlimited = argc == 5 && !strcmp(argv[1], "--abi-read-unlimited");
+    /* A malformed read command must never fall through into fixture writes. */
+    if (argc > 1 && !chess_only && !policy_only && !read_standard && !read_unlimited) {
+        fputs("Expected --predicate-policy, --chess-only, or --abi-read[-unlimited] library session prompt\n", stderr);
+        return 2;
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     db_conninfo_default(LAPLACE_CONNINFO_DEFAULT);
     tier0_open(NULL);
     table_init();
     ctx_open(1);
 
-    if (argc == 5 && !strcmp(argv[1], "--abi-read")) return abi_read(argv[2], argv[3], argv[4]);
-    if (argc == 2 && !strcmp(argv[1], "--predicate-policy")) {
+    if (read_standard || read_unlimited)
+        return abi_read(argv[2], argv[3], argv[4], read_unlimited ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD);
+    if (policy_only) {
         test_predicate_policy();
         return 0;
     }

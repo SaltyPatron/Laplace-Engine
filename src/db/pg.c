@@ -78,13 +78,23 @@ int opts(int argc, char **argv, const Opt *o){
  * LAPLACE_CONNINFO, else the default the program was built with (db_conninfo_default, set once at its start). */
 static const char *conninfo_default = "";
 static char noted_conn[8192];
+static char cli_conn_override[4096];
 void db_conninfo_default(const char *conninfo){ conninfo_default = conninfo ? conninfo : ""; }
-const char *laplace_db(void){ const char *v = getenv("LAPLACE_CONNINFO"); return v && *v ? v : conninfo_default; }
+void db_conninfo_override(const char *conninfo){
+    if (!conninfo || !*conninfo) { cli_conn_override[0] = 0; return; }
+    os_config_resolve_conninfo(conninfo, cli_conn_override, sizeof cli_conn_override);
+}
+const char *laplace_db(void){
+    if (cli_conn_override[0]) return cli_conn_override;
+    const os_config_t *c = os_config();
+    if (c->conninfo[0]) return c->conninfo;
+    return conninfo_default;
+}
 const char *db_noted(void){ return noted_conn; }
 void db_note(const char *conninfo){
     if (!conninfo) conninfo = "";
     /* pool_open passes db_noted(), which is this buffer: copying it onto itself is undefined */
-    if (conninfo != noted_conn) snprintf(noted_conn, sizeof noted_conn, "%s", conninfo);
+    if (conninfo != noted_conn) os_config_resolve_conninfo(conninfo, noted_conn, sizeof noted_conn);
 }
 static PGconn *connect_one(const char *conninfo){
     PGconn *pg = PQconnectdb(conninfo);
@@ -112,7 +122,9 @@ PGconn *db_read(const char *conninfo){
 }
 PGconn *db_try_err(const char *conninfo, char *err, size_t err_cap){
     if (err && err_cap) err[0] = '\0';
-    PGconn *pg = PQconnectdb(conninfo ? conninfo : "");
+    char resolved[4096];
+    const char *eff = (conninfo && *conninfo) ? os_config_resolve_conninfo(conninfo, resolved, sizeof resolved) : "";
+    PGconn *pg = PQconnectdb(eff);
     if (PQstatus(pg) != CONNECTION_OK) {
         if (err && err_cap) snprintf(err, err_cap, "%s", PQerrorMessage(pg));
         PQfinish(pg);

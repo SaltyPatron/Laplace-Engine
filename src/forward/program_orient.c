@@ -187,7 +187,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         }
         int hub[128], nh = 0;
         int scan_fan = fw->fan;
-        if (rounds > 1 && (!st->envelope || st->envelope->preset <= LP_ENVELOPE_STANDARD) && scan_fan > 256) scan_fan = 256;
+        if (rounds > 1 && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && scan_fan > 256) scan_fan = 256;
         Hold *hh = holds_capped_scoped(st->pg, ids, m, scan_fan, 1, 1,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;

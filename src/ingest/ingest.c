@@ -13,6 +13,8 @@
 #include <fcntl.h>
 #include <sys/statvfs.h>
 #include "ingest_progress.h"
+
+static int cli_trunks_flag = 0;
 /* A file is a semantic object, not a persistence boundary. Keep the ordinary
  * grammar stream and file assembly, but share their Native working window
  * across files. The caller's resource plan supplies a resident-byte budget;
@@ -150,7 +152,7 @@ static int source_file_ready(void *context, File *file){
     }
     if (source->loading && !streamed) source->database_seconds += now() - start;
     if (!source->loading) progress_file("file-composed", file);
-    if (!file->partial && getenv("LAPLACE_TRUNKS")) { char id[33]; id_text(&file->trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, file->path); }
+    if (!file->partial && (cli_trunks_flag || os_config()->trunks)) { char id[33]; id_text(&file->trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, file->path); }
     return 0;
 }
 static const uint64_t *by_size_of;                                    /* the batch's files, longest first, ties in the order given */
@@ -224,7 +226,10 @@ static const char *ingesting;
 const char *ingest_database(void){ return ingesting ? ingesting : laplace_db(); }
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
-    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0; const char *of = NULL; extern int load_whole;
+    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0;
+    int cli_trunks = 0, cli_one = 0; long long cli_batch_mb = 0;
+    const char *cli_run_id = NULL, *cli_progress = NULL;
+    const char *of = NULL; extern int load_whole;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-t", .kind = 's', .at = &t0p }, { .flag = "-r", .kind = 's', .at = &rdir }, { .flag = "-j", .kind = 'i', .at = &threads },
         { .flag = "-s", .kind = 's', .at = &of },                                                       /* the files named are this source's: a part of it at a time */
         { .flag = "--highway", .kind = 'b', .at = &highway },
@@ -235,7 +240,14 @@ int cmd_ingest(int argc, char **argv){
         { .flag = "--claims", .kind = 'b', .at = &show_claims },                                        /* what the recipes attest, as text; nothing is loaded */
         { .flag = "--claims-tsv", .kind = 'b', .at = &tsv_claims },                                     /* --claims for a machine: a claim a line, its parts between tabs */
         { .flag = "--entities", .kind = 'b', .at = &entities },                                         /* what the recipes would record, entities and claims; nothing is loaded */
+        { .flag = "--batch-mb", .kind = 'l', .at = &cli_batch_mb },
+        { .flag = "--trunks", .kind = 'b', .at = &cli_trunks },
+        { .flag = "--one", .kind = 'b', .at = &cli_one },
+        { .flag = "--run-id", .kind = 's', .at = &cli_run_id },
+        { .flag = "--progress", .kind = 's', .at = &cli_progress },
         { 0 } });
+    ingest_progress_set_cli(cli_run_id, cli_progress);
+    cli_trunks_flag = cli_trunks;
     ingesting = conninfo;
     if (catalog || list) {
         if (a < argc || of || highway || show_claims || tsv_claims || entities || do_load != 1 || (catalog && list)) {
@@ -297,7 +309,7 @@ int cmd_ingest(int argc, char **argv){
     /* A bare declared source keeps its meaning when the current directory has
      * the same name. Explicit ./ or absolute paths still select file input. */
     { int named = 0; for (int i = a; i < argc; i++) { int k = 0; while (k < nsrc && !source_named(&src[k], argv[i])) k++; named += k < nsrc; }
-      if (named && named == argc - a && !of && !getenv("LAPLACE_INGEST_ONE")) {   /* sources by name: each its own run, in recipes/order, after everything it comes after */
+      if (named && named == argc - a && !of && !cli_one && !os_config()->ingest_one) {   /* sources by name: each its own run, in recipes/order, after everything it comes after */
           int *want = calloc((size_t)nsrc, sizeof(int)); for (int i = a; i < argc; i++) for (int k = 0; k < nsrc; k++) if (source_named(&src[k], argv[i])) want[k] = 1;
           for (int k = nsrc - 1; k >= 0; k--) if (want[k]) for (int x = 0; x < src[k].nafter; x++) for (int j = 0; j < k; j++) if (!strcmp(src[j].name, src[k].after[x]) && !want[j]) want[j] = 2;   /* sources is in order: what one comes after is before it; 2: wanted only as what another comes after (ingest_every passes it over when it is recorded) */
           int rc = ingest_every(a, argv, src, nsrc, rec, nrec, want); free(want); return rc; } }
@@ -379,15 +391,18 @@ int cmd_ingest(int argc, char **argv){
     /* ---- a batch at a time: decomposed on every core, recomposed and compared, recorded, and the table emptied for
      * the next. A file too long for one batch is read a stretch at a time, if its records can be parted. */
     t = now();
-    uint64_t batch = (uint64_t)(getenv("LAPLACE_BATCH_MB") ? atoll(getenv("LAPLACE_BATCH_MB")) : 1024) << 20;
+    uint64_t batch_mb = cli_batch_mb > 0 ? (uint64_t)cli_batch_mb : (os_config()->batch_mb ? os_config()->batch_mb : 1024u);
+    uint64_t batch = batch_mb << 20;
     uint64_t bytes = 0, nev = 0; int done = 0, exact = 0, mism = 0, batches = 0; double t_dec = 0, t_rec = 0; LoadStats st = { 0 };
     Fold *fold = fold_new();                                                  /* cumulative evidence, updated in PostgreSQL as each batch flows */
-    uint64_t working_bytes = batch;
-    const char *working_setting = getenv("LAPLACE_WORKING_SET_BYTES");
-    if (working_setting && *working_setting) {
-        char *end; errno=0; unsigned long long value=strtoull(working_setting,&end,10);
-        if (errno || *end || *working_setting=='-' || !value) { fputs("LAPLACE_WORKING_SET_BYTES must be a positive byte budget\n",stderr); return 2; }
-        working_bytes=(uint64_t)value;
+    uint64_t working_bytes = os_config()->working_set_bytes ? os_config()->working_set_bytes : batch;
+    if (!(os_config()->explicit_config && os_config()->working_set_bytes > 0)) {
+        const char *working_setting = getenv("LAPLACE_WORKING_SET_BYTES");
+        if (working_setting && *working_setting) {
+            char *end; errno=0; unsigned long long value=strtoull(working_setting,&end,10);
+            if (errno || *end || *working_setting=='-' || !value) { fputs("LAPLACE_WORKING_SET_BYTES must be a positive byte budget\n",stderr); return 2; }
+            working_bytes=(uint64_t)value;
+        }
     }
     PGconn *batch_pg = NULL;
     StreamWindow window = {.conninfo=conninfo, .pg=&batch_pg, .threads=threads, .fold=fold, .stats=&st, .budget=working_bytes};
@@ -416,7 +431,7 @@ int cmd_ingest(int argc, char **argv){
     uint64_t stream_threshold = batch / 4u;
     if (stream_threshold > (UINT64_C(512) << 20)) stream_threshold = (UINT64_C(512) << 20);
     int allow_whole_file_parallel = (do_load && nfiles >= 2 &&
-                                     !getenv("LAPLACE_RECORD_WINDOW_BYTES") && !getenv("LAPLACE_STREAM_BUDGET_BYTES"));
+                                     !os_config()->record_window_bytes && !os_config()->stream_budget_bytes);
     for (int a0 = 0; a0 < nfiles; ) {
         int b0 = a0; uint64_t sum = 0;
         int streamable_a0 = !files[a0].known && !files[a0].skipped && recipe_record_streamable(files[a0].recipe);
@@ -428,7 +443,7 @@ int cmd_ingest(int argc, char **argv){
         if (!streaming && do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
         if (streaming) {
             b0 = a0 + 1;
-            sum = getenv("LAPLACE_RECORD_WINDOW_BYTES") ? strtoull(getenv("LAPLACE_RECORD_WINDOW_BYTES"), NULL, 10) : (UINT64_C(32) << 20);
+            sum = os_config()->record_window_bytes ? os_config()->record_window_bytes : (UINT64_C(32) << 20);
             uint64_t target_slots_bytes = working_bytes / 8u;
             if (target_slots_bytes > (UINT64_C(256) << 20)) target_slots_bytes = (UINT64_C(256) << 20);
             if (sum < target_slots_bytes) sum = target_slots_bytes;
@@ -501,7 +516,7 @@ int cmd_ingest(int argc, char **argv){
             if (files[i].known || files[i].skipped) continue;
             if (files[i].exact) exact++;
             else { mism++; fprintf(stderr, "  %s: does not recompose\n", files[i].path); }
-            if (!files[i].partial && getenv("LAPLACE_TRUNKS")) { char id[33]; id_text(&files[i].trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, files[i].path); }
+            if (!files[i].partial && (cli_trunks || os_config()->trunks)) { char id[33]; id_text(&files[i].trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, files[i].path); }
         }
         t_rec += now() - td;
         if (mism) { CLOSE_BATCH_PG(); fputs("ingest: source verification failed; no witness is published\n", stderr); progress_end("failed", NULL, "source verification failed: byte mismatch"); return 1; }

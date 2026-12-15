@@ -2,6 +2,7 @@
 #include "laplace/os.h"
 #include "libpq-events.h"
 #include <limits.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -496,6 +497,31 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
         return NULL;
     }
     return r;
+}
+
+/* Unlike a fixed contract, the installed read operation's record type is
+ * known only after discovery. Identifiers and the output projection come
+ * from the catalog. Client values travel as a single bound JSON record. */
+PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const char *json, int64_t max_rows) {
+    if (!pg || !catalog || PQresultStatus(catalog) != PGRES_TUPLES_OK ||
+        PQntuples(catalog) != 1 || PQnfields(catalog) != 6 || max_rows < 0 || max_rows == INT64_MAX)
+        return NULL;
+    int count = atoi(PQgetvalue(catalog, 0, 1));
+    if (count < 0 || (count && (!json || PQgetisnull(catalog, 0, 4)))) return NULL;
+    lp_buf sql = {0};
+    lp_buf_fmt(&sql, "SELECT row_to_json(v) FROM (SELECT %s FROM ", PQgetvalue(catalog, 0, 5));
+    if (count) lp_buf_fmt(&sql, "pg_catalog.jsonb_to_record($1::jsonb) AS x(%s), LATERAL ", PQgetvalue(catalog, 0, 4));
+    lp_buf_fmt(&sql, "%s(", PQgetvalue(catalog, 0, 3));
+    for (int i = 0; i < count; i++) lp_buf_fmt(&sql, "%sx.a%d", i ? "," : "", i + 1);
+    lp_buf_cstr(&sql, ") AS r) AS v");
+    /* One extra row distinguishes an exact fit from a truncated response. */
+    if (max_rows) lp_buf_fmt(&sql, " LIMIT %" PRId64, max_rows + 1);
+    lp_buf_byte(&sql, 0);
+    const char *values[] = {json};
+    PGresult *result = PQexecParams(pg, (char *)sql.b, count ? 1 : 0, NULL, values, NULL, NULL, 0);
+    db_traffic_count_command();
+    lp_buf_free(&sql);
+    return result;
 }
 
 PGresult *db_call(PGconn *pg, LpSqlId id, Args *a) {
