@@ -96,6 +96,11 @@ jobs:
           . Laplace-Operations/laplace.env
           . /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true
           export LAPLACE_OPERATIONS="$GITHUB_WORKSPACE/Laplace-Operations"
+          derived_sources=$(python3 -c 'import glob,json; print("\n".join(sorted({json.load(open(p))["source"] for p in glob.glob("Laplace-Engine/recipes/formats/grammars/*/derivation.json")})))')
+          if [ -n "$derived_sources" ]; then
+            mapfile -t derived_list <<<"$derived_sources"
+            bash Laplace-Operations/grammars.sh fetch "$LAPLACE_GRAMMAR_SRC" "${derived_list[@]}"
+          fi
           compiled_grammars="$LAPLACE_BUILD/Laplace-Engine/grammars"
           bash Laplace-Engine/tools/build_grammars.sh Laplace-Engine/recipes/formats/grammars "$compiled_grammars"
           python3 Laplace-Operations/installation/artifact_store.py --prepared "$LAPLACE_PREPARED_GRAMMARS" --compiled "$compiled_grammars" --output "$LAPLACE_GRAMMARS"
