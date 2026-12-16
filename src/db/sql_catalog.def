@@ -477,7 +477,7 @@ LP_SQL(CHESS_PLAYER, 5,
 LP_SQL(CHESS_PLAYERS, 3,
     "SELECT @extschema@.laplace_chess_players($1::text, $2::int4, $3::int4)")
 LP_SQL(CHESS_CONTINUATIONS, 3,
-    "SELECT ordinal, child_pos, games, rating, deviation, confidence FROM @extschema@.laplace_chess_continuations($1::bytea, ARRAY(SELECT b::bytea FROM unnest($2::@extschema@.blake3[]) AS b), $3::int4)")
+    "SELECT ordinal, child_pos, games, rating, deviation, confidence FROM @extschema@.laplace_chess_continuations($1::bytea, $2::bytea[], $3::int4)")
 LP_SQL(CLAIMS_EACH_MATCHES, 4,
     "SELECT i, entity, path, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[])")

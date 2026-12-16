@@ -798,10 +798,25 @@ static void probe_unbiased_continuations(
     double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out)
 {
     if (!pg || !pid || !child_ids || nm <= 0) return;
+    const uint8_t *child_ptrs[256];
+    size_t child_lens[256];
+    const uint8_t **ptrs = (nm <= 256) ? child_ptrs : malloc(sizeof(const uint8_t *) * (size_t)nm);
+    size_t *lens = (nm <= 256) ? child_lens : malloc(sizeof(size_t) * (size_t)nm);
+    if (!ptrs || !lens) {
+        if (ptrs && ptrs != child_ptrs) free(ptrs);
+        if (lens && lens != child_lens) free(lens);
+        return;
+    }
+    for (int i = 0; i < nm; i++) {
+        ptrs[i] = child_ids[i].b;
+        lens[i] = sizeof(lp_id);
+    }
     Args a = { 0 };
     arg_raw(&a, pid->b, sizeof(lp_id));
-    arg_ids(&a, child_ids, (size_t)nm);
+    arg_bytea_array(&a, ptrs, lens, (size_t)nm);
     arg_i32(&a, 128);
+    if (ptrs != child_ptrs) free(ptrs);
+    if (lens != child_lens) free(lens);
     PGresult *q = db_call_try(pg, LP_SQL_CHESS_CONTINUATIONS, &a, NULL, 0);
     args_free(&a);
     if (!q) return;

@@ -34,11 +34,22 @@ typedef struct {
     char *expanded;
 } ContractPlan;
 
+#define LP_READ_OP_CACHE_MAX 64
+
+typedef struct {
+    char *sig;
+    int has_limit;
+    int ready;
+    char stmt_name[16];
+} ReadOpPlan;
+
 typedef struct {
     PGconn *pg;
     int has_binding;
     DbBinding binding;
     ContractPlan plans[LP_SQL_COUNT];
+    ReadOpPlan read_ops[LP_READ_OP_CACHE_MAX];
+    int n_read_ops;
 } ContractConn;
 
 typedef struct {
@@ -225,6 +236,12 @@ static void conn_clear_locked(ContractConn *s) {
         free(s->plans[i].expanded);
         s->plans[i].expanded = NULL;
     }
+    for (int i = 0; i < s->n_read_ops; i++) {
+        free(s->read_ops[i].sig);
+        s->read_ops[i].sig = NULL;
+        s->read_ops[i].ready = 0;
+    }
+    s->n_read_ops = 0;
     if (s->binding.native_schema) PQfreemem((void *)s->binding.native_schema);
     if (s->binding.postgis_schema) PQfreemem((void *)s->binding.postgis_schema);
     s->binding = (DbBinding){ 0 };
@@ -514,13 +531,60 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
 
 /* Unlike a fixed contract, the installed read operation's record type is
  * known only after discovery. Identifiers and the output projection come
- * from the catalog. Client values travel as a single bound JSON record. */
+ * from the catalog. Client values travel as a single bound JSON record.
+ * Up to LP_READ_OP_CACHE_MAX distinct (signature, has_limit) shapes are
+ * prepared per connection to avoid repeated parse/analyze/plan overhead. */
 PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const char *json, int64_t max_rows) {
     if (!pg || !catalog || PQresultStatus(catalog) != PGRES_TUPLES_OK ||
         PQntuples(catalog) != 1 || PQnfields(catalog) != 6 || max_rows < 0 || max_rows == INT64_MAX)
         return NULL;
     int count = atoi(PQgetvalue(catalog, 0, 1));
     if (count < 0 || (count && (!json || PQgetisnull(catalog, 0, 4)))) return NULL;
+    const char *sig = PQgetvalue(catalog, 0, 0);
+    int has_limit = max_rows > 0 ? 1 : 0;
+
+    const char *values[2] = { NULL, NULL };
+    int nparams = 0;
+    char lim_buf[32];
+    if (count) values[nparams++] = json;
+    if (has_limit) {
+        snprintf(lim_buf, sizeof lim_buf, "%" PRId64, max_rows + 1);
+        values[nparams++] = lim_buf;
+    }
+
+    ContractConn *st = contract_conn(pg);
+    ReadOpPlan *slot = NULL;
+    if (sig && *sig) {
+        for (int i = 0; i < st->n_read_ops; i++) {
+            if (st->read_ops[i].has_limit == has_limit && strcmp(st->read_ops[i].sig, sig) == 0) {
+                slot = &st->read_ops[i];
+                break;
+            }
+        }
+        if (!slot && st->n_read_ops < LP_READ_OP_CACHE_MAX) {
+            int idx = st->n_read_ops++;
+            slot = &st->read_ops[idx];
+            slot->sig = strdup(sig);
+            slot->has_limit = has_limit;
+            slot->ready = 0;
+            snprintf(slot->stmt_name, sizeof slot->stmt_name, "lp_ro%02d", idx);
+            if (!slot->sig) {
+                st->n_read_ops--;
+                slot = NULL;
+            }
+        }
+    }
+
+    if (slot && slot->ready) {
+        PGresult *result = PQexecPrepared(pg, slot->stmt_name, nparams, nparams ? values : NULL, NULL, NULL, 0);
+        db_traffic_count_command();
+        const char *sqlstate = result ? PQresultErrorField(result, PG_DIAG_SQLSTATE) : NULL;
+        if (!sqlstate || strcmp(sqlstate, "26000") != 0)
+            return result;
+        PQclear(result);
+        slot->ready = 0;
+    }
+
     lp_buf sql = {0};
     lp_buf_fmt(&sql, "SELECT row_to_json(v) FROM (SELECT %s FROM ", PQgetvalue(catalog, 0, 5));
     if (count) lp_buf_fmt(&sql, "pg_catalog.jsonb_to_record($1::jsonb) AS x(%s), LATERAL ", PQgetvalue(catalog, 0, 4));
@@ -528,18 +592,26 @@ PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const ch
     for (int i = 0; i < count; i++) lp_buf_fmt(&sql, "%sx.a%d", i ? "," : "", i + 1);
     lp_buf_cstr(&sql, ") AS r) AS v");
     /* One extra row distinguishes an exact fit from a truncated response. */
-    const char *values[2] = { NULL, NULL };
-    int nparams = 0;
-    char lim_buf[32];
-    if (count) values[nparams++] = json;
-    if (max_rows) {
-        snprintf(lim_buf, sizeof lim_buf, "%" PRId64, max_rows + 1);
-        values[nparams++] = lim_buf;
-        lp_buf_fmt(&sql, " LIMIT $%d::bigint", nparams);
-    }
+    if (has_limit) lp_buf_fmt(&sql, " LIMIT $%d::bigint", nparams);
     lp_buf_byte(&sql, 0);
-    PGresult *result = PQexecParams(pg, (char *)sql.b, nparams, NULL, nparams ? values : NULL, NULL, NULL, 0);
-    db_traffic_count_command();
+
+    PGresult *result = NULL;
+    if (slot) {
+        PGresult *prep = PQprepare(pg, slot->stmt_name, (char *)sql.b, nparams, NULL);
+        if (prep && PQresultStatus(prep) == PGRES_COMMAND_OK) {
+            PQclear(prep);
+            slot->ready = 1;
+            result = PQexecPrepared(pg, slot->stmt_name, nparams, nparams ? values : NULL, NULL, NULL, 0);
+            db_traffic_count_command();
+        } else {
+            PQclear(prep);
+            result = PQexecParams(pg, (char *)sql.b, nparams, NULL, nparams ? values : NULL, NULL, NULL, 0);
+            db_traffic_count_command();
+        }
+    } else {
+        result = PQexecParams(pg, (char *)sql.b, nparams, NULL, nparams ? values : NULL, NULL, NULL, 0);
+        db_traffic_count_command();
+    }
     lp_buf_free(&sql);
     return result;
 }
