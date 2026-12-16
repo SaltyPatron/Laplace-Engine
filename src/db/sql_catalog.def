@@ -60,10 +60,14 @@ LP_SQL(WITNESS_TRUST_ALL, 0,
     "SELECT witness FROM @extschema@.laplace_witness_trust()")
 LP_SQL(ATTESTED, 1,
     "SELECT claim, trunk, games, tokens, score, \"position\", trust, witness FROM @extschema@.laplace_attested($1::@extschema@.blake3[])")
-LP_SQL(ATTESTED_FILTERED, 2,
+LP_SQL(ATTESTED_WITNESS, 1,
     "SELECT claim, trunk, games, tokens, score, \"position\", trust, witness"
-    " FROM @extschema@.laplace_attested($1::@extschema@.blake3[], $2::boolean)"
-    " WHERE witness OR $2::boolean ORDER BY claim, trunk")
+    " FROM @extschema@.laplace_attested($1::@extschema@.blake3[], false)"
+    " WHERE witness ORDER BY claim, trunk")
+LP_SQL(ATTESTED_ALL, 1,
+    "SELECT claim, trunk, games, tokens, score, \"position\", trust, witness"
+    " FROM @extschema@.laplace_attested($1::@extschema@.blake3[], true)"
+    " ORDER BY claim, trunk")
 
 /* Query, coupling, traversal, forward program */
 LP_SQL(FILLS_CLOSURE, 3,

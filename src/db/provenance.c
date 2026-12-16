@@ -31,8 +31,8 @@ static lp_id *strands_named(PGconn *pg,int argc, char **argv, int a, int *ns, Ho
 
 Attested *lp_provenance_of(PGconn *pg,const lp_id *claims,size_t n,int files,int *nout){
     *nout=0;if(!n)return NULL;
-    Args args={0};arg_ids(&args,claims,n);arg_bool(&args,files!=0);
-    PGresult *q=db_call(pg,LP_SQL_ATTESTED_FILTERED,&args);
+    Args args={0};arg_ids(&args,claims,n);
+    PGresult *q=db_call(pg,files?LP_SQL_ATTESTED_ALL:LP_SQL_ATTESTED_WITNESS,&args);
     int count=PQntuples(q);Attested *rows=calloc((size_t)(count?count:1),sizeof *rows);
     if(!rows){perror("provenance rows");exit(1);}
     for(int i=0;i<count;i++)rows[i]=(Attested){*col_id(q,i,0),*col_id(q,i,1),col_f64(q,i,2),col_f64(q,i,3),
