@@ -83,8 +83,7 @@ LP_SQL(CLAIMS_EACH_FULL, 8,
     "SELECT i, entity, path, rating, deviation, volatility"
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[])")
 LP_SQL(CONTAINERS_NONCLAIM, 1,
-    "SELECT tier FROM @extschema@.laplace_containers($1::@extschema@.blake3[], '{}'::smallint[])"
-    " WHERE NOT (mask OPERATOR(@extschema@.?) 0::smallint)")
+    "SELECT tier FROM @extschema@.laplace_holders(($1::@extschema@.blake3[])[1:1], $1::@extschema@.blake3[], false, -1::smallint, -1::bigint, 2::smallint)")
 LP_SQL(ATTESTATION_GAMES, 1,
     "SELECT ordinal, games FROM @extschema@.laplace_attestation_games($1::@extschema@.blake3[])")
 LP_SQL(ROLES_OF, 3,
@@ -255,10 +254,15 @@ LP_SQL(SCHEMA_INDEXES, 0,
 LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
 LP_SQL(PARENTS_NEED_ANALYZE, 0,
-    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_user_tables"
-    " WHERE schemaname = '@extschema@'"
-    " AND relname IN ('entity', 'physicality', 'attestation', 'consensus')"
-    " AND last_analyze IS NULL)")
+    "SELECT EXISTS (SELECT 1"
+    " FROM pg_catalog.pg_inherits i"
+    " JOIN pg_catalog.pg_class p ON p.oid = i.inhparent"
+    " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
+    " LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid"
+    " WHERE p.relnamespace = (SELECT extnamespace FROM pg_catalog.pg_extension WHERE extname = 'laplace')"
+    " AND p.relname IN ('entity', 'physicality', 'attestation', 'consensus')"
+    " AND c.relkind = 'r'"
+    " AND (c.reltuples < 0 OR s.last_analyze IS NULL))")
 LP_SQL(STATUS_META, 0,
     "SELECT (SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'laplace'),"
     " @extschema@.laplace_isa(),"
@@ -281,28 +285,35 @@ LP_SQL(STATUS_ENTITY_PHYSICALITY, 0,
     " WHERE p.relnamespace = (SELECT extnamespace FROM pg_catalog.pg_extension WHERE extname = 'laplace')"
     " AND p.relname IN ('entity', 'physicality') AND c.relkind = 'r'")
 LP_SQL(STATUS_PARTITIONS, 0,
-    "SELECT pg_catalog.regexp_replace(c.relname, '_[0-9a-f]$', ''),"
+    "SELECT p.relname,"
     " CASE WHEN min(c.reltuples) < 0 THEN -1 ELSE sum(c.reltuples) END::bigint,"
     " pg_catalog.pg_size_pretty(sum(pg_catalog.pg_total_relation_size(c.oid))::bigint)"
-    " FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
-    " WHERE n.oid = (SELECT extnamespace FROM pg_catalog.pg_extension WHERE extname = 'laplace')"
-    " AND c.relkind = 'r' AND c.relname ~ '^(attestation|consensus)_[0-9a-f]$' GROUP BY 1 ORDER BY 1")
+    " FROM pg_catalog.pg_inherits i"
+    " JOIN pg_catalog.pg_class p ON p.oid = i.inhparent"
+    " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
+    " WHERE p.relnamespace = (SELECT extnamespace FROM pg_catalog.pg_extension WHERE extname = 'laplace')"
+    " AND p.relname IN ('attestation', 'consensus') AND c.relkind = 'r'"
+    " GROUP BY p.relname ORDER BY p.relname")
 LP_SQL(STATUS_INDEXES, 0,
-    "SELECT count(*) FILTER (WHERE indexdef LIKE '%USING gin%'),"
-    " count(*) FILTER (WHERE indexdef LIKE '%USING gist%'),"
+    "SELECT count(*) FILTER (WHERE am.amname = 'gin'),"
+    " count(*) FILTER (WHERE am.amname = 'gist'),"
     " count(*)::bigint"
-    " FROM pg_catalog.pg_indexes"
-    " WHERE schemaname = (SELECT n.nspname FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_extension e ON e.extnamespace = n.oid WHERE e.extname = 'laplace')"
-    " AND tablename IN ('entity', 'physicality')")
+    " FROM pg_catalog.pg_class t"
+    " JOIN pg_catalog.pg_index ix ON ix.indrelid = t.oid"
+    " JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid"
+    " JOIN pg_catalog.pg_am am ON am.oid = ic.relam"
+    " WHERE t.relnamespace = (SELECT extnamespace FROM pg_catalog.pg_extension WHERE extname = 'laplace')"
+    " AND t.relname IN ('entity', 'physicality')")
 
 /* Additional Engine & MCP catalog contracts */
 LP_SQL(CONTAINERS_ABOVE, 4,
-    "SELECT entity, path, tier, mask, CASE WHEN mask OPERATOR(@extschema@.?) 0::smallint THEN 1 ELSE 0 END::smallint"
-    " FROM @extschema@.laplace_containers($1::@extschema@.blake3[] || $2::@extschema@.blake3[], '{}'::smallint[])"
-    " WHERE tier > $3::smallint AND (($4::smallint & CASE WHEN mask OPERATOR(@extschema@.?) 0::smallint THEN 1 ELSE 2 END) <> 0)")
+    "SELECT entity, path, tier, mask, kind"
+    " FROM @extschema@.laplace_holders(($1::@extschema@.blake3[] || $2::@extschema@.blake3[])[1:1],"
+    " $1::@extschema@.blake3[] || $2::@extschema@.blake3[], false, $3::smallint, -1::bigint, $4::smallint)")
 LP_SQL(CONTAINERS_COUNT, 2,
-    "SELECT count(*)::bigint FROM @extschema@.laplace_containers($1::@extschema@.blake3[], '{}'::smallint[])"
-    " WHERE $2::smallint < 0 OR (mask OPERATOR(@extschema@.?) 0::smallint) = ($2::smallint = 1)")
+    "SELECT count(*)::bigint"
+    " FROM @extschema@.laplace_holders(($1::@extschema@.blake3[])[1:1], $1::@extschema@.blake3[],"
+    " false, -1::smallint, -1::bigint, CASE WHEN $2::smallint < 0 THEN 3 WHEN $2::smallint = 1 THEN 1 ELSE 2 END::smallint)")
 LP_SQL(CONTAINERS_DEFAULT, 1,
     "SELECT entity, path, tier FROM @extschema@.laplace_containers($1::@extschema@.blake3[], '{}'::smallint[])")
 LP_SQL(FILLS, 1,
@@ -329,7 +340,8 @@ LP_SQL(REPLAY_EXPORT, 1,
     "SELECT claim, trunk, games, tokens, score, \"position\""
     " FROM @extschema@.laplace_replay_export($1::boolean)")
 LP_SQL(FORWARD_MCP, 1,
-    "SELECT i, j, paths, runs, next, times FROM @extschema@.laplace_forward($1::@extschema@.blake3[], 64) LIMIT 128")
+    "SELECT i, j, paths, runs, next, times FROM @extschema@.laplace_forward($1::@extschema@.blake3[], 64)"
+    " ORDER BY (i > 1), CASE WHEN i = 1 THEN j END, paths DESC, (j - i) DESC, i, times DESC NULLS LAST LIMIT 128")
 LP_SQL(WITNESS_TRUST_ORDERED, 0,
     "SELECT witness, trust FROM @extschema@.laplace_witness_trust() ORDER BY witness")
 LP_SQL(WITNESS_TRUST_ID_ORDERED, 0,
@@ -498,7 +510,7 @@ LP_SQL(READ_OPERATIONS, 2,
     " JOIN pg_namespace n ON n.oid=p.pronamespace"
     " JOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'"
     " JOIN pg_extension e ON e.oid=d.refobjid AND d.refclassid='pg_extension'::regclass"
-    " WHERE e.extname='laplace' AND p.pronamespace=e.extnamespace AND left(p.proname,8)='laplace_'"
+    " WHERE e.extname='laplace' AND p.pronamespace=e.extnamespace AND p.proname LIKE 'laplace\\_%'"
     " AND p.prokind='f' AND p.provolatile IN ('s','i') AND NOT p.prosecdef"
     " AND has_function_privilege(p.oid,'EXECUTE') AND has_schema_privilege(n.oid,'USAGE')"
     " AND NOT EXISTS (SELECT FROM unnest(p.proargtypes) a(id) JOIN pg_type t ON t.oid=a.id"

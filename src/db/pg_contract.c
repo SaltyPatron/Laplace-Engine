@@ -492,6 +492,19 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
     db_traffic_count_command();
     ExecStatusType est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
     if (est != PGRES_TUPLES_OK && est != PGRES_COMMAND_OK) {
+        const char *sqlstate = r ? PQresultErrorField(r, PG_DIAG_SQLSTATE) : NULL;
+        if (sqlstate && strcmp(sqlstate, "26000") == 0) {
+            /* Prepared statement was evicted (e.g. DEALLOCATE ALL / pooler reset); re-prepare once. */
+            PQclear(r);
+            st->plans[id].ready = 0;
+            if (prepare_contract_stmt(pg, st, id, stmt_name, sizeof stmt_name, err, errsz) != 0)
+                return NULL;
+            r = PQexecPrepared(pg, stmt_name, n, vals, lens, fmts, 1);
+            db_traffic_count_command();
+            est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
+        }
+    }
+    if (est != PGRES_TUPLES_OK && est != PGRES_COMMAND_OK) {
         copy_err(err, errsz, PQerrorMessage(pg));
         PQclear(r);
         return NULL;
@@ -515,10 +528,17 @@ PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const ch
     for (int i = 0; i < count; i++) lp_buf_fmt(&sql, "%sx.a%d", i ? "," : "", i + 1);
     lp_buf_cstr(&sql, ") AS r) AS v");
     /* One extra row distinguishes an exact fit from a truncated response. */
-    if (max_rows) lp_buf_fmt(&sql, " LIMIT %" PRId64, max_rows + 1);
+    const char *values[2] = { NULL, NULL };
+    int nparams = 0;
+    char lim_buf[32];
+    if (count) values[nparams++] = json;
+    if (max_rows) {
+        snprintf(lim_buf, sizeof lim_buf, "%" PRId64, max_rows + 1);
+        values[nparams++] = lim_buf;
+        lp_buf_fmt(&sql, " LIMIT $%d::bigint", nparams);
+    }
     lp_buf_byte(&sql, 0);
-    const char *values[] = {json};
-    PGresult *result = PQexecParams(pg, (char *)sql.b, count ? 1 : 0, NULL, values, NULL, NULL, 0);
+    PGresult *result = PQexecParams(pg, (char *)sql.b, nparams, NULL, nparams ? values : NULL, NULL, NULL, 0);
     db_traffic_count_command();
     lp_buf_free(&sql);
     return result;
@@ -697,46 +717,65 @@ int db_stage_create_series_partitioned(PGconn *pg, const char *pending_tbl, cons
 }
 
 int db_stage_create_attestation(PGconn *pg, const char *tbl) {
-    char qt[200], sql[448];
+    char qt[200];
     if (format_escaped_rel(pg, tbl, qt, sizeof qt) != 0) return -1;
-    snprintf(sql, sizeof sql, "CREATE UNLOGGED TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS) WITH (autovacuum_enabled = false)", qt);
-    return exec_direct(pg, sql);
+    lp_buf sql = { 0 };
+    lp_buf_fmt(&sql, "CREATE UNLOGGED TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS) WITH (autovacuum_enabled = false)", qt);
+    lp_buf_byte(&sql, 0);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
 }
 
 int db_ddl_begin_maintenance(PGconn *pg) {
     const DbBinding *b = db_contract_binding(pg, NULL, 0);
     if (!b) return -1;
-    char sql[256];
-    snprintf(sql, sizeof sql,
+    lp_buf sql = { 0 };
+    lp_buf_fmt(&sql,
         "BEGIN ISOLATION LEVEL REPEATABLE READ;"
         " SELECT pg_catalog.pg_advisory_xact_lock(1279348803, -2);"
         " LOCK TABLE %s.attestation IN SHARE ROW EXCLUSIVE MODE",
         b->native_schema);
-    return exec_direct(pg, sql);
+    lp_buf_byte(&sql, 0);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
 }
 
 int db_ddl_create_db(PGconn *pg, const char *dbname) {
-    char *id = PQescapeIdentifier(pg, dbname, strlen(dbname)), sql[512];
+    char *id = PQescapeIdentifier(pg, dbname, strlen(dbname));
     if (!id) return -1;
-    snprintf(sql, sizeof sql, "CREATE DATABASE %s", id);
+    lp_buf sql = { 0 };
+    lp_buf_fmt(&sql, "CREATE DATABASE %s", id);
+    lp_buf_byte(&sql, 0);
     PQfreemem(id);
-    return exec_direct(pg, sql);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
 }
 
 int db_ddl_drop_db(PGconn *pg, const char *dbname) {
-    char *id = PQescapeIdentifier(pg, dbname, strlen(dbname)), sql[512];
+    char *id = PQescapeIdentifier(pg, dbname, strlen(dbname));
     if (!id) return -1;
-    snprintf(sql, sizeof sql, "DROP DATABASE %s WITH (FORCE)", id);
+    lp_buf sql = { 0 };
+    lp_buf_fmt(&sql, "DROP DATABASE %s WITH (FORCE)", id);
+    lp_buf_byte(&sql, 0);
     PQfreemem(id);
-    return exec_direct(pg, sql);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
 }
 
 int db_ddl_create_schema(PGconn *pg, const char *schema) {
-    char *id = PQescapeIdentifier(pg, schema, strlen(schema)), sql[512];
+    char *id = PQescapeIdentifier(pg, schema, strlen(schema));
     if (!id) return -1;
-    snprintf(sql, sizeof sql, "CREATE SCHEMA IF NOT EXISTS %s", id);
+    lp_buf sql = { 0 };
+    lp_buf_fmt(&sql, "CREATE SCHEMA IF NOT EXISTS %s", id);
+    lp_buf_byte(&sql, 0);
     PQfreemem(id);
-    return exec_direct(pg, sql);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
 }
 
 int db_ddl_create_postgis(PGconn *pg) {
@@ -744,23 +783,43 @@ int db_ddl_create_postgis(PGconn *pg) {
 }
 
 int db_ddl_create_laplace(PGconn *pg, const char *schema) {
-    char *id = PQescapeIdentifier(pg, schema, strlen(schema)), sql[512];
+    char *id = PQescapeIdentifier(pg, schema, strlen(schema));
     if (!id) return -1;
-    snprintf(sql, sizeof sql, "CREATE EXTENSION IF NOT EXISTS laplace SCHEMA %s", id);
+    lp_buf sql = { 0 };
+    lp_buf_fmt(&sql, "CREATE EXTENSION IF NOT EXISTS laplace SCHEMA %s", id);
+    lp_buf_byte(&sql, 0);
     PQfreemem(id);
-    return exec_direct(pg, sql);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
 }
 
 int db_ddl_update_laplace(PGconn *pg, const char *version) {
-    char *lit = PQescapeLiteral(pg, version, strlen(version)), sql[512];
+    char *lit = PQescapeLiteral(pg, version, strlen(version));
     if (!lit) return -1;
-    snprintf(sql, sizeof sql, "SET lock_timeout = '20s'; ALTER EXTENSION laplace UPDATE TO %s", lit);
+    lp_buf sql = { 0 };
+    /* Scope lock_timeout to the update transaction so it never leaks to subsequent DDL. */
+    lp_buf_fmt(&sql, "BEGIN; SET LOCAL lock_timeout = '20s'; ALTER EXTENSION laplace UPDATE TO %s; COMMIT", lit);
+    lp_buf_byte(&sql, 0);
     PQfreemem(lit);
-    return exec_direct(pg, sql);
+    int rc = exec_direct(pg, (const char *)sql.b);
+    lp_buf_free(&sql);
+    return rc;
+}
+
+static int valid_unquoted_guc_value(const char *s) {
+    if (!s || !*s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= '0' && *p <= '9') || *p == '_' || *p == '.' || *p == '-' || *p == '+'))
+            return 0;
+    }
+    return 1;
 }
 
 int db_ddl_alter_db_setting(PGconn *pg, const char *dbname, const char *setting, const char *value, int quote_text) {
     if (!valid_ident_part(setting, strlen(setting)) && !strchr(setting, '.')) return -1;
+    if (!quote_text && !valid_unquoted_guc_value(value)) return -1;
     char qset[160];
     if (format_escaped_rel(pg, setting, qset, sizeof qset) != 0) return -1;
     char *qdb = PQescapeIdentifier(pg, dbname, strlen(dbname));
@@ -771,12 +830,8 @@ int db_ddl_alter_db_setting(PGconn *pg, const char *dbname, const char *setting,
         return -1;
     }
     lp_buf sql = { 0 };
-    char head[512];
-    int n = snprintf(head, sizeof head, "ALTER DATABASE %s SET %s = ", qdb, qset);
-    lp_buf_put(&sql, head, (size_t)n);
-    const char *v = quote_text ? qval : value;
-    lp_buf_put(&sql, v, strlen(v));
-    lp_buf_put(&sql, "", 1);
+    lp_buf_fmt(&sql, "ALTER DATABASE %s SET %s = %s", qdb, qset, quote_text ? qval : value);
+    lp_buf_byte(&sql, 0);
     int rc = exec_direct(pg, (const char *)sql.b);
     lp_buf_free(&sql);
     PQfreemem(qdb);
@@ -790,14 +845,12 @@ int db_ddl_install_restore_bindings(PGconn *pg, const char *module_path) {
     char *lit = PQescapeLiteral(pg, module_path, strlen(module_path));
     if (!lit) return -1;
     lp_buf sql = { 0 };
-    char buf[1024];
-    int n = snprintf(buf, sizeof buf,
+    lp_buf_fmt(&sql,
         "CREATE OR REPLACE FUNCTION %s.laplace_restore_function_bindings() RETURNS void"
         " AS %s, 'laplace_restore_function_bindings' LANGUAGE c STRICT",
         b->native_schema, lit);
+    lp_buf_byte(&sql, 0);
     PQfreemem(lit);
-    if (n <= 0) { lp_buf_free(&sql); return -1; }
-    lp_buf_put(&sql, buf, (size_t)n + 1);
     int rc = exec_direct(pg, (const char *)sql.b);
     lp_buf_free(&sql);
     return rc;
