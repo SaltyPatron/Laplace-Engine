@@ -520,8 +520,8 @@ LP_SQL(READ_OPERATIONS, 2,
     " AND p.prokind='f' AND p.provolatile IN ('s','i') AND NOT p.prosecdef"
     " AND has_function_privilege(p.oid,'EXECUTE') AND has_schema_privilege(n.oid,'USAGE')"
     " AND NOT EXISTS (SELECT FROM unnest(p.proargtypes) a(id) JOIN pg_type t ON t.oid=a.id"
-    " WHERE t.typname NOT IN ('bool','text','int2','int4','int8','float8','bytea','blake3','geometry',"
-    " '_bool','_text','_int2','_int4','_int8','_float8','_bytea','_blake3','_geometry'))"
+    " WHERE t.typname NOT IN ('bool','text','int2','int4','int8','float8','bytea','blake3','geometry','mask256',"
+    " '_bool','_text','_int2','_int4','_int8','_float8','_bytea','_blake3','_geometry','_mask256'))"
     " AND ($1::text IS NULL OR p.oid::regprocedure::text=$1)"
     " AND ($2::text IS NULL OR strpos(p.proname,lower($2))>0)"
     " ORDER BY p.proname COLLATE \"C\",p.oid::regprocedure::text COLLATE \"C\"")
