@@ -1,0 +1,15 @@
+{
+  "source": "tree-sitter-bibtex",
+  "origin": "https://github.com/latex-lsp/tree-sitter-bibtex",
+  "commit": "8d04ed27b3bc7929f14b7df9236797dab9f3fa66",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha": "59eebc277049c4fe095ce1ae229ca267ee0951de"
+    },
+    {
+      "path": "grammar.js",
+      "sha": "40c6ab9a1f9f120b0ec7c6fee6dbb599e2b9d4e9"
+    }
+  ]
+}

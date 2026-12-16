@@ -44,6 +44,16 @@ static inline const uint8_t *trimmed(const uint8_t *p, size_t *n){
     while (*n && (p[*n - 1] == ' ' || p[*n - 1] == '\t' || p[*n - 1] == '\r')) (*n)--;
     return p;
 }
+/* The outside padding of a selected multi-line field can include the
+ * line endings next to its delimiters. Interior bytes are never folded. */
+static inline const uint8_t *trimmed_span(const uint8_t *p, size_t *n){
+    for (;;) {
+        p = trimmed(p, n);
+        if (*n && (*p == '\r' || *p == '\n')) { p++; (*n)--; }
+        else if (*n && p[*n - 1] == '\n') (*n)--;
+        else return p;
+    }
+}
 static inline TSRange node_range(TSNode node){
     return (TSRange){ts_node_start_point(node), ts_node_end_point(node), ts_node_start_byte(node), ts_node_end_byte(node)};
 }

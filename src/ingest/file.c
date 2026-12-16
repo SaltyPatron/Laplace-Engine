@@ -179,6 +179,11 @@ static Ref recs_of(Ref *r, size_t n){
     Ref out = recs_of(up, m); free(up); return out;
 }
 
+Ref file_packaging(const File *f){
+    Ref original[2] = {string_ref((const uint8_t *)"packaging", 9), f->packaging};
+    return said_tuple(compose(original, 2, ref_above(original, 2)));
+}
+
 /* The file is whole: its trunk, over its metadata, its content, and any records its structure attests. */
 void file_close(File *f){
     if(f->incomplete || f->invalid){f->has_file=0;return;}
@@ -191,8 +196,7 @@ void file_close(File *f){
         if (has_os) metadata[count++] = os;
         const lp_id absent={{0}};
         if (!lp_id_eq(&f->packaging.id,&absent)) {
-            Ref original[2] = {string_ref((const uint8_t *)"packaging", 9), f->packaging};
-            metadata[count++] = said_tuple(compose(original, 2, ref_above(original, 2)));
+            metadata[count++] = file_packaging(f);
         }
         part[np++] = said_metadata(compose(metadata, count, ref_above(metadata, count)));
     } else if (has_os) part[np++] = said_metadata(os);

@@ -1,0 +1,47 @@
+# Lean 4 declaration roles. A lexical occurrence is an ordered syntax
+# placement. A resolved name requires evidence from the elaborator.
+name lean
+match *.lean
+class UserCuratedResource
+retain syntax
+format code_lean
+content source name signature_source implementation_source sorry_source signature implementation sorry_placeholder
+thing packaging source
+thing import_declaration literal import_declaration source
+thing namespace_declaration literal namespace_declaration source
+thing theorem_declaration literal theorem_declaration source
+thing def_declaration literal def_declaration source
+thing structure_declaration literal structure_declaration source
+thing inductive_declaration literal inductive_declaration source
+thing instance_declaration literal instance_declaration source
+thing axiom_declaration literal axiom_declaration source
+thing example_declaration literal example_declaration source
+content commentary math_markup formula formula_source destination
+thing hyperlink literal hyperlink source
+thing link_label source
+thing line_comment of commentary
+thing block_comment of commentary block_comment
+thing doc_comment of commentary block_comment
+
+relation "imported module" import_declaration.name
+relation "declared namespace" namespace_declaration.name
+relation "declared identifier" name
+relation "declaration signature" signature.signature_source
+relation "implemented by" implementation.implementation_source
+relation "contains sorry placeholder" sorry_placeholder
+relation "formula" formula
+relation "link destination" destination
+relation "link text" link_label
+
+attest import_declaration name
+attest namespace_declaration name
+attest theorem_declaration name signature implementation sorry_placeholder
+attest def_declaration name signature implementation sorry_placeholder
+attest structure_declaration name signature implementation sorry_placeholder
+attest inductive_declaration name signature implementation sorry_placeholder
+attest instance_declaration name signature implementation sorry_placeholder
+attest axiom_declaration name signature
+attest example_declaration signature implementation sorry_placeholder
+attest sorry_placeholder .
+attest formula .
+attest hyperlink destination link_label

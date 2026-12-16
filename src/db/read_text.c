@@ -74,7 +74,7 @@ static size_t fetch(Reader *r){
     args_free(&args);lp_vec_free(&ids);return end-begin;
 }
 /* One walk's output: bytes up to the limit, and the nodes it found unread (at most limit of them queued). */
-typedef struct {Reader *r;char *b;size_t n,cap,limit,wants;} Out;
+typedef struct {Reader *r;char *b;size_t n,cap,limit,wants;int missing;} Out;
 static int read_node(void *context,const lp_id *id,lp_realize_node *node){
     Out *out=context;Reader *r=out->r;Ent *x=ent(r,id,0);
     if(!x){
@@ -82,7 +82,7 @@ static int read_node(void *context,const lp_id *id,lp_realize_node *node){
         ent(r,id,1);out->wants++;return LP_REALIZE_PENDING;
     }
     if(x->state==0){out->wants++;return LP_REALIZE_PENDING;}
-    if(x->state!=1)return LP_REALIZE_ABSENT;
+    if(x->state!=1){out->missing=1;return LP_REALIZE_ABSENT;}
     node->child=x->nv?r->children.v+x->first:NULL;node->n=x->nv;node->flags=0;
     return LP_REALIZE_KNOWN;
 }
@@ -116,6 +116,16 @@ void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
         if(!pending)break;
     }
     free(out.b);
+}
+char *reader_full_text(Reader *r,const lp_id *id,size_t *length){
+    Out out={.limit=SIZE_MAX};
+    reader_want(r,id);
+    do{
+        fetch(r);out.n=out.wants=0;out.missing=0;expand(r,id,&out);
+    }while(out.wants);
+    if(out.missing){free(out.b);*length=0;return NULL;}
+    *length=out.n;
+    out.b=xrealloc(out.b,out.n+1);out.b[out.n]=0;return out.b;
 }
 char *reader_text(Reader *r,const lp_id *id,size_t limit){
     Out out={0};out.limit=limit?limit:SIZE_MAX;out.cap=64;out.b=malloc(out.cap);reader_want(r,id);

@@ -1,0 +1,28 @@
+name lake-project
+match lakefile.toml
+class UserCuratedResource
+retain syntax
+format lake_toml
+content source project_name source_directory repository requested_revision library_glob library_root default_target lean_argument option_key option_value
+thing packaging source
+thing project_setting literal project_setting source
+thing requirement literal requirement source
+thing library literal library source
+thing lean_options source
+thing option literal option source
+relation "project name" project_setting.project_name
+relation "source directory" source_directory
+relation "default build target" default_target
+relation "Lean argument" lean_argument
+relation "required package" requirement.project_name
+relation "package repository" repository
+relation "requested revision" requested_revision
+relation "Lean library" library.project_name
+relation "library glob" library_glob
+relation "library root" library_root
+relation "option name" option_key
+relation "option value" option_value
+attest project_setting project_name source_directory default_target lean_argument
+attest requirement project_name repository requested_revision
+attest library project_name library_glob library_root
+attest option option_key option_value

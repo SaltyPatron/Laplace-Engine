@@ -29,6 +29,9 @@ built=0 reused=0 generated_count=0
 # The Engine's own definitions (recipes/formats/grammars, derived and patched, what the recipes are written against)
 # own their language names: compiling any other source tree into the same output leaves those libraries alone.
 OWNER=$(cd "$(dirname "$0")/../recipes/formats/grammars" 2>/dev/null && pwd || true)
+if [[ "$SRC" == "$OWNER" && "$(uname -s)" == Linux && -f "$OWNER/../../pdf.recipe" ]]; then
+  python3 "$(dirname "$0")/prepare_pdfium.py" "$OUT" "${LAPLACE_BUILD:?Declare the build root}/deps/pdfium"
+fi
 declare -A owned=()
 if [[ -n "$OWNER" && "$SRC" != "$OWNER" ]]; then
   for owned_dir in "$OWNER"/*/; do owned[$(basename "$owned_dir")]=1; done

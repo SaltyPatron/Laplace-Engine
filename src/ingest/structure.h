@@ -149,7 +149,7 @@ typedef struct {
     uint32_t field_count, *field_lengths;
     int compiled, unresolved;
     char record_types[16][48], column_types[8][48], column_parent[48], named_columns[S_NAMES][48];
-    uint8_t record_count, column_type_count, column_tier, record_children; uint16_t named_column_count;
+    uint8_t record_count, column_type_count, column_tier, record_children, retain_syntax; uint16_t named_column_count;
     GRule record_fallback;
     uint8_t *record_symbols, *column_symbols, *column_parents;
     TSSymbol column_parent_symbol;
@@ -198,7 +198,7 @@ void layout_bind_names(Layout *layout, s_compile_name_fn compile, const void *pr
 enum { S_OPEN = 1, S_FIELD, S_CLOSE, S_FINISH };
 enum { S_FIELD_JOIN = 1, S_FIELD_LIST = 2, S_FIELD_TRIM = 4, S_FIELD_ALIAS = 8, S_FIELD_DERIVED = 16,
        S_FIELD_SAME_TIER = 32, S_FIELD_PARTS = 64, S_FIELD_TIER = 128, S_FIELD_CONTEXT = 256, S_FIELD_RECORD = 512,
-       S_FIELD_PAYLOAD = 1024, S_FIELD_CAPTURE = 2048 };
+       S_FIELD_PAYLOAD = 1024, S_FIELD_CAPTURE = 2048, S_FIELD_SYNTAX = 4096 };
 enum { S_VISIT_OK = 1, S_VISIT_RELEASE = 2, S_VISIT_SKIP = 4, S_VISIT_RETAIN = 8 };
 typedef struct {
     TSNode source;

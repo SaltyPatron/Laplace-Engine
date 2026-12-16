@@ -46,6 +46,15 @@ static const Param
     JOINS    = { "joins", "--joins", ARG_FLAG, NULL, "highway identifiers with evidence from at least 2, 3 and 4 independent source lineages" },
     WRITE    = { "write", "--write", ARG_FLAG, NULL, "put the replayed standings in place" },
     APPLY    = { "apply", "--apply", ARG_FLAG, NULL, "repair the canonical coordinate projection after complete validation; otherwise audit" },
+    RENDER_FIRST = { "first", "--first", ARG_INT, "1", "first file ordinal (inclusive)" },
+    RENDER_LAST = { "last", "--last", ARG_INT, "last file", "last file ordinal (inclusive)" },
+    RENDER_WINDOW = { "window", "--window", ARG_INT, "256", "files whose source paths are read together" },
+    RENDER_SOURCE = { "source_id", NULL, ARG_TEXT, NULL, "source trunk ID" },
+    MATH_SOURCE = { "source_id", "--source-id", ARG_TEXT, NULL, "witness of the formula claim" },
+    MATH_DICT = { "dictionary_id", "--dictionary-id", ARG_TEXT, NULL, "witness of OpenMath symbol names" },
+    MATH_MAP = { "notation_id", "--notation-id", ARG_TEXT, NULL, "witness of LaTeX notation bindings" },
+    MATH_CLAIM = { "claim", NULL, ARG_TEXT, NULL, "formula claim ID, or - for IDs from stdin" },
+    MATH_VAR = { "binding", NULL, ARG_TEXT, NULL, "single-letter rational binding, e.g. q=3/2" },
     PART     = { "part", NULL, ARG_TEXT, NULL, "a part of the strand: a text, LIST:KEY for a type of the highway, ? for a part left open" },
     SOURCE   = { "source", "-s", ARG_TEXT, NULL, "the files named are this source's: a part of it at a time" },
     HIGHWAY  = { "highway", "--highway", ARG_FLAG, NULL, "admit the existing highway contents only; --no-load validates without database access" },
@@ -142,6 +151,9 @@ static const Arg A_MERGE[] = { O(CONNINFO), { &JOBS, 0, NULL, "every processor" 
 static const Arg A_PROJECTION[] = { O(CONNINFO), O(APPLY), END };
 static const Arg A_FORGET[] = { O(CONNINFO), O(JOBS), O(EXCEPT), O(TRUNK), { &WITNESS, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_SWEEP[] = { O(CONNINFO), O(JOBS), O(DRY), END };
+static const Arg A_RENDER[] = { O(CONNINFO), O(RENDER_FIRST), O(RENDER_LAST), O(RENDER_WINDOW), { &RENDER_SOURCE, ARG_REQUIRED, NULL, NULL }, END };
+static const Arg A_MATH[] = { O(CONNINFO), { &MATH_SOURCE, ARG_REQUIRED, NULL, NULL }, { &MATH_DICT, ARG_REQUIRED, NULL, NULL },
+    { &MATH_MAP, ARG_REQUIRED, NULL, NULL }, { &MATH_CLAIM, ARG_REQUIRED, NULL, NULL }, { &MATH_VAR, ARG_MANY, NULL, NULL }, END };
 static const Arg A_HELD[] = { O(CONNINFO), O(FILES), O(TSV), { &PART, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_REPLAY[] = { O(CONNINFO), O(WRITE), O(TSV), O(FILES), END };
 static const Arg A_JOINS[] = { O(CONNINFO), O(JOINS), END };
@@ -181,6 +193,8 @@ const Op OPS[] = {
     { "projection",cmd_projection,"audit or repair derived coordinates while preserving content IDs and paths", A_PROJECTION, W_DB, "text" },
     { "forget",    cmd_forget,    "what one witness said, taken back out: its trunk, what it alone holds, and the standings it touched played again", A_FORGET, W_DB | EFFECT_DESTROYS, "text" },
     { "sweep",     cmd_sweep,     "whatever nothing holds, removed", A_SWEEP, W_DB | EFFECT_DESTROYS, "text" },
+    { "render-source",cmd_render_source,"render stored UTF-8 source paths and complete text in order", A_RENDER, R_DB | R_F, "jsonl" },
+    { "math",      cmd_math,      "evaluate attested LaTeX arithmetic exactly with witnessed OpenMath bindings", A_MATH, R_DB | R_F, "jsonl" },
     { "held",      cmd_held,      "who said a claim, how many times and how: a walk up the container index from it to the records, files and trunks that hold it", A_HELD, R_DB | R_F, "text" },
     { "replay",    cmd_replay,    "the standings again from containment alone: each witness's trunk down to the claims its records say, played in the order the sources go in, and compared", A_REPLAY, W_DB | R_F, "text" },
     { "index",     cmd_index,     "the indexes, if one was dropped: deploy makes them", A_NONE, W_DB, "text" },

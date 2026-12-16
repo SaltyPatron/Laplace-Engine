@@ -1,0 +1,6 @@
+# The inline grammar distinguishes formula spans from escapes and code.
+grammar markdown_inline
+node latex_block text as math_markup grammar latex
+node inline_link group as hyperlink capture source
+node link_text group as link_label capture source
+node link_destination text as destination

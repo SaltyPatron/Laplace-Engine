@@ -42,8 +42,13 @@ static int layout_resolved(const Layout *layout, const Layout **seen, unsigned c
     return !layout->record_inner || layout_resolved(layout->record_inner, seen, count);
 }
 static FILE *format_open(const char *name, char *path, size_t capacity){
-    snprintf(path, capacity, "%s/formats/%s.format", laplace_recipes(), name);
+    const char *root = recipes_directory();
+    snprintf(path, capacity, "%s/formats/%s.format", root, name);
     FILE *file = fopen(path, "r");
+    if (!file && errno == ENOENT && strcmp(root, laplace_recipes())) {
+        snprintf(path, capacity, "%s/formats/%s.format", laplace_recipes(), name);
+        file = fopen(path, "r");
+    }
     if (!file && errno == ENOENT && strcmp(laplace_recipes(), LAPLACE_RECIPES_DEFAULT)) {
         snprintf(path, capacity, "%s/formats/%s.format", LAPLACE_RECIPES_DEFAULT, name);
         file = fopen(path, "r");

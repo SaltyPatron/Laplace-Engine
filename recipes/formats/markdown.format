@@ -1,0 +1,13 @@
+grammar markdown
+records children
+node @record group as packaging capture source
+node section group as section capture source
+node atx_heading group as heading capture source
+node setext_heading group as heading capture source
+node inline text under atx_heading as heading_text grammar markdown_inline
+node inline text under paragraph as paragraph_text grammar markdown_inline
+node fenced_code_block group as fenced_code capture source
+node language text as fence_language
+node code_fence_content text as code_text grammar bibtex when ^fenced_code_block/info_string/language is bibtex casefold
+node code_fence_content text as code_text grammar shell_block when ^fenced_code_block/info_string/language is sh casefold
+node code_fence_content text as code_text

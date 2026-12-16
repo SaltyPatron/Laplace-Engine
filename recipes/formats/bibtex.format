@@ -1,0 +1,9 @@
+grammar bibtex
+node entry group as bib_entry capture bib_source
+node key_brace text field key as citation_key
+node key_paren text field key as citation_key
+node entry_type text as entry_kind
+node value text field value as bib_title when ^field/name is title casefold
+node value text field value as bib_author when ^field/name is author casefold
+node value text field value as bib_year when ^field/name is year casefold
+node value text field value as publication grammar latex when ^field/name is howpublished casefold

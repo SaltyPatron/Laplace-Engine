@@ -30,6 +30,7 @@ static int range_endpoint(const uint8_t *p, size_t n, Ref *out){
 }
 
 static Ref semantic_text_ref(RecordWorker *sink, const SemanticValue *value){
+    if (value->has_syntax) return *value->syntax;
     if (value->owner != sink->tc_tree) { fputs("text product has no record cache\n", stderr); abort(); }
     size_t at = (size_t)(value - value->owner->n);
     if (at >= sink->tc_n) { fputs("text product is outside its record\n", stderr); abort(); }

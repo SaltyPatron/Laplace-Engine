@@ -543,15 +543,17 @@ int cmd_ingest(int argc, char **argv){
                 fold_free(fold); CLOSE_BATCH_PG(); progress_end("failed", NULL, errmsg); return 1;
             }
         }
-        if (entities) show_entities(&batch_pg, conninfo, asking);
+        if (entities) show_entities(&batch_pg, conninfo, asking, cli_trunks || os_config()->trunks);
         if (do_load) {
             if (streaming) {
                 if (stream_window_add(&window, &files[a0])) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window persistence failed"); return 1; }
             } else {
                 PGconn *pg = ingest_pg_ensure(&batch_pg, conninfo);
-                st.known += (uint64_t)files_known(&pg, 1, files + a0, b0 - a0, NULL);   /* recorded trunks: pruned whole, said nothing again */
-                for (int i = a0; i < b0; i++) if (!files[i].skipped && files[i].known) progress_file_known(&files[i]);
+                /* File identity prunes physicality writes only. Each verified file
+                 * has its own fresh events, even after a prior interrupted load. */
                 fold_events(fold, files + a0, b0 - a0);
+                st.known += (uint64_t)files_known(&pg, 1, files + a0, b0 - a0, NULL);
+                for (int i = a0; i < b0; i++) if (!files[i].skipped && files[i].known) progress_file_known(&files[i]);
                 if (load(conninfo, threads, files + a0, b0 - a0, &st)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
             }
         }
@@ -608,7 +610,7 @@ int cmd_ingest(int argc, char **argv){
     fputc('\n', stderr);
     extern uint64_t table_total(void), table_hits(void);
     printf("\n== decomposition: %d files, %.1f MB, content recomposed byte for byte or curated %d, mismatched %d%s\n", nfiles, bytes / 1e6, exact, mism, batches > 1 ? ", a batch at a time" : "");
-    if (do_load) printf("   files whose trunk was already recorded, which say nothing again: %'llu\n", (unsigned long long)st.known);
+    if (do_load) printf("   files reusing a stored trunk with testimony from this reading: %'llu\n", (unsigned long long)st.known);
     printf("   %'llu compositions, %'llu reused; %'llu claims said by records\n",(unsigned long long)table_total(), (unsigned long long)table_hits(), (unsigned long long)nev);
     uint64_t incomplete = !aligned_inputs(files, nfiles);
     for (int i=0; i<nfiles; i++) incomplete+=files[i].incomplete;
@@ -650,9 +652,8 @@ int cmd_ingest(int argc, char **argv){
       fold_free(fold); fold = NULL;
       if (one && !many && !mism && !of) { table_reset(); table_size(64u << 20);   /* the last batch is written: an empty table for the trunk alone */
           if (source_trunk(one, files, nfiles, &trunk)) { File sf; memset(&sf, 0, sizeof sf); sf.path = one->name; sf.source = one; sf.trunk = trunk; sf.file = trunk; sf.has_file = 1;
-              /* Known files were not decomposed and carry no transient
-               * lineage Ref. The source declaration owns this metadata,
-               * including on an unchanged replay. Stage its entity too. */
+              /* Source lineage belongs to the declaration even when all
+               * file structures already exist. Stage its entity too. */
               if (one->lineage[0]) {
                   sf.lineage=text_ref(CTX[0],(const uint8_t *)one->lineage,strlen(one->lineage));
                   sf.has_lineage=1;
@@ -684,7 +685,9 @@ int cmd_ingest(int argc, char **argv){
         }
         double publication_started=now();
         progress_phase("source-publication", has_witness_trunk ? &witness_trunk : NULL);
-        if (load_register(conninfo, threads, roots, nr, files, nfiles) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
+        /* Completed input windows already sent their testimony. There are
+         * no unparsed stored files to recover at registration. */
+        if (load_register(conninfo, threads, roots, nr, NULL, 0) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
         free(roots);
         if (has_witness_trunk && witness_supersedes && forget_superseded(conninfo, threads, &witness_trunk)) { progress_end("failed", &witness_trunk, "supersede eviction failed"); return 1; }

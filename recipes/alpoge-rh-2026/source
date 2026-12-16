@@ -1,0 +1,10 @@
+name alpoge-rh-2026
+# Alpoge November 2026 Lean 4 formalization of the Riemann Hypothesis and Dirichlet L-function zeros
+# (175,187 Lean 4 source files + Lake project metadata, checksum-verified under $LAPLACE_DATA/Alpoge/rh-2026-11-20).
+witness Alpoge Riemann Hypothesis Formalization
+class UserCuratedResource
+root $LAPLACE_DATA/Alpoge/rh-2026-11-20
+files $LAPLACE_DATA/Alpoge/rh-2026-11-20/lean
+files $LAPLACE_DATA/Alpoge/rh-2026-11-20/remark.pdf
+reads pdf lake-project
+after unicode

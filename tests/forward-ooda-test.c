@@ -505,7 +505,11 @@ static AbiVtable load_abi_dll(const char *path){
 
 /* Read-only comparison against a selected installed or candidate DLL.
  * Never pass a database credential in argv or return private text. */
-static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset){
+static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset, const char *witness){
+    lp_id id;
+    if (witness && (strlen(witness) != 32 || !lp_id_unhex(witness, &id))) return 2;
+    LpEngineAuthorityScope scope = { .witnesses=&id, .nwitnesses=1, .scoped=1,
+        .capabilities=LP_CAP_READ, .disposition=LP_DISPOSE_ALLOW };
     AbiVtable abi = load_abi_dll(library);
     const char *conn = getenv("LAPLACE_CONNINFO");
     if (!conn || !*conn) return 2;
@@ -513,11 +517,20 @@ static int abi_read(const char *library, const char *session, const char *prompt
     LpEngineHandle *h = abi.init(conn, err, sizeof err);
     if (!h) { fputs("Failed to open the selected Engine database\n", stderr); return 1; }
     lp_envelope env = lp_envelope_preset(preset);
-    if (preset == LP_ENVELOPE_STANDARD) env.max_wall_us = 10000000;
-    LpEngineTurnRequest req = { .user="transfer-check", .session=session, .prompt=prompt,
+    if (!witness && preset == LP_ENVELOPE_STANDARD) env.max_wall_us = 10000000;
+    LpEngineTurnRequest req = { .user="transfer-check", .session=session, .prompt=prompt, .authority=witness ? &scope : NULL,
         .firmware_path=firmware_path(), .read_only=1, .seed=1, .temperature=-1, .envelope=&env };
     LpEngineTurnResponse out = {0};
-    int rc = abi.turn(h, &req, &out);
+    int rc = 0;
+    for (int i = 0; i < (witness ? 2 : 1); i++) {
+        if (i) { abi.turn_free(&out); memset(&out, 0, sizeof out); }
+        rc = abi.turn(h, &req, &out);
+        if (rc) break;
+        if (witness && !i) fprintf(stderr, "first scoped call wall_us=%llu truncated=%u\n",
+            (unsigned long long)out.work.wall_us, (unsigned)out.work.truncated);
+    }
+    if (witness) fprintf(stderr, "scoped rc=%d wall_us=%llu disposition=%s\n", rc,
+                         (unsigned long long)out.work.wall_us, out.disposition);
     if (!rc) {
         printf("ABI_RESULT {\"prompt\":\"%s\",", (lp_id_hex(&out.prompt_id, hex), hex));
         lp_id_hex(&out.decision_id, hex);
@@ -543,11 +556,8 @@ static int abi_read(const char *library, const char *session, const char *prompt
     return rc;
 }
 
-static void test_abi_dll_offline(const AbiVtable *abi){
-    char err[256] = "";
-    LpEngineHandle *h = abi->init(NULL, err, sizeof err);
+static void test_abi_authority(const AbiVtable *abi, LpEngineHandle *h){
     assert(h != NULL);
-
     LpEngineAuthorityScope no_cap = { .capabilities = LP_CAP_NONE, .disposition = LP_DISPOSE_ALLOW };
     LpEngineTurnRequest treq = { .prompt = "hello", .read_only = 1, .authority = &no_cap };
     LpEngineTurnResponse tres = { 0 };
@@ -564,21 +574,71 @@ static void test_abi_dll_offline(const AbiVtable *abi){
     assert(abi->turn(h, &treq, &tres) == 2 && tres.status_code == 2);
     abi->turn_free(&tres);
 
+    LpEngineMoldRequest denied = { .out_path = "laplace_abi_denied.gguf", .authority = &empty_scope };
+    LpEngineMoldResponse result = { 0 };
+    assert(abi->mold_checkpoint(h, &denied, &result) == 2);
+    assert(result.status_code == 2 && strstr(result.error, "empty witness allowlist"));
+    printf("[PASS] Connected ABI rejects missing capability, refused execution and empty witness scope\n");
+}
+
+/* An initialized connection with an explicit nonempty scope and no admitted
+ * source must not fall back to the global vocabulary or manufacture edges. */
+static int test_abi_export_scope(const AbiVtable *abi){
+    const char *conninfo = laplace_db();
+    PGconn *pg = db_try(conninfo);
+    if (!pg) { puts("[SKIP] PostgreSQL not reachable"); return 77; }
+    printf("[INFO] Export scope: %s on %s\n", PQdb(pg), PQhost(pg));
+    PQfinish(pg);
+    char err[256] = "";
+    LpEngineHandle *h = abi->init(conninfo, err, sizeof err);
+    assert(h != NULL);
+    test_abi_authority(abi, h);
+    /* Exercise the step-zero deadline even on a warmed, populated backend. */
+    lp_envelope short_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    short_env.max_wall_us = 1;
+    LpEngineTurnRequest brief = { .model_name="program", .prompt="How does lightning work?",
+        .read_only=1, .envelope=&short_env };
+    LpEngineTurnResponse response = { 0 };
+    assert(abi->turn(h, &brief, &response) == 0);
+    assert(response.work.truncated && response.work.exhausted_reason == LP_LIMIT_WALL_US);
+    assert(response.text_len == 0 && response.nsteps == 0 && response.nshares == 0);
+    assert(strncmp(response.disposition, "truncated:", 10) == 0);
+    abi->turn_free(&response);
+    puts("[PASS] Deadline before first emission returns no text, steps or shares");
+    const char *label = "test-unadmitted-export-scope";
+    lp_id missing = text_ref(CTX[0], (const uint8_t *)label, strlen(label)).id;
+    LpEngineAuthorityScope scope = { .witnesses=&missing, .nwitnesses=1, .scoped=1,
+        .capabilities=LP_CAP_READ | LP_CAP_EXPORT, .disposition=LP_DISPOSE_ALLOW };
+    LpEngineMoldRequest req = { .out_path="laplace_unadmitted_export.gguf", .model_name="unadmitted",
+        .authority=&scope, .max_vocab=16, .hidden_dim=32, .n_layers=1, .n_heads=1,
+        .recipe_json="{\"name\":\"unadmitted\",\"hidden_size\":32,\"num_layers\":1,"
+                     "\"vocab\":{\"size\":16,\"hops\":1,\"fanout\":4,\"seeds\":[\"lightning\"]},"
+                     "\"layers\":[{\"heads\":[{\"op\":\"relation\",\"type\":\"*\"}],"
+                     "\"ffn\":{\"op\":\"unary\"}}],\"lm_head\":{\"op\":\"trajectory\"}}" };
+    assert(!os_exists(req.out_path));
+    LpEngineMoldResponse out = { 0 };
+    int rc = abi->mold_checkpoint(h, &req, &out);
+    fprintf(stderr, "[DIAG] unadmitted scope rc=%d status=%d edges=%u %s\n", rc, out.status_code, out.n_edges, out.error);
+    assert(rc == 1 && out.status_code == 1 && out.n_edges == 0 && !os_exists(req.out_path));
+    assert(strstr(out.error, "zero substrate edges") || strstr(out.error, "zero vocabulary entities"));
+    abi->free_fn(h);
+    puts("[PASS] Scoped export with no evidence creates no checkpoint");
+    return 0;
+}
+
+static void test_abi_dll_offline(const AbiVtable *abi){
+    /* init(NULL) selects the configured database. Exercise the disconnected
+     * ABI directly and reserve initialized handles for the live tests. */
     LpEngineChessRequest creq = { .fen = "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1", .variant = "Standard", .max_depth = 2 };
     LpEngineChessResponse cres = { 0 };
-    assert(abi->chess_play(h, &creq, &cres) == 0 && strcmp(cres.best_uci, "e1e8") == 0);
+    assert(abi->chess_play(NULL, &creq, &cres) == 0 && strcmp(cres.best_uci, "e1e8") == 0);
 
-    char gguf_path[256];
-    snprintf(gguf_path, sizeof gguf_path, "laplace_abi_mold_tmp.gguf");
-    LpEngineMoldRequest mreq = { .out_path = gguf_path, .model_name = "abi-test", .hidden_dim = 32, .n_layers = 2, .n_heads = 4 };
+    LpEngineMoldRequest mreq = { .out_path = "laplace_abi_disconnected.gguf", .model_name = "abi-test",
+        .hidden_dim = 32, .n_layers = 2, .n_heads = 4 };
     LpEngineMoldResponse mres = { 0 };
-    /* Offline mold_checkpoint with zero substrate claims must fail loud instead of fabricating fake vocabularies. */
-    assert(abi->mold_checkpoint(h, &mreq, &mres) != 0);
-    assert(mres.status_code != 0 && mres.error[0] != '\0');
-    remove(gguf_path);
-
-    abi->free_fn(h);
-    printf("[PASS] Shared ABI DLL dynamic load + authority preflight + chess + fail-loud offline mold verified\n");
+    assert(abi->mold_checkpoint(NULL, &mreq, &mres) == 1);
+    assert(mres.status_code == 1 && strstr(mres.error, "initialized engine handle"));
+    printf("[PASS] Disconnected ABI chess and missing-handle export rejection\n");
 }
 
 static void build_test_witness_file(File *f, const char *witness_name, const Ref (*triples)[4], const int *np, int nclaims,
@@ -721,14 +781,14 @@ static void test_live_chess_block(PGconn *pg, const char *conninfo){
     printf("[PASS] Live substrate chess search fail-closed on empty scope (db_probes=0)\n");
 }
 
-static void test_live_db(const AbiVtable *abi){
+static int test_live_db(const AbiVtable *abi){
     const char *conninfo = laplace_db();
     PGconn *pg = db_try(conninfo);
     if (!pg) {
-        printf("[SKIP] Live DB tests skipped (PostgreSQL not reachable at %s)\n", conninfo);
-        return;
+        puts("[SKIP] Live DB tests skipped (PostgreSQL not reachable)");
+        return 77;
     }
-    printf("[INFO] Connected to live DB (%s)\n", conninfo);
+    printf("[INFO] Connected to database %s on %s\n", PQdb(pg), PQhost(pg));
 
     static const char *CLEAN_NAMES[5] = { "test-2c-red", "test-2c-blue", "test-2c-icx", "ooda-monologue", "test-2c-chess" };
     cleanup_test_witnesses(pg, CLEAN_NAMES, 5);
@@ -796,80 +856,53 @@ static void test_live_db(const AbiVtable *abi){
         printf("[PASS] Live laplace_salience: lightning (%.3f) > How (%.3f), does (%.3f)\n", s_light, s_how, s_does);
     }
 
-    /* 2. Warm in-process DLL turn latency, probes <= 6, Fisher sum_bp == 10000, witness scope isolation */
+    /* 2. Cold and warm in-process DLL turn latency, probe accounting, attribution and scope isolation. */
     char err[256] = "";
     LpEngineHandle *h = abi->init(conninfo, err, sizeof err);
     assert(h != NULL);
 
-    /* Warmup + measure under LP_ENVELOPE_STANDARD */
+    test_abi_authority(abi, h);
+
+    /* Measure all three calls on one handle. A cold failure cannot earn a
+     * pass from a warm retry, or hide a separate FAST failure. */
     lp_envelope fast_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
-    for (int run = 0; run < 2; run++) {
+    lp_envelope tiny_env = lp_envelope_preset(LP_ENVELOPE_FAST);
+    int envelope_failed = 0;
+    for (int run = 0; run < 3; run++) {
+        const char *label = run == 0 ? "cold STANDARD" : run == 1 ? "warm STANDARD" : "warm FAST";
+        const lp_envelope *limits = run == 2 ? &tiny_env : &fast_env;
         LpEngineAuthorityScope red_scope = {
             .witnesses = &f[0].trunk.id, .nwitnesses = 1, .scoped = 1,
             .capabilities = LP_CAP_READ, .disposition = LP_DISPOSE_ALLOW
         };
         LpEngineTurnRequest tr = {
-            .model_name = "program",
-            .prompt = "How does lightning work?",
-            .read_only = 1,
-            .authority = &red_scope,
-            .envelope = &fast_env
+            .model_name = "program", .prompt = "How does lightning work?", .read_only = 1,
+            .authority = &red_scope, .envelope = limits
         };
         LpEngineTurnResponse resp = { 0 };
         int trc = abi->turn(h, &tr, &resp);
-        if (trc != 0 || !resp.text || !resp.text_len || resp.work.db_probes > 24) {
-            fprintf(stderr, "[DIAG] run=%d trc=%d status=%d disp=\"%s\" err=\"%s\" wall_us=%llu probes=%llu rows=%llu\n",
-                    run, trc, resp.status_code, resp.disposition, resp.error,
-                    (unsigned long long)resp.work.wall_us, (unsigned long long)resp.work.db_probes,
-                    (unsigned long long)resp.work.rows_scanned);
+        int32_t sbp = 0;
+        int outside_scope = 0;
+        for (uint32_t i = 0; i < resp.nshares; i++) {
+            sbp += resp.shares[i].share_bp;
+            if (!lp_id_eq(&resp.shares[i].witness, &f[0].trunk.id)) outside_scope = 1;
         }
-        assert(trc == 0);
-        assert(resp.text && resp.text_len > 0);
-        assert(resp.work.db_probes > 0 && resp.work.db_probes <= 24);
-        if (resp.nshares > 0) {
-            int32_t sbp = 0;
-            for (uint32_t i = 0; i < resp.nshares; i++) sbp += resp.shares[i].share_bp;
-            assert(sbp == 10000);
-        }
-        if (run == 1) {
-            if (resp.work.wall_us >= 2500000ULL) {
-                fprintf(stderr, "[DIAG] run=1 wall_us=%llu probes=%llu rows=%llu text=\"%s\"\n",
-                        (unsigned long long)resp.work.wall_us, (unsigned long long)resp.work.db_probes,
-                        (unsigned long long)resp.work.rows_scanned, resp.text ? resp.text : "");
-            }
-            assert(resp.work.wall_us < 2500000ULL);
-            printf("[PASS] Warm lp_engine_turn STANDARD (<2500ms, <=24 probes): %.2f ms, %llu probes, text=\"%s\"\n",
-                   (double)resp.work.wall_us / 1000.0, (unsigned long long)resp.work.db_probes, resp.text);
-        }
+        int passed = trc == 0 && !resp.work.truncated && resp.text && resp.text_len &&
+            strstr(resp.text, "rapid atmospheric electrical discharge") &&
+            resp.work.wall_us <= limits->max_wall_us && resp.work.db_probes > 0 &&
+            resp.work.db_probes <= (run == 2 ? 8 : 24) && !outside_scope && sbp == 10000;
+        fprintf(stderr, "[%s] %s rc=%d wall_us=%llu probes=%llu rows=%llu share_bp=%d outside=%d disposition=%s\n",
+                passed ? "PASS" : "FAIL", label, trc, (unsigned long long)resp.work.wall_us,
+                (unsigned long long)resp.work.db_probes, (unsigned long long)resp.work.rows_scanned,
+                sbp, outside_scope, resp.disposition);
+        envelope_failed |= !passed;
         abi->turn_free(&resp);
     }
-
-    /* Fast envelope explicit probe-cap check */
-    {
-        lp_envelope tiny_env = lp_envelope_preset(LP_ENVELOPE_FAST);
-        LpEngineAuthorityScope red_scope = {
-            .witnesses = &f[0].trunk.id, .nwitnesses = 1, .scoped = 1,
-            .capabilities = LP_CAP_READ, .disposition = LP_DISPOSE_ALLOW
-        };
-        LpEngineTurnRequest tr = {
-            .model_name = "program",
-            .prompt = "How does lightning work?",
-            .read_only = 1,
-            .authority = &red_scope,
-            .envelope = &tiny_env
-        };
-        LpEngineTurnResponse resp = { 0 };
-        int trc = abi->turn(h, &tr, &resp);
-        if (trc != 0 || !resp.text || !resp.text_len || resp.work.db_probes > 8) {
-            fprintf(stderr, "[DIAG] FAST trc=%d status=%d disp=\"%s\" err=\"%s\" wall_us=%llu probes=%llu rows=%llu\n",
-                    trc, resp.status_code, resp.disposition, resp.error,
-                    (unsigned long long)resp.work.wall_us, (unsigned long long)resp.work.db_probes,
-                    (unsigned long long)resp.work.rows_scanned);
-        }
-        assert(trc == 0 && resp.text && resp.text_len > 0 && resp.work.db_probes <= 8);
-        printf("[PASS] Warm lp_engine_turn FAST (<=8 probes): %.2f ms, %llu probes, text=\"%s\"\n",
-               (double)resp.work.wall_us / 1000.0, (unsigned long long)resp.work.db_probes, resp.text);
-        abi->turn_free(&resp);
+    if (envelope_failed) {
+        abi->free_fn(h);
+        cleanup_test_witnesses(pg, CLEAN_NAMES, 5);
+        PQfinish(pg);
+        return 1;
     }
 
     /* Witness isolation: Red vs Blue */
@@ -1283,6 +1316,7 @@ static void test_live_db(const AbiVtable *abi){
     abi->free_fn(h);
     cleanup_test_witnesses(pg, CLEAN_NAMES, 5);
     PQfinish(pg);
+    return 0;
 }
 
 static void test_forward_unicode_and_multiclause(void){
@@ -1346,13 +1380,15 @@ static void test_forward_unicode_and_multiclause(void){
 }
 
 int main(int argc, char **argv){
+    int export_scope = argc == 2 && !strcmp(argv[1], "--export-scope");
+    int offline = argc == 2 && !strcmp(argv[1], "--offline");
     int chess_only = argc == 2 && !strcmp(argv[1], "--chess-only");
     int policy_only = argc == 2 && !strcmp(argv[1], "--predicate-policy");
-    int read_standard = argc == 5 && !strcmp(argv[1], "--abi-read");
-    int read_unlimited = argc == 5 && !strcmp(argv[1], "--abi-read-unlimited");
+    int read_standard = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read");
+    int read_unlimited = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read-unlimited");
     /* A malformed read command must never fall through into fixture writes. */
-    if (argc > 1 && !chess_only && !policy_only && !read_standard && !read_unlimited) {
-        fputs("Expected --predicate-policy, --chess-only, or --abi-read[-unlimited] library session prompt\n", stderr);
+    if (argc > 1 && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited) {
+        fputs("Expected --offline, --export-scope, --predicate-policy, --chess-only, or --abi-read[-unlimited] library session prompt [witness]\n", stderr);
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1362,7 +1398,11 @@ int main(int argc, char **argv){
     ctx_open(1);
 
     if (read_standard || read_unlimited)
-        return abi_read(argv[2], argv[3], argv[4], read_unlimited ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD);
+        return abi_read(argv[2], argv[3], argv[4], read_unlimited ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD, argc == 6 ? argv[5] : NULL);
+    if (export_scope) {
+        AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
+        return test_abi_export_scope(&abi);
+    }
     if (policy_only) {
         test_predicate_policy();
         return 0;
@@ -1376,6 +1416,7 @@ int main(int argc, char **argv){
 
     AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
     test_abi_dll_offline(&abi);
+    if (offline) return 0;
     if (chess_only) {
         const char *conninfo = laplace_db();
         PGconn *pg = db_try(conninfo);
@@ -1387,6 +1428,5 @@ int main(int argc, char **argv){
         PQfinish(pg);
         return 0;
     }
-    test_live_db(&abi);
-    return 0;
+    return test_live_db(&abi);
 }

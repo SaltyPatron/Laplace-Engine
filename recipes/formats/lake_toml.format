@@ -1,0 +1,24 @@
+grammar toml
+records document
+# Lake basic strings use the existing double-quoted escape decoder.
+resolve json
+quotes string
+node document group as packaging capture source
+node table_array_element group as requirement capture source when bare_key is require
+node table_array_element group as library capture source when bare_key is lean_lib
+node table group as lean_options capture source when bare_key is leanOptions
+node pair group under document as project_setting capture source
+node pair group under table as option capture source
+node bare_key text under pair as option_key
+node dotted_key text under pair as option_key
+node boolean text as option_value
+node integer text as option_value
+node string text under pair as project_name when ^pair/bare_key is name
+node string text under pair as source_directory when ^pair/bare_key is srcDir
+node string text under pair as repository when ^pair/bare_key is git
+node string text under pair as requested_revision when ^pair/bare_key is rev
+node string text under array as library_glob when ^pair/bare_key is globs
+node string text under array as library_root when ^pair/bare_key is roots
+node string text under array as default_target when ^pair/bare_key is defaultTargets
+node string text under array as lean_argument when ^pair/bare_key is moreLeanArgs
+node string text as option_value

@@ -44,6 +44,8 @@ int cmd_highway(int argc, char **argv);
 int cmd_bench(int argc, char **argv);
 int cmd_model(int argc, char **argv);
 int cmd_mold(int argc, char **argv);
+int cmd_render_source(int argc, char **argv);
+int cmd_math(int argc, char **argv);
 int cmd_held(int argc, char **argv);                                  /* provenance.c: who said a claim, a walk up from it to the trunks that hold it */
 int cmd_replay(int argc, char **argv);                                /* provenance.c: standings from containment alone, against the recorded */
 int cmd_structure(int argc, char **argv);
@@ -111,7 +113,8 @@ typedef struct {
     char like[64];                                    /* the recipe it reads as: that recipe's layout and dispositions */
     int source;                                       /* the source it belongs to, or -1: a format any file may be read as */
     int broken; char file[512];                       /* it did not load: it stops the source it belongs to, and no other */
-    int curated;                                      /* it attests: a curated source, mined for what it says, not kept byte for byte */
+    int curated;                                      /* it attests by a grammar's record rules */
+    int retain_syntax;                                /* also retain the lossless, source-independent AST */
     void *say;                                        /* the file's layout and the disposition of its parts, as the recipe configures them (say.c) */
     void *product;                                    /* compiled format projection, independent of retained packaging */
     const struct NativeGrammar *native;               /* the grammar the recipe names, when it is a reading of the engine's own, not tree-sitter's */
@@ -303,7 +306,7 @@ int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
 typedef struct { lp_id id, lineage; double trust; int has_lineage; } LoadWitness;
 void load_begin(const char *conninfo, int npg);
 int load_register(const char *conninfo, int npg, const LoadWitness *, size_t count, const File *, int nfiles);
-int files_known(PGconn **pg, int npg, File *files, int nfiles, LoadStats *st);   /* the files whose trunks are recorded: known, saying nothing again */
+int files_known(PGconn **pg, int npg, File *files, int nfiles, LoadStats *st);   /* skip structural writes for existing trunks */
 int ingest_known(const char *conninfo, File *files, int nfiles);                /* the same, on a connection of its own */
 /* Window-local observations; PostgreSQL retains private cumulative series.
  * Publish authoritative standings atomically with the source witness (db.c). */
@@ -330,6 +333,10 @@ void   arg_refused(Args *);                                              /* this
 /* ---- a file in the DAG (file.c) */
 void file_close(File *);                                              /* the file is whole: its metadata, its content, its trunk */
 int file_matches_bytes(const lp_id *, const uint8_t *, size_t);
+struct TSTree;
+struct Layout;
+int file_retain_syntax(File *, const struct TSTree *, const uint8_t *, size_t, const struct Layout *, lp_strmap *);
+Ref file_packaging(const File *);
 int file_matches_input(const lp_id *, const struct SInput *);
 int  source_trunk(const Source *, const File *, int nfiles, Ref *out);  /* the source's trunk: [its record, its files' trunks] */
 const char *source_called(const Source *);                            /* its record: its witness, or its called line */

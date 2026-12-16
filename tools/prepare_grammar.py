@@ -39,6 +39,11 @@ def prepare(manifest, sources, build, definition_path=False):
     for entry in spec['files']:
         data = contained(source, entry['path']).read_bytes()
         digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+        # Git can check out pinned text inputs with CRLF on Windows.
+        # Only the exact upstream blob may reach the generator.
+        if digest != entry['sha'] and b'\r\n' in data:
+            data = data.replace(b'\r\n', b'\n')
+            digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
         if digest != entry['sha']:
             raise ValueError(f"Pinned grammar input differs: {entry['path']}")
         target = contained(destination, entry['path'])

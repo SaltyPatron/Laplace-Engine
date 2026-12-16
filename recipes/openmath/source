@@ -1,0 +1,7 @@
+name openmath
+witness OpenMath Content Dictionaries
+class StandardsDerived
+root $LAPLACE_DATA/OpenMath
+files $LAPLACE_DATA/OpenMath/originals/*.ocd
+files $LAPLACE_DATA/OpenMath/projection/*.tsv
+after unicode

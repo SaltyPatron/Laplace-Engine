@@ -86,7 +86,14 @@ static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const 
             uint32_t max_k = x->arity ? x->arity : 64;
             Ref *pc = scratch_alloc(sizeof(Ref) * max_k); size_t np = 0;
             for (int32_t c = record_field_first(x); c >= 0; c = record_field_next(&t->n[c])) { int hit = 0; for (int z = 0; z < th->n && !hit; z++) hit = record_field_matches(&t->n[c], th->name[z]); if (!hit) continue;
-                Ref v; if (!(t->n[c].kind == S_GROUP ? record_thing(k, t, c, &v, depth + 1) : record_value(k, t, c, &v, depth))) continue;
+                /* An injected field can carry both its complete surface and
+                 * structured children. Let its disposition select the value,
+                 * just as it would for a single operand. */
+                const SemanticValue *child = &t->n[c];
+                Ref v;
+                if (child->kind == S_GROUP && !child->scalar) {
+                    if (!record_thing(k, t, c, &v, depth + 1)) continue;
+                } else if (!record_value(k, t, c, &v, depth)) continue;
                 if (np < max_k) { if (v.said!=LP_SAID_TUPLE) v.said=0; pc[np++] = v; } }
             if (!np) { scratch_restore(mark); return 0; } Ref value=np==1 ? pc[0] : said_tuple(compose(pc,(uint32_t)np,ref_above(pc,np)));
             *out=thing_scope(k,t,g,th,value,depth); scratch_restore(mark); return 1; }

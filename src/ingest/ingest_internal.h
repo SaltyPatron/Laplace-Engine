@@ -50,7 +50,7 @@ void walk_dir(const char *dir);
 void source_walk(const Source *sc);
 void tsv_escaped(const uint8_t *b, size_t n);
 void tsv_record(const lp_id *id, unsigned position);
-void show_entities(PGconn **pg_slot, const char *conninfo, int ask);
+void show_entities(PGconn **pg_slot, const char *conninfo, int ask, int paths);
 void show_record_events(const File *file);
 int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int nrec, const int *want);
 int ingest_highway(const char *conninfo, const char *t0p, int threads, int do_load);

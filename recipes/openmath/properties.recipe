@@ -1,0 +1,9 @@
+name openmath-properties
+match properties.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id statement
+relation "OpenMath property" statement
+attest row statement

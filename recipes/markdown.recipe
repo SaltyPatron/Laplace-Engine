@@ -1,0 +1,34 @@
+name markdown
+match README.md README.markdown
+class UserCuratedResource
+retain syntax
+format markdown
+content source heading_text paragraph_text math_markup formula formula_source destination fence_language code_text
+thing packaging source
+thing section source
+thing heading literal heading source
+thing fenced_code literal fenced_code source
+thing hyperlink literal hyperlink source
+thing link_label source
+relation "section heading" heading_text
+relation "link destination" destination
+relation "link text" link_label
+relation "code language" fence_language
+relation "formula" formula
+attest heading heading_text
+attest fenced_code fence_language
+attest hyperlink destination link_label
+attest formula .
+
+content bib_source citation_key entry_kind bib_title bib_author bib_year publication command_source executable_name
+thing bib_entry literal bib_entry bib_source
+thing shell_command literal shell_command command_source
+relation "bibliography key" citation_key
+relation "bibliography entry type" entry_kind
+relation "title" bib_title
+relation "author" bib_author
+relation "publication year" bib_year
+relation "publication details" publication
+relation "command name" executable_name
+attest bib_entry citation_key entry_kind bib_title bib_author bib_year publication
+attest shell_command executable_name

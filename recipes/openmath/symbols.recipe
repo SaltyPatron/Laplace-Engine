@@ -1,0 +1,14 @@
+name openmath-symbols
+match symbols.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id dictionary symbol role description original version
+relation "OpenMath dictionary" dictionary
+relation "OpenMath name" symbol
+relation "OpenMath role" role
+relation "OpenMath description" description
+relation "dictionary source" original
+relation "dictionary version" version
+attest row dictionary symbol role description original version

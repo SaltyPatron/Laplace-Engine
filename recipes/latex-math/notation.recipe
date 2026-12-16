@@ -1,0 +1,9 @@
+name latex-math-notation
+match notation.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id notation
+relation "LaTeX notation" notation
+attest row notation

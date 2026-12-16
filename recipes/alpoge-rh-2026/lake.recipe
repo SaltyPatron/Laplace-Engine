@@ -1,0 +1,3 @@
+name alpoge-rh-lake
+match lake-manifest.json
+like lake-manifest

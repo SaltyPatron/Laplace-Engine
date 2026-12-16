@@ -1,0 +1,4 @@
+# Lean toolchain pin and distribution license.
+name openai-erh-project
+match lean-toolchain LICENSE
+grammar text

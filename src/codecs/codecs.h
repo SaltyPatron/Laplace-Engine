@@ -8,6 +8,8 @@ extern const NativeGrammar image_grammar;
 extern const NativeGrammar audio_grammar;
 extern const NativeGrammar video_grammar;
 extern const NativeGrammar git_grammar;
+#define PDF_MEDIA_TYPE "application/pdf"
+extern const NativeGrammar pdf_grammar;
 
 /* Binary input decoders registered in grammars.c DECODERS[] */
 extern const InputDecoder parquet_decoder;
@@ -26,6 +28,10 @@ typedef struct {
     lp_idmap              *u8_map;
     lp_idmap              *i16_map;
 } LpCodecReader;
+
+Ref lp_codec_blocks(Ref *items, size_t n);
+Ref lp_codec_bytes(const lp_scalars *, const uint8_t *bytes, size_t n);
+int lp_codec_unpack_bytes(LpCodecReader *, const lp_id *id, size_t total_len, uint8_t *dst);
 
 void    lp_codec_reader_init(LpCodecReader *cr, const lp_tier0_record *t0, Reader *rd);
 void    lp_codec_reader_close(LpCodecReader *cr);

@@ -10,9 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const NativeGrammar chess_pgn, chess_fen, image_grammar, audio_grammar, video_grammar, git_grammar;
+extern const NativeGrammar chess_pgn, chess_fen, image_grammar, audio_grammar, video_grammar, git_grammar, pdf_grammar;
 static const NativeGrammar *const NATIVE[] = {
-    &chess_pgn, &chess_fen, &image_grammar, &audio_grammar, &video_grammar, &git_grammar
+    &chess_pgn, &chess_fen, &image_grammar, &audio_grammar, &video_grammar, &git_grammar, &pdf_grammar
 };
 
 const NativeGrammar *native_grammar(const char *name){

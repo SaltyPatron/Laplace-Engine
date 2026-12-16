@@ -1,0 +1,6 @@
+# PDFium decodes each page's text layer for the native UAX #29 reader.
+# Page order is physicality. Embedded fonts and graphics remain in packaging.
+name pdf
+match *.pdf
+class UserCuratedResource
+grammar pdfium

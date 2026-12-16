@@ -236,6 +236,8 @@ int cursor_project(const Layout *layout, TSNode root, const GInput *input, s_vis
                 SField captured={.source=frame->node,.range=field.range,.name=(const uint8_t *)rule->capture,
                     .name_length=rule->capture_length,
                     .bindings=rule->capture_bindings,.grammar=layout->g.grammar_id,.kind=S_TEXT,.flags=S_FIELD_CAPTURE};
+                if (layout->g.retain_syntax && rule != &layout->g.record_fallback)
+                    captured.flags |= S_FIELD_SYNTAX;
                 g_text(&worker, frame->node, 1, &captured.value, &captured.value_length);
                 if(!visit(sink,S_FIELD,&captured)){valid=0;break;}
             }
@@ -508,7 +510,10 @@ static int cursor_record(const Layout *layout, TSNode root, TSRange range, int h
     int retained = 0;
     if (valid) {
         SField end = {.source=root, .range=range, .arena_begin=mark, .grammar=layout->g.grammar_id};
-        if (layout->g.record_children && layout->g.record_fallback.capture[0]) {
+        /* The retained tree already owns the gaps between records. Capturing
+         * that range on the synthetic root shadows the selected child's thing.
+         * Unmatched nodes still use @record in cursor_project. */
+        if (layout->g.record_children && layout->g.record_fallback.capture[0] && !layout->g.retain_syntax) {
             end.value = source + range.start_byte; end.value_length = range.end_byte-range.start_byte;
             end.flags |= S_FIELD_CAPTURE;
         }

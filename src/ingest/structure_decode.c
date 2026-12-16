@@ -337,7 +337,11 @@ void g_text(GW *w, TSNode nd, int raw, const uint8_t **p, uint32_t *n){
         s = decode_text(&plan, s, &len);
     }
     if (!raw && w->l->g.resolve == G_LINES) { size_t n = len; s = trimmed(s, &n); len = (uint32_t)n; }
-    if (trim) { size_t n = len; s = trimmed(s, &n); len = (uint32_t)n; }
+    if (trim) {
+        size_t n = len;
+        s = w->l->g.retain_syntax ? trimmed_span(s, &n) : trimmed(s, &n);
+        len = (uint32_t)n;
+    }
     *p = s; *n = (uint32_t)len;
 }
 static TSPoint advance_point(TSPoint point, GUnit unit){

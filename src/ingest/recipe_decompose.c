@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "engine.h"
-#include "structure.h"
+#include "structure_internal.h"
 #include "zip_input.h"
 #include "laplace/os.h"
 #include <tree_sitter/api.h>
@@ -29,20 +29,67 @@ Ref string_ref(const uint8_t *s, size_t n){
  * ancestor frames and their already composed children live in the arena. No
  * projected DOM, copied TSNode array per node, or depth-dependent text fallback.
  * Gaps and unnamed punctuation are retained so PostgreSQL can realize every byte. */
+enum { AST_PARALLEL_BYTES = 4u << 20 };
 typedef struct AstFrame {
     struct AstFrame *parent;
     Ref *children;
     size_t mark;
     uint32_t end, at, count;
+    TSSymbol symbol;
+    const GRule *rule, *joining;
+    uint32_t join_start;
 } AstFrame;
 
-static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi);
+/* Bind a capture to the subtree already composed for the very same Tree-sitter
+ * node. Node handles expire with this parse. Only Ref values enter the DAG. */
+typedef struct {
+    GW grammar;
+    lp_strmap *captures;
+    int shared;
+    omp_lock_t lock;
+} SyntaxReader;
+
+/* A recipe's joined text runs go to the same UAX #29 reader as a text
+ * file. Delimiters and nested syntax end a run. Intervening gaps belong
+ * to that run, including all original line endings and separators. */
+static Ref syntax_text(const uint8_t *start, size_t full, int trim){
+    size_t size = full;
+    const uint8_t *body = trim ? trimmed_span(start, &size) : start;
+    if (!size || size == full) return string_ref(start, full);
+    Ref pieces[3]; uint32_t n = 0;
+    if (body != start) pieces[n++] = string_ref(start, body - start);
+    pieces[n++] = string_ref(body, size);
+    if (body + size != start + full) pieces[n++] = string_ref(body + size, start + full - (body + size));
+    return compose(pieces, n, ref_above(pieces, n));
+}
+
+static void finish_run(AstFrame *frame, const uint8_t *src, const SyntaxReader *reader){
+    if (!frame->joining) return;
+    frame->children[frame->count++] = syntax_text(src + frame->join_start, frame->at - frame->join_start,
+                                                frame->joining->trim || reader->grammar.l->g.trim);
+    frame->joining = NULL;
+}
+
+/* A run may span a sibling boundary. Its parent owns this reduction. */
+static int owns_runs(const SyntaxReader *reader, TSSymbol symbol){
+    if (!reader) return 0;
+    const GMap *g = &reader->grammar.l->g;
+    for (int i = 0; i < g->n; ++i) {
+        const GRule *r = &g->rule[i];
+        if (r->what == G_TEXT && r->join && (!r->compiled.parent_sym || r->compiled.parent_sym == symbol)) return 1;
+    }
+    return 0;
+}
+
+static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi,
+                      SyntaxReader *reader, TSFieldId field, TSSymbol parent);
 
 /* Large sibling sets are independent composition work. The taskgroup implied by
  * taskloop keeps these arena slots alive until every result has been written. */
-static Ref ast_parallel(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi, uint32_t count){
+static Ref ast_parallel(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi, uint32_t count, SyntaxReader *reader){
     size_t mark = scratch_mark();
     TSNode *nodes = scratch_alloc(sizeof(TSNode) * count);
+    TSFieldId *fields = reader ? scratch_alloc(sizeof(TSFieldId) * count) : NULL;
     Ref *children = scratch_alloc(sizeof(Ref) * (2 * (size_t)count + 1));
     uint8_t *present = scratch_alloc(2 * (size_t)count + 1);
     memset(present, 0, 2 * (size_t)count + 1);
@@ -50,13 +97,14 @@ static Ref ast_parallel(TSNode root, const uint8_t *src, uint32_t lo, uint32_t h
     if (!cursor) { fputs("syntax composition: cursor pool exhausted\n", stderr); abort(); }
     uint32_t found = 0;
     if (ts_tree_cursor_goto_first_child(cursor)) do {
+        if (fields) fields[found] = ts_tree_cursor_current_field_id(cursor);
         nodes[found++] = ts_tree_cursor_current_node(cursor);
     } while (found < count && ts_tree_cursor_goto_next_sibling(cursor));
     lp_tls_cursor_release(cursor);
     #pragma omp taskloop num_tasks(omp_get_num_threads() * 8)
     for (uint32_t i = 0; i < found; i++) {
         uint32_t start = ts_node_start_byte(nodes[i]), end = ts_node_end_byte(nodes[i]);
-        if (end > start) { children[2 * i + 1] = ast_cursor(nodes[i], src, start, end); present[2 * i + 1] = 1; }
+        if (end > start) { children[2 * i + 1] = ast_cursor(nodes[i], src, start, end, reader, fields ? fields[i] : 0, ts_node_symbol(root)); present[2 * i + 1] = 1; }
     }
     uint32_t at = lo;
     for (uint32_t i = 0; i < found; i++) {
@@ -72,7 +120,8 @@ static Ref ast_parallel(TSNode root, const uint8_t *src, uint32_t lo, uint32_t h
     return result;
 }
 
-static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi){
+static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi,
+                      SyntaxReader *reader, TSFieldId root_field, TSSymbol root_parent){
     TSTreeCursor *cursor = lp_tls_cursor(root);
     if (!cursor) { fputs("syntax composition: cursor pool exhausted\n", stderr); abort(); }
     AstFrame *frame = NULL;
@@ -80,15 +129,24 @@ static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi)
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(cursor);
         uint32_t count = ts_node_child_count(node);
-        if (frame && start > frame->at) frame->children[frame->count++] = string_ref(src + frame->at, start - frame->at);
+        const GRule *rule = reader && ts_node_is_named(node) ?
+            rule_at(&reader->grammar, node, frame ? ts_tree_cursor_current_field_id(cursor) : root_field,
+                    frame ? frame->symbol : root_parent) : NULL;
+        int joining = frame && !count && rule && rule->what == G_TEXT && rule->join && !rule->compiled.inner;
+        if (frame && frame->joining && (!joining || rule != frame->joining)) finish_run(frame, src, reader);
+        if (frame && !frame->joining && start > frame->at) frame->children[frame->count++] = string_ref(src + frame->at, start - frame->at);
         Ref result;
         int present = end > start;
-        if (present && count && end - start > (4u << 20) && count >= 16) {
-            result = ast_parallel(node, src, start, end, count);
+        if (joining) {
+            if (!frame->joining) { frame->join_start = start; frame->joining = rule; }
+            present = 0; /* emitted once at the end of the run */
+        } else if (present && count && end - start > AST_PARALLEL_BYTES && count >= 16 && !owns_runs(reader, ts_node_symbol(node))) {
+            result = ast_parallel(node, src, start, end, count, reader);
         } else if (present && count) {
             size_t mark = scratch_mark();
             AstFrame *next = scratch_alloc(sizeof *next);
             next->children = scratch_alloc(sizeof(Ref) * (2 * (size_t)count + 1));
+            next->symbol = ts_node_symbol(node); next->rule = rule; next->joining = NULL;
             next->parent = frame; next->mark = mark; next->at = start; next->end = end; next->count = 0;
             frame = next;
             ts_tree_cursor_goto_first_child(cursor);
@@ -96,10 +154,17 @@ static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi)
             start = ts_node_start_byte(node); end = ts_node_end_byte(node);
             continue;
         } else if (present || !frame) {
-            result = string_ref(src + start, end - start);
+            result = syntax_text(src + start, end - start, rule && rule->what == G_TEXT && (rule->trim || reader->grammar.l->g.trim));
             present = 1;
         }
         for (;;) {
+            if (present && rule && rule->capture[0]) {
+                bool fresh;
+                if (reader->shared) omp_set_lock(&reader->lock);
+                Ref *slot = lp_strmap_get(reader->captures, &node.id, sizeof node.id, &fresh);
+                *slot = result;
+                if (reader->shared) omp_unset_lock(&reader->lock);
+            }
             if (!frame) { lp_tls_cursor_release(cursor); return result; }
             if (present) frame->children[frame->count++] = result;
             if (end > frame->at) frame->at = end;
@@ -109,6 +174,9 @@ static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi)
                 break;
             }
             ts_tree_cursor_goto_parent(cursor);
+            node = ts_tree_cursor_current_node(cursor);
+            rule = frame->rule;
+            finish_run(frame, src, reader);
             if (frame->end > frame->at) frame->children[frame->count++] = string_ref(src + frame->at, frame->end - frame->at);
             result = compose(frame->children, frame->count, ref_above(frame->children, frame->count));
             end = frame->end;
@@ -118,6 +186,22 @@ static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi)
             frame = parent; present = 1;
         }
     }
+}
+
+/* A grammar may produce witnessed records and the original syntax in one parse.
+ * Verify the inverse before the record reader releases its buffer. */
+int file_retain_syntax(File *f, const TSTree *tree, const uint8_t *bytes, size_t length,
+                       const Layout *layout, lp_strmap *captures){
+    if (!tree || length > UINT32_MAX || f->has_packaging) return 0;
+    GInput input = {.src=bytes, .length=(uint32_t)length, .range.end_byte=(uint32_t)length};
+    SyntaxReader reader = {.grammar={.l=layout, .src=bytes, .input=&input}, .captures=captures};
+    reader.shared = length > AST_PARALLEL_BYTES;
+    if (reader.shared) omp_init_lock(&reader.lock);
+    f->packaging = ast_cursor(ts_tree_root_node(tree), bytes, 0, (uint32_t)length, &reader, 0, 0);
+    if (reader.shared) omp_destroy_lock(&reader.lock);
+    if (!file_matches_bytes(&f->packaging.id, bytes, length)) return 0;
+    f->has_packaging = 1;
+    return 1;
 }
 
 /* ---- what a text writes for what it cannot write plainly: XML references resolved */
@@ -254,7 +338,7 @@ void highway_file(Ctx *c, File *f, Hw *hw){
     say_highway(r, f, src, n, hw); free(src0);
 }
 int reads_in_stretches(const Recipe *r, char *boundary){
-    if (!r || !r->curated) return 0;
+    if (!r || !r->curated || r->retain_syntax) return 0;
     int b = say_stretches(r); if (!b) return 0; *boundary = (char)b; return 1;      /* by its outermost tier */
 }
 int recipe_record_streamable(const Recipe *recipe){
@@ -331,7 +415,7 @@ static int product_text(void *sink, int event, const SField *field){
 void decompose_bytes(Ctx *c, File *f, uint8_t *src, size_t n, int first){
     const Recipe *r = f->recipe;
     if (r && r->curated) {
-        if (first && n >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF) { src += 3; n -= 3; }   /* a curated source's byte order mark is how it was written down, not what it says */
+        if (!r->retain_syntax && first && n >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF) { src += 3; n -= 3; }
         if (first) {                                                         /* the witness, named as content */
             char w[512], l[512]; named_for(r->witness[0] ? r->witness : r->name, f->path, src, n, w, sizeof w); named_for(r->lineage, f->path, src, n, l, sizeof l);
             f->witness = text_ref(c, (const uint8_t *)w, strlen(w)); f->trunk = f->witness;
@@ -346,7 +430,7 @@ void decompose_bytes(Ctx *c, File *f, uint8_t *src, size_t n, int first){
     TSTree *t = ts_parser_parse_string(ps, NULL, (const char *)src, (uint32_t)n);
     if (!t) { fprintf(stderr, "%s: Tree-sitter could not parse the input\n", f->path); exit(2); }
     TSNode root = ts_tree_root_node(t);
-    f->trunk = ast_cursor(root, src, 0, (uint32_t)n);
+    f->trunk = ast_cursor(root, src, 0, (uint32_t)n, NULL, 0, 0);
     if (r->product) {
         ProductText product = {0};
         if (!s_cursor(r->product, root, src, n, product_text, &product)) { fprintf(stderr, "%s: product projection failed\n", f->path); exit(2); }

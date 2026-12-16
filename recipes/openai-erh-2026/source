@@ -1,0 +1,11 @@
+name openai-erh-2026
+# OpenAI Math December 2026 Extended Riemann Hypothesis for Dedekind zeta functions:
+# Lean 4 formalization (1,083 files) plus complete LaTeX manuscript source (main.tex) and its README and PDF.
+witness OpenAI Extended Riemann Hypothesis Formalization
+class UserCuratedResource
+root $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12
+files $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12/lean
+files $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12/preprints
+files $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12/LICENSE
+reads pdf
+after unicode

@@ -39,6 +39,7 @@
  *   content, key, refer, type, metadata, omit, thing, value, attest, relate, pair, holds, itself, together,
  *   score, where, when, ...       what each named part of the file's tree is, and what the file attests (say.c)
  *   like RECIPE                   it reads as that recipe does, under its own name, witness, lineage and trust
+ *   retain syntax                 retain the parsed file alongside the records extracted from it
  *   witness NAME...               the source's record, named as content: its trunk [record, its files' trunks] is the
  *                                 witness. In a recipe, the name its voices are composed under ({dir}: the directory the
  *                                 file is in; {name}: the file's own name, without what follows its last dot;
@@ -212,6 +213,13 @@ static int recipe_apply_file(const char *path, Recipe *r, int metadata, int is_d
             }
             fclose(format);
         }
+        else if (!strcmp(tok, "retain")) {
+            const char *kind = strtok(NULL, " \t\r\n");
+            if (!kind || strcmp(kind, "syntax") || strtok(NULL, " \t\r\n") || r->retain_syntax) {
+                fprintf(stderr, "%s: expected retain syntax once\n", path); fclose(f); return 0;
+            }
+            r->retain_syntax = 1;
+        }
         else if (!strcmp(tok, "product-format")) {
             char name[64], *argument = strtok(NULL, " \t\r\n");
             if (seen_product || !argument || strlen(argument) >= sizeof name || strtok(NULL, " \t\r\n")) { fclose(f); return 0; }
@@ -258,6 +266,9 @@ static int recipe_apply_file(const char *path, Recipe *r, int metadata, int is_d
 }
 static int recipe_finalize(const char *path, Recipe *r, int metadata){
     if (metadata || r->like[0]) return 1;
+    if (r->retain_syntax && (r->native || !say_lays(r) || r->input_frame.width)) {
+        fprintf(stderr, "%s: retain syntax requires a whole document with a record grammar\n", path); return 0;
+    }
     if (r->input_frame.width && (r->native || !say_lays(r))) {
         fprintf(stderr, "%s: a framed input requires an explicit generic format or tier layout\n", path); return 0;
     }

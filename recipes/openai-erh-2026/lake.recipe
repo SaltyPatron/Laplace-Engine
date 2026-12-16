@@ -1,0 +1,3 @@
+name openai-erh-lake
+match lake-manifest.json
+like lake-manifest

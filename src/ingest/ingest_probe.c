@@ -23,7 +23,7 @@ static int expand(const lp_id *id, Buf *o){
  * it is staged again, and the stage holds each node of the source once. Kept by this process, which forks each batch's
  * writer: it is marked before the fork. */
 static void show_tuple(const lp_id *id);
-void show_entities(PGconn **pg_slot, const char *conninfo, int ask){
+void show_entities(PGconn **pg_slot, const char *conninfo, int ask, int paths){
     uint64_t n = 0; TABLE_EACH(x) n++; if (!n) return;
     lp_id *ids = malloc(sizeof(lp_id) * n); Node **of = malloc(sizeof(Node *) * n); uint64_t k = 0; TABLE_EACH(x) { ids[k] = x->id; of[k++] = x; }
     PGconn *pg = ask ? ingest_pg_try(pg_slot, conninfo) : NULL;
@@ -31,9 +31,27 @@ void show_entities(PGconn **pg_slot, const char *conninfo, int ask){
     uint64_t by[17][2] = { { 0 } };
     for (int t = 0; t <= 16; t++) for (uint64_t i = 0; i < n; i++) { Node *x = of[i]; if ((x->tier < 16 ? x->tier : 16) != t) continue;
         int rec = hit && hit[i]; by[t][rec]++;
+        /* A rendered label alone cannot distinguish alternate nestings.
+         * Pair --entities with --trunks for ordered, run-preserving paths. */
+        if (paths) {
+            char id[33]; id_text(&x->id, id);
+            printf("path\t%s\t%u", id, (unsigned)x->tier);
+            for (uint32_t v = 0; v < x->nv; ++v) {
+                id_text(&VTX[x->voff + v].id, id);
+                printf("\t%s*%u", id, (unsigned)VRUN(VTX[x->voff + v].m));
+            }
+            putchar('\n');
+        }
         printf("  tier %-2d %-9s %4u parts   ", x->tier, !hit ? "" : rec ? "recorded" : "new", x->len);
         if (x->kind & ((1u << LP_KIND_CLAIM) | (1u << LP_KIND_TUPLE))) show_tuple(&x->id);
-        else { Buf o = { 0 }; expand(&x->id, &o); size_t m = o.n > 160 ? 160 : o.n; for (size_t j = 0; j < m; j++) putchar(o.b[j] == '\n' ? ' ' : o.b[j]); if (o.n > m) printf("..."); free(o.b); }
+        else {
+            Buf o = { 0 }; expand(&x->id, &o);
+            size_t m = o.n > 160 ? 160 : o.n;
+            while (m && m < o.n && (o.b[m] & 0xc0) == 0x80) --m;
+            for (size_t j = 0; j < m; j++) putchar(o.b[j] == '\n' ? ' ' : o.b[j]);
+            if (o.n > m) printf("...");
+            free(o.b);
+        }
         putchar('\n'); }
     printf("  entities: %'llu", (unsigned long long)n);
     if (hit) { uint64_t nn = 0, nr = 0; for (int t = 0; t <= 16; t++) { nn += by[t][0]; nr += by[t][1]; } printf(", %'llu new, %'llu recorded", (unsigned long long)nn, (unsigned long long)nr); }

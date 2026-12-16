@@ -1,0 +1,25 @@
+diff --git a/grammar.js b/grammar.js
+--- a/grammar.js
++++ b/grammar.js
+@@ -65 +65,2 @@
+-    line_comment: $ => /%[^\r\n]*/,
++    line_comment: $ => seq('%',
++      alias(token.immediate(prec(1, /[^\r\n]*/)), $.comment_text)),
+@@ -131 +132,2 @@
+           repeat1($.enum_item),
++          repeat1($.bibliography_item),
+@@ -302 +304 @@
+-          field('label', optional($.brack_group_text)),
++          field('label', optional($.brack_group)),
+@@ -314,0 +317,8 @@
++    bibliography_item: $ =>
++      prec.right(-1, seq(
++        field('command', '\\bibitem'),
++        optional(field('label', $.brack_group)),
++        '{', field('key', alias($.label, $.bibliography_key)), '}',
++        repeat($._flat_content),
++      )),
++
+@@ -410 +420 @@
+-    label: $ => /[^\\\[\]\{\}\$\(\)=&%\s_\^\#\~,]+/,
++    label: $ => /[^\\\[\]\{\}\$\(\)=&%\s\^\#\~,]+/,

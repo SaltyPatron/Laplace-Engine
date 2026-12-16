@@ -1,0 +1,3 @@
+name openai-erh-latex
+match *.tex *.ltx *.latex *.sty *.cls
+like latex

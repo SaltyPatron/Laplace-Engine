@@ -1,0 +1,9 @@
+name openmath-kinds
+match kinds.tsv
+tier row by \n
+header
+tier field by \t
+thing row statement
+content statement kind
+relation "OpenMath property kind" kind
+attest row kind

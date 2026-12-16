@@ -1,0 +1,9 @@
+name openmath-uses
+match uses.tsv
+tier row by \n
+header
+tier field by \t
+thing row statement
+content statement symbol
+relation "uses OpenMath symbol" symbol
+attest row symbol

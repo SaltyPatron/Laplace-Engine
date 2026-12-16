@@ -1,0 +1,69 @@
+# LaTeX manuscript structure: titles, authors, sections, theorem/math environments, labels, references, citations, and macros.
+grammar latex
+records children
+node @record group as packaging capture source
+node line_comment group as line_comment
+node block_comment group as block_comment
+node comment_text text as commentary trim
+node comment text as commentary trim
+# Text nodes can also contain commands and comments. Only adjacent word
+# leaves share a text run. Keep the other children available to their rules.
+node text group as passage capture passage_source
+node word text under text as prose join
+node title_declaration group as title_declaration capture source
+node author_declaration group as author_declaration capture source
+node new_command_definition group as macro_definition capture source
+node theorem_definition group as theorem_definition capture source
+node part group as section_unit capture source
+node chapter group as section_unit capture source
+node section group as section_unit capture source
+node subsection group as section_unit capture source
+node subsubsection group as section_unit capture source
+node paragraph group as section_unit capture source
+node generic_environment group as environment capture source
+node math_environment group as math_environment capture source
+node inline_formula group as formula capture formula_source
+node displayed_equation group as formula capture formula_source
+node label_definition group as label_definition capture source
+node label_reference group as label_reference capture source
+node citation group as citation capture source
+node label text field label as label_name
+node command_name text field command under curly_group_command_name as macro_name
+node command_name text field declaration under new_command_definition as macro_name
+node curly_group group field text under title_declaration as manuscript_title capture source
+node author group as author_name capture source
+node curly_group group field text under section as heading_text capture source
+node curly_group group field text under subsection as heading_text capture source
+node curly_group group field text under subsubsection as heading_text capture source
+node curly_group group field text under chapter as heading_text capture source
+node curly_group group field text under part as heading_text capture source
+node curly_group group field text under paragraph as heading_text capture source
+node curly_group group field title under theorem_definition as theorem_title capture source
+node curly_group_text_list text field name under theorem_definition as environment_name
+node curly_group_text text field name under begin as environment_name
+node text text field text under curly_group_text_list as citation_keys
+
+# Select declared roles without making the surrounding prose opaque.
+node hyperlink group as hyperlink capture source
+node uri text field uri under curly_group_uri as destination
+node curly_group group field label under hyperlink as link_label capture source
+node caption group as caption capture source
+node curly_group group field long under caption as caption_text capture source
+node let_command_definition group as macro_alias capture source
+node command_name text field declaration under let_command_definition as alias_name
+node command_name text field implementation under let_command_definition as alias_target
+node class_include group as document_class capture source
+node package_include group as package_import capture source
+node tikz_library_import group as library_import capture source
+node path text field path under curly_group_path as resource
+node path text field path under curly_group_path_list as resource
+node counter_definition group as counter_definition capture source
+node curly_group_word text field counter under counter_definition as counter_name
+node curly_group_value text field value under counter_definition as counter_value
+node color_definition group as color_definition capture source
+node curly_group_text text field name under color_definition as color_name
+node curly_group_text text field model under color_definition as color_model
+node curly_group group field spec under color_definition as color_specification capture source
+node bibliography_item group as bibliography_item capture source
+node bibliography_key text as citation_key
+node brack_group group field label under bibliography_item as citation_display capture source

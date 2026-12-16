@@ -1,0 +1,11 @@
+{
+  "source": "tree-sitter-latex",
+  "origin": "https://github.com/latex-lsp/tree-sitter-latex",
+  "commit": "7e0ecdc02926c7b9b2e0c76003d4fe7b0944f957",
+  "patch": "label-and-item.patch",
+  "files": [
+    {"path": "LICENSE", "sha": "ff04925eaf53d604a143371bc85bbfc091d1abed"},
+    {"path": "grammar.js", "sha": "43af03d7c4a340bef734ede8f1c6891af18f68b3"},
+    {"path": "src/scanner.c", "sha": "21ff8a296f21722df1313ecb32ae889be102f6b1"}
+  ]
+}

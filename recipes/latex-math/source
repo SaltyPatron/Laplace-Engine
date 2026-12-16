@@ -1,0 +1,6 @@
+name latex-math
+witness Laplace LaTeX rational notation
+class UserCuratedResource
+root $LAPLACE_DATA/LaTeX-Math
+files $LAPLACE_DATA/LaTeX-Math/notation.tsv
+after openmath

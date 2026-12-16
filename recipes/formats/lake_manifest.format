@@ -1,0 +1,5 @@
+# Keep the full package object as the subject, including requested and
+# resolved fields. The root project name is outside the package array.
+node object group under array as package capture package_source
+include json
+records object

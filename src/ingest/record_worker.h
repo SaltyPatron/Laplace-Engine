@@ -29,7 +29,8 @@ typedef struct {
     const uint8_t *name, *val;
     uint32_t nlen, vlen, arity, extent, operand;
     int32_t parent;
-    uint8_t kind, tier, join, trim, context, scalar, capture;
+    uint8_t kind, tier, join, trim, context, scalar, capture, has_syntax;
+    const Ref *syntax;
     uint32_t dropped_first;
     TextRun *text;
 } SemanticValue;
@@ -80,6 +81,7 @@ typedef struct {
     RecordWorker *sink; const Layout *layout; SemanticRecord record;
     SemanticScope *scopes, *context_scopes; uint32_t depth, capacity, context_depth, context_capacity; uint64_t ordinal;
     uint8_t merged_root, parent_fixed;
+    lp_strmap *captures;
     PreparedRecord *prepared;
 } RecordCollector;
 

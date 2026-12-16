@@ -156,6 +156,7 @@ void    reader_free(Reader *);
 void    reader_want(Reader *, const lp_id *id);                       /* queue an entity; fetched by the next reader_text */
 void    reader_prefetch(Reader *, const lp_id *ids, size_t count, size_t limit); /* selected display prefixes, one shared frontier at a time */
 void    reader_prefetch_direct(Reader *, const lp_id *ids, size_t count); /* fetch 1-level direct path children only (zero recursive text expansion) */
+char   *reader_full_text(Reader *,const lp_id *,size_t *length);     /* raw byte length, NULL on a missing path */
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */
 uint64_t reader_trips(const Reader *);                                /* round trips made */
 int reader_is_tuple(Reader *, const lp_id *id);

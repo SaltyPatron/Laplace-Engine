@@ -535,6 +535,17 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     return 0;
 }
 
+/* Only callers supplying a stored file without a fresh reading need this. */
+static void restore_file(const lp_id *id,const LoadWitness *roots,size_t count){
+    Args args={0};
+    arg_ids(&args,id,1);
+    arg_text(&args,writer.witnesses);arg_text(&args,writer.direct_pending?writer.pending:writer.delta);
+    if(count==1)arg_id(&args,&roots[0].id);else arg_null(&args);
+    db_exec_contract(writer.series,LP_SQL_STAGE_RESTORE_PRUNED,&args);
+    args_free(&args);
+    if(!writer.direct_pending)series_delta_apply();
+    writer.series_changed=1;
+}
 int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t count,const File *files,int nfiles){
     if(!count)return 0;start_loader(conninfo,npg);
     db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
@@ -574,25 +585,13 @@ int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t c
             args_free(&rw);
         }
     }
-    if(writer.series_changed || writer.witness_changed || writer.counts_unknown){
-        /* New assertions already supplied their exact claim IDs in each
-         * committed window. Only pruned files need their stored testimony
-         * restored; never walk the newly ingested corpus down to text again. */
+    if(nfiles && (writer.series_changed || writer.witness_changed || writer.counts_unknown)){
+        /* Optional stored-only input. An ordinary ingest supplies no files
+         * here because it already staged the observed claim IDs. */
         lp_idmap *reused=lp_idmap_new();
-        for(int i=0;i<nfiles;i++)if(files[i].known && !files[i].skipped && files[i].has_file)
-            lp_idmap_put(reused,&files[i].file.id,NULL);
-        if(lp_idmap_count(reused)){
-            /* a recorded file's testimony, restored into pending directly (or delta -> fold) */
-            int own=PQtransactionStatus(writer.series)==PQTRANS_IDLE;if(own)db_tx(writer.series,LP_SQL_TX_BEGIN);
-            Args args={0};
-            arg_ids(&args,lp_idmap_keys(reused),lp_idmap_count(reused));
-            arg_text(&args,writer.witnesses);arg_text(&args,writer.direct_pending?writer.pending:writer.delta);
-            if(count==1)arg_id(&args,&roots[0].id);else arg_null(&args);
-            db_exec_contract(writer.series,LP_SQL_STAGE_RESTORE_PRUNED,&args);
-            args_free(&args);
-            if(!writer.direct_pending)series_delta_apply();
-            if(own)db_tx(writer.series,LP_SQL_TX_COMMIT);
-            writer.series_changed=1;
+        for(int i=0;i<nfiles;i++)if(files[i].known && !files[i].skipped && files[i].has_file){
+            bool fresh=false;lp_idmap_put(reused,&files[i].file.id,&fresh);
+            if(fresh)restore_file(&files[i].file.id,roots,count);
         }
         lp_idmap_free(reused);
     }
@@ -620,12 +619,12 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
              * attestation + consensus concurrently with O(1) in-memory witness override. */
             if(PQtransactionStatus(writer.series)!=PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_COMMIT);
             int lane_failed=0;
+            /* One existing physical claim partition per backend call. Lower
+             * concurrency must lower peak memory, not grow each lane's input. */
             #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:admitted) reduction(|:lane_failed)
-            for(int lane=0;lane<lanes;lane++){
-                int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
-                int32_t mask = 0;
-                for(int b=b_lo;b<b_hi;b++) mask |= (1 << b);
-                if(!mask) continue;
+            for(int b=0;b<16;b++){
+                int lane=omp_get_thread_num();
+                int32_t mask = 1 << b;
                 Args pa={0}; arg_text(&pa,writer.pending);
                 if(use_affected) arg_text(&pa,writer.pending); else arg_null(&pa);
                 if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);

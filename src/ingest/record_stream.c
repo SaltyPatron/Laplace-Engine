@@ -133,7 +133,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
                 size_t mark = scratch_mark(); worker->bindings = (BindingMatrix){0};
                 worker->kr.file = pipeline->file->order;
                 worker->kr.at = pipeline->file->at + (records->stream ? batch[i].source_offset : byte_at + batch[i].range.start_byte);
-                RecordCollector collector = {.sink=worker, .layout=layout, .ordinal=batch[i].ordinal,
+                RecordCollector collector = {.sink=worker, .layout=layout, .ordinal=batch[i].ordinal, .captures=pipeline->captures,
                     .prepared=bind_keys ? &prepared[lane].record[i - begin] : NULL};
                 if (collector.prepared) collector.prepared->reserve = batch[i].state == S_RECORD_RESERVE;
                 int valid = s_cursor_record(layout, &batch[i], pipeline->source, pipeline->length, record_collect_fields, &collector);
@@ -277,7 +277,7 @@ static int input_fill(const SInput *input, lp_buf *buffer, size_t target, size_t
 }
 int say_record_streamable(const Recipe *recipe){
     const Say *say = recipe ? recipe->say : NULL;
-    return say && say->lay.g.compiled && !say->has_about && (say->lay.g.scope_count ||
+    return say && !recipe->retain_syntax && say->lay.g.compiled && !say->has_about && (say->lay.g.scope_count ||
         ((say->lay.g.record_count || say->lay.g.record_children) && !say->lay.g.record_name_count &&
          (!say->lay.g.has_context || say->lay.g.context_stream)));
 }
@@ -295,6 +295,7 @@ static void read_records(RecordPipeline *pipeline){
     pipeline->evaluators = calloc(pipeline->worker_count, sizeof *pipeline->evaluators);
     if (!pipeline->evaluators) { perror("record evaluators"); free(layout); pipeline->failed = 1; return; }
     *layout = pipeline->say->lay;
+    layout->g.retain_syntax = pipeline->recipe->retain_syntax && !pipeline->result->hw;
     int independent = say_record_streamable(pipeline->recipe), ended = 0;
     SScopeStream *scopes = independent && layout->g.scope_count ? s_scope_stream_open(layout) : NULL;
     SContextStream *context = independent && !scopes && layout->g.has_context ? s_context_stream_open() : NULL;
@@ -329,7 +330,7 @@ static void read_records(RecordPipeline *pipeline){
         double tf0 = rprof ? now() : 0;
         if (!input_fill(input, &buffer, target, quantum, &ended)) { pipeline->failed = 1; break; }
         if (rprof) rt_fill += now() - tf0;
-        if (first && pipeline->input && buffer.n >= 3 && buffer.b[0] == 0xef && buffer.b[1] == 0xbb && buffer.b[2] == 0xbf) {
+        if (!pipeline->recipe->retain_syntax && first && pipeline->input && buffer.n >= 3 && buffer.b[0] == 0xef && buffer.b[1] == 0xbb && buffer.b[2] == 0xbf) {
             memmove(buffer.b, buffer.b + 3, buffer.n - 3); buffer.n -= 3; byte_at = 3;
         }
         first = 0; size_t consumed = 0; SRecords records; int status;
@@ -350,6 +351,13 @@ static void read_records(RecordPipeline *pipeline){
             pipeline->failed = 1; break;
         }
         if (!independent) consumed = buffer.n;
+        if (layout->g.retain_syntax) pipeline->captures = lp_strmap_sized(sizeof(Ref));
+        if (layout->g.retain_syntax &&
+            !file_retain_syntax(pipeline->file, records.tree, buffer.b, buffer.n, layout, pipeline->captures)) {
+            fprintf(stderr, "%s: lossless syntax verification failed\n", pipeline->file->path);
+            lp_strmap_free(pipeline->captures); pipeline->captures = NULL;
+            s_records_close(&records); pipeline->failed = 1; break;
+        }
         pipeline->source = buffer.b; pipeline->length = buffer.n;
         records.ordinal = ordinal; page_about(pipeline, &records);
         double tw0 = rprof ? now() : 0;
@@ -361,6 +369,7 @@ static void read_records(RecordPipeline *pipeline){
                 read_record_window(pipeline, &records, byte_at);
             }
         }
+        if (pipeline->captures) { lp_strmap_free(pipeline->captures); pipeline->captures = NULL; }
         if (rprof) rt_win += now() - tw0;
         ordinal = records.ordinal;
         /* Report framed records read, independently of the persistence window.
@@ -445,7 +454,8 @@ static void finish_laid(RecordPipeline *pipeline){
     things.n = meta.n = 0;
     for (uint64_t j = 0; j < f->nsaid; j++) { Ref x = f->said[j]; if (x.said == LP_SAID_METADATA) { x.said = LP_SAID_TUPLE; record_refs_push(&meta, &x); } else record_refs_push(&things, &x); }
     free(f->said); f->said = NULL; f->nsaid = f->csaid = 0;
-    Ref *m = malloc(sizeof(Ref) * (meta.n + 1)); size_t nr = (size_t)file_os(r, f, m);          /* the OS's record of it, one node, first */
+    Ref *m = malloc(sizeof(Ref) * (meta.n + 2)); size_t nr = (size_t)file_os(r, f, m);
+    if (f->has_packaging && f->bytes) m[nr++] = file_packaging(f);
     memcpy(m + nr, meta.c, sizeof(Ref) * meta.n);
     size_t nm = nr + meta.n; Ref metadata; memset(&metadata, 0, sizeof metadata); if (nm) metadata = blocks_of(m, nm); free(m);
     if (things.n) { Ref content = blocks_of(things.c, things.n); if (content.said != LP_SAID_HOLDS && content.said != LP_SAID_RECORD) content.said = 0;     /* what holds records says so in the file's path */

@@ -334,24 +334,15 @@ static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *t
         !head_read(fw,tuple,n)) return;
     for (int j = 0; j < st->nocc; j++) {
         if (!st->composed[j]) continue;
-        int m0 = lp_id_eq(&st->occ[j], &tuple[0]) ||
-                 (st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &tuple[0]));
-        int m2 = lp_id_eq(&st->occ[j], &tuple[2]) ||
-                 (st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &tuple[2]));
-        if (m0) {
-            if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
-            bool added;
-            Bits *forms = lp_idmap_at(st->forms, lp_idmap_put(st->forms, &tuple[2], &added));
-            if (added) memset(forms, 0, sizeof *forms);
-            bit_set(forms, j);
-        }
-        if (m2) {
-            if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
-            bool added;
-            Bits *forms = lp_idmap_at(st->forms, lp_idmap_put(st->forms, &tuple[0], &added));
-            if (added) memset(forms, 0, sizeof *forms);
-            bit_set(forms, j);
-        }
+        /* A lookup can reach a tuple from either end. Only the subject
+         * supplies this occurrence's reading of the directed predicate. */
+        if (!lp_id_eq(&st->occ[j], &tuple[0]) &&
+            !(st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &tuple[0]))) continue;
+        if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
+        bool added;
+        Bits *forms = lp_idmap_at(st->forms, lp_idmap_put(st->forms, &tuple[2], &added));
+        if (added) memset(forms, 0, sizeof *forms);
+        bit_set(forms, j);
     }
 }
 static inline int lp_program_form_match(const State *st, int occurrence, const lp_id *word){

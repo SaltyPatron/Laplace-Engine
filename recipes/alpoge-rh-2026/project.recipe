@@ -1,0 +1,4 @@
+# Lake Lean toolchain pin.
+name alpoge-rh-project
+match lean-toolchain
+grammar text

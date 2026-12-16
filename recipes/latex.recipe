@@ -1,0 +1,90 @@
+# LaTeX mathematical manuscript: titles, authors, sections, theorem/math environments, labels, cross-references, citations, and macros.
+name latex
+match *.tex *.ltx *.latex *.sty *.cls
+class UserCuratedResource
+retain syntax
+format latex
+content source label_name macro_name heading_text manuscript_title author_name theorem_title environment_name citation_keys label_definition label_reference citation environment math_environment section_unit macro_definition theorem_definition title_declaration author_declaration formula formula_source
+thing packaging source
+thing title_declaration literal title_declaration source
+thing author_declaration literal author_declaration source
+thing macro_definition literal macro_definition source
+thing theorem_definition literal theorem_definition source
+thing section_unit literal section_unit source
+thing environment literal environment source
+thing math_environment literal math_environment source
+thing label_definition literal label_definition source
+thing label_reference literal label_reference source
+thing citation literal citation source
+content commentary passage_source prose
+thing passage passage_source
+thing heading_text source
+thing manuscript_title source
+thing theorem_title source
+thing author_name source
+content destination link_label caption_text alias_name alias_target resource counter_name counter_value color_name color_model color_specification
+thing hyperlink literal hyperlink source
+thing link_label source
+thing caption literal caption source
+thing caption_text source
+thing macro_alias literal macro_alias source
+thing document_class literal document_class source
+thing package_import literal package_import source
+thing library_import literal library_import source
+thing counter_definition literal counter_definition source
+thing color_definition literal color_definition source
+thing color_specification source
+thing line_comment of commentary
+thing block_comment of commentary
+
+relation "defined macro" macro_name
+relation "section heading" heading_text
+relation "title" manuscript_title
+relation "author" author_name
+relation "theorem title" theorem_title
+relation "formula" formula
+relation "environment name" environment_name
+relation "defines label" label_definition.label_name
+relation "references label" label_reference.label_name
+relation "cites" citation.citation_keys
+
+relation "link destination" destination
+relation "link text" link_label
+relation "caption text" caption_text
+relation "defined macro" alias_name
+relation "aliases macro" alias_target
+relation "document class" document_class.resource
+relation "uses package" package_import.resource
+relation "uses library" library_import.resource
+relation "counter name" counter_name
+relation "counter value" counter_value
+relation "defined color" color_name
+relation "color model" color_model
+relation "color specification" color_specification
+
+attest hyperlink destination link_label
+attest caption caption_text
+attest macro_alias alias_name alias_target
+attest document_class resource
+attest package_import resource
+attest library_import resource
+attest counter_definition counter_name counter_value
+attest color_definition color_name color_model color_specification
+attest title_declaration manuscript_title
+attest author_declaration author_name
+attest macro_definition macro_name
+attest theorem_definition theorem_title environment_name
+attest formula .
+attest section_unit heading_text label_definition.label_name label_reference.label_name citation.citation_keys
+attest environment environment_name label_definition.label_name label_reference.label_name citation.citation_keys
+attest math_environment environment_name label_definition.label_name label_reference.label_name citation.citation_keys
+attest label_definition label_name
+attest label_reference label_name
+attest citation citation_keys
+
+content citation_key citation_display
+thing bibliography_item literal bibliography_item source
+thing citation_display source
+relation "bibliography key" citation_key
+relation "bibliography label" citation_display
+attest bibliography_item citation_key citation_display

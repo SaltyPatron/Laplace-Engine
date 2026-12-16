@@ -30,8 +30,9 @@ int64_t journal_operands(DeferredRecords *deferred, const PreparedRecord *prepar
     for (uint32_t i = 0; i < record->count; i++) {
         const SemanticValue *value = &record->n[i];
         if (value->text) { fputs("unfinished text entered the deferred operand journal\n", stderr); exit(2); }
-        SemanticValue saved = *value; saved.owner = NULL; saved.name = saved.val = NULL;
+        SemanticValue saved = *value; saved.owner = NULL; saved.name = saved.val = NULL; saved.syntax = NULL;
         lp_buf_put(&deferred->operands_buf, &saved, sizeof saved);
+        if (saved.has_syntax) lp_buf_put(&deferred->operands_buf, value->syntax, sizeof(Ref));
         lp_buf_put(&deferred->operands_buf, value->name, value->nlen);
         lp_buf_put(&deferred->operands_buf, value->val, value->vlen);
     }
@@ -60,6 +61,11 @@ static PreparedRecord *journal_restore(const DeferredRecords *deferred, const De
     record->n = scratch_alloc((size_t)header.values * sizeof(SemanticValue));
     for (uint32_t i = 0; i < header.values; i++) {
         SemanticValue *value = &record->n[i]; buf_read_at(&deferred->operands_buf, &at, value, sizeof *value); value->owner = record;
+        if (value->has_syntax) {
+            Ref *syntax = scratch_alloc(sizeof *syntax);
+            buf_read_at(&deferred->operands_buf, &at, syntax, sizeof *syntax);
+            value->syntax = syntax;
+        }
         uint8_t *name = scratch_alloc(value->nlen), *text = scratch_alloc(value->vlen);
         buf_read_at(&deferred->operands_buf, &at, name, value->nlen);
         buf_read_at(&deferred->operands_buf, &at, text, value->vlen);

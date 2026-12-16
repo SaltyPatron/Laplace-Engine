@@ -213,6 +213,16 @@ int record_collect_fields(void *sink, int event, const SField *field){
         if (!required) { drop_field(record, parent, field, collector->layout); return S_VISIT_OK; }
         variable = semantic_variable(record, output->s->paths, parent, field);
     }
+    if (field->flags & S_FIELD_SYNTAX) {
+        const Ref *syntax = collector->captures ?
+            lp_strmap_lookup(collector->captures, &field->source.id, sizeof field->source.id) : NULL;
+        if (!syntax) {
+            fprintf(stderr, "no retained syntax for %.*s at byte %u\n", (int)field->name_length, field->name, field->range.start_byte);
+            return 0;
+        }
+        record->n[variable].syntax = syntax;
+        record->n[variable].has_syntax = 1;
+    }
     if (parent == 0 && variable && record->n[0].parent >= 0) {
         /* The synthetic reduction root owns composition operands, but it is
          * not an ancestor in the source grammar. Parent selectors see the

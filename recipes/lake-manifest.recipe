@@ -1,0 +1,21 @@
+# Identity includes the pin. A changed revision of the same package is a
+# different resolution. No declaration about a proof follows from a pin.
+name lake-manifest
+match lake-manifest.json
+class UserCuratedResource
+retain syntax
+format lake_manifest
+thing package literal package package_source
+metadata version packagesDir lakeDir fixedToolchain
+content *
+relation "resolved package" name
+relation "package repository" url
+relation "resolved revision" rev
+relation "requested revision" inputRev
+relation "package scope" scope
+relation "package configuration" configFile
+relation "inherited dependency" inherited
+relation "package source type" type
+relation "package manifest" manifestFile
+relation "package subdirectory" subDir
+attest package name url rev inputRev scope configFile inherited type manifestFile subDir

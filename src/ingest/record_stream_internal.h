@@ -27,6 +27,7 @@ typedef struct RecordPipeline {
     RecordWorker *result, *workers, *evaluators; uint32_t worker_count;
     Ref filename, stem, file_scope, about; int has_about, failed, names_file; uint32_t key_gaps;   /* names_file: the recipe says something by the file's own name */
     PairBinding pair;
+    lp_strmap *captures;
     DeferredRecords deferred;
     struct RecordPipeline *next;
 } RecordPipeline;

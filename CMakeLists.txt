@@ -47,6 +47,10 @@ set(ENGINE_QUERY_SOURCES
     src/chess/chess_uci.c
     src/core/bench.c
     src/db/provenance.c
+    src/db/render_source.c
+    src/math/command.c
+    src/math/latex.c
+    src/math/rational.c
     src/forward/query.h
 )
 set(ENGINE_SOURCES
@@ -80,6 +84,8 @@ set(ENGINE_SOURCES
     src/core/highway.c
     src/ingest/grammars.c
     src/codecs/media_image.c
+    src/codecs/media_bytes.c
+    src/codecs/media_pdf.c
     src/codecs/media_audio.c
     src/codecs/media_video.c
     src/codecs/parquet_decoder.c
@@ -407,6 +413,10 @@ install(CODE "
 install(DIRECTORY "${LAPLACE_GRAMMARS}/" DESTINATION "${CMAKE_INSTALL_BINDIR}/grammars"
         COMPONENT LaplaceRecipeRuntime FILES_MATCHING
         PATTERN "libtree-sitter-*.dll" PATTERN "libtree-sitter-*.so" PATTERN "libtree-sitter-*.dylib")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  install(FILES "${LAPLACE_GRAMMARS}/pdfium.so" "${LAPLACE_GRAMMARS}/pdfium-LICENSES.txt"
+          DESTINATION "${CMAKE_INSTALL_BINDIR}/grammars" COMPONENT LaplaceRecipeRuntime)
+endif()
 endif()
 
 add_executable(claim_decode EXCLUDE_FROM_ALL tests/claim-decode.c src/db/claim_read.c)
@@ -441,6 +451,11 @@ if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
     add_test(NAME codec_mold_test COMMAND codec_mold_test)
   endif()
+  add_executable(math_rational_test tests/math-rational.c src/math/latex.c src/math/rational.c)
+  laplace_utf8_executable(math_rational_test)
+  target_include_directories(math_rational_test PRIVATE src/math)
+  target_compile_options(math_rational_test PRIVATE ${LP_C_FLAGS})
+  add_test(NAME math_rational COMMAND math_rational_test)
   add_executable(forward_ooda_test tests/forward-ooda-test.c $<TARGET_OBJECTS:laplace_engine_core>)
   laplace_utf8_executable(forward_ooda_test)
   target_compile_options(forward_ooda_test PRIVATE ${LP_C_FLAGS} -UNDEBUG)
@@ -466,7 +481,10 @@ if(PROJECT_IS_TOP_LEVEL)
   add_dependencies(forward_ooda_test laplace_engine_abi)
   target_compile_definitions(forward_ooda_test PRIVATE "LAPLACE_ENGINE_ABI_DLL=\"$<TARGET_FILE:laplace_engine_abi>\"")
   enable_testing()
+  add_test(NAME forward_ooda_offline COMMAND forward_ooda_test --offline)
   add_test(NAME forward_ooda_test COMMAND forward_ooda_test)
+  add_test(NAME forward_export_scope COMMAND forward_ooda_test --export-scope)
+  set_tests_properties(forward_ooda_test forward_export_scope PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME predicate_policy COMMAND forward_ooda_test --predicate-policy)
   set(Python3_FIND_REGISTRY LAST)
   find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -475,6 +493,8 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME sql_contract_gate COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/sql-contract-gate.py")
     add_test(NAME turn_cli_options COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/turn-cli-options.py" $<TARGET_FILE:laplace_engine>)
+      add_test(NAME math_inputs COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/math-inputs.py" $<TARGET_FILE:laplace_engine>)
     add_test(NAME firmware_relations COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/firmware-relations.py" $<TARGET_FILE:laplace_engine>)
   endif()

@@ -208,7 +208,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (!pg) { pg = db_read(conninfo); owns_pg = 1; }
     st->pg = pg;
     st->rd = reader_new(pg);
-    st->t_start_s = now();
+    /* The decision and the returned work counter share the same clock. */
     if (fw.nrefuse_witness > 0 && st->pg) lp_program_apply_refuse_witness_scope(st);
 
     const char *user = (req->user && *req->user) ? req->user : "user";
@@ -385,7 +385,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_program_receipt_watch(req, st, &fd, "resolve", 0, NULL, 0, NULL, 0);
         if (st->trace_out) {
             double couple_ms = (now() - tc) * 1000.0;
-            double t_tr = now();
             char idt[33]; lp_id_hex(&pr.id, idt);
             fprintf(st->trace_out, "RESOLVE    prompt %s, tier %d, %d occurrences; session \"%s\" of %s, turn %d (%d before it, %d discourse entities)\n",
                     idt, pr.tier, st->nocc, session, user, ordinal, nturn, st->ndisc);
@@ -409,7 +408,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
             }
             fprintf(st->trace_out, "\n");
-            st->t_start_s += now() - t_tr;
             int routes[R_KINDS] = { 0 };
             for (int z = 0; z < fd.n; z++) for (int k = 0; k < R_KINDS; k++) routes[k] += fd.c[z].routes[k];
             fprintf(st->trace_out, "COUPLE     %d entities respond:", fd.n);
@@ -573,7 +571,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     int step_in_memory_frontier = 0;
 
     for (int step = 0; step < budget; step++) {
-        if (step > 0 && envelope_hit(st)) break;
+        /* A database probe can consume the entire budget before step zero. */
+        if (envelope_hit(st)) break;
         double step_mean_r = lp_mean_composed_role(st);
         Bits anchor_mask = { 0 };
         Bits content_mask = { 0 };
@@ -664,12 +663,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (fp.grounds > 0) pp[np++] = fp;
         }
         int need_chain = (np == 0);
-        int have_attested_prop = 0;
-        for (int k = 0; k < np && !have_attested_prop; k++) {
-            if (pp[k].conf > 0.0 && pp[k].grounds > 0) have_attested_prop = 1;
-        }
-        int allow_chain = !envelope_hit(st) || (!have_attested_prop && (!st->envelope || !st->envelope->max_db_probes || st->work.db_probes < st->envelope->max_db_probes));
-        if (step == 0 && need_chain && fw.nalt > 0 && st->nocc > 0 && allow_chain) {
+        if (step == 0 && need_chain && fw.nalt > 0 && st->nocc > 0 && !envelope_hit(st)) {
             int cand_occ[MAXOCC]; double cand_sc[MAXOCC]; int ncand_occ = 0;
             for (int i = 0; i < st->nocc; i++) {
                 if (!st->composed[i] || !((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
@@ -809,6 +803,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (!np) {
             free(pp);
             if (!nemit && nambig > 0 && fw.tie == FW_TIE_ASK && strncmp(disposition, "abstained:", 10) != 0) {
+                if (envelope_hit(st)) break;
                 char *clarify = strdup("Multiple interpretations match the prompt; please specify the intended sense.");
                 lp_program_append_out(&out_buf, &outn, clarify, 0, fw.combine_clauses);
                 free(clarify);
@@ -1036,6 +1031,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 char askbuf[256];
                 snprintf(askbuf, sizeof askbuf, "Multiple equally supported readings found (%s vs %s); which did you intend?", t0, t1);
                 free(t0); free(t1); free(pp);
+                if (envelope_hit(st)) break;
                 lp_program_append_out(&out_buf, &outn, askbuf, 0, fw.combine_clauses);
                 disposition = "ambiguous: proposals the evidence cannot tell apart, and the firmware asks";
                 break;
@@ -1113,6 +1109,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 free(rel_tx);
             }
         }
+        /* Realization may have fetched text. Check before publishing the
+         * step to the caller, its receipt or the witness pipeline. */
+        if (envelope_hit(st)) { free(tx); break; }
         size_t at = outn;
         lp_program_append_out(&out_buf, &outn, tx, sel.kind == P_FOLLOW, fw.combine_clauses);
         const char *skind = sel.kind == P_BOUND ? "bound" : sel.kind == P_FOLLOW ? "follows" : sel.kind == P_SHAPE ? "like" : "answers";
@@ -1241,11 +1240,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     free(basis_raw);
     free(basis_Q);
     if (nemit >= max_emit_eff) disposition = "the emission budget is spent";
-    if ((nemit == 0 || nemit < max_emit_eff) && strstr(disposition, "open") == disposition && envelope_hit(st)) {
-        st->work.truncated = 1;
-        st->work.exhausted_reason = lp_work_exceeded(st->envelope, &st->work);
-        disposition = "truncated: compute envelope exhausted";
-    } else if (nemit == 0 && strncmp(disposition, "abstained:", 10) != 0 && envelope_hit(st)) {
+    if (envelope_hit(st)) {
         st->work.truncated = 1;
         st->work.exhausted_reason = lp_work_exceeded(st->envelope, &st->work);
         disposition = "truncated: compute envelope exhausted";

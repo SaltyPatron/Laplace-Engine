@@ -120,40 +120,6 @@ static int audio_done(Recipe *r, const char *path){
     return 1;
 }
 
-static Ref audio_block_tree(Ref *items, size_t n){
-    if (!n) return (Ref){ 0 };
-    if (n == 1) return items[0];
-    if (n <= 4096) return compose(items, (uint32_t)n, ref_above(items, n));
-    size_t nup = (n + 4095) / 4096;
-    Ref *up = malloc(sizeof *up * nup);
-    for (size_t i = 0; i < nup; i++) {
-        size_t a = i * 4096;
-        size_t k = n - a < 4096 ? n - a : 4096;
-        up[i] = k == 1 ? items[a] : compose(items + a, (uint32_t)k, ref_above(items + a, k));
-    }
-    Ref res = audio_block_tree(up, nup);
-    free(up);
-    return res;
-}
-
-static Ref audio_u8_tree(const lp_scalars *sc, const uint8_t *bytes, size_t n){
-    if (!n) return (Ref){ 0 };
-    if (n == 1u) return lp_scalar_u8(sc, bytes[0]);
-    size_t nblk = (n + 4095u) / 4096u;
-    Ref *blks = malloc(sizeof *blks * nblk);
-    Ref *brefs = malloc(sizeof *brefs * (n < 4096u ? n : 4096u));
-    for (size_t b = 0; b < nblk; b++) {
-        size_t off = b * 4096u;
-        size_t cnt = n - off < 4096u ? n - off : 4096u;
-        for (size_t k = 0; k < cnt; k++) brefs[k] = lp_scalar_u8(sc, bytes[off + k]);
-        blks[b] = cnt == 1u ? brefs[0] : compose(brefs, (uint32_t)cnt, ref_above(brefs, cnt));
-    }
-    free(brefs);
-    Ref root = audio_block_tree(blks, nblk);
-    free(blks);
-    return root;
-}
-
 typedef lp_vec(Ref) AudioRefVec;
 
 static void audio_attach_stem_claims(const Recipe *r, const File *f, const Ref *content, AudioRefVec *claims){
@@ -484,14 +450,14 @@ static int ingest_opus_stream(const Recipe *r, File *f, const uint8_t *src, size
         pparts[np++] = lp_ref_u64(T0, pv->granule, audio_compose_sink, NULL);
         pparts[np++] = lp_scalar_u8(sc, pv->nsegs);
         if (pv->nsegs > 0u) {
-            pparts[np++] = audio_u8_tree(sc, pv->segs, pv->nsegs);
+            pparts[np++] = lp_codec_bytes(sc, pv->segs, pv->nsegs);
             if (pv->body_len > 0u) {
-                pparts[np++] = audio_u8_tree(sc, pv->body, pv->body_len);
+                pparts[np++] = lp_codec_bytes(sc, pv->body, pv->body_len);
             }
         }
         page_refs[pi] = compose(pparts, np, ref_above(pparts, np));
     }
-    Ref pages_root = audio_block_tree(page_refs, pages.n);
+    Ref pages_root = lp_codec_blocks(page_refs, pages.n);
     free(page_refs);
 
     Ref hdr_parts[9] = {
@@ -666,7 +632,7 @@ static void audio_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
     free(srefs);
     free(pcm);
 
-    Ref blocks_root = audio_block_tree(blocks, nblocks);
+    Ref blocks_root = lp_codec_blocks(blocks, nblocks);
     free(blocks);
 
     Ref hdr_parts[4] = {
@@ -909,62 +875,6 @@ static int find_opus_content(LpCodecReader *cr, const lp_id *id, int depth,
     return 0;
 }
 
-static int collect_u8_leaf_block(LpCodecReader *cr, const lp_id *id,
-                                 size_t expected_cap, size_t total_len,
-                                 size_t *cursor, uint8_t *dst){
-    size_t rem = total_len - *cursor;
-    size_t expected = rem < expected_cap ? rem : expected_cap;
-    if (expected == 1u) {
-        uint8_t b = 0;
-        if (!lp_codec_decode_u8_cr(cr, id, &b)) return 0;
-        dst[(*cursor)++] = b;
-        return 1;
-    }
-    lp_realize_child *ch = NULL; size_t nch = 0;
-    if (!lp_codec_node_runs(cr, id, &ch, &nch)) return 0;
-    size_t got = 0;
-    for (size_t i = 0; i < nch; i++) {
-        uint8_t b = 0;
-        if (!lp_codec_decode_u8_cr(cr, &ch[i].id, &b) || *cursor + ch[i].run > total_len) {
-            free(ch);
-            return 0;
-        }
-        memset(dst + *cursor, b, ch[i].run);
-        *cursor += ch[i].run;
-        got += ch[i].run;
-    }
-    free(ch);
-    return got == expected;
-}
-
-static int collect_u8_tree(LpCodecReader *cr, const lp_id *id, int depth,
-                           size_t total_len, size_t *cursor, uint8_t *dst){
-    if (*cursor >= total_len) return 0;
-    if (depth == 0) return collect_u8_leaf_block(cr, id, 4096u, total_len, cursor, dst);
-    lp_realize_child *ch = NULL; size_t nch = 0;
-    if (!lp_codec_node_runs(cr, id, &ch, &nch)) return 0;
-    for (size_t i = 0; i < nch; i++) {
-        for (uint32_t r = 0; r < ch[i].run; r++) {
-            if (!collect_u8_tree(cr, &ch[i].id, depth - 1, total_len, cursor, dst)) {
-                free(ch);
-                return 0;
-            }
-        }
-    }
-    free(ch);
-    return 1;
-}
-
-static int unpack_u8_tree(LpCodecReader *cr, const lp_id *id, size_t total_len, uint8_t *dst){
-    if (!total_len) return 1;
-    if (total_len == 1u) return lp_codec_decode_u8_cr(cr, id, dst);
-    uint64_t nb = (total_len + 4095u) / 4096u;
-    int depth = 0;
-    while (nb > 1u) { depth++; nb = (nb + 4095u) / 4096u; }
-    size_t cur = 0;
-    return collect_u8_tree(cr, id, depth, total_len, &cur, dst) && cur == total_len;
-}
-
 static int emit_opus_page(LpCodecReader *cr, const lp_id *page_id, uint32_t serial,
                           uint32_t *seq_io, lp_buf *out){
     lp_id pp[5]; size_t np = 0;
@@ -978,7 +888,7 @@ static int emit_opus_page(LpCodecReader *cr, const lp_id *page_id, uint32_t seri
     uint8_t segs[255];
     size_t body_len = 0;
     if (nsegs > 0u) {
-        if (np < 4u || !unpack_u8_tree(cr, &pp[3], nsegs, segs)) return 0;
+        if (np < 4u || !lp_codec_unpack_bytes(cr, &pp[3], nsegs, segs)) return 0;
         for (uint8_t i = 0; i < nsegs; i++) body_len += segs[i];
     } else if (np != 3u) {
         return 0;
@@ -989,7 +899,7 @@ static int emit_opus_page(LpCodecReader *cr, const lp_id *page_id, uint32_t seri
         if (np != 5u) return 0;
         body = malloc(body_len);
         if (!body) return 0;
-        if (!unpack_u8_tree(cr, &pp[4], body_len, body)) {
+        if (!lp_codec_unpack_bytes(cr, &pp[4], body_len, body)) {
             free(body);
             return 0;
         }

@@ -1,0 +1,24 @@
+# Lean 4 declarations, signatures, proof bodies and comment text.
+grammar lean_laplace
+records children
+node @record group as packaging capture source
+node import_declaration group as import_declaration capture source
+node namespace_declaration group as namespace_declaration capture source
+node theorem_declaration group as theorem_declaration capture source
+node def_declaration group as def_declaration capture source
+node structure_declaration group as structure_declaration capture source
+node inductive_declaration group as inductive_declaration capture source
+node instance_declaration group as instance_declaration capture source
+node axiom_declaration group as axiom_declaration capture source
+node example_declaration group as example_declaration capture source
+node doc_comment group as doc_comment
+node block_comment group as block_comment
+node line_comment group as line_comment
+node comment_text text as commentary trim grammar markdown_inline
+node identifier text field name as name
+node qualified_identifier text field name as name
+node signature group as signature capture signature_source
+node anonymous_signature group as signature capture signature_source
+node implementation group as implementation capture implementation_source
+node sorry group as sorry_placeholder capture sorry_source
+# Other identifier occurrences already have ordered places in the syntax.
