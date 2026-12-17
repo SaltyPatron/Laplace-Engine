@@ -349,7 +349,7 @@ static int compile_count_shapes(Layout *layout){
         if (!group) { fprintf(stderr, "counted %s: grammar has no group rule %s\n", shape->count, shape->group); return 0; }
         str_set(group->alias, sizeof group->alias, source->count[c].group);
         for (uint8_t member = 0; member < shape->nmember; member++) {
-            if (grammar->n == 48) { fputs("counted shape exceeds the compiled rule limit\n", stderr); return 0; }
+            if (grammar->n >= G_RULE_CAPACITY) { fputs("counted shape exceeds the compiled rule limit\n", stderr); return 0; }
             GRule *rule = &grammar->rule[grammar->n++]; *rule = (GRule){.what=G_TEXT};
             rule->compiled.flags |= 1u;
             str_set(rule->type, sizeof rule->type, "field"); str_set(rule->field, sizeof rule->field, shape->member[member]);
@@ -369,7 +369,7 @@ static int compile_remarks(Layout *layout){
     GRule *rule = NULL;
     for (int i = 0; i < grammar->n; i++) if (grammar->rule[i].what == G_TEXT && !strcmp(grammar->rule[i].type, grammar->remark_text)) { rule = &grammar->rule[i]; break; }
     if (!rule) {
-        if (grammar->n == 48) return 0;
+        if (grammar->n >= G_RULE_CAPACITY) { fputs("kept remark exceeds the compiled rule limit\n", stderr); return 0; }
         rule = &grammar->rule[grammar->n++]; *rule = (GRule){.what=G_TEXT};
         str_set(rule->type, sizeof rule->type, grammar->remark_text);
     }
@@ -477,7 +477,7 @@ int layout_compile_grammar(Layout *l, const char *grammar_name){
     if (g->symbol_count > UINT16_MAX + 1u) { g->unresolved++; return 0; }
     g->sym_rule_offset = calloc((size_t)g->symbol_count + 1, sizeof(uint32_t));
     if (!g->sym_rule_offset) { perror("grammar dispatch"); abort(); }
-    uint8_t found[48] = {0};
+    uint8_t found[G_RULE_CAPACITY] = {0};
     for (uint32_t sym = 0; sym < g->symbol_count; sym++) {
         const char *name = ts_language_symbol_name(lang, (TSSymbol)sym);
         if (name) for (int i = 0; i < g->n; i++) if (!strcmp(g->rule[i].type, name)) {

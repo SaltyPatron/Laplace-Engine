@@ -266,7 +266,10 @@ int layout_says(Layout *l, const char *path, char *tok){
         l->g.gaps = 1; return 1;
     }
     if (!strcmp(tok, "node")) { char *ty = strtok(NULL, " \t\r\n"), *wh = strtok(NULL, " \t\r\n"), *w;
-        if (!ty || !wh || l->g.n == (int)(sizeof l->g.rule/sizeof *l->g.rule)) { fprintf(stderr, "%s: node TYPE group | value | text | member | note | skip ...\n", path); return -1; }
+        if (!ty || !wh) { fprintf(stderr, "%s: node TYPE group | value | text | member | note | skip ...\n", path); return -1; }
+        if (strcmp(ty,"@record") && l->g.n >= G_RULE_CAPACITY) {
+            fprintf(stderr, "%s: grammar exceeds %d node rules\n", path, G_RULE_CAPACITY); return -1;
+        }
         GRule *r=!strcmp(ty,"@record")?&l->g.record_fallback:&l->g.rule[l->g.n++];
         memset(r, 0, sizeof *r); str_set(r->type, sizeof r->type, ty);
         r->what = !strcmp(wh, "group") ? G_GROUP : !strcmp(wh, "value") ? G_VALUE : !strcmp(wh, "text") ? G_TEXT : !strcmp(wh, "member") ? G_MEMBER : !strcmp(wh, "skip") ? G_SKIP : !strcmp(wh, "note") ? G_NOTE : 0;

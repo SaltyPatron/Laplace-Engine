@@ -140,8 +140,9 @@ typedef struct { char count[64], group[48], member[8][48]; uint8_t nmember, radi
 /* Event grammars expose lexical scopes as siblings. Pairing is compiled once;
  * the walker retains only the active scope chain, never a second AST. */
 typedef struct { char open[48], close[48], empty[48], name[64]; GPath identity; } GScope;
+enum { G_RULE_CAPACITY = 128 };
 typedef struct {
-    GRule rule[128]; int n, resolve, trim; uint8_t quoted, escaped, padded, gaps;
+    GRule rule[G_RULE_CAPACITY]; int n, resolve, trim; uint8_t quoted, escaped, padded, gaps;
     uint16_t grammar_id;
     uint32_t symbol_count, *sym_rule_offset;
     uint16_t *sym_rules;

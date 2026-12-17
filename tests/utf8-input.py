@@ -21,5 +21,5 @@ with tempfile.TemporaryDirectory(prefix="utf8-input-", dir=os.environ.get("LAPLA
     environment = dict(os.environ, LAPLACE_CONNINFO="host=127.0.0.1 port=1 dbname=unavailable connect_timeout=1")
     result = subprocess.run([engine, "ingest", "--no-load", "-j", "2", str(path)], env=environment,
                             capture_output=True, text=True, encoding="utf-8", timeout=60)
-    assert result.returncode == 0 and "mismatched 0" in result.stdout, result.stderr + result.stdout
+    assert result.returncode == 0 and "mismatched 0" in result.stdout, (result.returncode, result.stderr, result.stdout)
 print("UTF-8 input: scalar and grapheme identities agree with raw bytes; Unicode path roundtrip passed")
