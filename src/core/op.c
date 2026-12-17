@@ -181,6 +181,7 @@ static const Arg A_MODEL[] = { O(CONNINFO), O(MODEL_INGEST), O(LAYERS), O(ZMIN),
 static const Arg A_MOLD[] = { O(CONNINFO), O(MOLD_OUT), O(MOLD_FORMAT), O(MOLD_NAME), O(MOLD_RECIPE), O(MOLD_VOCAB), O(MODEL_DIM), O(LAYERS), O(MOLD_HEADS), O(MOLD_KV_HEADS), O(MOLD_FFN), O(MOLD_F16), O(MOLD_TIED), { &MODEL_WITNESS, ARG_MANY, NULL, NULL }, { &MOLD_OUT, 0, NULL, NULL }, END };
 static const Arg A_PGN[] = { O(CONNINFO), O(TIER0), O(OUT_PGN), O(VERIFY), { &ROOT, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_TABLEBASE[] = { O(TABLES), O(TB_OPEN), O(TB_LINE), O(TB_PGN), { &FEN, ARG_MANY, NULL, NULL }, END };
+static const Arg A_UCI[] = { O(CONNINFO), O(FIRMWARE), O(TABLES), END };
 
 #define R_DB EFFECT_READS_DB
 #define W_DB (EFFECT_READS_DB | EFFECT_WRITES_DB)
@@ -223,7 +224,7 @@ const Op OPS[] = {
     { "mold",      cmd_mold,      "compile a GGUF or SafeTensors checkpoint from substrate consensus and eigenmaps with zero gradient descent", A_MOLD, R_DB | R_F | W_F, "checkpoint" },
     { "pgn",       cmd_pgn,       "a PGN file's games written again from the database alone: the read edge of chess", A_PGN, R_DB | R_F, "PGN" },
     { "tablebase", cmd_tablebase, "a position's endgame tablebase verdict, its legal moves ranked and its best-play line, read from the Syzygy tables alone", A_TABLEBASE, R_F, "text" },
-    { "uci",       cmd_uci,       "Universal Chess Interface (UCI) protocol over stdio backed by pure substrate trajectories, 4D Frechet and Syzygy", (const Arg[]){ { &CONNINFO, 0 }, { &FIRMWARE, 0 }, { &TABLES, 0 }, { 0 } }, R_DB | R_F, "UCI" },
+    { "uci",       cmd_uci,       "Universal Chess Interface (UCI) protocol over stdio backed by pure substrate trajectories, 4D Frechet and Syzygy", A_UCI, R_DB | R_F, "UCI" },
 };
 const size_t NOPS = sizeof OPS / sizeof *OPS;
 
