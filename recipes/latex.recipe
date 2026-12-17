@@ -9,6 +9,17 @@ thing packaging source
 thing title_declaration literal title_declaration source
 thing author_declaration literal author_declaration source
 thing macro_definition literal macro_definition source
+thing macro_body source
+thing default_argument source
+thing environment_definition literal environment_definition source
+thing environment_begin source
+thing environment_end source
+thing environment_options source
+content argument_count argument_spec theorem_counter parent_counter removed_counter environment_copy
+thing macro_copy source
+thing counter_declaration literal counter_declaration source
+thing counter_within literal counter_within source
+thing counter_without literal counter_without source
 thing theorem_definition literal theorem_definition source
 thing section_unit literal section_unit source
 thing environment literal environment source
@@ -31,6 +42,15 @@ thing macro_alias literal macro_alias source
 thing document_class literal document_class source
 thing package_import literal package_import source
 thing library_import literal library_import source
+thing document_include literal document_include source
+thing verbatim_include literal verbatim_include source
+thing graphics_include literal graphics_include source
+thing bibliography_include literal bibliography_include source
+thing bibliography_style literal bibliography_style source
+thing bibliography_glob literal bibliography_glob source
+thing path_import literal path_import source
+thing import_directory source
+thing import_file source
 thing counter_definition literal counter_definition source
 thing color_definition literal color_definition source
 thing color_specification source
@@ -38,11 +58,22 @@ thing line_comment of commentary
 thing block_comment of commentary
 
 relation "defined macro" macro_name
+relation "macro expansion" macro_body
+relation "copies macro" macro_copy
+relation "argument count" argument_count
+relation "argument specification" argument_spec
+relation "default argument" default_argument
+relation "environment options" environment_options
+relation "begin expansion" environment_begin
+relation "end expansion" environment_end
+relation "copies environment" environment_copy
 relation "section heading" heading_text
 relation "title" manuscript_title
 relation "author" author_name
 relation "theorem title" theorem_title
+relation "theorem counter" theorem_counter
 relation "formula" formula
+relation "formula" math_environment
 relation "environment name" environment_name
 relation "defines label" label_definition.label_name
 relation "references label" label_reference.label_name
@@ -56,8 +87,17 @@ relation "aliases macro" alias_target
 relation "document class" document_class.resource
 relation "uses package" package_import.resource
 relation "uses library" library_import.resource
+relation "includes source" document_include.resource
+relation "includes literal file" verbatim_include.resource
+relation "includes graphic" graphics_include.resource
+relation "bibliography resource" bibliography_include.resource bibliography_glob.resource
+relation "bibliography style" bibliography_style.resource
+relation "import directory" import_directory
+relation "import file" import_file
 relation "counter name" counter_name
 relation "counter value" counter_value
+relation "numbered within" parent_counter
+relation "removes counter dependency" removed_counter
 relation "defined color" color_name
 relation "color model" color_model
 relation "color specification" color_specification
@@ -68,16 +108,27 @@ attest macro_alias alias_name alias_target
 attest document_class resource
 attest package_import resource
 attest library_import resource
+attest document_include resource
+attest verbatim_include resource
+attest graphics_include resource
+attest bibliography_include resource
+attest bibliography_glob resource
+attest bibliography_style resource
+attest path_import import_directory import_file
 attest counter_definition counter_name counter_value
+attest counter_declaration counter_name parent_counter
+attest counter_within counter_name parent_counter
+attest counter_without counter_name removed_counter
 attest color_definition color_name color_model color_specification
 attest title_declaration manuscript_title
 attest author_declaration author_name
-attest macro_definition macro_name
-attest theorem_definition theorem_title environment_name
+attest macro_definition macro_name macro_body macro_copy argument_count argument_spec default_argument
+attest environment_definition environment_name environment_begin environment_end argument_count argument_spec environment_copy
+attest theorem_definition theorem_title environment_name theorem_counter environment_options
 attest formula .
 attest section_unit heading_text label_definition.label_name label_reference.label_name citation.citation_keys
-attest environment environment_name label_definition.label_name label_reference.label_name citation.citation_keys
-attest math_environment environment_name label_definition.label_name label_reference.label_name citation.citation_keys
+attest environment environment_name environment_options label_definition.label_name label_reference.label_name citation.citation_keys
+attest math_environment . environment_name label_definition.label_name label_reference.label_name citation.citation_keys
 attest label_definition label_name
 attest label_reference label_name
 attest citation citation_keys

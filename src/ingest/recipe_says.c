@@ -85,6 +85,12 @@
 #include <tree_sitter/api.h>
 
 #include "recipe_program.h"
+static Thing *append_thing(Say *s){
+    lp_reserve((void **)&s->thing,&s->thing_capacity,(size_t)s->nthing+1,sizeof *s->thing);
+    Thing *thing=&s->thing[s->nthing++];
+    memset(thing,0,sizeof *thing);
+    return thing;
+}
 static char *name_next(char **at, char *out, size_t cap){
     char *p = *at; if (!p) return NULL; while (*p == ' ' || *p == '\t') p++;
     if (!*p || *p == '\r' || *p == '\n') return NULL;
@@ -244,8 +250,8 @@ int say_says(Recipe *r, const char *path, char *tok){
         if (!argument || strlen(argument) >= sizeof name || strtok(NULL, " \t\r\n")) { fprintf(stderr, "%s: format NAME\n", path); return -1; }
         snprintf(name, sizeof name, "%s", argument); return format_says(r, name, 0);
     }
-    if (!strcmp(tok, "thing")) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2) || s->nthing == 32) { fprintf(stderr, "%s: thing TIER NAME... [within] [resolved]\n", path); return -1; }
-        Thing *p = &s->thing[s->nthing++]; snprintf(p->tier, sizeof p->tier, "%s", a2); while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "within")) { p->within = 1; continue; } if (!strcmp(nm, "within-file")) { p->infile = 1; continue; }
+    if (!strcmp(tok, "thing")) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2)) { fprintf(stderr, "%s: thing TIER NAME... [within] [resolved]\n", path); return -1; }
+        Thing *p = append_thing(s); snprintf(p->tier, sizeof p->tier, "%s", a2); while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "within")) { p->within = 1; continue; } if (!strcmp(nm, "within-file")) { p->infile = 1; continue; }
             /* literal TEXT: a part the recipe writes, as the source's own documentation words it (a source that writes
              * the language of its words nowhere but in its README); NAME matching PATTERN: the part is the pattern's
              * first group of NAME's text, as the source's notation parts it (a sense key's lemma, lemma%...); NAME space
@@ -342,7 +348,7 @@ int say_says(Recipe *r, const char *path, char *tok){
      *                                    dependents' subtrees and [REL, the row's thing] in the rows' order */
     if (!strcmp(tok, "surface") && LAID) {
         SurfaceProgram *program=&s->surface; char keyword[32], extra[32]; at=strtok(NULL,"\r\n");
-        int valid = !program->thing && s->nthing<32 &&
+        int valid = !program->thing && s->nthing<UINT8_MAX &&
             name_next(&at,program->tier,sizeof program->tier) && name_next(&at,program->row,sizeof program->row) &&
             name_next(&at,program->key,sizeof program->key);
         if (valid && !name_next(&at,program->form,sizeof program->form)) {
@@ -368,7 +374,7 @@ int say_says(Recipe *r, const char *path, char *tok){
         }
         program->separator_length=(uint16_t)strlen(program->separator);
         program->adjoining_length=(uint16_t)strlen(program->adjoining_value);
-        Thing *thing=&s->thing[s->nthing++]; memset(thing,0,sizeof *thing);
+        Thing *thing=append_thing(s);
         snprintf(thing->tier,sizeof thing->tier,"%s",program->tier);
         snprintf(thing->name[0],sizeof thing->name[0],"%s",program->linear ? "." : program->verify); thing->n=1;
         program->thing=(uint8_t)s->nthing; return 1;
@@ -523,7 +529,8 @@ int say_says(Recipe *r, const char *path, char *tok){
             length=perf_fold(l->field[i].say,strlen(l->field[i].say),folded); lp_strmap_put(s->perf,folded,length,NULL);
         }
         return 1; }
-    if (!strcmp(tok, "attest") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2) || s->natt == 32) { fprintf(stderr, "%s: attest TIER NAME... [of NAME] [with NAME]\n", path); return -1; }
+    if (!strcmp(tok, "attest") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2)) { fprintf(stderr, "%s: attest TIER NAME... [of NAME] [with NAME]\n", path); return -1; }
+        lp_reserve((void **)&s->att,&s->att_capacity,(size_t)s->natt+1,sizeof *s->att);
         Att *x = &s->att[s->natt++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;
         while (x->n < 64 && name_next(&at, nm, sizeof nm)) {
             if (!strcmp(nm,"within-file")) { x->file=1; continue; }

@@ -13,7 +13,25 @@ node word text under text as prose join
 node title_declaration group as title_declaration capture source
 node author_declaration group as author_declaration capture source
 node new_command_definition group as macro_definition capture source
+node old_command_definition group as macro_definition capture source
+node command_name text field declaration under old_command_definition as macro_name
+node parameter_list text field parameters under old_command_definition as argument_spec
+node curly_group_impl group field implementation under old_command_definition as macro_body capture source
+node curly_group_command_name group field implementation under new_command_definition as macro_copy capture source
+node curly_group_spec text field spec under new_command_definition as argument_spec
+node curly_group group field implementation under new_command_definition as macro_body capture source
+node brack_group_argc text field argc under new_command_definition as argument_count
+node brack_group group field default under new_command_definition as default_argument capture source
+node environment_definition group as environment_definition capture source
+node curly_group_text text field name under environment_definition as environment_name
+node curly_group_text text field original under environment_definition as environment_copy
+node brack_group_argc text field argc under environment_definition as argument_count
+node curly_group_spec text field spec under environment_definition as argument_spec
+node curly_group_impl group field begin under environment_definition as environment_begin capture source
+node curly_group_impl group field end under environment_definition as environment_end capture source
 node theorem_definition group as theorem_definition capture source
+node brack_group_text text field counter under theorem_definition as theorem_counter
+node brack_group_key_value group field options under theorem_definition as environment_options capture source
 node part group as section_unit capture source
 node chapter group as section_unit capture source
 node section group as section_unit capture source
@@ -41,6 +59,7 @@ node curly_group group field text under paragraph as heading_text capture source
 node curly_group group field title under theorem_definition as theorem_title capture source
 node curly_group_text_list text field name under theorem_definition as environment_name
 node curly_group_text text field name under begin as environment_name
+node brack_group group field options under begin as environment_options capture source
 node text text field text under curly_group_text_list as citation_keys
 
 # Select declared roles without making the surrounding prose opaque.
@@ -55,9 +74,30 @@ node command_name text field implementation under let_command_definition as alia
 node class_include group as document_class capture source
 node package_include group as package_import capture source
 node tikz_library_import group as library_import capture source
+node latex_include group as document_include capture source
+node verbatim_include group as verbatim_include capture source
+node graphics_include group as graphics_include capture source
+node svg_include group as graphics_include capture source
+node inkscape_include group as graphics_include capture source
+node bibtex_include group as bibliography_include capture source
+node bibstyle_include group as bibliography_style capture source
+node biblatex_include group as bibliography_glob capture source
+node curly_group_glob_pattern text field glob under biblatex_include as resource
+node import_include group as path_import capture source
+node curly_group_path group field directory under import_include as import_directory capture source
+node curly_group_path group field file under import_include as import_file capture source
 node path text field path under curly_group_path as resource
 node path text field path under curly_group_path_list as resource
 node counter_definition group as counter_definition capture source
+node counter_declaration group as counter_declaration capture source
+node counter_within_declaration group as counter_within capture source
+node counter_without_declaration group as counter_without capture source
+node curly_group_word text field counter under counter_declaration as counter_name
+node brack_group_word text field supercounter under counter_declaration as parent_counter
+node curly_group_word text field counter under counter_within_declaration as counter_name
+node curly_group_word text field counter under counter_without_declaration as counter_name
+node curly_group_word text field supercounter under counter_within_declaration as parent_counter
+node curly_group_word text field supercounter under counter_without_declaration as removed_counter
 node curly_group_word text field counter under counter_definition as counter_name
 node curly_group_value text field value under counter_definition as counter_value
 node color_definition group as color_definition capture source

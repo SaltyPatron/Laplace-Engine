@@ -255,6 +255,23 @@ static PathStep *compile_steps(const char *bytes, size_t length, PathStep *tail)
     PathStep *next = split < length ? compile_steps(bytes + split + 1, length - split - 1, tail) : tail;
     return compile_step(bytes, split, next);
 }
+/* The selector index uses deterministic offsets, independent of allocator
+ * addresses or unused capacity. The rule vectors are frozen before binding. */
+static uint32_t selector_offset(const Say *say, const char *name){
+    uintptr_t p=(uintptr_t)name, offset=p-(uintptr_t)say;
+    if (offset<sizeof *say) return (uint32_t)offset+1;
+    size_t things=(size_t)say->nthing*sizeof *say->thing;
+    offset=p-(uintptr_t)say->thing;
+    if (offset>=things) {
+        offset=p-(uintptr_t)say->att;
+        if (offset>=(size_t)say->natt*sizeof *say->att) {
+            fputs("selector is outside its recipe\n",stderr); abort();
+        }
+        offset+=things;
+    }
+    if (offset>=UINT32_MAX-sizeof *say) { fputs("recipe selector offset overflow\n",stderr); abort(); }
+    return (uint32_t)(sizeof *say+offset+1);
+}
 static size_t path_bucket(uint32_t offset, size_t capacity){ return ((uint64_t)offset * UINT64_C(11400714819323198485)) & (capacity - 1); }
 static void path_insert(PathProgram *program, PathEntry entry){
     size_t at = path_bucket(entry.offset, program->capacity);
@@ -264,8 +281,7 @@ static void path_insert(PathProgram *program, PathEntry entry){
 static void path_register(Say *say, const char *name){
     if (!*name) return;
     PathProgram *program = say->paths;
-    uint32_t offset = (uint32_t)(name - (const char *)say) + 1;
-    if ((size_t)offset > sizeof *say) { fputs("selector is outside its recipe\n", stderr); abort(); }
+    uint32_t offset = selector_offset(say,name);
     if ((program->count + 1) * 2 >= program->capacity) {
         size_t old_capacity = program->capacity; PathEntry *old = program->entries;
         program->capacity = old_capacity ? old_capacity * 2 : 128;
@@ -418,9 +434,9 @@ static void compile_name_slots(Say *say){
     }
 }
 static PathCode *registered_path(const Say *say, const char *name){
-    uintptr_t offset = (uintptr_t)name - (uintptr_t)say + 1;
-    if (!offset || offset > sizeof *say || !say->paths->capacity) { fputs("selector is outside its compiled recipe\n", stderr); abort(); }
-    size_t at = path_bucket((uint32_t)offset, say->paths->capacity);
+    if (!say || !say->paths || !say->paths->capacity) { fputs("uncompiled semantic selector\n", stderr); abort(); }
+    uint32_t offset=selector_offset(say,name);
+    size_t at = path_bucket(offset, say->paths->capacity);
     while (say->paths->entries[at].offset) {
         if (say->paths->entries[at].offset == offset) return say->paths->entries[at].code;
         at = (at + 1) & (say->paths->capacity - 1);
@@ -570,12 +586,5 @@ static const SNameBindings *compile_name_bindings(const void *context, const uin
 static const PathCode empty_path;
 const PathCode *recipe_program_path(const Say *say, const char *name){
     if (!name || !*name) return &empty_path;
-    uintptr_t offset = say ? (uintptr_t)name - (uintptr_t)say + 1 : 0;
-    if (!say || !say->paths || !say->paths->capacity || offset > sizeof *say || !offset) { fputs("uncompiled semantic selector\n", stderr); abort(); }
-    const PathProgram *program = say->paths; size_t at = path_bucket((uint32_t)offset, program->capacity);
-    while (program->entries[at].offset) {
-        if (program->entries[at].offset == offset) return program->entries[at].code;
-        at = (at + 1) & (program->capacity - 1);
-    }
-    fputs("semantic selector was not compiled at recipe load\n", stderr); abort();
+    return registered_path(say,name);
 }

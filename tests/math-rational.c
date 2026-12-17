@@ -19,6 +19,16 @@ int main(void){
     TEST("$0=0+0$","true");
     TEST("$3^2+4^2=5^2$","true");
     TEST("$3^2+4^2=6^2$","false");
+    TEST("\\begin{equation}\\label{eq:sum_2}\n3^2+4^2=5^2\n\\end{equation}","true");
+    TEST("\\begin{equation*}1+2=4\\label{end}\\end{equation*}","false");
+    TEST("\\begin{displaymath}\\frac12+1\\end{displaymath}","3/2");
+    check("\\begin{math}x^2\\end{math}","x=-1/3",NULL,"1/9");
+    TEST("\\begin{equation}1+2\\end{equation*}",NULL);
+    TEST("\\begin{align}1&=1\\\\1&=2\\end{align}",NULL);
+    TEST("\\begin{equation}1\\label{\\input{file}}\\end{equation}",NULL);
+    TEST("\\begin{equation}1\\label{}\\end{equation}",NULL);
+    TEST("\\begin{equation}\\label{x}1\\label{y}\\end{equation}",NULL);
+    TEST("\\begin{equation}1\\end{equation}2",NULL);
     TEST("\\[\\sqrt{\\frac{81}{16}}\\]","9/4");
     TEST("\\(\\frac12+\\dfrac{1}{3}-\\tfrac{1}{6}\\)","2/3");
     TEST("$-2^2$","-4");

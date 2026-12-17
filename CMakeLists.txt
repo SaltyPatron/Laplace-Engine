@@ -493,8 +493,10 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME sql_contract_gate COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/sql-contract-gate.py")
     add_test(NAME turn_cli_options COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/turn-cli-options.py" $<TARGET_FILE:laplace_engine>)
-      add_test(NAME math_inputs COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/math-inputs.py" $<TARGET_FILE:laplace_engine>)
+    add_test(NAME math_inputs COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/math-inputs.py" $<TARGET_FILE:laplace_engine>)
+    add_test(NAME math_roles COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/math-roles.py" $<TARGET_FILE:laplace_engine>)
     add_test(NAME firmware_relations COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/firmware-relations.py" $<TARGET_FILE:laplace_engine>)
   endif()

@@ -9,6 +9,8 @@ content source name constructor_name signature_source implementation_source sorr
 thing packaging source
 thing import_declaration literal import_declaration source
 thing namespace_declaration literal namespace_declaration source
+thing section_declaration literal section_declaration source
+thing end_declaration literal end_declaration source
 thing theorem_declaration literal theorem_declaration source
 thing def_declaration literal def_declaration source
 thing structure_declaration literal structure_declaration source
@@ -25,6 +27,8 @@ thing doc_comment of commentary block_comment
 
 relation "imported module" import_declaration.name
 relation "declared namespace" namespace_declaration.name
+relation "declared section" section_declaration.name
+relation "ends scope" end_declaration.name
 relation "declared identifier" name
 relation "declares constructor" constructor_name
 relation "declaration signature" signature.signature_source
@@ -36,6 +40,8 @@ relation "link text" link_label
 
 attest import_declaration name
 attest namespace_declaration name
+attest section_declaration name
+attest end_declaration name
 attest theorem_declaration name signature implementation sorry_placeholder
 attest def_declaration name signature implementation sorry_placeholder
 attest structure_declaration name signature implementation sorry_placeholder

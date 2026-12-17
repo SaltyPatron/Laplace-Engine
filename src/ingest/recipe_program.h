@@ -52,7 +52,12 @@ typedef struct { int what; char tier[32], say[64]; KSpec a, b; uint32_t when; } 
 typedef struct PathProgram PathProgram;
 typedef struct DisProgram DisProgram;
 typedef struct KeyProjection KeyProjection;
-typedef struct { Layout lay; Dis dis[256]; int ndis; HwLine hw[32]; int nhw; Thing thing[32]; int nthing; Pair key[32]; int nkey; Att att[32]; int natt; Att pair[8]; int npair; Att hold[16]; int nhold; Rel rel[16]; int nrel;
+typedef struct { Layout lay; Dis dis[256]; int ndis; HwLine hw[32]; int nhw;
+                 /* Built before path binding. Only the immutable arrays are shared with workers. */
+                 Thing *thing; size_t thing_capacity; int nthing;
+                 Pair key[32]; int nkey;
+                 Att *att; size_t att_capacity; int natt;
+                 Att pair[8]; int npair; Att hold[16]; int nhold; Rel rel[16]; int nrel;
                  Att itself[8]; int nitself;                                 /* a TIER's thing is itself what is attested: a tuple is the claim it is */
                  Dependence dependence[8]; int ndependence;
                  Att together[8]; int ntogether;                             /* a TIER whose claims are said together: one record, witnessed once, its claims within it */

@@ -4,6 +4,8 @@ records children
 node @record group as packaging capture source
 node import_declaration group as import_declaration capture source
 node namespace_declaration group as namespace_declaration capture source
+node section_declaration group as section_declaration capture source
+node end_declaration group as end_declaration capture source
 node theorem_declaration group as theorem_declaration capture source
 node def_declaration group as def_declaration capture source
 node structure_declaration group as structure_declaration capture source

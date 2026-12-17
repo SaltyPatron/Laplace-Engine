@@ -132,14 +132,41 @@ static int comparison(Parser *s){
     }
     return a;
 }
+/* The recipe preserves the entire environment, including its label.
+ * Accept just one scalar equation. Never evaluate the first row of a
+ * multi-line display as if it were the whole statement. */
+static int equation_label(Parser *s){
+    if(!take(s,"\\label"))return 0;
+    if(!take(s,"{"))return reject(s,"expected a literal equation label");
+    const char *start=s->cursor;
+    while(*s->cursor && *s->cursor!='}'){
+        if(strchr("\\{%#$&^~\r\n",*s->cursor))return reject(s,"unsupported equation label");
+        s->cursor++;
+    }
+    if(s->cursor==start || !*s->cursor)return reject(s,"incomplete equation label");
+    s->cursor++;
+    return 1;
+}
 int math_compile(MathProgram *p,const char *text){
     memset(p,0,sizeof *p);
     if(!text || strlen(text)>MATH_INPUT){p->error="missing or oversized input";return 0;}
     Parser s={p,text};
     const char *end=take(&s,"$$")?"$$":take(&s,"$")?"$":take(&s,"\\(")?"\\)":take(&s,"\\[")?"\\]":NULL;
+    int environment=0;
+    if(!end && take(&s,"\\begin")){
+        static const struct {const char *open,*close;} scalar[]={
+            {"{equation}","\\end{equation}"},{"{equation*}","\\end{equation*}"},
+            {"{math}","\\end{math}"},{"{displaymath}","\\end{displaymath}"},
+        };
+        for(size_t i=0;i<sizeof scalar/sizeof scalar[0];i++)
+            if(take(&s,scalar[i].open)){end=scalar[i].close;environment=1;break;}
+        if(!environment)reject(&s,"unsupported math environment");
+    }
     if(!end)reject(&s,"expected a delimited LaTeX formula");
     else{
-        p->result=comparison(&s);
+        int label=environment?equation_label(&s):0;
+        p->result=label<0?-1:comparison(&s);
+        if(environment && !label && p->result>=0)equation_label(&s);
         if(p->result>=0 && (!take(&s,end) || peek(&s)))reject(&s,"unconsumed formula input");
     }
     p->offset=(size_t)(s.cursor-text);

@@ -23,3 +23,22 @@ diff --git a/grammar.js b/grammar.js
 @@ -410 +420 @@
 -    label: $ => /[^\\\[\]\{\}\$\(\)=&%\s_\^\#\~,]+/,
 +    label: $ => /[^\\\[\]\{\}\$\(\)=&%\s\^\#\~,]+/,
+@@ -639,0 +650,10 @@
++        'cases', 'cases*', 'dcases', 'dcases*',
++        'rcases', 'rcases*', 'drcases', 'drcases*',
++        'matrix', 'matrix*', 'smallmatrix', 'smallmatrix*',
++        'pmatrix', 'pmatrix*', 'bmatrix', 'bmatrix*',
++        'Bmatrix', 'Bmatrix*', 'vmatrix', 'vmatrix*',
++        'Vmatrix', 'Vmatrix*', 'subarray',
++        'psmallmatrix', 'psmallmatrix*', 'bsmallmatrix', 'bsmallmatrix*',
++        'Bsmallmatrix', 'Bsmallmatrix*', 'vsmallmatrix', 'vsmallmatrix*',
++        'Vsmallmatrix', 'Vsmallmatrix*', 'multlined',
++        'IEEEeqnarray', 'IEEEeqnarray*',
+@@ -1100 +1120,3 @@
+-        field('declaration', $.command_name)
++        field('declaration', $.command_name),
++        optional(field('parameters', alias(token(/(#[1-9])+/), $.parameter_list))),
++        field('implementation', $.curly_group_impl),
+@@ -1172 +1194 @@
+-        field('name', $.curly_group_text),
++        field('original', $.curly_group_text),
