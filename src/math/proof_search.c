@@ -762,14 +762,19 @@ int cmd_proof(int argc, char **argv){
     }
     lp_buf_byte(&goal, 0);
 
-    lp_id wits[64];
+    lp_id wits[LP_PROOF_MAX_WITNESSES];
     int nwits = 0, scoped = 0;
     if (wit_csv) {
         scoped = 1;
         const char *p = wit_csv;
-        while (*p && nwits < 64) {
+        while (*p) {
             while (*p == ',' || *p == ' ') p++;
             if (!*p) break;
+            if (nwits == LP_PROOF_MAX_WITNESSES) {
+                fprintf(stderr, "proof: --witness-ids accepts at most %d IDs\n", LP_PROOF_MAX_WITNESSES);
+                lp_buf_free(&goal);
+                return 2;
+            }
             const char *end = p;
             while (*end && *end != ',' && *end != ' ') end++;
             if ((size_t)(end - p) != 32 || !lp_id_unhex(p, &wits[nwits])) {
