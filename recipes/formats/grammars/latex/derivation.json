@@ -4,8 +4,8 @@
   "commit": "7e0ecdc02926c7b9b2e0c76003d4fe7b0944f957",
   "patch": "label-and-item.patch",
   "files": [
-    {"path": "LICENSE", "sha": "ff04925eaf53d604a143371bc85bbfc091d1abed"},
-    {"path": "grammar.js", "sha": "43af03d7c4a340bef734ede8f1c6891af18f68b3"},
-    {"path": "src/scanner.c", "sha": "21ff8a296f21722df1313ecb32ae889be102f6b1"}
+    {"path": "LICENSE", "sha": "fe6ca85d1e7364cf67cb9b8f26cf85a390531cca"},
+    {"path": "grammar.js", "sha": "c1cecef75c809565a6a2913761db51d004d9a1bb"},
+    {"path": "src/scanner.c", "sha": "b1f67c56c6781d0146af2206ff705ee72cf2d10b"}
   ]
 }
