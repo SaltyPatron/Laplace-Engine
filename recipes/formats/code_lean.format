@@ -17,6 +17,8 @@ node line_comment group as line_comment
 node comment_text text as commentary trim grammar markdown_inline
 node identifier text field name as name
 node qualified_identifier text field name as name
+node identifier text field constructor as constructor_name
+node qualified_identifier text field constructor as constructor_name
 node signature group as signature capture signature_source
 node anonymous_signature group as signature capture signature_source
 node implementation group as implementation capture implementation_source

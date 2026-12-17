@@ -128,6 +128,7 @@ jobs:
           python3 Laplace-Engine/tests/catalog.py "$L"
           python3 Laplace-Engine/tests/utf8-input.py "$L" "$RUNNER_TEMP/engine/reader-depth"
           python3 Laplace-Engine/tests/tree-occurrences.py "$L"
+          python3 Laplace-Engine/tests/math-inputs.py "$L"
           python3 Laplace-Engine/tests/prompt-occurrences.py "$L"
           python3 Laplace-Engine/tests/firmware-relations.py "$L"
           python3 Laplace-Engine/tests/recipe-quality-gate.py "$L"

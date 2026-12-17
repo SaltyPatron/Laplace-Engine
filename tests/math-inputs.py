@@ -49,6 +49,73 @@ def descendants(edges, root):
     return seen
 
 
+def check_lean_groups(command, folder):
+    # Positions from the additive statement in Generate.lean. The proof and
+    # signature must share an interior wherever the same term recurs.
+    source = folder / "groups.lean"
+    signature = "(d x y a b : ℝ) (e : d * x = a) (f : d * y = b) : d * (x + y) = a + b"
+    source.write_bytes(("theorem add " + signature + " := by rw [mul_add, e, f]\r\n").encode())
+    root, tree = paths(command, source)
+    plain = folder / "predicate.txt"
+    plain.write_bytes(b"declaration signature")
+    predicate = inspect(command, plain)[0]
+    claim, = [tree[n] for n in descendants(tree, root)
+              if len(tree.get(n, ())) == 3 and tree[n][1] == predicate]
+    subject, _, value = claim
+    assert value in descendants(tree, subject)
+    vertices = tree[value]
+    assert len(vertices) == 21
+    groups = [tree[vertices[i]] for i in (0, 2, 4, 12)]
+    assert all(len(g) == 3 for g in groups)
+    assert len({(g[0], g[2]) for g in groups}) == 1 and len({g[1] for g in groups}) == 4
+    interior = groups[-1][1]
+    x, gap, plus, gap2, y = tree[interior]
+    assert gap == gap2 == vertices[1] and plus == vertices[-3] and x != y
+
+    source.write_bytes((
+        "attribute [instance] Foo.inst\nattribute [local instance] Bar.inst\n"
+        "attribute [instance high] Algebra.toModule\n"
+        "def combine (x y : ℝ) (z := 0) : F (arg := [x + y]) := mk (x + y)\n"
+        "instance [Foo α] : Bar α := ⟨(f (arg := α))⟩\n"
+        'def literal := "([)]"\n'
+        "theorem nested : True := by exact (/- ) ] -/ sorry)\n"
+    ).encode())
+    root, facts = inspect(command, source)
+    assert [v for _, r, v in facts if r == "declared identifier"] == ["combine", "literal", "nested"], facts
+    assert [v for _, r, v in facts if r == "declaration signature"] == [
+        "(x y : ℝ) (z := 0) : F (arg := [x + y])", "[Foo α] : Bar α", ": True"], facts
+    assert [v for _, r, v in facts if r == "implemented by"][:2] == [
+        ":= mk (x + y)", ":= ⟨(f (arg := α))⟩"], facts
+    assert [v for _, r, v in facts if r == "contains sorry placeholder"] == ["sorry"]
+    assert all(r != "referenced identifier" for _, r, _ in facts)
+    same, other = paths(command, source)
+    assert same == root and other[interior] == tree[interior]
+    parents = {p for p in descendants(other, root) if interior in other.get(p, ())}
+    assert vertices[12] in parents and len(parents) == 2
+
+
+def check_lean_equations(command, folder):
+    source = folder / "equations.lean"
+    source.write_bytes((
+        "inductive Color where\n  /-- The first color. -/\n  | red\n  | blue\n"
+        "/-- A second type. -/\ninductive Stage\n| first\n| second\n"
+        "def depth : Stage → ℕ\n  | first => 0\n  | second => let x := 1; x\n"
+        "def black : Color → Bool\n  | .red | .blue => false\n"
+        "theorem bounds (x : ℝ) : |x| ≤ |x| := by exact (fun h => h) le_rfl\n"
+        "theorem next : True := by trivial\n"
+    ).encode())
+    _, facts = inspect(command, source)
+    assert [v for _, r, v in facts if r == "declared identifier"] == [
+        "Color", "Stage", "depth", "black", "bounds", "next"], facts
+    assert [v for _, r, v in facts if r == "declares constructor"] == [
+        "red", "blue", "first", "second"], facts
+    assert [v for _, r, v in facts if r == "declaration signature"] == [
+        ": Stage → ℕ", ": Color → Bool", "(x : ℝ) : |x| ≤ |x|", ": True"], facts
+    assert [v for _, r, v in facts if r == "implemented by"] == [
+        r"| first => 0\n  | second => let x := 1; x", "| .red | .blue => false",
+        ":= by exact (fun h => h) le_rfl", ":= by trivial"], facts
+
+
 def check_text(command, folder):
     lean, tex, plain = (folder / ("snippet." + ext) for ext in ("lean", "tex", "txt"))
 
@@ -213,6 +280,8 @@ def main():
     if args.config:
         command += ["--config", args.config]
     with tempfile.TemporaryDirectory() as tmp:
+        check_lean_groups(command, Path(tmp))
+        check_lean_equations(command, Path(tmp))
         check_text(command, Path(tmp))
         check_project(command, Path(tmp))
         tex = Path(tmp) / "unrelated.tex"

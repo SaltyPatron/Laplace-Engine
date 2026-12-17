@@ -5,7 +5,7 @@ match *.lean
 class UserCuratedResource
 retain syntax
 format code_lean
-content source name signature_source implementation_source sorry_source signature implementation sorry_placeholder
+content source name constructor_name signature_source implementation_source sorry_source signature implementation sorry_placeholder
 thing packaging source
 thing import_declaration literal import_declaration source
 thing namespace_declaration literal namespace_declaration source
@@ -26,6 +26,7 @@ thing doc_comment of commentary block_comment
 relation "imported module" import_declaration.name
 relation "declared namespace" namespace_declaration.name
 relation "declared identifier" name
+relation "declares constructor" constructor_name
 relation "declaration signature" signature.signature_source
 relation "implemented by" implementation.implementation_source
 relation "contains sorry placeholder" sorry_placeholder
@@ -38,7 +39,7 @@ attest namespace_declaration name
 attest theorem_declaration name signature implementation sorry_placeholder
 attest def_declaration name signature implementation sorry_placeholder
 attest structure_declaration name signature implementation sorry_placeholder
-attest inductive_declaration name signature implementation sorry_placeholder
+attest inductive_declaration name signature constructor_name sorry_placeholder
 attest instance_declaration name signature implementation sorry_placeholder
 attest axiom_declaration name signature
 attest example_declaration signature implementation sorry_placeholder

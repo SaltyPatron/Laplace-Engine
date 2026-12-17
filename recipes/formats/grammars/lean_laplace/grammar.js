@@ -2,7 +2,7 @@
 // Lean elaboration and kernel checking can establish proof dependencies.
 // Extracts imports, namespaces, sections, doc comments, top-level
 // declarations (theorem/lemma/def/abbrev/structure/class/inductive/instance/
-// axiom/opaque/example), their names, signatures, bodies, references,
+// axiom/opaque/example), their names, signatures, bodies, delimited terms,
 // and sorry occurrences.
 
 const IDENT = /(?:«[^»\r\n]+»|[\p{L}_][\p{L}\p{N}_'!?ₐ-ₜᵢᵣᵤᵥ₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹]*)/u;
@@ -17,6 +17,9 @@ module.exports = grammar({
   ],
 
   word: $ => $.identifier,
+
+  // A doc comment can introduce the next constructor or the next command.
+  conflicts: $ => [[$._signature_parts], [$.inductive_declaration]],
 
   rules: {
     source_file: $ => repeat($._top_item),
@@ -122,11 +125,19 @@ module.exports = grammar({
       optional(field('body', $.implementation))
     )),
 
-    inductive_declaration: $ => prec.right(seq(
+    inductive_declaration: $ => seq(
       'inductive',
       field('name', choice($.qualified_identifier, $.identifier)),
-      optional(field('signature', $.signature)),
-      optional(field('body', $.implementation))
+      optional(field('signature', alias($.inductive_signature, $.signature))),
+      optional(choice('where', ':=')),
+      repeat($.constructor_declaration)
+    ),
+    inductive_signature: $ => prec.right(repeat1($._term_token)),
+    constructor_declaration: $ => prec.right(seq(
+      optional($.doc_comment),
+      '|',
+      field('constructor', choice($.qualified_identifier, $.identifier)),
+      repeat($._term_token)
     )),
 
     instance_declaration: $ => prec.right(choice(
@@ -144,8 +155,8 @@ module.exports = grammar({
     )),
 
     anonymous_signature: $ => prec.right(seq(
-      choice($.symbol, $.string_literal, $.char_literal, $.number_literal, $.sorry),
-      repeat($._sig_token)
+      choice($.delimited, $.symbol, $.string_literal, $.char_literal, $.number_literal, $.sorry),
+      optional($._signature_parts)
     )),
 
     axiom_declaration: $ => prec.right(seq(
@@ -170,14 +181,40 @@ module.exports = grammar({
       repeat($._body_token)
     )),
 
-    signature: $ => prec.right(repeat1($._sig_token)),
+    signature: $ => $._signature_parts,
+    _signature_parts: $ => seq($._terms, repeat($._bar_terms)),
+    _bar_terms: $ => prec.right(seq('|', optional($._terms))),
+    _terms: $ => prec.right(repeat1($._term_token)),
 
+    // A declaration by equations starts its body at the pattern bar.
+    // A vertical bar in a type can instead open an absolute value.
     implementation: $ => prec.right(seq(
-      choice(':=', 'where'),
+      choice(':=', 'where', $.equation_head),
       repeat($._body_token)
     )),
+    // Keep this vocabulary narrower than arbitrary terms. In particular a
+    // candidate pattern cannot cross := to reach a lambda in the proof.
+    equation_head: $ => prec.dynamic(1, seq(
+      repeat1(seq('|', repeat1($._pattern_token))), '=>'
+    )),
+    _pattern_token: $ => choice(
+      $.delimited, $._projection, $.qualified_identifier, $.identifier,
+      $.number_literal, $.string_literal, $.char_literal, ',', '@', '+', '-', '::'
+    ),
 
-    _sig_token: $ => choice(
+    // Keep the delimiters and their interior on separate paths so an
+    // expression can recur inside different enclosing forms. Within a group,
+    // := may supply a default or a named argument, not the declaration body.
+    // These nodes imply neither binder scope nor notation precedence.
+    delimited: $ => choice(
+      ...[['(', ')'], ['[', ']'], ['{', '}'], ['⦃', '⦄'], ['⟨', '⟩'],
+          ['⟦', '⟧'], ['⟪', '⟫']].map(([open, close]) =>
+        seq(open, optional($.group_contents), close))
+    ),
+    group_contents: $ => repeat1($._body_token),
+
+    _term_token: $ => choice(
+      $.delimited,
       $._projection,
       $.sorry,
       $.string_literal,
@@ -189,6 +226,7 @@ module.exports = grammar({
     ),
 
     _body_token: $ => choice(
+      $.delimited,
       $._projection,
       $.sorry,
       $.string_literal,
