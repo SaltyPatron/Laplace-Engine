@@ -84,7 +84,9 @@ static void trace(MathContext *ctx){
         MathNode *x=p->nodes+i;
         if(i)putchar(',');
         if(x->op==LITERAL)fputs("{\"literal\":true",stdout);
-        else if(x->op==VARIABLE)printf("{\"variable\":\"%c\"",x->a);
+        else if(x->op==VARIABLE){
+            fputs("{\"variable\":",stdout);lp_fput_json(stdout,p->names+p->name_offsets[x->a]);
+        }
         else{
             Evidence *e=ctx->bindings.v+evidence(ctx,x);
             fputs("{\"op\":",stdout);lp_fput_json(stdout,math_symbol(x->op));
@@ -96,7 +98,12 @@ static void trace(MathContext *ctx){
             if(x->b>=0)printf(",%d",x->b);
             putchar(']');
         }
-        printf(",\"numerator\":\"%lld\",\"denominator\":\"%lld\"}",(long long)x->value.n,(long long)x->value.d);
+        Scalar v=x->value;
+        printf(",\"numerator\":\"%lld\",\"denominator\":\"%lld\"",(long long)v.real.n,(long long)v.real.d);
+        if(v.radicand)
+            printf(",\"radical\":{\"numerator\":\"%lld\",\"denominator\":\"%lld\",\"radicand\":\"%lld\"}",
+                   (long long)v.coefficient.n,(long long)v.coefficient.d,(long long)v.radicand);
+        putchar('}');
     }
     putchar(']');
 }
@@ -118,13 +125,24 @@ static int compute(MathContext *ctx,const lp_id *claim,int admitted,int argc,cha
         fputs(",\"subject\":",stdout);quoted_id(&parts[0]);
         fputs(",\"expression\":",stdout);quoted_id(&parts[2]);
         fputs(",\"latex\":",stdout);lp_fput_json(stdout,text);
-        MathProgram *p=&ctx->program;char result[64];
+        MathProgram *p=&ctx->program;char result[MATH_RESULT];
         lp_id actual=handle(ctx,text);
         if(!lp_id_eq(&actual,&parts[2]))error="formula does not round-trip as complete text";
         else if(!math_compile(p,text)){
             error=p->error;printf(",\"offset\":%zu",p->offset);
-        }else if(!authorize(ctx) || !math_run(p,argc,argv,result))error=p->error;
-        else{
+        }else if(!authorize(ctx) || !math_run(p,argc,argv,result)){
+            error=p->error;
+            if(p->missing){
+                fputs(",\"missingBindings\":[",stdout);
+                int first=1;
+                for(int k=0;k<p->name_count;k++)if(!p->bindings[k].d){
+                    if(!first)putchar(',');
+                    lp_fput_json(stdout,p->names+p->name_offsets[k]);
+                    first=0;
+                }
+                putchar(']');
+            }
+        }else{
             fputs(",\"status\":\"computed\",\"result\":",stdout);lp_fput_json(stdout,result);
             trace(ctx);
         }

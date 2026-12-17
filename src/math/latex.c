@@ -24,7 +24,7 @@ static int take(Parser *s,const char *token){
 static int emit(Parser *s,MathOp op,const char *t,int a,int b,Rational q){
     if(s->p->count==MATH_NODES)return reject(s,"too many instructions");
     int i=s->p->count++;
-    s->p->nodes[i]=(MathNode){op,t,a,b,q};
+    s->p->nodes[i]=(MathNode){.op=op,.notation=t,.a=a,.b=b,.value={q,{0,1},0}};
     return i;
 }
 static int apply(Parser *s,MathOp op,const char *t,int a,int b){
@@ -37,13 +37,43 @@ static int group(Parser *s,int depth,const char *end){
     if(v<0 || !take(s,end))return reject(s,"unclosed or unsupported group");
     return v;
 }
-static int variable(Parser *s){
-    return emit(s,VARIABLE,NULL,(unsigned char)*s->cursor++,-1,(Rational){0,1});
+static int variable(Parser *s,int indexed){
+    const char *start=s->cursor++;
+    /* A subscript here is a literal part of the binding name. Never evaluate
+     * an index, identify x_i with x_{i}, or consume a second TeX argument. */
+    if(indexed && *s->cursor=='_'){
+        s->cursor++;
+        int braces=*s->cursor=='{';
+        if(braces)s->cursor++;
+        if(letter(*s->cursor))s->cursor++;
+        else if(digit(*s->cursor)){
+            do{s->cursor++;}while(braces && digit(*s->cursor));
+        }else return reject(s,"expected literal index");
+        if(braces){
+            if(*s->cursor!='}')return reject(s,"unsupported index expression");
+            s->cursor++;
+        }
+    }
+    MathProgram *p=s->p;
+    size_t len=(size_t)(s->cursor-start);
+    int key=0;
+    for(;key<p->name_count;key++){
+        const char *name=p->names+p->name_offsets[key];
+        if(strlen(name)==len && !memcmp(name,start,len))break;
+    }
+    if(key==p->name_count){
+        if(key==MATH_NODES || len+1>sizeof(p->names)-p->names_used)
+            return reject(s,"too many binding names");
+        p->name_offsets[p->name_count++]=p->names_used;
+        memcpy(p->names+p->names_used,start,len);
+        p->names_used+=(int)len+1;
+    }
+    return emit(s,VARIABLE,NULL,key,-1,(Rational){0,1});
 }
 static int argument(Parser *s,int depth){
     if(take(s,"{"))return group(s,depth,"}");
     if(digit(peek(s)))return emit(s,LITERAL,NULL,-1,-1,(Rational){*s->cursor++-'0',1});
-    if(letter(peek(s)))return variable(s);
+    if(letter(peek(s)))return variable(s,0);
     return reject(s,"expected single token or braced argument");
 }
 static int number(Parser *s){
@@ -63,7 +93,7 @@ static int number(Parser *s){
 }
 static int atom(Parser *s,int depth){
     if(digit(peek(s)) || peek(s)=='.')return number(s);
-    if(letter(peek(s)))return variable(s);
+    if(letter(peek(s)))return variable(s,1);
     if(take(s,"("))return group(s,depth,")");
     if(take(s,"\\left")){
         if(!take(s,"("))return reject(s,"unsupported delimiter");
@@ -72,7 +102,10 @@ static int atom(Parser *s,int depth){
     }
     if(take(s,"\\sqrt")){
         int a=argument(s,depth);
-        return a<0?-1:apply(s,ROOT,"\\sqrt",a,-1);
+        if(a<0)return -1;
+        /* OpenMath arith1#root takes the radicand first and degree second. */
+        int two=emit(s,LITERAL,NULL,-1,-1,(Rational){2,1});
+        return two<0?-1:apply(s,ROOT,"\\sqrt",a,two);
     }
     static const char *const fractions[]={"\\frac","\\dfrac","\\tfrac",NULL};
     for(int i=0;fractions[i];i++)if(take(s,fractions[i])){

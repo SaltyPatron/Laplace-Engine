@@ -5,7 +5,7 @@
 static MathProgram program;
 static int failed;
 static void check(const char *source,char *var,char *second,const char *expected){
-    char *bindings[]={var,second};char result[64]={0};
+    char *bindings[]={var,second};char result[MATH_RESULT]={0};
     int ok=math_compile(&program,source) && math_run(&program,second?2:var?1:0,bindings,result);
     if((expected && (!ok || strcmp(expected,result))) ||
        (!expected && (ok || !program.error || *result))){
@@ -40,7 +40,34 @@ int main(void){
     TEST("$-1<0$","true");TEST("$3\\ne 3$","false");
     TEST("$9223372036854775807/9223372036854775807$","1");
     TEST("$9223372036854775807+1$",NULL);TEST("$9223372036854775808$",NULL);
-    TEST("$2^{63}$",NULL);TEST("$\\sqrt{2}$",NULL);TEST("$\\sqrt{-4}$",NULL);
+    TEST("$2^{63}$",NULL);TEST("$\\sqrt{2}$","sqrt(2)");TEST("$\\sqrt{-4}$",NULL);
+    TEST("$1+1/\\sqrt2$","1+1/2*sqrt(2)");
+    TEST("$\\sqrt{8}-2*\\sqrt{2}$","0");
+    TEST("$\\sqrt{1/8}$","1/4*sqrt(2)");
+    TEST("$\\sqrt{12/25}$","2/5*sqrt(3)");
+    TEST("$1/(1-\\sqrt2)$","-1-sqrt(2)");
+    TEST("$(1+\\sqrt2)^2$","3+2*sqrt(2)");
+    TEST("$\\sqrt{2}^{-2}$","1/2");
+    TEST("$\\sqrt{2}*\\sqrt{8}=4$","true");
+    TEST("$1-\\sqrt2<0$","true");
+    TEST("$\\sqrt2>3/2$","false");
+    TEST("$-\\sqrt2>-3/2$","true");
+    TEST("$\\sqrt{2}-\\sqrt{2}=0$","true");
+    TEST("$1/(\\sqrt{8}-2*\\sqrt{2})$",NULL);
+    TEST("$\\sqrt{2}+\\sqrt{3}$",NULL);
+    TEST("$\\sqrt{\\sqrt{3}}$",NULL);
+    TEST("$\\sqrt{4294967297}$",NULL);
+    TEST("$\\sqrt{1000000000000}$","1000000");
+    TEST("$\\sqrt[3]{8}$",NULL);
+    check("$\\sqrt{x}$","x=1/2",NULL,"1/2*sqrt(2)");
+    check("$x_i+x_{12}-x_i$","x_i=2","x_{12}=1/3","1/3");
+    check("$x_i-x_{i}$","x_i=1","x_{i}=3","-2");
+    check("$x_i$","x=1","i=2",NULL);
+    check("$x_{i+1}$","x_{i+1}=1",NULL,NULL);
+    check("$x_{1$","x_1=1",NULL,NULL);
+    check("$x_1^2$","x_1=-2",NULL,"4");
+    check("$\\frac{x_1}{x_2}$","x_2=5","x_1=2","2/5");
+    check("$\\sqrt x_i$","x_i=2",NULL,NULL);
     TEST("$0^0$",NULL);TEST("$0^{-1}$",NULL);TEST("$1/0$",NULL);
     TEST("$2^12$",NULL);TEST("$2^2^2$",NULL);TEST("$3^{1/2}$",NULL);
     TEST("$\\frac{2}$",NULL);TEST("$1=2=3$",NULL);TEST("$1$ trailing",NULL);
