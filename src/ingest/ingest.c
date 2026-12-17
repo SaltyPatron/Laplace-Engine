@@ -413,9 +413,13 @@ int cmd_ingest(int argc, char **argv){
     /* Inspection has no persisted backing for projected key products. Only
      * sources without declarations or references can release each window;
      * entity dumps also need their complete requested graph. */
-    int preview_streaming = show_claims && !entities;
-    for (int i=0; i<nfiles && preview_streaming; i++)
-        if (!files[i].skipped && (say_has_keys(files[i].recipe) || say_refers(files[i].recipe,0))) preview_streaming=0;
+    int independent_preview = !do_load && !entities;
+    for (int i=0; i<nfiles && independent_preview; i++) {
+        const Recipe *recipe = files[i].recipe;
+        if (!files[i].skipped && (say_has_keys(recipe) || say_reads_source_keys(recipe) || say_refers(recipe,0)))
+            independent_preview = 0;
+    }
+    int preview_streaming = show_claims && independent_preview;
     say_source_begin();
     uint64_t *size = calloc((size_t)nfiles, 8);
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
@@ -589,8 +593,13 @@ int cmd_ingest(int argc, char **argv){
         batches++;
         if (b0 < nfiles) {
             for (int i = a0; i < b0; i++) { free(files[i].ev.e); memset(&files[i].ev, 0, sizeof files[i].ev); }
-            /* No-load realization has no persisted backing for native key
-             * products. Keep its source DAG until all continuations finish. */
+            /* The verified file roots are by value. Once claims have been
+             * emitted and continuations drained, an independent preview
+             * needs no earlier nodes to read the next batch. */
+            if (independent_preview) {
+                for (int i=a0; i<b0; i++) if (files[i].partial) independent_preview = 0;
+                if (independent_preview) table_reset();
+            }
             if (do_load && !streaming) { if (stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; } table_reset(); }
         }
         a0 = b0;
