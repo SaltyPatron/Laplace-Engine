@@ -9,6 +9,8 @@ EXTERNAL_SOURCES=${LAPLACE_GRAMMAR_SRC:-}
 if [[ -z "$EXTERNAL_SOURCES" && -n "${LAPLACE_EXTERNAL:-}" ]]; then
   EXTERNAL_SOURCES="$LAPLACE_EXTERNAL/tree-sitter-grammars"
 fi
+EXTERNAL_SOURCES_RESOLVED=
+[[ -z "$EXTERNAL_SOURCES" || ! -d "$EXTERNAL_SOURCES" ]] || EXTERNAL_SOURCES_RESOLVED=$(cd "$EXTERNAL_SOURCES" && pwd)
 # Derived providers declare their source dependency once. Use the normal
 # Operations lock/provisioner in every build plane, including clean CI hosts.
 required=$(python3 -c 'import json,pathlib,sys; print("\n".join(sorted({json.loads(p.read_text())["source"] for p in pathlib.Path(sys.argv[1]).rglob("derivation.json")})))' "$SRC")
@@ -64,8 +66,11 @@ compile() {
   # tree_sitter_x(void) or tree_sitter_x() (awk, mermaid and gstlaunch ship the latter)
   name=$(sed -n 's/.*TSLanguage \*tree_sitter_\([A-Za-z0-9_]*\)(\(void\)\{0,1\}).*/\1/p' "$parser" | head -1)
   [[ -n "$name" ]] || { echo "No exported language in $parser" >&2; return 1; }
-  if [[ -n "${prebuilt:-}" && -n "${owned[$name]:-}" ]]; then echo "Kept grammar $name: defined in $OWNER"; return 0; fi
   binary="$OUT/libtree-sitter-$name.$ext"
+  if [[ -n "${owned[$name]:-}" ]] && [[ -n "${prebuilt:-}" || -f "$binary.owned" || ( -n "$EXTERNAL_SOURCES_RESOLVED" && "$SRC" == "$EXTERNAL_SOURCES_RESOLVED" ) ]]; then
+    echo "Kept grammar $name: defined in $OWNER"
+    return 0
+  fi
   fresh="$binary.$$.tmp"
   local -a sources=("$parser") flags=(-O2 -shared -w "-I$(dirname "$parser")" "-I$scanner_root" "-I$common")
   for scanner in scanner.c scanner.cc scanner.cpp; do
@@ -83,6 +88,7 @@ compile() {
   if [[ -s "$binary" && -f "$stamp" ]]; then
     digest=$(sha256sum "$binary"); digest=${digest%% *}
     if [[ $(cat "$stamp") == "$key $digest" ]]; then
+      [[ -z "$OWNER" || "$SRC" != "$OWNER" ]] || : > "$binary.owned"
       reused=$((reused + 1))
       echo "Reused grammar $name"
       return 0
@@ -93,6 +99,7 @@ compile() {
   mv -f "$fresh" "$binary"
   printf '%s %s\n' "$key" "$digest" > "$stamp.$$.tmp"
   mv -f "$stamp.$$.tmp" "$stamp"
+  [[ -z "$OWNER" || "$SRC" != "$OWNER" ]] || : > "$binary.owned"
   built=$((built + 1))
   echo "Built grammar $name"
 }

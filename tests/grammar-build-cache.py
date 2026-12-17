@@ -47,4 +47,20 @@ with tempfile.TemporaryDirectory(prefix='grammar-build-cache-') as scratch:
     symbol = library.tree_sitter_lp_words
     symbol.restype = ctypes.c_void_p
     assert symbol(), 'rebuilt library did not export a usable grammar'
-print('PASS: actual grammar compilation, unchanged/timestamp reuse, definition invalidation and corrupt artifact recovery')
+    # Compiling an external grammar tree with the same language name must never overwrite an Engine-owned grammar.
+    owned_binary = output / 'libtree-sitter-lp_words.so'
+    owned_stamp = output / 'libtree-sitter-lp_words.so.owned'
+    owned_stamp.write_text('')
+    before_owned = owned_binary.read_bytes()
+    ext = work / 'external'
+    ext_pkg = ext / 'tree-sitter-lp_words'
+    shutil.copytree(root / 'recipes/formats/grammars/lp_words', ext_pkg)
+    ext_def = ext_pkg / 'grammar.js'
+    ext_def.write_text(ext_def.read_text().replace(r'[^ \t\r\n]+', r'[0-9]+'))
+    res_ext = subprocess.run(['bash', str(root / 'tools/build_grammars.sh'), str(ext), str(output)],
+                             env=dict(environment, LAPLACE_GRAMMAR_SRC=str(ext)),
+                             text=True, capture_output=True, timeout=60)
+    assert res_ext.returncode == 0, res_ext.stdout + res_ext.stderr
+    assert 'Kept grammar lp_words' in res_ext.stdout, res_ext.stdout
+    assert owned_binary.read_bytes() == before_owned, 'external grammar.js overwrote Engine-owned grammar'
+print('PASS: actual grammar compilation, unchanged/timestamp reuse, definition invalidation, owned-grammar protection and corrupt artifact recovery')
