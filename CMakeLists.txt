@@ -416,6 +416,9 @@ install(DIRECTORY "${LAPLACE_GRAMMARS}/" DESTINATION "${CMAKE_INSTALL_BINDIR}/gr
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   install(FILES "${LAPLACE_GRAMMARS}/pdfium.so" "${LAPLACE_GRAMMARS}/pdfium-LICENSES.txt"
           DESTINATION "${CMAKE_INSTALL_BINDIR}/grammars" COMPONENT LaplaceRecipeRuntime)
+elseif(WIN32 AND EXISTS "${LAPLACE_GRAMMARS}/pdfium.dll")
+  install(FILES "${LAPLACE_GRAMMARS}/pdfium.dll" "${LAPLACE_GRAMMARS}/pdfium-LICENSES.txt"
+          DESTINATION "${CMAKE_INSTALL_BINDIR}/grammars" COMPONENT LaplaceRecipeRuntime)
 endif()
 endif()
 
