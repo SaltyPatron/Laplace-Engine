@@ -21,11 +21,11 @@ pin(){ # FEN ID WDL DTZ
     local got; got=$(tb "$1" | awk -F'\t' '$1 == "position" { print $2 " " $3 " " $4 }') || true
     [ "$got" = "$2 $3 $4" ] || fail "$1 is not $2 $3 $4: $got $(cat "$scratch/tb.err")"
 }
-pin '8/8/8/8/8/8/1Q6/K6k w - -' 23177bb0004139c5384d47fafc6f1061 win 11       # White to move wins
-pin '8/8/8/8/8/8/1Q6/K6k b - -' 2908875bd2c911cdf96348c199b46476 loss -14     # Black to move loses
-pin '7k/1Q6/8/8/8/8/8/K7 b - -' ba7239ecffb26a06aca87a451b8fea07 loss -12     # after 1. Qxb7 in reaches.pgn
-pin 'k7/8/1Q6/8/8/8/8/7K b - -' 0936833e576948f3a99ae5ff66415004 draw 0       # stalemate
-pin '8/8/8/8/8/8/1q6/k6K b - -' e27abab78168b38005fa8f501b03a0b6 win 11       # KvKQ: the same table, colours swapped
+pin '8/8/8/8/8/8/1Q6/K6k w - -' 42e28be6526de5808c7bdd5d34e584a9 win 11       # White to move wins
+pin '8/8/8/8/8/8/1Q6/K6k b - -' d2e290da7a915fd469efd8d43db74ee8 loss -14     # Black to move loses
+pin '7k/1Q6/8/8/8/8/8/K7 b - -' 93cb55de1c891646856e96bc70074c6e loss -12     # after 1. Qxb7 in reaches.pgn
+pin 'k7/8/1Q6/8/8/8/8/7K b - -' bea0266d9dcc2cf4a601820ed9eb3175 draw 0       # stalemate
+pin '8/8/8/8/8/8/1q6/k6K b - -' 1fd21d128ab59488d04cfffb58c7c3aa win 11       # KvKQ: the same table, colours swapped
 # a position no table holds is said so, its ID all the same
 [ "$(tb 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -' | awk -F'\t' '$1 == "position" { print $3 }')" = none ] || fail "the start position has a verdict"
 
@@ -38,7 +38,7 @@ moves=$(tb '8/8/8/8/8/8/1Q6/K6k w - -')
 # the best-play line: to mate, its result under the 50-move rule
 line=$(tb --line '7k/1Q6/8/8/8/8/8/K7 b - -' | awk -F'\t' '$1 == "line"')
 [ "$(cut -f3,4,5 <<<"$line")" = "$(printf '1-0\t12\tKg8 Kb2 Kh8 Kc3 Kg8 Kd4 Kh8 Ke5 Kg8 Kf6 Kh8 Qg7#')" ] || fail "the best-play line is not 12 plies to Qg7#: $line"
-[ "$(cut -f2 <<<"$line")" = b8deb32ea992db34bb6e765a027153a7 ] || fail "the line is no longer [P0, P1, ..., P12] b8deb32e...: $line"
+[ "$(cut -f2 <<<"$line")" = 2d1e5fceab05952b46028a687565ec6f ] || fail "the line is no longer [P0, P1, ..., P12] 2d1e5fce...: $line"
 [ -z "$(tb --line 'k7/8/1Q6/8/8/8/8/7K b - -' | awk -F'\t' '$1 == "line" && $4 != 0')" ] || fail "a drawn position has a line"
 
 # the line as the source records it, read as a game is: one game-altitude trajectory claim [P0, P1, ..., Pn] scored by outcome
