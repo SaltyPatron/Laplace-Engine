@@ -3,12 +3,12 @@
  * Pure state-to-state trajectories + altitude-scoped occurrences (zero KVP tag bags, zero stored FEN/[%clk] strings):
  *   square       [file, rank]                          two codepoints: e4 is [e, 4]
  *   piece        a codepoint, FEN's letter: K Q R B N P for White, k q r b n p for Black
- *   board        [[piece, square], ...]                the pieces in square order, a1 b1 ... h8
  *   castling     [White's mask, Black's mask]          each one 8-bit mask (27.1): bit 7 - f for file f; decimal digits
- *   position     [board, side, castling, en passant]   side w or b; en passant the square a pawn can take on legally
- *                                                      this move, else -; followed when non-empty by variant state
- *                                                      (hand, promoted squares, checks +W+B). Rules live in
- *                                                      firmware/chess.firmware, never in position hashes.
+ *   position     [[piece, square]..., side, castling,  flat canonical board-state trajectory (pieces in a1..h8 order,
+ *                 en passant (, variant extra...)]     then side w|b, castling, en passant, and non-empty variant state:
+ *                                                      hand, promoted squares, checks +W+B). Flat composition avoids
+ *                                                      the 4-child w<->b centroid sawtooth and allows direct GIN piece-
+ *                                                      square intersections on positions. Rules live in chess.firmware.
  *   line         [P0, P1, P2, ..., Pn]                 ordered trajectory of canonical board states (P0 alone when n=0)
  *   transition   [P_k, P_{k+1}]                        witnessed state transition scored by mover outcome (1, 1/2, 0)
  *   fide player  ["FIDE", digits(FideId)]              shared highway node across FIDE, PGN FideId tags, and Wikidata
@@ -75,7 +75,7 @@ static void ensure_fide_refs(RefCache *rc){
     rc->hfide = 1;
 }
 static Ref r_position(RefCache *rc, const Bd *b){
-    Ref ps[64]; uint32_t n = 0;
+    Ref full[70]; uint32_t np = 0;
     for (int s = 0; s < 64; s++) if (b->sq[s]) {
         int pi = b->sq[s] + 6;
         if (!rc->has[pi][s]) {
@@ -85,16 +85,14 @@ static Ref r_position(RefCache *rc, const Bd *b){
             }
             rc->has[pi][s] = 1;
         }
-        ps[n++] = rc->ps[pi][s];
+        full[np++] = rc->ps[pi][s];
     }
-    Ref part[4];
-    part[0] = compose(ps, n, ref_above(ps, n));
-    part[1] = atom(b->side ? 'b' : 'w');
+    full[np++] = atom(b->side ? 'b' : 'w');
     unsigned wm = castle_mask(b, 0), bm = castle_mask(b, 1);
-    if (!chess_castling(wm, bm, &part[2])) { Ref cm[2] = { r_number(wm), r_number(bm) }; part[2] = compose(cm, 2, ref_above(cm, 2)); }
+    if (!chess_castling(wm, bm, &full[np])) { Ref cm[2] = { r_number(wm), r_number(bm) }; full[np] = compose(cm, 2, ref_above(cm, 2)); }
+    np++;
     int ep = ep_square(b);
-    part[3] = ep >= 0 ? r_sq(rc, ep) : atom('-');
-    Ref full[7]; uint32_t np = 4; memcpy(full, part, sizeof part);
+    full[np++] = ep >= 0 ? r_sq(rc, ep) : atom('-');
     LpChessExtra x; lp_chess_extra(b, &x); Ref k[64];
     if (x.nhand) { for (int i = 0; i < x.nhand; i++) k[i] = atom(x.hand[i]); full[np++] = x.nhand == 1 ? k[0] : compose(k, (uint32_t)x.nhand, ref_above(k, (size_t)x.nhand)); }
     if (x.npromoted) { for (int i = 0; i < x.npromoted; i++) k[i] = r_sq(rc, x.promoted[i]); full[np++] = x.npromoted == 1 ? k[0] : compose(k, (uint32_t)x.npromoted, ref_above(k, (size_t)x.npromoted)); }
@@ -449,7 +447,7 @@ static Ref make_seat(Rd *rd, const Tag *name_tag, unsigned fide_id, unsigned elo
     return comp_tuple(sk, 2);
 }
 
-static int game_content(Rd *rd, const Game *g, Start *st, Ref *rec){
+static int game_content(Rd *rd, const Game *g, int record_kind, Start *st, Ref *rec){
     memset(st, 0, sizeof *st);
     rd->nags.n = rd->fide_claims.n = 0;
 
@@ -602,13 +600,21 @@ static int game_content(Rd *rd, const Game *g, Start *st, Ref *rec){
     if (st->ok) {
         rv(&part, st->line);
         if (has_meta || has_clocks || has_notes) {
-            rv(&part, comp_tuple(slots, 10));
+            Ref m = comp_tuple(slots, 10);
+            /* Study/book and puzzle records keep full lossless PGN headers under LP_SAID_METADATA
+             * so player career queries (LP_SAID_TUPLE) never mix opening-book stubs into played matches. */
+            if (record_kind != K_PLAYED) m.said = LP_SAID_METADATA;
+            rv(&part, m);
             if (has_clocks || has_notes) rv(&part, has_clocks ? clocks : dash);
             if (has_notes) rv(&part, notes);
         }
     } else {
         if (st->fen && st->fl) { slots[9] = r_text((const uint8_t *)st->fen, st->fl); has_meta = 1; }
-        if (has_meta) rv(&part, comp_tuple(slots, 10));
+        if (has_meta) {
+            Ref m = comp_tuple(slots, 10);
+            if (record_kind != K_PLAYED) m.said = LP_SAID_METADATA;
+            rv(&part, m);
+        }
         if (g->mtn) rv(&part, r_text((const uint8_t *)g->mt, g->mtn));
     }
     if (!part.n) return 0;
@@ -678,7 +684,7 @@ static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecor
     while (s_record_next(records, &record)) {
         pgn_game(cr, record.node, (const char *)src, &g);
         games++; ordinal++;
-        Start st; Ref rec; int held_any = game_content(&rd, &g, &st, &rec);
+        Start st; Ref rec; int held_any = game_content(&rd, &g, cr->records, &st, &rec);
         const char *result = st.result; size_t rl = st.rl; int ok = st.ok; Ref line = st.line;
         int result_mismatch = g.has_result && result && (rl != strlen(g.result) || memcmp(result, g.result, rl));
         if (!g.has_result) nomarker++; else if (result_mismatch) mismatch++;
@@ -847,7 +853,7 @@ static int chess_field(const uint8_t *text, size_t n, unsigned product, Ref *out
     } else {
         size_t mark = chess_arena.used; Game g; pgn_game(&movetext, root, (const char *)text, &g);
         RefCache *rc = arena_alloc(&chess_arena, sizeof *rc); memset(rc, 0, sizeof *rc); Rd rd = { .rc = rc }; Start st;
-        Ref content; held = game_content(&rd, &g, &st, &content);
+        Ref content; held = game_content(&rd, &g, K_STUDY, &st, &content);
         if (!product) { if (held) *out = content; } else { held = held && st.ok; if (held) *out = st.end; }
         if (!product && held && !st.ok && __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 5)
             fprintf(stderr, "\n  chess: \"%.*s\" is kept as its text and not replayed: %s\n", (int)(n < 80 ? n : 80), (const char *)text, rd.err);

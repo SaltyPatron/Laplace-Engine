@@ -76,9 +76,9 @@ int lp_chess_is_standard_law(const LpChessLaw *law);
 int lp_chess_variant_tag_id(const LpChessLaw *law, lp_id *out);
 /* 1 when id is the canonical variant tag entity ID of any non-Standard chess law; 0 otherwise. */
 int lp_chess_is_variant_tag_id(const lp_id *id);
-/* What a position holds beyond [board, side, castling, en passant], each present only when there is any: the pieces in
+/* What a position holds beyond [[piece, square]..., side, castling, en passant], each present only when there is any: the pieces in
  * hand as FEN writes them (White's Q R B N P, then Black's), the promoted squares in square order, and the checks
- * given as +W+B. A position's ID is [board, side, castling, en passant, these...]. */
+ * given as +W+B. A position's ID is [[piece, square]..., side, castling, en passant, these...]. */
 typedef struct { uint32_t hand[64]; int nhand; uint8_t promoted[64]; int npromoted; uint32_t checks[16]; int nchecks; } LpChessExtra;
 void lp_chess_extra(const Bd *b, LpChessExtra *out);
 unsigned lp_chess_castle_mask(const Bd *b, int c);
@@ -90,8 +90,8 @@ void lp_chess_id_move(const Bd *b, const Mv *m, lp_id *out);
  * tier0.bin could not be mapped. */
 int lp_chess_coord_position(const Bd *b, lp_coord *out_coord, int16_t *out_tier);
 /* A position's parts: a square [file, rank]; a castling mask's number, its decimal digits; a piece on a square
- * [piece, square]; the castling [White's mask, Black's mask]; the en passant field, a square or - (ep < 0); the board,
- * its [piece, square]s in square order. id_position is [board, side, castling, en passant] of these. */
+ * [piece, square]; the castling [White's mask, Black's mask]; the en passant field, a square or - (ep < 0).
+ * id_position is the flat composition [[piece, square]... in square order, side, castling, en passant]. */
 void lp_chess_id_square(int s, lp_id *out);
 void lp_chess_id_number(unsigned v, lp_id *out);
 void lp_chess_id_piece_square(int8_t p, int s, lp_id *out);

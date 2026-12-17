@@ -465,10 +465,14 @@ void lp_chess_id_board(const Bd *b, lp_id *out){
     for (int s = 0; s < 64; s++) if (b->sq[s]) lp_chess_id_piece_square(b->sq[s], s, &ps[n++]);
     lp_id_compose(ps, (size_t)n, out);
 }
-/* A position's ID, computed here without the node table: the same bytes compose() hashes. */
+/* A position's ID, computed here without the node table: flat [ps_0..ps_{k-1}, side, castling, ep (, extras)],
+ * byte-identical to chess.c r_position() and ChessEngineIdentity.PositionId(). */
 void id_position(const Bd *b, lp_id *out){
-    lp_id part[7]; size_t n = 4; lp_chess_id_board(b, &part[0]); id_cp(b->side ? 'b' : 'w', &part[1]);
-    lp_chess_id_castling(castle_mask(b, 0), castle_mask(b, 1), &part[2]); lp_chess_id_en_passant(ep_square(b), &part[3]);
+    lp_id part[70]; size_t n = 0;
+    for (int s = 0; s < 64; s++) if (b->sq[s]) lp_chess_id_piece_square(b->sq[s], s, &part[n++]);
+    id_cp(b->side ? 'b' : 'w', &part[n++]);
+    lp_chess_id_castling(castle_mask(b, 0), castle_mask(b, 1), &part[n++]);
+    lp_chess_id_en_passant(ep_square(b), &part[n++]);
     LpChessExtra x; lp_chess_extra(b, &x); lp_id k[64];
     if (x.nhand) { for (int i = 0; i < x.nhand; i++) id_cp(x.hand[i], &k[i]); lp_id_compose(k, (size_t)x.nhand, &part[n++]); }
     if (x.npromoted) { for (int i = 0; i < x.npromoted; i++) id_square(x.promoted[i], &k[i]); lp_id_compose(k, (size_t)x.npromoted, &part[n++]); }
@@ -630,20 +634,19 @@ static void coord_number(unsigned v, lp_coord *out, int16_t *tier){
 
 int lp_chess_coord_position(const Bd *b, lp_coord *out_coord, int16_t *out_tier){
     if (!b || !out_coord || !chess_t0_ensure()) return 0;
-    lp_coord full[7];
-    int16_t tiers[7];
+    lp_coord full[70];
+    int16_t tiers[70];
     size_t np = 0;
 
-    lp_coord_sum bsum = { { 0, 0, 0, 0 }, 0 };
     for (int s = 0; s < 64; s++) {
         int8_t p = b->sq[s];
         if (!p) continue;
         int pi = p + 6;
-        if (pi >= 0 && pi < 13) lp_coord_add(&bsum, g_ps_coord[pi][s].m);
+        if (pi >= 0 && pi < 13) {
+            full[np] = g_ps_coord[pi][s];
+            tiers[np++] = 2;
+        }
     }
-    lp_coord_mean(&bsum, &full[np]);
-    tiers[np] = bsum.n == 1 ? 2 : (bsum.n > 1 ? 3 : 0);
-    np++;
 
     full[np] = g_side_coord[b->side ? 1 : 0];
     tiers[np++] = 0;

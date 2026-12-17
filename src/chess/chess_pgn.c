@@ -93,11 +93,29 @@ static int extra_decode(Db *d, const lp_id *id, Bd *b){
     free(t.b); return ok;
 }
 static int pos_decode_law(Db *d, const lp_id *id, Bd *b, const LpChessLaw *law){
-    const lp_id *k; size_t nk = kids(d, id, &k); if (nk < 4 || nk > 7) return 0;
-    int64_t side = lp_tier0_codepoint(T0, &k[1]); if (side != 'w' && side != 'b') return 0;
+    const lp_id *k; size_t nk = kids(d, id, &k); if (nk < 4 || nk > 70) return 0;
+    size_t si = nk; int64_t side = -1;
+    for (size_t i = 1; i + 2 < nk; i++) {
+        int64_t cp = lp_tier0_codepoint(T0, &k[i]);
+        if (cp == 'w' || cp == 'b') { si = i; side = cp; break; }
+    }
+    if (si == nk || si + 3 > nk || nk > si + 6) return 0;
     memset(b, 0, sizeof *b); b->side = side == 'b'; b->ep = -1; b->law = law; b->c960 = (uint8_t)(law && law->c960);
-    for (size_t i = 4; i < nk; i++) if (!extra_decode(d, &k[i], b)) return 0;
-    const lp_id *ps; size_t np = kids(d, &k[0], &ps); if (np < 2) return 0;
+    for (size_t i = si + 3; i < nk; i++) if (!extra_decode(d, &k[i], b)) return 0;
+    const lp_id *ps = NULL; size_t np = 0;
+    if (si == 1) {
+        const lp_id *b0 = NULL; size_t nb0 = kids(d, &k[0], &b0);
+        const lp_id *chk = NULL;
+        /* Legacy 4-child [board, side, castling, ep] vs flat single-piece [ps0, side, castling, ep] */
+        if (nb0 >= 2 && !(nb0 == 2 && lp_tier0_codepoint(T0, &b0[0]) >= 0 && kids(d, &b0[1], &chk) == 2)) {
+            ps = b0; np = nb0;
+        } else {
+            ps = k; np = 1;
+        }
+    } else {
+        ps = k; np = si;
+    }
+    if (np < 1) return 0;
     for (size_t i = 0; i < np; i++) {
         const lp_id *two, *sq; if (kids(d, &ps[i], &two) != 2 || kids(d, &two[1], &sq) != 2) return 0;
         int64_t pc = lp_tier0_codepoint(T0, &two[0]), fch = lp_tier0_codepoint(T0, &sq[0]), rch = lp_tier0_codepoint(T0, &sq[1]);
@@ -105,13 +123,13 @@ static int pos_decode_law(Db *d, const lp_id *id, Bd *b, const LpChessLaw *law){
         if (!w || fch < 'a' || fch > 'h' || rch < '1' || rch > '8') return 0;
         b->sq[(rch - '1') * 8 + (fch - 'a')] = (int8_t)((w - PIECES) * (isupper((int)pc) ? 1 : -1));
     }
-    const lp_id *cm; if (kids(d, &k[2], &cm) != 2) return 0;
+    const lp_id *cm; if (kids(d, &k[si + 1], &cm) != 2) return 0;
     for (int c = 0; c < 2; c++) {
         unsigned m = 0; if (!uint_of(d, &cm[c], &m)) return 0;
         int ks = king_sq(b, c);
         for (int f = 0; f < 8; f++) if ((m & (0x80u >> f)) && !(ks >= 0 && (ks & 7) == f)) b->rights[c] |= (uint8_t)(1u << f);
     }
-    const lp_id *e; if (kids(d, &k[3], &e) == 2) b->ep = (int8_t)((lp_tier0_codepoint(T0, &e[0]) - 'a') + 8 * (lp_tier0_codepoint(T0, &e[1]) - '1'));
+    const lp_id *e; if (kids(d, &k[si + 2], &e) == 2) b->ep = (int8_t)((lp_tier0_codepoint(T0, &e[0]) - 'a') + 8 * (lp_tier0_codepoint(T0, &e[1]) - '1'));
     return 1;
 }
 static int pos_decode(Db *d, const lp_id *id, Bd *b){ return pos_decode_law(d, id, b, NULL); }
@@ -119,7 +137,7 @@ static int pos_decode(Db *d, const lp_id *id, Bd *b){ return pos_decode_law(d, i
 /* A line [P0, P1, ..., Pn] (or P0 alone for 0 plies): returns nply, sets *L = array of n+1 positions and *P0 = &L[0]. */
 static size_t line_of(Db *d, const lp_id *id, const lp_id **L, const lp_id **P0){
     Bd x; const lp_id *k; const uint8_t *ks; size_t n = kids_said(d, id, &k, &ks);
-    if (n >= 4 && n <= 7 && pos_decode(d, id, &x)) { *L = id; *P0 = id; return 0; }
+    if (n >= 4 && n <= 70 && pos_decode(d, id, &x)) { *L = id; *P0 = id; return 0; }
     if (n >= 2 && ks[0] == 0 && ks[1] == 0 && pos_decode(d, &k[0], &x) && pos_decode(d, &k[1], &x)) {
         *L = k; *P0 = &k[0]; return n - 1;
     }

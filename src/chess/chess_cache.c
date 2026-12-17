@@ -118,12 +118,16 @@ static Ref move_of(const Bd *b, const Mv *m){
     int8_t p = m->drop ? (int8_t)(b->side ? -m->drop : m->drop) : b->sq[m->from]; return move_ref(p, m->from, m->to, m->promo, m->drop);
 }
 static Ref position_ref(const Bd *b, Ref *board){
-    Ref part[7] = { board_ref(b), cp(b->side ? 'b' : 'w'), castling_ref(castle_mask(b, 0), castle_mask(b, 1)), en_passant_ref(ep_square(b)) }; size_t n = 4;
+    Ref part[70]; size_t n = 0;
+    for (int s = 0; s < 64; s++) if (b->sq[s]) part[n++] = piece_square_ref(b->sq[s], s);
+    part[n++] = cp(b->side ? 'b' : 'w');
+    part[n++] = castling_ref(castle_mask(b, 0), castle_mask(b, 1));
+    part[n++] = en_passant_ref(ep_square(b));
     LpChessExtra x; lp_chess_extra(b, &x); Ref k[64];                          /* what the law adds (chess_rules.h) */
     if (x.nhand) { for (int i = 0; i < x.nhand; i++) k[i] = cp(x.hand[i]); part[n++] = comp(k, (size_t)x.nhand); }
     if (x.npromoted) { for (int i = 0; i < x.npromoted; i++) k[i] = square_ref(x.promoted[i]); part[n++] = comp(k, (size_t)x.npromoted); }
     if (x.nchecks) { for (int i = 0; i < x.nchecks; i++) k[i] = cp(x.checks[i]); part[n++] = comp(k, (size_t)x.nchecks); }
-    if (board) *board = part[0];
+    if (board) *board = board_ref(b);
     return comp(part, n);
 }
 static Bd lone(int8_t p, int s){ Bd b; memset(&b, 0, sizeof b); b.ep = -1; b.sq[s] = p; b.side = p > 0 ? 0 : 1; return b; }
@@ -281,10 +285,11 @@ static int verify(const lp_perfcache *pc, const lp_section **sec){
     lp_vec(Open) open = { 0 }; lp_idmap *seen = lp_idmap_new(); Bd b; board_start(&b);
     { Ref board, p = position_ref(&b, &board); lp_idmap_put(seen, &p.id, NULL); lp_push(&open, ((Open){ b, p })); }
     for (size_t at = 0; at < open.n; at++) {
-        Open o = open.v[at]; const lp_section *in = NULL; Ref board; Ref p = position_ref(&o.b, &board);
-        const lp_tier0_record *xp = lp_perfcache_find(pc, &p.id, &in), *xb = lp_perfcache_find(pc, &board.id, NULL);
+        Open o = open.v[at]; const lp_section *in = NULL; Ref board; Ref p = position_ref(&o.b, sec[S_BOARD]->count ? &board : NULL);
+        const lp_tier0_record *xp = lp_perfcache_find(pc, &p.id, &in);
+        const lp_tier0_record *xb = sec[S_BOARD]->count ? lp_perfcache_find(pc, &board.id, NULL) : NULL;
         if (xp && in == sec[S_POSITION]) {
-            if (!record_is(xp, &p) || !xb || !record_is(xb, &board)) { bad++; continue; }
+            if (!record_is(xp, &p) || (sec[S_BOARD]->count && (!xb || !record_is(xb, &board)))) { bad++; continue; }
             positions++;
         } else if (at) { bad++; continue; }                     /* a position a held move makes is held */
         Mv all[LP_CHESS_MOVES]; int n = gen(&o.b, all);
@@ -363,12 +368,11 @@ int cmd_chess(int argc, char **argv){
      * against what chess.c composed and against chess_rules' IDs */
     Records board = { 0 }, position = { 0 }, transition = { 0 }; lp_vec(lp_pair) next = { 0 };
     for (size_t i = 0; i < lp_idmap_count(played); i++) {
-        const Played *x = lp_idmap_at(played, i); Ref b0, b1; lp_id rp, rn, rm;
-        Ref p = position_ref(&x->before, &b0), q = position_ref(&x->after, &b1), mv = move_of(&x->before, &x->m);
+        const Played *x = lp_idmap_at(played, i); lp_id rp, rn, rm;
+        Ref p = position_ref(&x->before, NULL), q = position_ref(&x->after, NULL), mv = move_of(&x->before, &x->m);
         id_position(&x->before, &rp); id_position(&x->after, &rn); id_move(&x->before, &x->m, &rm);
         Ref tr[2] = { p, q }; Ref t = comp(tr, 2);
         if (!same(&p, &x->p) || !same(&q, &x->next) || !same(&mv, &x->move) || !lp_id_eq(&rp, &p.id) || !lp_id_eq(&rn, &q.id) || !lp_id_eq(&rm, &mv.id)) { bad++; continue; }
-        lp_push(&board, record_of(b0, 0)); lp_push(&board, record_of(b1, 0));
         lp_push(&position, record_of(p, 0)); lp_push(&position, record_of(q, 0));
         lp_push(&transition, record_of(t, 0)); if (x->neutral) lp_push(&next, ((lp_pair){ p.id, mv.id, q.id }));
     }

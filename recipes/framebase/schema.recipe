@@ -1,17 +1,21 @@
 name framebase-schema
 # FrameBase's schema: Turtle, a statement on every line. Every statement is recorded as written: its subject, its
-# predicate and its object, an identifier without its angle brackets and a text with its quotes off; a text says, as a
-# pair, its language tag or its datatype. Statements of blank nodes and collections are not read.
+# predicate and its object, an identifier without its angle brackets and a text with its quotes off; language-tagged
+# and typed literals retain their ISO 639 language node or XSD datatype directly on the literal composition
+# ([value, lang] / [value, datatype], matching cili/ili.recipe) rather than emitting standalone [value, en] member spam.
+# Statements of blank nodes and collections are not read.
 match FrameBase_schema_*.ttl
 format turtle
 tier statement by \n
 
 thing triple subject
+thing rdf_literal value lang_tag
+thing rdf_literal value datatype
 thing rdf_literal value
+type lang_tag language node
 content *
 # A statement's predicate is an RDF property (rdfs:subClassOf, owl:sameAs, lemon:entry, ...): a relation of the RDF
 # vocabularies the file writes, as written: [subject, property, object] (Laplace-Engine#32). These files write every
 # IRI whole; the resolution of a prefixed name to the IRI it abbreviates is Laplace-Engine#20.
 value - predicate
 relate property predicate to object_list
-pair rdf_literal lang_tag datatype

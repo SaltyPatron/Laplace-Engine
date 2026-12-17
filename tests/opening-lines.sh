@@ -26,9 +26,9 @@ game=$(LAPLACE_DATA=$scratch "$L" ingest --claims-tsv -s chess-com "$here/chess/
 
 # the rows that name nothing: each record is its line (1. e4; 1. e4 e5 2. Nf3 Nc6; the castling line)
 lines=$(awk -F'\t' '$1 == "record" { print $4 }' <<<"$book" | head -3)
-want='aa9a24415d37db0497aa2bf1f8e99f8e
-193e5b5676f2c6fbec93eb4070dafba3
-a94bc1ab79b97c852a250fa0166b0cec'
+want='5c7bcfe71968340e44b623e4001be5e0
+2aa3978ecc1fe633d3c093dc23dbf743
+59bec5dca242a98b6f1d7e1574b6e033'
 [ "$lines" = "$want" ] || fail "an opening's line is not the line chess-identity pins for the same moves:
 got:
 $lines
@@ -44,9 +44,9 @@ read=$(tail -n +2 "$here/chess/openings/a.tsv" | tr -d '\r' | awk -F'\t' '{ if (
 [ "$(cut -f1 <<<"$read" | head -3)" = "$want" ] || fail "the reader's chess gives other lines than the ingest's:
 $read"
 # the final positions: after 1. e4, after 1. e4 e5 2. Nf3 Nc6, and the castling game's (which the PGN game above ends in)
-finals='4945af98e097c053d2dbe99e0394d5f3
-65d8da92ca93b0d895fd095fc66cb1a2
-7cacd24e8ea61722815fbe6dc0610e5a'
+finals='7b3de03361031b59bd56a8789f72bd21
+990e29d70f7cad245e17c16eab4f2b60
+05e0325b61ff51301f9ff9ac83c7f256'
 [ "$(cut -f2 <<<"$read" | head -3)" = "$finals" ] || fail "a line ends in another position:
 $read"
 [ "$(sed -n '4p;5p' <<<"$read" | cut -f2)" = "$(sed -n '1p;2p' <<<"$finals")" ] || fail "a named row's line does not end where the same moves do:

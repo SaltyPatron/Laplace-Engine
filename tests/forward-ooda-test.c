@@ -740,7 +740,7 @@ static void test_live_chess_block(PGconn *pg, const char *conninfo){
         lp_id spid; lp_chess_id_position(&sb, &spid);
         lp_coord c_local = { { 0, 0, 0, 0 } };
         int16_t t_local = 0;
-        assert(lp_chess_coord_position(&sb, &c_local, &t_local) == 1 && t_local == 4);
+        assert(lp_chess_coord_position(&sb, &c_local, &t_local) == 1 && t_local == 3);
         double xyzm_local[4], xyzm_db[4] = { 0 };
         uint8_t has_db = 0;
         lp_coord_xyzm(&c_local, xyzm_local);
