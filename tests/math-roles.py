@@ -5,7 +5,8 @@ import runpy
 import sys
 import tempfile
 
-inspect = runpy.run_path(str(Path(__file__).with_name("math-inputs.py")))["inspect"]
+helpers = runpy.run_path(str(Path(__file__).with_name("math-inputs.py")))
+inspect = helpers["inspect"]
 
 
 def readings(command, folder):
@@ -29,6 +30,17 @@ end X
         ("declared identifier", "ok"), ("declaration signature", ": True"),
         ("implemented by", ":= by trivial"), ("ends scope", "Useful"), ("ends scope", "X")
     ], roles
+    # Independent UAX #29 controls must be reachable below the record, even
+    # when the outer modifier has its own exact source capture.
+    lean.write_text("@[to_dual /-- Inner prose. -/]\ndef low : Nat := 0\n"
+                    "/- Outer /-- Nested prose. -/ done -/\n", encoding="utf-8", newline="\n")
+    content, edges = helpers["paths"](command, lean)
+    reached = helpers["descendants"](edges, content)
+    control = folder / "Control.txt"
+    for value in ("Inner prose.", "Nested prose."):
+        control.write_text(value, encoding="utf-8")
+        handle, _ = helpers["paths"](command, control)
+        assert handle in reached, (value, handle)
     tex = folder / "Manuscript.tex"
     source = r"""\newtheorem{lemma}{Lemma}[section]
 \newcommand{\Test}[2][x]{#1+#2}

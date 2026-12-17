@@ -6,7 +6,9 @@ class UserCuratedResource
 retain syntax
 format code_lean
 content source name constructor_name signature_source implementation_source sorry_source signature implementation sorry_placeholder
-thing packaging source
+# A modifier can carry a doc comment inside an attribute. Preserve that
+# prose under the content record as well as its exact source placement.
+thing packaging of source doc_comment block_comment line_comment
 thing import_declaration literal import_declaration source
 thing namespace_declaration literal namespace_declaration source
 thing section_declaration literal section_declaration source
@@ -22,8 +24,8 @@ content commentary math_markup formula formula_source destination
 thing hyperlink literal hyperlink source
 thing link_label source
 thing line_comment of commentary
-thing block_comment of commentary block_comment
-thing doc_comment of commentary block_comment
+thing block_comment of commentary block_comment doc_comment
+thing doc_comment of commentary block_comment doc_comment
 
 relation "imported module" import_declaration.name
 relation "declared namespace" namespace_declaration.name

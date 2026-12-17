@@ -30,7 +30,7 @@ module.exports = grammar({
     block_comment: $ => seq('/-', repeat($._comment_part), '-/'),
     // A nested block has its own extent. Keep ordinary runs (including
     // hyphenated words and URLs) together for the recipe's text reader.
-    _comment_part: $ => choice($.block_comment, $.comment_text),
+    _comment_part: $ => choice($.doc_comment, $.block_comment, $.comment_text),
     comment_text: _ => token.immediate(choice(/(?:[^\/-]|-+[^\/-]|\/+[^\/-])+/, '-', '/')),
 
     _top_item: $ => choice(
@@ -59,6 +59,7 @@ module.exports = grammar({
     ),
 
     _attr_token: $ => choice(
+      $.doc_comment,
       $.string_literal,
       $.char_literal,
       $.qualified_identifier,
