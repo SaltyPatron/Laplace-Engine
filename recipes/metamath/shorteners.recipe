@@ -1,0 +1,9 @@
+name metamath-shorteners
+match shorteners.tsv
+tier row by \n
+header
+tier field by \t
+thing row label
+content label shortener
+relation "proof shortened by" shortener
+attest row shortener

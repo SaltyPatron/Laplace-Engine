@@ -1,0 +1,13 @@
+name mathlib4
+# Mathlib4 (pinned Lean 4 formal mathematics library matching OpenAI ERH): full Lean 4 AST
+# declarations, signatures, constructors, proof bodies, imports, Lake manifest, and module authors.
+witness Mathlib4 Lean Formal Mathematics Library
+class UserCuratedResource
+root $LAPLACE_DATA/Mathlib4
+files $LAPLACE_DATA/Mathlib4/repo/Mathlib
+files $LAPLACE_DATA/Mathlib4/repo/lake-manifest.json
+files $LAPLACE_DATA/Mathlib4/repo/lean-toolchain
+files $LAPLACE_DATA/Mathlib4/repo/LICENSE
+files $LAPLACE_DATA/Mathlib4/projection/authors.tsv
+reads lake-project
+after unicode openmath unicode-math

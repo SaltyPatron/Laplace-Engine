@@ -65,7 +65,7 @@ typedef struct { lp_id id; Bd b; int wdl, plies, covered, failed; Mv *line; char
 typedef struct { lp_idmap *at; Start *s; size_t n, cap; int pieces; uint64_t records, lines, ending, positions; } Reach;
 static void reach_add(Reach *r, const lp_id *id, const Bd *b){
     bool fresh; size_t i = lp_idmap_put(r->at, id, &fresh); if (!fresh) return;
-    if (r->n == r->cap) { r->cap = r->cap ? r->cap * 2 : 1024; r->s = realloc(r->s, sizeof(Start) * r->cap); }
+    if (r->n == r->cap) { r->cap = r->cap ? r->cap * 2 : 1024; r->s = xrealloc(r->s, sizeof(Start) * r->cap); }
     Start *s = &r->s[r->n++]; memset(s, 0, sizeof *s); s->id = *id; s->b = *b; (void)i;
 }
 typedef lp_vec(lp_id) IdList;
@@ -210,7 +210,7 @@ static void reach_lines(LpTablebase *tb, Reach *r){
         int n = lp_tablebase_line(tb, &s->b, mv, LINE_PLIES, s->result);
         if (n < 0) { s->failed = 1; free(mv); continue; }
         s->plies = n; if (!n) { free(mv); continue; }
-        s->line = realloc(mv, sizeof(Mv) * (size_t)n); }
+        s->line = xrealloc(mv, sizeof(Mv) * (size_t)n); }
     /* tails: along each line, a reached position (not its start) with the same result is covered by it */
     #pragma omp parallel for schedule(dynamic, 16)
     for (int64_t i = 0; i < (int64_t)r->n; i++) { const Start *s = &r->s[i]; Bd cur = s->b;

@@ -81,29 +81,10 @@ int lp_ooda_qr_residuals(const double *basis_vecs, size_t n_basis,
     size_t rank = 0;
     if (basis_vecs && n_basis > 0) {
         size_t max_r = n_basis < dim ? n_basis : dim;
-        Q = calloc((max_r + 1u) * dim, sizeof(double));
+        Q = calloc(max_r * dim, sizeof(double));
         if (!Q) return -1;
         for (size_t i = 0; i < n_basis && rank < max_r; i++) {
-            const double *src = basis_vecs + i * dim;
-            double n2 = 0.0;
-            for (size_t k = 0; k < dim; k++) n2 += src[k] * src[k];
-            if (!(n2 > 1e-24)) continue;
-            double inv_n = 1.0 / sqrt(n2);
-            double *row = Q + rank * dim;
-            for (size_t k = 0; k < dim; k++) row[k] = src[k] * inv_n;
-            /* Check residual against Q[0..rank) before locking into Householder QR basis */
-            double r2 = 0.0;
-            for (size_t j = 0; j < rank; j++) {
-                const double *qj = Q + j * dim;
-                double dot = 0.0;
-                for (size_t k = 0; k < dim; k++) dot += row[k] * qj[k];
-                for (size_t k = 0; k < dim; k++) row[k] -= dot * qj[k];
-            }
-            for (size_t k = 0; k < dim; k++) r2 += row[k] * row[k];
-            if (!(r2 > 1e-18)) continue;
-            memcpy(row, src, sizeof(double) * dim);
-            for (size_t k = 0; k < dim; k++) row[k] *= inv_n;
-            if (lp_gram_schmidt(Q, rank + 1u, dim) == 0) rank++;
+            (void)lp_qr_basis_append(Q, &rank, max_r, dim, basis_vecs + i * dim, 1e-9, NULL);
         }
     }
 
@@ -115,16 +96,13 @@ int lp_ooda_qr_residuals(const double *basis_vecs, size_t n_basis,
             residuals_out[i] = 0.0;
             continue;
         }
-        double inv_n = 1.0 / sqrt(n2);
-        double proj_norm2 = 0.0;
-        for (size_t j = 0; j < rank; j++) {
-            const double *qj = Q + j * dim;
-            double dot = 0.0;
-            for (size_t k = 0; k < dim; k++) dot += (cv[k] * inv_n) * qj[k];
-            proj_norm2 += dot * dot;
+        double r_norm = 0.0;
+        if (lp_qr_basis_residual(Q, rank, dim, cv, NULL, &r_norm) == 0) {
+            double rel = r_norm / sqrt(n2);
+            residuals_out[i] = rel > 1.0 ? 1.0 : (rel < 0.0 ? 0.0 : rel);
+        } else {
+            residuals_out[i] = 0.0;
         }
-        double rem = 1.0 - proj_norm2;
-        residuals_out[i] = rem > 0.0 ? sqrt(rem) : 0.0;
     }
 
     free(Q);
@@ -871,6 +849,58 @@ static int synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const 
     return 1;
 }
 
+static void ooda_subst_str(const char *src, const char *needle, const char *repl, char *dst, size_t cap){
+    if (!dst || !cap) return;
+    if (!src) { dst[0] = 0; return; }
+    if (!needle || !*needle || !repl) { snprintf(dst, cap, "%s", src); return; }
+    size_t nlen = strlen(needle), rlen = strlen(repl), out = 0;
+    const char *p = src;
+    while (*p && out + 1 < cap) {
+        const char *hit = strstr(p, needle);
+        if (!hit) {
+            size_t rem = strlen(p);
+            if (rem > cap - 1 - out) rem = cap - 1 - out;
+            memcpy(dst + out, p, rem);
+            out += rem;
+            break;
+        }
+        size_t pre = (size_t)(hit - p);
+        if (pre > cap - 1 - out) pre = cap - 1 - out;
+        memcpy(dst + out, p, pre);
+        out += pre;
+        size_t cp = rlen;
+        if (cp > cap - 1 - out) cp = cap - 1 - out;
+        memcpy(dst + out, repl, cp);
+        out += cp;
+        p = hit + nlen;
+    }
+    dst[out] = 0;
+}
+
+static void ooda_make_tmp_path(const char *code_path, const char *lang, char out[1024]){
+    const char *ext = ".c";
+    if (code_path && *code_path) {
+        const char *dot = strrchr(code_path, '.');
+        const char *sl = strrchr(code_path, '/');
+        const char *bs = strrchr(code_path, '\\');
+        const char *sep = bs > sl ? bs : sl;
+        if (dot && (!sep || dot > sep) && strlen(dot) < 16) ext = dot;
+    } else if (lang) {
+        if (!strcmp(lang, "python") || !strcmp(lang, "py")) ext = ".py";
+        else if (!strcmp(lang, "csharp") || !strcmp(lang, "cs")) ext = ".cs";
+        else if (!strcmp(lang, "cpp") || !strcmp(lang, "cxx")) ext = ".cpp";
+        else if (!strcmp(lang, "lean")) ext = ".lean";
+    }
+    const char *dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = getenv("TEMP");
+    if (!dir || !*dir) dir = getenv("TMP");
+    if (!dir || !*dir) dir = "/tmp";
+    static uint64_t seq = 0;
+    uint64_t id = ++seq ^ os_monotonic_ns();
+    snprintf(out, 1024, "%s/laplace_ooda_%llx%s", dir, (unsigned long long)id, ext);
+    os_slashes(out);
+}
+
 int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     if (!req || !out) return 2;
     memset(out, 0, sizeof *out);
@@ -933,6 +963,12 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     PGconn *pg = req->pg;
     if (!pg && req->conninfo && *req->conninfo) { pg = db_try(req->conninfo); owns_pg = (pg != NULL); }
 
+    /* Use a scratch file whenever !write_file or no code_path was supplied so user files are never overwritten in read-only mode
+     * and code_text repairs are always materialized on disk for verify_cmd. */
+    int use_tmp = (!req->write_file || !req->code_path || !*req->code_path);
+    char tmp_path[1024] = "";
+    if (use_tmp) ooda_make_tmp_path(req->code_path, lang, tmp_path);
+
     lp_id tried_roots[64];
     size_t ntried = 0;
 
@@ -942,11 +978,23 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         lp_ooda_decompose_ast(cur_src, cur_len, lang, &cur_root, &ast, &as, &ae, &nast);
         out->patched_id = cur_root.id;
 
-        if (req->code_path && *req->code_path && round > 0)
+        if (use_tmp) {
+            write_whole_file(tmp_path, cur_src, cur_len);
+        } else if (req->code_path && *req->code_path && round > 0) {
             write_whole_file(req->code_path, cur_src, cur_len);
+        }
+
+        char eff_cmd[2048];
+        if (use_tmp && req->code_path && *req->code_path && strstr(req->verify_cmd, req->code_path)) {
+            ooda_subst_str(req->verify_cmd, req->code_path, tmp_path, eff_cmd, sizeof eff_cmd);
+        } else if (use_tmp && strstr(req->verify_cmd, "{file}")) {
+            ooda_subst_str(req->verify_cmd, "{file}", tmp_path, eff_cmd, sizeof eff_cmd);
+        } else {
+            snprintf(eff_cmd, sizeof eff_cmd, "%s", req->verify_cmd);
+        }
 
         char cmd_buf[2048]; char *argv[64]; char exe_resolved[1024];
-        int argc = parse_verify_argv(req->verify_cmd, cmd_buf, sizeof cmd_buf, argv);
+        int argc = parse_verify_argv(eff_cmd, cmd_buf, sizeof cmd_buf, argv);
         if (argc > 0 && resolve_exe_on_path(argv[0], exe_resolved, sizeof exe_resolved))
             argv[0] = exe_resolved;
         char *vlog = NULL; int vcode = 127;
@@ -976,8 +1024,9 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
             out->patched_code = cur_src;
             out->patched_len = cur_len;
             snprintf(out->disposition, sizeof out->disposition, "verified: toolchain passed (WIN)");
-            if (orig_src && req->code_path && *req->code_path && !req->write_file)
-                write_whole_file(req->code_path, orig_src, orig_len);
+            if (use_tmp && tmp_path[0]) remove(tmp_path);
+            if (!use_tmp && req->write_file && req->code_path && *req->code_path)
+                write_whole_file(req->code_path, cur_src, cur_len);
             free(orig_src);
             free(ast); free(as); free(ae);
             if (owns_pg) PQfinish(pg);
@@ -1046,7 +1095,8 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         cur_len = next_len;
     }
 
-    if (orig_src && req->code_path && *req->code_path)
+    if (use_tmp && tmp_path[0]) remove(tmp_path);
+    if (!use_tmp && orig_src && req->code_path && *req->code_path)
         write_whole_file(req->code_path, orig_src, orig_len);
     free(orig_src);
     if (owns_pg) PQfinish(pg);

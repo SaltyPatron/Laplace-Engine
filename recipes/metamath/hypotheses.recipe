@@ -1,0 +1,11 @@
+name metamath-hypotheses
+match hypotheses.tsv
+tier row by \n
+header
+tier field by \t
+thing row label
+content label hypothesis_label hypothesis_statement
+relation "hypothesis" hypothesis_label
+relation "formal statement" hypothesis_statement
+attest row hypothesis_label
+attest row hypothesis_statement of hypothesis_label

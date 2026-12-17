@@ -1,0 +1,9 @@
+name metamath-revisers
+match revisers.tsv
+tier row by \n
+header
+tier field by \t
+thing row label
+content label reviser
+relation "revised by" reviser
+attest row reviser

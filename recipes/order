@@ -64,6 +64,13 @@ laplace-operational
 agent-transcripts
 workspace-code
 openmath
+unicode-math
 latex-math
+wikidata-catalog
+wikidata-math
+metamath
+oeis
+mathlib4
+the-algorithms
 alpoge-rh-2026
 openai-erh-2026

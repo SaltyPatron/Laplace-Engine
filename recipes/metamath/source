@@ -1,0 +1,9 @@
+name metamath
+# Metamath set.mm (CC0 / Public Domain): ~40,000+ machine-checked ZFC, algebra, analysis,
+# and number-theory axioms, definitions, theorems, hypotheses, proof dependency DAG,
+# LaTeX symbol definitions ($t latexdef), and contributor/reviser/proof-shortener credit.
+witness Metamath Set Theory Formalization
+class ToolchainVerification
+root $LAPLACE_DATA/Metamath
+files $LAPLACE_DATA/Metamath/projection/*.tsv
+after unicode openmath unicode-math latex-math

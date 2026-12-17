@@ -19,6 +19,32 @@ void witnesses_known(PGconn *pg, Root *r, size_t n){
 /* Who said these claims: one row a claim and the witness trunk above it, read from the attestation records. Every
  * supported extension has laplace_attested, so there is no probe and no containment walk-up fallback: a probe cached for
  * the process outlived an extension upgrade and sent every read up the containment DAG instead. */
+void witness_resolve_lineage(PGconn *pg, Attested *att, int natt){
+    if (!pg || !att || natt <= 0) return;
+    Args q = { 0 };
+    PGresult *r = db_call_try(pg, LP_SQL_WITNESSES_NAMED, &q, NULL, 0);
+    args_free(&q);
+    if (!r) return;
+    int nr = PQntuples(r);
+    lp_idmap *lmap = lp_idmap_sized(sizeof(lp_id));
+    for (int i = 0; i < nr; i++) {
+        if (PQgetisnull(r, i, 0)) continue;
+        const lp_id *wid = col_id(r, i, 0);
+        const lp_id *lin = PQgetisnull(r, i, 2) ? wid : col_id(r, i, 2);
+        lp_id *dst = (lp_id *)lp_idmap_get(lmap, wid, NULL);
+        if (dst) *dst = *lin;
+    }
+    PQclear(r);
+    for (int i = 0; i < natt; i++) {
+        const lp_id *lin = (const lp_id *)lp_idmap_lookup(lmap, &att[i].trunk);
+        if (lin) {
+            att[i].lineage = *lin;
+            att[i].has_lineage = 1;
+        }
+    }
+    lp_idmap_free(lmap);
+}
+
 Attested *attested(PGconn *pg, const lp_id *claims, int n, int *nout, uint64_t *rows){
     *nout = 0; if (n <= 0) return NULL;
     Args q = { 0 }; arg_ids(&q, claims, (size_t)n);
@@ -29,14 +55,17 @@ Attested *attested(PGconn *pg, const lp_id *claims, int n, int *nout, uint64_t *
     for (int i = 0; i < nr; i++) {
         out[i].claim    = *col_id(r, i, 0);
         out[i].trunk    = *col_id(r, i, 1);
+        out[i].lineage  = out[i].trunk;
         out[i].games    = col_f64(r, i, 2);
         out[i].tokens   = col_f64(r, i, 3);
         out[i].score    = col_f64(r, i, 4);
         out[i].position = (uint32_t)col_i32(r, i, 5);
         out[i].trust    = col_f64(r, i, 6);
         out[i].witness  = col_bool(r, i, 7);
+        out[i].has_lineage = 0;
     }
     PQclear(r);
+    if (nr > 0) witness_resolve_lineage(pg, out, nr);
     *nout = nr;
     return out;
 }
@@ -87,7 +116,8 @@ int witness_attribution_bp(const Attested *att, int natt, const lp_id *witness_s
             if (wins < 0.0) wins = 0.0;
             if (wins > g) wins = g;
             lp_series_entry e;
-            if (!lp_series_attested(a->trunk, g, wins, a->trust, &e)) continue;
+            lp_id dep_root = a->has_lineage ? a->lineage : a->trunk;
+            if (!lp_series_attested(dep_root, g, wins, a->trust, &e)) continue;
             ws[m].entry = e;
             ws[m].witness = a->trunk;
             ws[m].trust = a->trust;
@@ -110,7 +140,10 @@ int witness_attribution_bp(const Attested *att, int natt, const lp_id *witness_s
                     w->info += info[u].information;
                     w->games += info[u].games;
                     for (size_t x = 0; x < m; x++) {
-                        if (lp_id_eq(&ws[x].witness, &info[u].dependence_root)) { w->trust = ws[x].trust; break; }
+                        if (lp_id_eq(&ws[x].entry.dependence_root, &info[u].dependence_root) ||
+                            lp_id_eq(&ws[x].witness, &info[u].dependence_root)) {
+                            if (ws[x].trust > w->trust) w->trust = ws[x].trust;
+                        }
                     }
                 }
             }

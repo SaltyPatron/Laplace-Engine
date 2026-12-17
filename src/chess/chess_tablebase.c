@@ -246,7 +246,7 @@ static void table_add(LpTablebase *tb, const char *wdl_path){
     t->pawned = w[PAWN] || k[PAWN];
     if (!t->pawned) { int singles = 0; for (int p = PAWN; p <= KING; p++) singles += (w[p] == 1) + (k[p] == 1); t->kk_enc = singles == 2; }
     else { t->pawns[0] = (uint8_t)w[PAWN]; t->pawns[1] = (uint8_t)k[PAWN]; if (k[PAWN] && (!w[PAWN] || w[PAWN] > k[PAWN])) { uint8_t q = t->pawns[0]; t->pawns[0] = t->pawns[1]; t->pawns[1] = q; } }
-    if (tb->n == tb->cap) { tb->cap = tb->cap ? tb->cap * 2 : 256; tb->t = realloc(tb->t, sizeof(Table *) * (size_t)tb->cap); }
+    if (tb->n == tb->cap) { tb->cap = tb->cap ? tb->cap * 2 : 256; tb->t = xrealloc(tb->t, sizeof(Table *) * (size_t)tb->cap); }
     tb->t[tb->n++] = t;
 }
 static char abi_syzygy_dir[4096];

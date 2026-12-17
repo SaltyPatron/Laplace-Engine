@@ -26,6 +26,10 @@ static const Param
     OUT_HW   = { "output", "-o", ARG_PATH, "LAPLACE_HIGHWAY, else tier 0's path with .highway", "highway.bin" },
     FINGERPRINT = { "fingerprint", "--fingerprint", ARG_FLAG, NULL, "read the existing highway fingerprint without generation" },
     OUT_CH   = { "output", "-o", ARG_PATH, "LAPLACE_CHESS, else tier 0's path with .chess", "chess.bin" },
+    OUT_MC   = { "output", "-o", ARG_PATH, "LAPLACE_MATH_CACHE, else tier 0's path with .math", "tier0.math" },
+    MC_DATA  = { "data", "--data", ARG_PATH, "LAPLACE_DATA", "root directory containing OpenMath, Unicode-Math, and LaTeX-Math projections" },
+    MC_LOOKUP = { "lookup", "--lookup", ARG_TEXT, NULL, "resolve a Unicode math symbol, LaTeX command, or OpenMath URI with 0 DB trips" },
+    FW_JSON  = { "json", "--json", ARG_FLAG, NULL, "emit full parsed firmware directives as canonical JSON" },
     CH_PRINT = { "fingerprint", "--fingerprint", ARG_FLAG, NULL, "read the existing chess perf-cache's fingerprint and counts without generation" },
     CH_VERIFY = { "verify", "--verify", ARG_FLAG, NULL, "recompute every record of the existing chess perf-cache: the vocabulary from the law, every move it holds replayed from the standard start" },
     CH_WHAT  = { "what", NULL, ARG_TEXT, "none: the vocabulary alone", "the sources (or files) whose played positions and moves are admitted, read as laplace ingest --no-load reads them" },
@@ -143,6 +147,7 @@ static const Arg A_TIER0[] = { O(UCD), O(OUT_T0), END };
 static const Arg A_FLAGS[] = { O(UCD), O(OUT_FL), END };
 static const Arg A_HIGHWAY[] = { O(OUT_HW), O(FINGERPRINT), O(IDENTITIES), END };
 static const Arg A_CHESS[] = { O(OUT_CH), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(CH_VERIFY), O(CH_PRINT), { &CH_WHAT, ARG_MANY, NULL, NULL }, END };
+static const Arg A_MATH_CACHE[] = { O(OUT_MC), O(MC_DATA), O(CH_PRINT), O(CH_VERIFY), O(MC_LOOKUP), END };
 static const Arg A_INGEST[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), O(SOURCE), O(HIGHWAY), O(WHOLE), O(NO_LOAD), O(PLAN), O(CATALOG), O(LIST_SOURCES), O(CLAIMS), O(CLAIMS_TSV), O(ENTITIES), O(BATCH_MB), O(TRUNKS), O(INGEST_ONE), O(RUN_ID), O(PROGRESS),
                                 { &WHAT, ARG_MANY, NULL, NULL }, END };
 static const Arg A_WITNESS[] = { O(CONNINFO), O(TIER0), O(RECIPES), O(THREADS), { &WITNESS_AS, ARG_REQUIRED, NULL, NULL }, { &CLASS, ARG_REQUIRED, NULL, NULL }, O(LINEAGE), O(WITNESS_ROOT), O(NO_LOAD), O(CLAIMS),
@@ -154,13 +159,14 @@ static const Arg A_SWEEP[] = { O(CONNINFO), O(JOBS), O(DRY), END };
 static const Arg A_RENDER[] = { O(CONNINFO), O(RENDER_FIRST), O(RENDER_LAST), O(RENDER_WINDOW), { &RENDER_SOURCE, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_MATH[] = { O(CONNINFO), { &MATH_SOURCE, ARG_REQUIRED, NULL, NULL }, { &MATH_DICT, ARG_REQUIRED, NULL, NULL },
     { &MATH_MAP, ARG_REQUIRED, NULL, NULL }, { &MATH_CLAIM, ARG_REQUIRED, NULL, NULL }, { &MATH_VAR, ARG_MANY, NULL, NULL }, END };
+static const Arg A_PROOF[] = { O(CONNINFO), O(WITNESS_IDS), { &LIMIT, 0, NULL, "8" }, O(MODEL_JSON), { &TEXT, ARG_REQUIRED | ARG_MANY, "goal", NULL }, END };
 static const Arg A_HELD[] = { O(CONNINFO), O(FILES), O(TSV), { &PART, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_REPLAY[] = { O(CONNINFO), O(WRITE), O(TSV), O(FILES), END };
 static const Arg A_JOINS[] = { O(CONNINFO), O(JOINS), END };
 static const Arg A_STRUCTURE[] = { { &NODES, 0, NULL, "60" }, { &LAYOUT, ARG_REQUIRED, NULL, NULL }, { &FILE_, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_TREE[] = { O(RECIPES), O(GRAMMAR), { &NODES, 0, NULL, "400" }, { &FILE_, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_TEXT[] = { O(SEGMENTS), { &TEXT, ARG_REQUIRED, NULL, NULL }, END };
-static const Arg A_FIRMWARE[] = { O(FIRMWARE), O(FW_OPERATION), END };
+static const Arg A_FIRMWARE[] = { O(FIRMWARE), O(FW_OPERATION), O(FW_JSON), END };
 static const Arg A_PULL[] = { O(CONNINFO), O(FIRMWARE), O(SEED), O(TIMES), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(TIMES), O(UNBOUNDED), O(WITNESS_IDS), O(WATCH_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_SAID[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(BY), O(AS_FILES), O(RECEIPT), { &PROMPT, ARG_REQUIRED, NULL, NULL }, { &RESPONSE, ARG_REQUIRED, NULL, NULL }, END };
@@ -185,6 +191,7 @@ const Op OPS[] = {
     { "flags",     cmd_flags,     "generate the flags that go with tier 0, from the standard's own lists", A_FLAGS, W_F, "text" },
     { "highway",   cmd_highway,   "generate the highway: the types, from the resources that list them, and the mappings between them", A_HIGHWAY, W_F, "text" },
     { "chess",     cmd_chess,     "generate the chess perf-cache: the complete piece, square, castling and move vocabulary, and the positions and moves the sources named play", A_CHESS, W_F, "the chess perf-cache's fingerprint" },
+    { "math-cache",cmd_math_cache,"generate, verify, or query the math perf-cache (tier0.math): constants, Unicode TR #25 symbols/classes, LaTeX commands, OpenMath CDs and crosswalks", A_MATH_CACHE, W_F, "text" },
     { "deploy",    cmd_deploy,   "make a database a Laplace database", A_NONE, W_DB | R_F, "text" },
     { "sources",   cmd_sources,   "the sources there are recipes for, in the order they go in", A_SOURCES, R_DB | R_F, "text" },
     { "ingest",    cmd_ingest,    "a source by its name, or files, through their recipes", A_INGEST, W_DB | R_F, "text" },
@@ -195,6 +202,7 @@ const Op OPS[] = {
     { "sweep",     cmd_sweep,     "whatever nothing holds, removed", A_SWEEP, W_DB | EFFECT_DESTROYS, "text" },
     { "render-source",cmd_render_source,"render stored UTF-8 source paths and complete text in order", A_RENDER, R_DB | R_F, "jsonl" },
     { "math",      cmd_math,      "evaluate attested LaTeX arithmetic exactly with witnessed OpenMath bindings", A_MATH, R_DB | R_F, "jsonl" },
+    { "proof",     cmd_proof,     "formal proof-state trajectory search over Lean 4, Metamath, OpenMath and Wikidata Math using shared LpTrajField 4D curves", A_PROOF, R_DB | R_F, "text" },
     { "held",      cmd_held,      "who said a claim, how many times and how: a walk up the container index from it to the records, files and trunks that hold it", A_HELD, R_DB | R_F, "text" },
     { "replay",    cmd_replay,    "the standings again from containment alone: each witness's trunk down to the claims its records say, played in the order the sources go in, and compared", A_REPLAY, W_DB | R_F, "text" },
     { "index",     cmd_index,     "the indexes, if one was dropped: deploy makes them", A_NONE, W_DB, "text" },

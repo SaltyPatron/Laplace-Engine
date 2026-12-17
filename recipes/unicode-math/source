@@ -1,0 +1,7 @@
+name unicode-math
+# Unicode TR #25 MathClassEx (Unicode 17.0.0) and unicode-math LaTeX-to-Unicode symbol tables.
+witness Unicode Mathematical Symbol Crosswalk
+class StandardsDerived
+root $LAPLACE_DATA/Unicode-Math
+files $LAPLACE_DATA/Unicode-Math/projection/*.tsv
+after unicode

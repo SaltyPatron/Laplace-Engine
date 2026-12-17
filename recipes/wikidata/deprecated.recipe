@@ -1,0 +1,12 @@
+name wikidata-deprecated
+# Explicitly deprecated Wikidata statements attested with negative standing (score 0)
+# rather than silently dropped or conflated with preferred/normal testimony.
+match deprecated.tsv
+tier row by \n
+header
+tier field by \t
+thing row subject
+content subject property value
+value - property
+score row score from 0 to 1
+relate row property to value

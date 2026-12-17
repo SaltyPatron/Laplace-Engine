@@ -548,6 +548,7 @@ int cursor_injection(GW *worker, TSNode payload, const Layout *inner, const SPar
     if (input.range.start_byte != input.range.end_byte || (raw & 8)) {
         TSTree *tree = parse_input_tree(inner, &input);
         if (!tree) {
+            if (raw & 16) return close_field(visit, sink, &field);
             fprintf(stderr, "injected field %.*s at bytes %u..%u does not parse completely\n",
                     (int)field.name_length, field.name, input.range.start_byte, input.range.end_byte);
             return 0;

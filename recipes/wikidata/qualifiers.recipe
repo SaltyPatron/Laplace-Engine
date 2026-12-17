@@ -1,0 +1,11 @@
+name wikidata-qualifiers
+# Structured Wikidata statement qualifiers reified onto the exact [subject, property, value] claim entity
+# (e.g. [[Q35875, P7235, "E"], P9758, Q11379] for "in E=mc^2, symbol E represents energy").
+match qualifiers.tsv
+tier row by \n
+header
+tier field by \t
+thing row subject property value
+content subject property value qualifier_property qualifier_value
+value - qualifier_property
+relate row qualifier_property to qualifier_value

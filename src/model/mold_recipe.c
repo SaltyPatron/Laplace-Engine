@@ -1,5 +1,6 @@
 /* Recipe JSON schedule parser, sparse edge coalescing, 4D Hilbert metric k-NN plane builder, and CLI `laplace mold`. */
 #include "mold_internal.h"
+#include "laplace/json.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -7,104 +8,27 @@
 #include <string.h>
 #include <unicode/uchar.h>
 
-typedef struct { const char *p; } JCur;
-
-static void j_ws(JCur *c){ while (*c->p && (*c->p == ' ' || *c->p == '\t' || *c->p == '\r' || *c->p == '\n')) c->p++; }
-
-static int hex_val(char ch){
-    if (ch >= '0' && ch <= '9') return ch - '0';
-    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
-    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
-    return -1;
+static void j_copy_str(const lp_json *j, uint32_t obj, const char *key, char *out, size_t cap){
+    uint32_t node = lp_json_get(j, obj, key);
+    if (node == LP_JSON_NONE) return;
+    size_t len = 0;
+    const char *s = lp_json_string(j, node, &len);
+    if (s && out && cap) snprintf(out, cap, "%.*s", (int)len, s);
 }
 
-static int j_str(JCur *c, char *out, size_t cap){
-    j_ws(c);
-    if (*c->p != '"') return 0;
-    c->p++;
-    size_t n = 0;
-    while (*c->p && *c->p != '"') {
-        char ch = *c->p++;
-        if (ch == '\\' && *c->p) {
-            char e = *c->p++;
-            if (e == 'u' && c->p[0] && c->p[1] && c->p[2] && c->p[3]) {
-                int h0 = hex_val(c->p[0]), h1 = hex_val(c->p[1]), h2 = hex_val(c->p[2]), h3 = hex_val(c->p[3]);
-                if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
-                    uint32_t cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
-                    c->p += 4;
-                    if (cp >= 0xD800u && cp <= 0xDBFFu && c->p[0] == '\\' && c->p[1] == 'u' &&
-                        c->p[2] && c->p[3] && c->p[4] && c->p[5]) {
-                        int l0 = hex_val(c->p[2]), l1 = hex_val(c->p[3]), l2 = hex_val(c->p[4]), l3 = hex_val(c->p[5]);
-                        if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) {
-                            uint32_t lo = (uint32_t)((l0 << 12) | (l1 << 8) | (l2 << 4) | l3);
-                            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-                                c->p += 6;
-                            }
-                        }
-                    }
-                    uint8_t u8[4]; size_t nu8 = lp_utf8_put(cp, u8);
-                    for (size_t k = 0; k < nu8; k++) if (out && n + 1 < cap) out[n++] = (char)u8[k];
-                    continue;
-                }
-            }
-            if (e == 'n') ch = '\n';
-            else if (e == 't') ch = '\t';
-            else if (e == 'r') ch = '\r';
-            else ch = e;
-        }
-        if (out && n + 1 < cap) out[n++] = ch;
-    }
-    if (*c->p == '"') c->p++;
-    if (out && cap) out[n] = 0;
+static int j_get_num(const lp_json *j, uint32_t obj, const char *key, double *out){
+    uint32_t node = lp_json_get(j, obj, key);
+    if (node == LP_JSON_NONE) return 0;
+    return lp_json_number(j, node, out) ? 1 : 0;
+}
+
+static int j_get_bool(const lp_json *j, uint32_t obj, const char *key, int *out){
+    uint32_t node = lp_json_get(j, obj, key);
+    if (node == LP_JSON_NONE) return 0;
+    bool b = false;
+    if (!lp_json_bool(j, node, &b)) return 0;
+    *out = b ? 1 : 0;
     return 1;
-}
-
-static int j_num(JCur *c, double *out){
-    j_ws(c);
-    char *end = NULL;
-    double v = strtod(c->p, &end);
-    if (end == c->p) return 0;
-    c->p = end;
-    if (out) *out = v;
-    return 1;
-}
-
-static int j_bool(JCur *c, int *out){
-    j_ws(c);
-    if (!strncmp(c->p, "true", 4)) { c->p += 4; if (out) *out = 1; return 1; }
-    if (!strncmp(c->p, "false", 5)) { c->p += 5; if (out) *out = 0; return 1; }
-    return 0;
-}
-
-static void j_skip(JCur *c){
-    j_ws(c);
-    char ch = *c->p;
-    if (!ch) return;
-    if (ch == '"') { j_str(c, NULL, 0); return; }
-    if (ch == '{') {
-        c->p++;
-        while (*c->p) {
-            j_ws(c);
-            if (*c->p == '}') { c->p++; return; }
-            if (!j_str(c, NULL, 0)) { c->p++; continue; }
-            j_ws(c); if (*c->p == ':') c->p++;
-            j_skip(c);
-            j_ws(c); if (*c->p == ',') c->p++;
-        }
-        return;
-    }
-    if (ch == '[') {
-        c->p++;
-        while (*c->p) {
-            j_ws(c);
-            if (*c->p == ']') { c->p++; return; }
-            j_skip(c);
-            j_ws(c); if (*c->p == ',') c->p++;
-        }
-        return;
-    }
-    while (*c->p && *c->p != ',' && *c->p != '}' && *c->p != ']' && !isspace((unsigned char)*c->p)) c->p++;
 }
 
 size_t lp_mold_schedule_add_plane(RecipeSchedule *rs, LpMoldPlaneKind kind, const char *subtype){
@@ -132,29 +56,17 @@ size_t lp_mold_schedule_add_plane(RecipeSchedule *rs, LpMoldPlaneKind kind, cons
     return idx;
 }
 
-static size_t parse_op_object(JCur *c, RecipeSchedule *rs, int is_lm_head){
+static size_t parse_op_object(const lp_json *j, uint32_t obj, RecipeSchedule *rs, int is_lm_head){
     char op[64] = "", rtype[64] = "", metric[64] = "", scoring[32] = "";
     double max_out = 0.0;
-    j_ws(c);
-    if (*c->p == '{') {
-        c->p++;
-        while (*c->p) {
-            j_ws(c);
-            if (*c->p == '}') { c->p++; break; }
-            char k[64] = "";
-            if (!j_str(c, k, sizeof k)) { j_skip(c); continue; }
-            j_ws(c); if (*c->p == ':') c->p++;
-            j_ws(c);
-            if (!strcmp(k, "op")) j_str(c, op, sizeof op);
-            else if (!strcmp(k, "type") || !strcmp(k, "relation") || !strcmp(k, "predicate")) j_str(c, rtype, sizeof rtype);
-            else if (!strcmp(k, "metric")) j_str(c, metric, sizeof metric);
-            else if (!strcmp(k, "scoring")) j_str(c, scoring, sizeof scoring);
-            else if (!strcmp(k, "max_outside_probability")) j_num(c, &max_out);
-            else j_skip(c);
-            j_ws(c); if (*c->p == ',') c->p++;
-        }
-    } else {
-        j_skip(c);
+    if (obj != LP_JSON_NONE && lp_json_kind(j, obj) == LP_JSON_OBJECT) {
+        j_copy_str(j, obj, "op", op, sizeof op);
+        j_copy_str(j, obj, "type", rtype, sizeof rtype);
+        if (!*rtype) j_copy_str(j, obj, "relation", rtype, sizeof rtype);
+        if (!*rtype) j_copy_str(j, obj, "predicate", rtype, sizeof rtype);
+        j_copy_str(j, obj, "metric", metric, sizeof metric);
+        j_copy_str(j, obj, "scoring", scoring, sizeof scoring);
+        j_get_num(j, obj, "max_outside_probability", &max_out);
     }
 
     if (is_lm_head) {
@@ -180,118 +92,74 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     rs->vocab_hops = 2;
     rs->vocab_fanout = 64;
     if (!json || !*json) return;
-    JCur c = { json };
-    j_ws(&c);
-    if (*c.p != '{') return;
-    c.p++;
-    while (*c.p) {
-        j_ws(&c);
-        if (*c.p == '}') { c.p++; break; }
-        char k[64] = "";
-        if (!j_str(&c, k, sizeof k)) { j_skip(&c); continue; }
-        j_ws(&c); if (*c.p == ':') c.p++;
-        j_ws(&c);
-        if (!strcmp(k, "name")) {
-            j_str(&c, rs->name, sizeof rs->name);
-        } else if (!strcmp(k, "hidden_size")) {
-            double v = 0; if (j_num(&c, &v) && v > 0) rs->hidden_dim = (uint32_t)v; else j_skip(&c);
-        } else if (!strcmp(k, "num_layers")) {
-            double v = 0; if (j_num(&c, &v) && v > 0) rs->n_layers = (uint32_t)v; else j_skip(&c);
-        } else if (!strcmp(k, "intermediate_size")) {
-            double v = 0; if (j_num(&c, &v) && v > 0) rs->ffn_dim = (uint32_t)v; else j_skip(&c);
-        } else if (!strcmp(k, "tie_embeddings")) {
-            int b = 0; if (j_bool(&c, &b)) rs->tied_embeddings = b; else j_skip(&c);
-        } else if (!strcmp(k, "lm_head")) {
-            rs->lm_head_plane = parse_op_object(&c, rs, 1);
-        } else if (!strcmp(k, "vocab") && *c.p == '{') {
-            c.p++;
-            while (*c.p) {
-                j_ws(&c);
-                if (*c.p == '}') { c.p++; break; }
-                char vk[64] = "";
-                if (!j_str(&c, vk, sizeof vk)) { j_skip(&c); continue; }
-                j_ws(&c); if (*c.p == ':') c.p++;
-                j_ws(&c);
-                if (!strcmp(vk, "size")) {
-                    double v = 0; if (j_num(&c, &v) && v > 0) rs->vocab_size = (uint32_t)v; else j_skip(&c);
-                } else if (!strcmp(vk, "hops")) {
-                    double v = 0; if (j_num(&c, &v) && v > 0) rs->vocab_hops = (int)v; else j_skip(&c);
-                } else if (!strcmp(vk, "fanout")) {
-                    double v = 0; if (j_num(&c, &v) && v > 0) rs->vocab_fanout = (int)v; else j_skip(&c);
-                } else if (!strcmp(vk, "seeds") && *c.p == '[') {
-                    c.p++;
-                    while (*c.p) {
-                        j_ws(&c);
-                        if (*c.p == ']') { c.p++; break; }
-                        char sv[96] = "";
-                        if (j_str(&c, sv, sizeof sv) && *sv && rs->n_seeds < MAX_MOLD_SEEDS)
-                            snprintf(rs->seeds[rs->n_seeds++], 96, "%s", sv);
-                        else j_skip(&c);
-                        j_ws(&c); if (*c.p == ',') c.p++;
-                    }
-                } else {
-                    j_skip(&c);
-                }
-                j_ws(&c); if (*c.p == ',') c.p++;
-            }
-        } else if (!strcmp(k, "layers") && *c.p == '[') {
-            c.p++;
-            size_t li = 0;
-            while (*c.p) {
-                j_ws(&c);
-                if (*c.p == ']') { c.p++; break; }
-                if (*c.p == '{' && li < MAX_MOLD_LAYERS) {
-                    c.p++;
-                    size_t nkv = 1, nh = 0;
-                    size_t ffn_p = 0;
-                    int has_ffn = 0;
-                    while (*c.p) {
-                        j_ws(&c);
-                        if (*c.p == '}') { c.p++; break; }
-                        char lk[64] = "";
-                        if (!j_str(&c, lk, sizeof lk)) { j_skip(&c); continue; }
-                        j_ws(&c); if (*c.p == ':') c.p++;
-                        j_ws(&c);
-                        if (!strcmp(lk, "kv_heads")) {
-                            double v = 1; if (j_num(&c, &v) && v >= 1) nkv = (size_t)v; else j_skip(&c);
-                        } else if (!strcmp(lk, "ffn")) {
-                            ffn_p = parse_op_object(&c, rs, 0);
-                            has_ffn = 1;
-                        } else if (!strcmp(lk, "heads") && *c.p == '[') {
-                            c.p++;
-                            while (*c.p) {
-                                j_ws(&c);
-                                if (*c.p == ']') { c.p++; break; }
-                                size_t hp = parse_op_object(&c, rs, 0);
-                                if (nh < MAX_MOLD_HEADS) rs->layer_heads[li][nh++] = hp;
-                                j_ws(&c); if (*c.p == ',') c.p++;
-                            }
-                        } else {
-                            j_skip(&c);
-                        }
-                        j_ws(&c); if (*c.p == ',') c.p++;
-                    }
-                    if (!has_ffn) ffn_p = lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_UNARY, "unary");
-                    rs->layer_nheads[li] = nh;
-                    rs->layer_nkv[li] = nkv;
-                    rs->layer_ffn[li] = ffn_p;
-                    if (li == 0 && nh > 0) {
-                        rs->n_heads = (uint32_t)nh;
-                        rs->n_kv_heads = (uint32_t)nkv;
-                    }
-                    li++;
-                    rs->has_explicit_layers = 1;
-                } else {
-                    j_skip(&c);
-                }
-                j_ws(&c); if (*c.p == ',') c.p++;
-            }
-            if (li > 0) rs->n_layers = (uint32_t)li;
-        } else {
-            j_skip(&c);
-        }
-        j_ws(&c); if (*c.p == ',') c.p++;
+    lp_json *j = lp_json_parse(json, strlen(json));
+    if (!j || lp_json_kind(j, LP_JSON_ROOT) != LP_JSON_OBJECT) {
+        if (j) lp_json_free(j);
+        return;
     }
+
+    j_copy_str(j, LP_JSON_ROOT, "name", rs->name, sizeof rs->name);
+    double v = 0.0;
+    if (j_get_num(j, LP_JSON_ROOT, "hidden_size", &v) && v > 0) rs->hidden_dim = (uint32_t)v;
+    if (j_get_num(j, LP_JSON_ROOT, "num_layers", &v) && v > 0) rs->n_layers = (uint32_t)v;
+    if (j_get_num(j, LP_JSON_ROOT, "intermediate_size", &v) && v > 0) rs->ffn_dim = (uint32_t)v;
+    int b = 0;
+    if (j_get_bool(j, LP_JSON_ROOT, "tie_embeddings", &b)) rs->tied_embeddings = b;
+
+    uint32_t lmh = lp_json_get(j, LP_JSON_ROOT, "lm_head");
+    if (lmh != LP_JSON_NONE) rs->lm_head_plane = parse_op_object(j, lmh, rs, 1);
+
+    uint32_t voc = lp_json_get(j, LP_JSON_ROOT, "vocab");
+    if (voc != LP_JSON_NONE && lp_json_kind(j, voc) == LP_JSON_OBJECT) {
+        if (j_get_num(j, voc, "size", &v) && v > 0) rs->vocab_size = (uint32_t)v;
+        if (j_get_num(j, voc, "hops", &v) && v > 0) rs->vocab_hops = (int)v;
+        if (j_get_num(j, voc, "fanout", &v) && v > 0) rs->vocab_fanout = (int)v;
+        uint32_t seeds = lp_json_get(j, voc, "seeds");
+        if (seeds != LP_JSON_NONE && lp_json_kind(j, seeds) == LP_JSON_ARRAY) {
+            uint32_t ns = lp_json_count(j, seeds);
+            for (uint32_t i = 0; i < ns && rs->n_seeds < MAX_MOLD_SEEDS; i++) {
+                size_t sl = 0;
+                const char *sv = lp_json_string(j, lp_json_item(j, seeds, i), &sl);
+                if (sv && sl > 0) snprintf(rs->seeds[rs->n_seeds++], 96, "%.*s", (int)sl, sv);
+            }
+        }
+    }
+
+    uint32_t layers = lp_json_get(j, LP_JSON_ROOT, "layers");
+    if (layers != LP_JSON_NONE && lp_json_kind(j, layers) == LP_JSON_ARRAY) {
+        uint32_t nl = lp_json_count(j, layers);
+        size_t li = 0;
+        for (uint32_t i = 0; i < nl && li < MAX_MOLD_LAYERS; i++) {
+            uint32_t lo = lp_json_item(j, layers, i);
+            if (lp_json_kind(j, lo) != LP_JSON_OBJECT) continue;
+            size_t nkv = 1, nh = 0;
+            double kvv = 1.0;
+            if (j_get_num(j, lo, "kv_heads", &kvv) && kvv >= 1.0) nkv = (size_t)kvv;
+            uint32_t ffn = lp_json_get(j, lo, "ffn");
+            size_t ffn_p = (ffn != LP_JSON_NONE)
+                ? parse_op_object(j, ffn, rs, 0)
+                : lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_UNARY, "unary");
+            uint32_t heads = lp_json_get(j, lo, "heads");
+            if (heads != LP_JSON_NONE && lp_json_kind(j, heads) == LP_JSON_ARRAY) {
+                uint32_t nheads = lp_json_count(j, heads);
+                for (uint32_t h = 0; h < nheads && nh < MAX_MOLD_HEADS; h++) {
+                    rs->layer_heads[li][nh++] = parse_op_object(j, lp_json_item(j, heads, h), rs, 0);
+                }
+            }
+            rs->layer_nheads[li] = nh;
+            rs->layer_nkv[li] = nkv;
+            rs->layer_ffn[li] = ffn_p;
+            if (li == 0 && nh > 0) {
+                rs->n_heads = (uint32_t)nh;
+                rs->n_kv_heads = (uint32_t)nkv;
+            }
+            li++;
+            rs->has_explicit_layers = 1;
+        }
+        if (li > 0) rs->n_layers = (uint32_t)li;
+    }
+
+    lp_json_free(j);
 }
 
 void lp_mold_eb_push_full(EdgeBuf *eb, int r, int c, double w, const lp_id *claim_id,
@@ -488,24 +356,16 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
     if (use_frechet && t0) {
         curves = calloc(nv, sizeof(double *));
         clens = calloc(nv, sizeof(size_t));
-        lp_text *tx = lp_text_new(t0);
         for (size_t i = seeded_count; i < nv; i++) {
             const char *s = tokens[i] ? tokens[i] : "";
-            size_t slen = strlen(s), pos = 0, m = 0, cap = 16;
+            size_t slen = strlen(s);
+            size_t cap = slen ? slen : 1u;
             double *pts = malloc(sizeof(double) * 4u * cap);
-            while (pos < slen) {
-                size_t p0 = pos; uint32_t cp = 0;
-                if (!lp_utf8_next((const uint8_t *)s, slen, &pos, &cp)) break;
-                if (m == cap) { cap *= 2u; pts = xrealloc(pts, sizeof(double) * 4u * cap); }
-                lp_ref cr = lp_text_decompose(tx, (const uint8_t *)(s + p0), pos - p0, NULL, NULL);
-                lp_coord_xyzm(&cr.c, pts + m * 4u);
-                m++;
-            }
+            size_t m = slen ? lp_text_scalar_curve(t0, (const uint8_t *)s, slen, pts, cap) : 0u;
             if (m == 0) { memcpy(pts, coords4d + i * 4u, sizeof(double) * 4u); m = 1; }
             curves[i] = pts;
             clens[i] = m;
         }
-        lp_text_free(tx);
     }
 
     const size_t WIN = 24u, TOPK = 6u;

@@ -257,12 +257,14 @@ void weighed(Ctx *c, const Firmware *fw, Claim *cl, int n){
 }
 int cmd_hop(int argc, char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL; int limit = 24, fan = -1, a = 1; double k = -1;
-    for (; a < argc - 1 && argv[a][0] == '-' && argv[a][1]; a++) {
-        if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
+    for (; a < argc && argv[a][0] == '-' && argv[a][1]; a++) {
+        if (!strcmp(argv[a], "--")) { a++; break; }
+        else if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
         else if (!strcmp(argv[a], "-n") && a + 1 < argc) limit = atoi(argv[++a]);
         else if (!strcmp(argv[a], "--firmware") && a + 1 < argc) fwp = argv[++a];
         else if (!strcmp(argv[a], "--fan") && a + 1 < argc) fan = atoi(argv[++a]);      /* to measure: over the firmware's */
         else if (!strcmp(argv[a], "--k") && a + 1 < argc) k = atof(argv[++a]);
+        else { fprintf(stderr, "hop: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
     Firmware fw = firmware_for(fwp, FW_HOP); if (fan < 0) fan = fw.fan; if (k < 0) k = fw.k;
     if (a >= argc || (argc - a != 1 && argc - a != 3)) {
@@ -423,10 +425,12 @@ static void found_put(Found *f, const lp_id *id, int of){
     f->id[f->n] = *id; f->of[f->n++] = of; }
 int cmd_translate(int argc, char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL; int limit = 4, a = 1;
-    for (; a < argc - 1 && argv[a][0] == '-' && argv[a][1]; a++) {
-        if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
+    for (; a < argc && argv[a][0] == '-' && argv[a][1]; a++) {
+        if (!strcmp(argv[a], "--")) { a++; break; }
+        else if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
         else if (!strcmp(argv[a], "-n") && a + 1 < argc) limit = atoi(argv[++a]);
         else if (!strcmp(argv[a], "--firmware") && a + 1 < argc) fwp = argv[++a];
+        else { fprintf(stderr, "translate: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
     Firmware fw = firmware_for(fwp, FW_TRANSLATE); int fan = fw.fan; read_k = fw.k;
     if (argc - a < 3) { fprintf(stderr, "usage: laplace translate [-d conninfo] [-n concepts] word from to...\n       languages as the resources write them: en de fr ja\n"); return 2; }

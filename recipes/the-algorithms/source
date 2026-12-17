@@ -1,0 +1,9 @@
+name the-algorithms
+# TheAlgorithms (pinned Python and C repositories, MIT License): canonical algorithm implementations
+# parsed via Tree-sitter ASTs (function declarations, signatures, implementations) plus category index.
+witness TheAlgorithms Canonical Algorithm Corpus
+class UserCuratedResource
+root $LAPLACE_DATA/TheAlgorithms
+files $LAPLACE_DATA/TheAlgorithms/projection/src
+files $LAPLACE_DATA/TheAlgorithms/projection/catalog.tsv
+after unicode

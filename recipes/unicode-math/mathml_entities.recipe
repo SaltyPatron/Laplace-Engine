@@ -1,0 +1,9 @@
+name unicode-math-entities
+match mathml_entities.tsv
+tier row by \n
+header
+tier field by \t
+thing row symbol
+content symbol entity
+relation "MathML entity" entity
+attest row entity

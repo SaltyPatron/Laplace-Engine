@@ -1,0 +1,11 @@
+name oeis-sequences
+match sequences.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id name prefix terms
+relation "definition" name
+relation "sequence prefix" prefix
+relation "sequence terms" terms
+attest row name prefix terms

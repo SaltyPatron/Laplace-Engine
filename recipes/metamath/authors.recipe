@@ -1,0 +1,10 @@
+name metamath-authors
+match authors.tsv
+tier row by \n
+header
+tier field by \t
+thing row label
+content label author date
+relation "author" author
+relation "contribution date" date
+attest row author date

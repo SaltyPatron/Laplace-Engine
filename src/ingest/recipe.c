@@ -398,7 +398,7 @@ static int source_parse(const char *path, Source *s, int metadata){
         else if (!strcmp(tok, "held")) rest_of(s->held, sizeof s->held);
         else if (!strcmp(tok, "called")) { char *v = strtok(NULL, "\r\n"); while (v && (*v == ' ' || *v == '\t')) v++; if (v) snprintf(s->called, sizeof s->called, "%s", v); }
         else if (!strcmp(tok, "after")) while ((tok = strtok(NULL, " \t\r\n")) && s->nafter < 16) snprintf(s->after[s->nafter++], 64, "%s", tok);
-        else if (!strcmp(tok, "except")) while ((tok = strtok(NULL, " \t\r\n")) && s->nexcept < 8) snprintf(s->except[s->nexcept++], 128, "%s", tok);
+        else if (!strcmp(tok, "except")) while ((tok = strtok(NULL, " \t\r\n")) && s->nexcept < 64) snprintf(s->except[s->nexcept++], 128, "%s", tok);
         else if (!strcmp(tok,"prefer")) {
             char *preferred=strtok(NULL," \t\r\n"), *over=strtok(NULL," \t\r\n"), *fallback=strtok(NULL," \t\r\n");
             int valid=s->nprefer<8 && preferred && over && fallback && !strcmp(over,"over") &&

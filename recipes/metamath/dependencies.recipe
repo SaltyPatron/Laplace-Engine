@@ -1,0 +1,9 @@
+name metamath-dependencies
+match dependencies.tsv
+tier row by \n
+header
+tier field by \t
+thing row label
+content label uses_label
+relation "proof uses" uses_label
+attest row uses_label

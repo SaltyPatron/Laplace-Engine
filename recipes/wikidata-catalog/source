@@ -1,0 +1,9 @@
+name wikidata-catalog
+# Wikidata Property Catalog (all P... definitions, datatypes, labels, descriptions) and ontology root classes.
+witness Wikidata Property Catalog
+class UserCuratedResource
+root $LAPLACE_DATA/Wikidata/cartridges/catalog
+files $LAPLACE_DATA/Wikidata/cartridges/catalog/entities.jsonl
+files $LAPLACE_DATA/Wikidata/cartridges/catalog/qualifiers.tsv
+files $LAPLACE_DATA/Wikidata/cartridges/catalog/deprecated.tsv
+after unicode iso-639

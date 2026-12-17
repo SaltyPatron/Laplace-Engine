@@ -46,6 +46,8 @@ int cmd_model(int argc, char **argv);
 int cmd_mold(int argc, char **argv);
 int cmd_render_source(int argc, char **argv);
 int cmd_math(int argc, char **argv);
+int cmd_math_cache(int argc, char **argv);
+int cmd_proof(int argc, char **argv);
 int cmd_held(int argc, char **argv);                                  /* provenance.c: who said a claim, a walk up from it to the trunks that hold it */
 int cmd_replay(int argc, char **argv);                                /* provenance.c: standings from containment alone, against the recorded */
 int cmd_structure(int argc, char **argv);
@@ -141,7 +143,7 @@ typedef struct {
     double room;                                      /* what it takes in the database, in times what its files hold, as measured (0: not measured) */
     int tier0;                                        /* it records every codepoint, tier 0 (its source file says tier0): the Unicode source, first */
     char after[16][64]; int nafter;                   /* the sources it comes after */
-    char except[8][128]; int nexcept;                 /* files of its roots that are not the source */
+    char except[64][128]; int nexcept;                /* files of its roots that are not the source */
     struct { char preferred[128], fallback[128]; } prefer[8]; int nprefer; /* sibling representations, preferred when present */
     char files[16][512]; int nfiles;                  /* the files it is, by pattern, when it is not everything under a root; a directory is every file under it */
     char zip_pattern[128], zip_members[128];           /* declared ZIP container and member names */

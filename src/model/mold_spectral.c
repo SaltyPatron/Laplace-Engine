@@ -646,20 +646,12 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
     double **tok_curves = calloc(n, sizeof(double *));
     size_t *tok_lens = calloc(n, sizeof(size_t));
     if (t0) {
-        lp_text *cp_tx = lp_text_new(t0);
         for (size_t i = 0; i < n; i++) {
             const char *s = (spec->tokens && spec->tokens[i]) ? spec->tokens[i] : "";
-            size_t slen = strlen(s), pos = 0, m = 0, mcap = 16;
-            double *c4 = malloc(sizeof(double) * 4u * mcap);
-            while (pos < slen) {
-                size_t p0 = pos;
-                uint32_t cp = 0;
-                if (!lp_utf8_next((const uint8_t *)s, slen, &pos, &cp)) break;
-                if (m == mcap) { mcap *= 2u; c4 = xrealloc(c4, sizeof(double) * 4u * mcap); }
-                lp_ref cr = lp_text_decompose(cp_tx, (const uint8_t *)(s + p0), pos - p0, NULL, NULL);
-                lp_coord_xyzm(&cr.c, c4 + m * 4u);
-                m++;
-            }
+            size_t slen = strlen(s);
+            size_t cap = slen ? slen : 1u;
+            double *c4 = malloc(sizeof(double) * 4u * cap);
+            size_t m = slen ? lp_text_scalar_curve(t0, (const uint8_t *)s, slen, c4, cap) : 0u;
             if (m == 0) {
                 memcpy(c4, anchors4d + i * 4u, sizeof(double) * 4u);
                 m = 1;
@@ -667,7 +659,6 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
             tok_curves[i] = c4;
             tok_lens[i] = m;
         }
-        if (cp_tx) lp_text_free(cp_tx);
     } else {
         for (size_t i = 0; i < n; i++) {
             tok_curves[i] = malloc(sizeof(double) * 4u);
@@ -746,11 +737,10 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
     }
 
     if (lp_gram_schmidt(vecs, target_rank, n) != 0) {
-        double *basis_chk = malloc(sizeof(double) * target_rank * n);
-        size_t unit_seed = 0;
+        double *basis_chk = calloc(target_rank * n, sizeof(double));
+        size_t basis_n = 0, unit_seed = 0;
         for (size_t c = 0; c < target_rank; c++) {
             double *vc = vecs + c * n;
-            double *qc = basis_chk + c * n;
             for (int attempt = 0; ; attempt++) {
                 if (attempt > 0) {
                     if (attempt <= 32) {
@@ -761,22 +751,8 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
                         unit_seed++;
                     }
                 }
-                memcpy(qc, vc, sizeof(double) * n);
-                for (int pass = 0; pass < 2; pass++) {
-                    for (size_t prev = 0; prev < c; prev++) {
-                        const double *qp = basis_chk + prev * n;
-                        double dot = 0.0;
-                        for (size_t i = 0; i < n; i++) dot += qc[i] * qp[i];
-                        for (size_t i = 0; i < n; i++) qc[i] -= dot * qp[i];
-                    }
-                }
-                double n2 = 0.0;
-                for (size_t i = 0; i < n; i++) n2 += qc[i] * qc[i];
-                if (n2 > 1e-18) {
-                    double inv = 1.0 / sqrt(n2);
-                    for (size_t i = 0; i < n; i++) qc[i] *= inv;
+                if (lp_qr_basis_append(basis_chk, &basis_n, target_rank, n, vc, 1e-9, NULL) == 1)
                     break;
-                }
             }
         }
         if (lp_gram_schmidt(vecs, target_rank, n) != 0) {

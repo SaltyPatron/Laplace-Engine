@@ -35,8 +35,14 @@ Attested *lp_provenance_of(PGconn *pg,const lp_id *claims,size_t n,int files,int
     PGresult *q=db_call(pg,files?LP_SQL_ATTESTED_ALL:LP_SQL_ATTESTED_WITNESS,&args);
     int count=PQntuples(q);Attested *rows=calloc((size_t)(count?count:1),sizeof *rows);
     if(!rows){perror("provenance rows");exit(1);}
-    for(int i=0;i<count;i++)rows[i]=(Attested){*col_id(q,i,0),*col_id(q,i,1),col_f64(q,i,2),col_f64(q,i,3),
-        col_f64(q,i,4),PQgetisnull(q,i,5)?0u:(uint32_t)col_i32(q,i,5),col_f64(q,i,6),col_bool(q,i,7)};
+    for(int i=0;i<count;i++)rows[i]=(Attested){
+        .claim=*col_id(q,i,0),.trunk=*col_id(q,i,1),
+        .games=col_f64(q,i,2),.tokens=col_f64(q,i,3),.score=col_f64(q,i,4),
+        .position=PQgetisnull(q,i,5)?0u:(uint32_t)col_i32(q,i,5),
+        .trust=col_f64(q,i,6),.witness=col_bool(q,i,7),
+        .lineage=*col_id(q,i,1),.has_lineage=0
+    };
+    if(count>0)witness_resolve_lineage(pg,rows,count);
     *nout=count;PQclear(q);args_free(&args);return rows;
 }
 static void print_rows(PGconn *pg,const lp_id *claims,size_t n,int files,FILE *out){

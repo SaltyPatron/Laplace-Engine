@@ -15,7 +15,8 @@ thing * site title
 type language language node
 empty []
 # Omit dump revision counters, numeric IDs, datavalue type tags, and statement GUIDs ('$').
-omit pageid ns lastrevid modified hash numeric-id statements badges entity-type datatype datavalue.type qualifiers qualifiers-order references
+# Keep record.datatype on Property entities (e.g. P2534 -> math); omit snak-level datatype.
+omit pageid ns lastrevid modified hash numeric-id statements badges entity-type mainsnak.datatype datavalue.type qualifiers qualifiers-order references
 when id matches [$]
 omit id
 always
@@ -23,14 +24,15 @@ content *
 
 value - type rank snaktype property
 
-# Direct [Q937, P31, Q5] triples for value statements.
-attest record type
-when snaktype is value
-relate mainsnak property to datavalue/value/id of ^record
-relate mainsnak property to datavalue/value/text of ^record
-relate mainsnak property to datavalue/value/time of ^record
-relate mainsnak property to datavalue/value/amount of ^record
-relate mainsnak property to datavalue/value of ^record
+# Direct [Q937, P31, Q5] triples for non-deprecated value statements, plus Property datatype.
+relation "Wikidata datatype" datatype
+attest record type datatype
+when rank is-not deprecated
+relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/id of ^record
+relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/text of ^record
+relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/time of ^record
+relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/amount of ^record
+relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value of ^record
 always
 
 # Distinct language-qualified labels, descriptions (definitions), aliases, and paired sitelinks.

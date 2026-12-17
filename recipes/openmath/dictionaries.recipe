@@ -1,0 +1,13 @@
+name openmath-dictionaries
+match dictionaries.tsv
+tier row by \n
+header
+tier field by \t
+thing row url
+content url name description version date status
+relation "label" name
+relation "definition" description
+relation "dictionary version" version
+relation "publication date" date
+relation "OpenMath status" status
+attest row name description version date status

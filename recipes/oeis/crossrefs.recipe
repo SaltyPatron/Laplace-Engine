@@ -1,0 +1,9 @@
+name oeis-crossrefs
+match crossrefs.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id reference
+relation "references sequence" reference
+attest row reference

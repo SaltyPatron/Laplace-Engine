@@ -1,0 +1,3 @@
+name the-algorithms-python
+match *.py *.pyi
+like workspace-python

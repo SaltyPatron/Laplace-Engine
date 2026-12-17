@@ -1,0 +1,9 @@
+name openmath-fmp-uses
+match fmp_uses.tsv
+tier row by \n
+header
+tier field by \t
+thing row expression
+content expression symbol
+relation "uses OpenMath symbol" symbol
+attest row symbol

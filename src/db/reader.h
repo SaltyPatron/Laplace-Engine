@@ -150,16 +150,28 @@ static inline size_t path_into(Ids *ids, lp_path p){ size_t n = lp_path_len(p); 
 /* 32 hexadecimal digits back to the ID, ending the field: 0 when they are not. */
 static inline int id_parse(const char *s, lp_id *out){ return lp_id_unhex(s, out) && (s[32] == 0 || s[32] == '\t' || s[32] == '\n'); }
 
+typedef struct {
+    char *pathname;
+    char *filename;
+    char *syntax;
+    int   is_file;
+} ReaderFileMeta;
+void reader_file_meta_free(ReaderFileMeta *m);
+
 /* Entities back to their text: paths fetched one level at a time for every entity at once, expanded here down to tier 0. */
 Reader *reader_new(PGconn *pg);
 void    reader_free(Reader *);
 void    reader_want(Reader *, const lp_id *id);                       /* queue an entity; fetched by the next reader_text */
 void    reader_prefetch(Reader *, const lp_id *ids, size_t count, size_t limit); /* selected display prefixes, one shared frontier at a time */
 void    reader_prefetch_direct(Reader *, const lp_id *ids, size_t count); /* fetch 1-level direct path children only (zero recursive text expansion) */
+void    reader_prefetch_closure(Reader *, const lp_id *ids, size_t count, int max_depth, uint32_t said_skip_mask); /* BFS prefetch of child subtrees skipping said bits */
 char   *reader_full_text(Reader *,const lp_id *,size_t *length);     /* raw byte length, NULL on a missing path */
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */
+char   *reader_text_masked(Reader *, const lp_id *id, size_t limit, uint32_t said_skip_mask); /* realize text skipping custom LP_SAID_* bits */
 uint64_t reader_trips(const Reader *);                                /* round trips made */
-int reader_is_tuple(Reader *, const lp_id *id);
+int     reader_is_tuple(Reader *, const lp_id *id);
+const lp_realize_child *reader_children(Reader *, const lp_id *id, size_t *out_n, uint64_t *out_mask); /* full raw (id, run, said) children & w0 mask */
 size_t  reader_parts(Reader *, const lp_id *id, lp_id *out, size_t cap); /* an entity's constituents, runs written out; 0 for an atom or nothing recorded */
+int     reader_file_meta(Reader *, const lp_id *id, ReaderFileMeta *out); /* unwrap file -> metadata -> packaging -> pathname/filename/syntax */
 
 #endif

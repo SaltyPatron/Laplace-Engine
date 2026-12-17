@@ -6,14 +6,24 @@
 #include "chess/chess_search.h"
 #include "chess/chess_tablebase.h"
 #include "laplace_config.h"
+#include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static pthread_mutex_t abi_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
 static char abi_recipes[4096], abi_grammars[4096], abi_ucd[4096], abi_firmware[4096];
 static char abi_manifest[4096], abi_data[4096], abi_work[4096];
 static int abi_threads = 0;
 static int abi_trace_enabled = 0;
+
+static void abi_set_env(const char *k, const char *v){
+#ifdef _WIN32
+    _putenv_s(k, v ? v : "");
+#else
+    setenv(k, v ? v : "", 1);
+#endif
+}
 
 const char *laplace_recipes(void){
     if (abi_recipes[0]) return abi_recipes;
@@ -63,13 +73,21 @@ static int authority_preflight(const LpEngineAuthorityScope *auth, uint32_t need
     return 0;
 }
 
-static void resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, size_t cap){
+static int resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, size_t cap, char *err, size_t err_cap){
     if (req->firmware_path && *req->firmware_path) {
         snprintf(buf, cap, "%s", req->firmware_path);
-        return;
+        return 0;
     }
+    pthread_mutex_lock(&abi_cfg_mu);
     const char *base = abi_firmware[0] ? abi_firmware : firmware_path();
-    if (req->model_name && *req->model_name) {
+    char base_copy[4096];
+    snprintf(base_copy, sizeof base_copy, "%s", base ? base : "");
+    pthread_mutex_unlock(&abi_cfg_mu);
+
+    if (req->model_name && *req->model_name &&
+        strcmp(req->model_name, "laplace") != 0 &&
+        strcmp(req->model_name, "default") != 0 &&
+        strcmp(req->model_name, "program") != 0) {
         int safe_name = 1;
         for (const char *p = req->model_name; *p; p++) {
             unsigned char ch = (unsigned char)*p;
@@ -79,23 +97,28 @@ static void resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, siz
                 break;
             }
         }
-        if (safe_name) {
-            char cand[4200];
-            snprintf(cand, sizeof cand, "%s", base);
-            char *slash = strrchr(cand, '/'), *bslash = strrchr(cand, '\\');
-            if (bslash > slash) slash = bslash;
-            if (slash) {
-                snprintf(slash + 1, sizeof cand - (size_t)(slash + 1 - cand), "%s.firmware", req->model_name);
-                FILE *probe = fopen(cand, "rb");
-                if (probe) {
-                    fclose(probe);
-                    snprintf(buf, cap, "%s", cand);
-                    return;
-                }
+        if (!safe_name) {
+            if (err && err_cap) snprintf(err, err_cap, "invalid model_name firmware identifier: %s", req->model_name);
+            return 2;
+        }
+        char cand[4200];
+        snprintf(cand, sizeof cand, "%s", base_copy);
+        char *slash = strrchr(cand, '/'), *bslash = strrchr(cand, '\\');
+        if (bslash > slash) slash = bslash;
+        if (slash) {
+            snprintf(slash + 1, sizeof cand - (size_t)(slash + 1 - cand), "%s.firmware", req->model_name);
+            FILE *probe = fopen(cand, "rb");
+            if (probe) {
+                fclose(probe);
+                snprintf(buf, cap, "%s", cand);
+                return 0;
             }
         }
+        if (err && err_cap) snprintf(err, err_cap, "unknown firmware profile for model_name '%s'", req->model_name);
+        return 2;
     }
-    snprintf(buf, cap, "%s", base);
+    snprintf(buf, cap, "%s", base_copy);
+    return 0;
 }
 
 static PGconn *ensure_pg_locked(LpEngineHandle *h){
@@ -115,6 +138,7 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
         if (err && err_cap && !err[0]) snprintf(err, err_cap, "configuration initialization failed");
         return NULL;
     }
+    pthread_mutex_lock(&abi_cfg_mu);
     if (cfg) {
         if (cfg->tier0_path || cfg->flags_path || cfg->highway_path || cfg->chess_path) {
             lp_configure_caches(cfg->tier0_path, cfg->flags_path, cfg->highway_path, cfg->chess_path, 1);
@@ -126,6 +150,7 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
         if (cfg->chess_firmware_path && *cfg->chess_firmware_path) {
             FILE *cf = fopen(cfg->chess_firmware_path, "rb");
             if (!cf) {
+                pthread_mutex_unlock(&abi_cfg_mu);
                 if (err && err_cap) snprintf(err, err_cap, "chess_firmware_path not found: %s", cfg->chess_firmware_path);
                 return NULL;
             }
@@ -134,22 +159,36 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
         }
         if (cfg->syzygy_path && *cfg->syzygy_path) {
             if (!os_is_dir(cfg->syzygy_path)) {
+                pthread_mutex_unlock(&abi_cfg_mu);
                 if (err && err_cap) snprintf(err, err_cap, "syzygy_path directory not found: %s", cfg->syzygy_path);
                 return NULL;
             }
             lp_tablebase_set_dir(cfg->syzygy_path);
         }
-        if (cfg->manifest_path && *cfg->manifest_path) snprintf(abi_manifest, sizeof abi_manifest, "%s", cfg->manifest_path);
-        if (cfg->data_path && *cfg->data_path) snprintf(abi_data, sizeof abi_data, "%s", cfg->data_path);
-        if (cfg->work_path && *cfg->work_path) snprintf(abi_work, sizeof abi_work, "%s", cfg->work_path);
-        if (cfg->threads > 0) abi_threads = cfg->threads;
+        if (cfg->manifest_path && *cfg->manifest_path) {
+            snprintf(abi_manifest, sizeof abi_manifest, "%s", cfg->manifest_path);
+            abi_set_env("LAPLACE_MANIFEST", abi_manifest);
+        }
+        if (cfg->data_path && *cfg->data_path) {
+            snprintf(abi_data, sizeof abi_data, "%s", cfg->data_path);
+            abi_set_env("LAPLACE_DATA", abi_data);
+        }
+        if (cfg->work_path && *cfg->work_path) {
+            snprintf(abi_work, sizeof abi_work, "%s", cfg->work_path);
+            abi_set_env("LAPLACE_WORK", abi_work);
+        }
+        if (cfg->threads > 0) {
+            abi_threads = cfg->threads;
+            omp_set_num_threads(abi_threads);
+        }
         abi_trace_enabled = cfg->abi_trace ? 1 : os_config()->abi_trace;
     } else {
         abi_trace_enabled = os_config()->abi_trace;
     }
     tier0_open(NULL);
     table_init();
-    ctx_open(1);
+    ctx_open(abi_threads > 0 ? abi_threads : 1);
+    pthread_mutex_unlock(&abi_cfg_mu);
 
     LpEngineHandle *h = calloc(1, sizeof *h);
     if (!h) {
@@ -224,7 +263,12 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     if (auth_rc) { out->status_code = auth_rc; return auth_rc; }
 
     char fw_path[4200];
-    resolve_firmware_path(req, fw_path, sizeof fw_path);
+    int rrc = resolve_firmware_path(req, fw_path, sizeof fw_path, out->error, sizeof out->error);
+    if (rrc) {
+        out->status_code = rrc;
+        snprintf(out->disposition, sizeof out->disposition, "error: unknown firmware");
+        return rrc;
+    }
     Firmware *fw = calloc(1, sizeof *fw);
     if (!fw) {
         out->status_code = 1;

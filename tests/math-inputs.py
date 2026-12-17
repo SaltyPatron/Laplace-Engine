@@ -115,6 +115,21 @@ def check_lean_equations(command, folder):
         r"| first => 0\n  | second => let x := 1; x", "| .red | .blue => false",
         ":= by exact (fun h => h) le_rfl", ":= by trivial"], facts
 
+    # Mathlib4 real-world edge cases: doc comments in attributes, nested doc comments
+    # in block comments, nested s!"..." interpolated strings, and Lean $x antiquotations in comments.
+    mathlib_edge = folder / "mathlib_edge.lean"
+    mathlib_edge.write_bytes((
+        "/-\n/-! ### Commented section -/\n/-- nested doc -/\n-/\n"
+        "--   | `(∑ᶠ $p) =>\n--     `(finsum fun $x => x)\n"
+        "@[to_additive /-- See also `add_edge'`. -/]\n"
+        'def formatImports (xs : List String) : String :=\n  s!"{xs.map (s!"public import {·}")}"\n'
+        "theorem edge_ok : True := by trivial\n"
+    ).encode())
+    _, edge_facts = inspect(command, mathlib_edge)
+    assert [v for _, r, v in edge_facts if r == "declared identifier"] == ["formatImports", "edge_ok"], edge_facts
+    assert all(r != "imported module" for _, r, _ in edge_facts), edge_facts
+    assert all(r != "formula" for _, r, _ in edge_facts), edge_facts
+
 
 def check_text(command, folder):
     lean, tex, plain = (folder / ("snippet." + ext) for ext in ("lean", "tex", "txt"))

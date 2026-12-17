@@ -1,0 +1,11 @@
+name openmath-fmps
+match fmps.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id head_symbol expression
+relation "formal property" expression
+relation "top operator" head_symbol
+attest row expression
+attest row head_symbol of expression

@@ -60,6 +60,7 @@ module.exports = grammar({
 
     _attr_token: $ => choice(
       $.doc_comment,
+      $.interpolated_string,
       $.string_literal,
       $.char_literal,
       $.qualified_identifier,
@@ -200,7 +201,7 @@ module.exports = grammar({
     )),
     _pattern_token: $ => choice(
       $.delimited, $._projection, $.qualified_identifier, $.identifier,
-      $.number_literal, $.string_literal, $.char_literal, ',', '@', '+', '-', '::'
+      $.number_literal, $.interpolated_string, $.string_literal, $.char_literal, ',', '@', '+', '-', '::'
     ),
 
     // Keep the delimiters and their interior on separate paths so an
@@ -218,6 +219,7 @@ module.exports = grammar({
       $.delimited,
       $._projection,
       $.sorry,
+      $.interpolated_string,
       $.string_literal,
       $.char_literal,
       $.number_literal,
@@ -230,6 +232,7 @@ module.exports = grammar({
       $.delimited,
       $._projection,
       $.sorry,
+      $.interpolated_string,
       $.string_literal,
       $.char_literal,
       $.number_literal,
@@ -262,6 +265,15 @@ module.exports = grammar({
       /0[oO][0-7_]+/,
       /[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?/
     )),
+
+    interpolated_string: $ => seq(
+      token(prec(2, /[A-Za-z_][A-Za-z0-9_]*!"/)),
+      repeat(choice(
+        token.immediate(/(?:[^"\\{]|\\.)+/),
+        seq(token.immediate('{'), optional($.group_contents), '}'),
+      )),
+      token.immediate('"'),
+    ),
 
     string_literal: _ => token(/"(?:[^"\\]|\\.)*"/),
     char_literal: _ => token(prec(1, /'(?:[^'\\\r\n]|\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.))'/)),

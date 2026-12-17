@@ -1,0 +1,13 @@
+name wikidata-math
+# Wikidata Mathematics and Algorithms Cartridge: theorems, conjectures, equations, functions,
+# constants, algorithms, data structures, defining formulas (P2534), formula symbol bindings (P7235/P9758),
+# time/space complexities (P3752-P3756), and external math authority crosswalks (DLMF, OEIS, ProofWiki,
+# MathWorld, nLab, PlanetMath, Encyclopedia of Mathematics) with 1-hop property/class closure.
+witness Wikidata Mathematics and Algorithms
+class UserCuratedResource
+root $LAPLACE_DATA/Wikidata/cartridges/mathematics
+files $LAPLACE_DATA/Wikidata/cartridges/mathematics/entities.jsonl
+files $LAPLACE_DATA/Wikidata/cartridges/mathematics/qualifiers.tsv
+files $LAPLACE_DATA/Wikidata/cartridges/mathematics/deprecated.tsv
+files $LAPLACE_DATA/Wikidata/cartridges/mathematics/formulas.tex
+after unicode iso-639 openmath unicode-math wikidata-catalog

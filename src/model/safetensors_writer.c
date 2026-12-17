@@ -66,9 +66,11 @@ int lp_st_writer_add_meta(lp_st_writer *w, const char *key, const char *value){
         w->meta = nm;
         w->cap_meta = nc;
     }
-    w->meta[w->nmeta].key = strdup(key);
-    w->meta[w->nmeta].val = strdup(value);
-    if (!w->meta[w->nmeta].key || !w->meta[w->nmeta].val) return -1;
+    char *kdup = strdup(key);
+    char *vdup = strdup(value);
+    if (!kdup || !vdup) { free(kdup); free(vdup); return -1; }
+    w->meta[w->nmeta].key = kdup;
+    w->meta[w->nmeta].val = vdup;
     w->nmeta++;
     return 0;
 }
@@ -87,17 +89,22 @@ int lp_st_writer_add_tensor(lp_st_writer *w,
                             const uint64_t *dims,
                             uint32_t ndim,
                             const void *data){
-    if (!w || !name || !dims || ndim == 0 || ndim > LP_TENSOR_MAX_DIMS || !data) return -1;
+    if (!w || !name || !*name || !strcmp(name, "__metadata__") || !dims || ndim == 0 || ndim > LP_TENSOR_MAX_DIMS || !data) return -1;
+    for (size_t i = 0; i < w->ntensors; i++) {
+        if (w->tensors[i].name && strcmp(w->tensors[i].name, name) == 0) return -1;
+    }
     const char *dname = NULL;
     size_t esz = st_dtype_size(dtype, &dname);
     if (esz == 0) return -1;
 
     size_t nel = 1u;
     for (uint32_t i = 0; i < ndim; i++) {
-        if (dims[i] == 0) return -1;
+        if (dims[i] == 0 || dims[i] > (uint64_t)(SIZE_MAX / nel)) return -1;
         nel *= (size_t)dims[i];
     }
+    if (nel > SIZE_MAX / esz) return -1;
     size_t nbytes = nel * esz;
+    if ((uint64_t)nbytes > UINT64_MAX - w->data_cursor) return -1;
 
     if (w->ntensors == w->cap_tensors) {
         size_t nc = w->cap_tensors ? w->cap_tensors * 2u : 32u;
@@ -107,13 +114,15 @@ int lp_st_writer_add_tensor(lp_st_writer *w,
         w->cap_tensors = nc;
     }
 
+    char *ndup = strdup(name);
+    if (!ndup) return -1;
     void *copy = malloc(nbytes);
-    if (!copy) return -1;
+    if (!copy) { free(ndup); return -1; }
     memcpy(copy, data, nbytes);
 
     StTensor *t = &w->tensors[w->ntensors++];
     memset(t, 0, sizeof *t);
-    t->name = strdup(name);
+    t->name = ndup;
     t->dtype = dtype;
     t->ndim = ndim;
     for (uint32_t i = 0; i < ndim; i++) t->dims[i] = dims[i];
@@ -122,7 +131,7 @@ int lp_st_writer_add_tensor(lp_st_writer *w,
     t->data = copy;
     t->nbytes = nbytes;
     w->data_cursor = t->offset_end;
-    return t->name ? 0 : -1;
+    return 0;
 }
 
 int lp_st_writer_finalize(lp_st_writer *w){

@@ -1,0 +1,3 @@
+name mathlib4-markdown
+match *.md *.markdown
+like markdown

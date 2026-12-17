@@ -1,0 +1,9 @@
+name unicode-math-aliases
+match tex_aliases.tsv
+tier row by \n
+header
+tier field by \t
+thing row symbol
+content symbol command
+relation "LaTeX notation" command
+attest row command

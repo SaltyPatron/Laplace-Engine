@@ -1,0 +1,11 @@
+name the-algorithms-catalog
+match catalog.tsv
+tier row by \n
+header
+tier field by \t
+thing row algorithm
+content algorithm category language path
+relation "algorithm category" category
+relation "programming language" language
+relation "source file" path
+attest row category language path

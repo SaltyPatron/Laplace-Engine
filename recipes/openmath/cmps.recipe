@@ -1,0 +1,9 @@
+name openmath-cmps
+match cmps.tsv
+tier row by \n
+header
+tier field by \t
+thing row id
+content id statement
+relation "mathematical property" statement
+attest row statement

@@ -1,0 +1,9 @@
+name oeis
+# On-Line Encyclopedia of Integer Sequences (OEIS): ~380,000+ named integer sequences (A-numbers),
+# mathematical definitions, canonical initial term prefixes, and inter-sequence cross-references
+# bridging directly to Wikidata P829.
+witness On-Line Encyclopedia of Integer Sequences
+class UserCuratedResource
+root $LAPLACE_DATA/OEIS
+files $LAPLACE_DATA/OEIS/projection/*.tsv
+after unicode

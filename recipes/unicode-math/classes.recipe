@@ -1,0 +1,13 @@
+name unicode-math-classes
+match classes.tsv
+tier row by \n
+header
+tier field by \t
+thing row symbol
+content symbol codepoint math_class math_class_name general_category unicode_name
+relation "Unicode codepoint" codepoint
+relation "Unicode math class" math_class
+relation "math class name" math_class_name
+relation "Unicode general category" general_category
+relation "Unicode name" unicode_name
+attest row codepoint math_class math_class_name general_category unicode_name

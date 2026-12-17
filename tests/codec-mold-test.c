@@ -1,6 +1,8 @@
 #include "codecs.h"
 #include "model/model.h"
+#include "model/safetensors_writer.h"
 #include "laplace_config.h"
+#include "laplace/json.h"
 #include "laplace/os.h"
 #include "laplace/tensor.h"
 #include <assert.h>
@@ -539,44 +541,57 @@ static void test_mold_gguf_export(void){
 }
 
 static void check_safetensors_file(const char *path, int expect_tied){
-    FILE *f = fopen(path, "rb");
-    assert(f != NULL);
-    uint8_t hlen8[8];
-    assert(fread(hlen8, 1, 8, f) == 8);
+    size_t fsz = 0;
+    const uint8_t *mapped = lp_map_file(path, 0, &fsz);
+    assert(mapped != NULL && fsz > 16);
+
+    /* Validate structurally via canonical Native SafeTensors + JSON parsers (zero strstr shortcuts). */
+    lp_safetensors *st = lp_safetensors_open(mapped, fsz);
+    assert(st != NULL);
+    assert(lp_safetensors_find(st, "model.embed_tokens.weight") >= 0);
+    assert(lp_safetensors_find(st, "model.layers.0.self_attn.q_proj.weight") >= 0);
+    assert(lp_safetensors_find(st, "model.layers.1.mlp.gate_proj.weight") >= 0);
+    if (expect_tied) assert(lp_safetensors_find(st, "lm_head.weight") < 0);
+    else assert(lp_safetensors_find(st, "lm_head.weight") >= 0);
+
     uint64_t hlen = 0;
-    for (int k = 0; k < 8; k++) hlen |= ((uint64_t)hlen8[k]) << (k * 8);
-    assert(hlen > 64 && (hlen % 8u) == 0);
+    for (int k = 0; k < 8; k++) hlen |= ((uint64_t)mapped[k]) << (k * 8);
+    assert(hlen > 64 && (hlen % 8u) == 0 && 8u + hlen <= fsz);
 
-    char *hdr = malloc((size_t)hlen + 1u);
-    assert(fread(hdr, 1, (size_t)hlen, f) == (size_t)hlen);
-    hdr[hlen] = 0;
+    lp_json *j = lp_json_parse((const char *)(mapped + 8), (size_t)hlen);
+    assert(j != NULL && lp_json_kind(j, LP_JSON_ROOT) == LP_JSON_OBJECT);
+    uint32_t meta = lp_json_get(j, LP_JSON_ROOT, "__metadata__");
+    assert(meta != LP_JSON_NONE && lp_json_kind(j, meta) == LP_JSON_OBJECT);
+    const char *fbp = lp_json_string(j, lp_json_get(j, meta, "laplace.mold.fisher_total_bp"), NULL);
+    const char *rwb = lp_json_string(j, lp_json_get(j, meta, "laplace.mold.raw_weight_bytes_retained"), NULL);
+    assert(fbp && strcmp(fbp, "10000") == 0);
+    assert(rwb && strcmp(rwb, "0") == 0);
 
-    assert(fseek(f, 0, SEEK_END) == 0);
-    long fsz = ftell(f);
-    fclose(f);
-
-    assert(strstr(hdr, "\"__metadata__\"") != NULL);
-    assert(strstr(hdr, "\"laplace-blake3-v1\"") != NULL);
-    assert(strstr(hdr, "\"laplace.mold.fisher_total_bp\":\"10000\"") != NULL);
-    assert(strstr(hdr, "\"laplace.mold.raw_weight_bytes_retained\":\"0\"") != NULL);
-    assert(strstr(hdr, "\"model.embed_tokens.weight\"") != NULL);
-    assert(strstr(hdr, "\"model.layers.0.self_attn.q_proj.weight\"") != NULL);
-    assert(strstr(hdr, "\"model.layers.1.mlp.gate_proj.weight\"") != NULL);
-    if (expect_tied) assert(strstr(hdr, "\"lm_head.weight\"") == NULL);
-    else assert(strstr(hdr, "\"lm_head.weight\"") != NULL);
-
-    /* Find highest data_offsets[1] end offset and confirm exact file size == 8 + hlen + max_end */
     uint64_t max_end = 0;
-    const char *p = hdr;
-    while ((p = strstr(p, "\"data_offsets\":[")) != NULL) {
-        p += 16;
+    size_t nt = lp_safetensors_count(st);
+    for (size_t i = 0; i < nt; i++) {
         uint64_t s = 0, e = 0;
-        assert(sscanf(p, "%llu,%llu]", (unsigned long long *)&s, (unsigned long long *)&e) == 2);
+        lp_safetensors_span(st, i, &s, &e);
         assert(e > s);
         if (e > max_end) max_end = e;
     }
-    assert((uint64_t)fsz == 8u + hlen + max_end);
-    free(hdr);
+    assert(fsz == (size_t)(8u + hlen + max_end));
+
+    lp_json_free(j);
+    lp_safetensors_close(st);
+    lp_unmap_file(mapped, fsz);
+
+    /* Guard checks: duplicate tensor names and overflow dimensions must be rejected. */
+    lp_st_writer *gw = lp_st_writer_create("lp_st_guard_tmp.safetensors");
+    assert(gw != NULL);
+    float dummy[4] = { 1, 2, 3, 4 };
+    uint64_t d2[2] = { 2, 2 };
+    uint64_t ovf[2] = { (uint64_t)1 << 33, (uint64_t)1 << 33 };
+    assert(lp_st_writer_add_tensor(gw, "w", LP_DTYPE_F32, d2, 2, dummy) == 0);
+    assert(lp_st_writer_add_tensor(gw, "w", LP_DTYPE_F32, d2, 2, dummy) != 0);
+    assert(lp_st_writer_add_tensor(gw, "__metadata__", LP_DTYPE_F32, d2, 2, dummy) != 0);
+    assert(lp_st_writer_add_tensor(gw, "huge", LP_DTYPE_F32, ovf, 2, dummy) != 0);
+    lp_st_writer_free(gw);
 }
 
 static void test_mold_safetensors_export(void){

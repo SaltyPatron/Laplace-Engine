@@ -52,11 +52,14 @@ int main(int argc, char **argv){
     int want_where = 0;
     int argi = 1;
     while (argi < argc) {
-        if ((!strcmp(argv[argi], "--config") || !strcmp(argv[argi], "-C")) && argi + 1 < argc) {
+        if (!strcmp(argv[argi], "--config") || !strcmp(argv[argi], "-C")) {
+            if (argi + 1 >= argc) { fprintf(stderr, "laplace: missing argument for %s\n", argv[argi]); return 2; }
             cli_config = argv[argi + 1]; argi += 2;
-        } else if (!strcmp(argv[argi], "--profile") && argi + 1 < argc) {
+        } else if (!strcmp(argv[argi], "--profile")) {
+            if (argi + 1 >= argc) { fprintf(stderr, "laplace: missing argument for --profile\n"); return 2; }
             cli_profile = argv[argi + 1]; argi += 2;
-        } else if (!strcmp(argv[argi], "-d") && argi + 1 < argc) {
+        } else if (!strcmp(argv[argi], "-d")) {
+            if (argi + 1 >= argc) { fprintf(stderr, "laplace: missing argument for -d\n"); return 2; }
             cli_db = argv[argi + 1]; argi += 2;
         } else if (!strcmp(argv[argi], "--where")) {
             want_where = 1; argi++;

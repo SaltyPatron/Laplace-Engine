@@ -1,0 +1,13 @@
+name metamath-assertions
+match assertions.tsv
+tier row by \n
+header
+tier field by \t
+thing row label
+content label kind typecode statement section description
+relation "assertion kind" kind
+relation "typecode" typecode
+relation "formal statement" statement
+relation "section heading" section
+relation "definition" description
+attest row kind typecode statement section description

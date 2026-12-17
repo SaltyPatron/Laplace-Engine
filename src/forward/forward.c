@@ -24,11 +24,13 @@ static void show_claim(Reader *rd, const Claim *c, const char *lead){
 }
 int cmd_pull(int argc, char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL; int a = 1; unsigned seed = 0; int seeded = 0, show_times = 0;
-    for (; a < argc - 1 && argv[a][0] == '-' && argv[a][1]; a++) {
-        if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
+    for (; a < argc && argv[a][0] == '-' && argv[a][1]; a++) {
+        if (!strcmp(argv[a], "--")) { a++; break; }
+        else if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
         else if (!strcmp(argv[a], "--firmware") && a + 1 < argc) fwp = argv[++a];
         else if (!strcmp(argv[a], "--seed") && a + 1 < argc) { seed = (unsigned)strtoul(argv[++a], NULL, 10); seeded = 1; }
         else if (!strcmp(argv[a], "--times")) show_times = 1;
+        else { fprintf(stderr, "pull: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
     if (show_times) setenv("LAPLACE_TIMES", "1", 1);
     if (a >= argc) { fprintf(stderr, "usage: laplace pull [-d conninfo] [--firmware FILE] [--seed N] prompt\n"); return 2; }

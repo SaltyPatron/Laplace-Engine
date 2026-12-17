@@ -1,0 +1,9 @@
+name metamath-notation
+match notation.tsv
+tier row by \n
+header
+tier field by \t
+thing row symbol
+content symbol latex
+relation "LaTeX notation" latex
+attest row latex

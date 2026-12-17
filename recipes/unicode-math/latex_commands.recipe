@@ -1,0 +1,12 @@
+name unicode-math-latex
+match latex_commands.tsv
+tier row by \n
+header
+tier field by \t
+thing row symbol
+content symbol command tex_class description
+relation "LaTeX notation" command
+relation "TeX math class" tex_class
+relation "definition" description
+attest row command description
+attest row tex_class of command

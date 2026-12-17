@@ -1,0 +1,9 @@
+name mathlib4-authors
+match authors.tsv
+tier row by \n
+header
+tier field by \t
+thing row module
+content module author
+relation "author" author
+attest row author

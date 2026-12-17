@@ -3,6 +3,8 @@
 #include "forward/ooda.h"
 #include "forward/engine_abi.h"
 #include "chess/chess_rules.h"
+#include "traj_field.h"
+#include "math/proof_search.h"
 #include "chess/chess_search.h"
 #include "codecs/codecs.h"
 #include "laplace_config.h"
@@ -246,6 +248,7 @@ static void test_firmware_suite(void){
         { "critical.firmware",     2, FW_TIE_ASK,   FW_FRECHET },
         { "executive.firmware",    2, FW_TIE_FIRST, FW_FRECHET },
         { "adversarial.firmware",  2, FW_TIE_ASK,   FW_FRECHET },
+        { "proof.firmware",        2, FW_TIE_ASK,   FW_FRECHET },
     };
 
     for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
@@ -754,7 +757,7 @@ static void test_live_chess_block(PGconn *pg, const char *conninfo){
     };
     LpChessSearchResult sres = { 0 };
     assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 0, &spol, &sres) == 0);
-    assert(sres.best_uci[0] != 0 && sres.db_probes >= 2);
+    assert(sres.best_uci[0] != 0 && sres.db_probes >= 2 && sres.traj_curves > 0);
     printf("[PASS] Live substrate chess search (probes=%llu, best=%s, src=%s, curves=%d, nodes=%llu)\n",
            (unsigned long long)sres.db_probes, sres.best_uci, sres.source, sres.traj_curves, (unsigned long long)sres.nodes_searched);
 
@@ -762,7 +765,7 @@ static void test_live_chess_block(PGconn *pg, const char *conninfo){
     spol_pure.eval_scale = 0.0;
     LpChessSearchResult sres_pure = { 0 };
     assert(lp_chess_search(pg, start_fen, "Standard", NULL, 0, 0, &spol_pure, &sres_pure) == 0);
-    assert(sres_pure.best_uci[0] != 0 && sres_pure.db_probes >= 2 && sres_pure.from_book == 1 && sres_pure.score_cp != 0);
+    assert(sres_pure.best_uci[0] != 0 && sres_pure.db_probes >= 2 && sres_pure.from_book == 1 && sres_pure.score_cp != 0 && sres_pure.traj_curves > 0);
     printf("[PASS] Live PURE substrate chess search (eval_scale=0.0, zero MAT[7]: probes=%llu, best=%s, cp=%d, curves=%d, src=%s)\n",
            (unsigned long long)sres_pure.db_probes, sres_pure.best_uci, sres_pure.score_cp, sres_pure.traj_curves, sres_pure.source);
 
@@ -1379,6 +1382,76 @@ static void test_forward_unicode_and_multiclause(void){
     printf("[PASS] Unicode realization and echo, clause formatting, stopping rule and lateral firmware parsing\n");
 }
 
+static void test_standardization_offline(void){
+    /* 1. Generic LpTrajField state table + unified Fréchet/DTW curve scoring */
+    LpTrajField *tf = lp_traj_field_new();
+    assert(tf != NULL);
+    lp_vertex vx[3];
+    memset(vx, 0, sizeof vx);
+    lp_id_codepoint('a', &vx[0].id);
+    lp_id_codepoint('b', &vx[1].id);
+    lp_id_codepoint('c', &vx[2].id);
+    lp_traj_field_add_curve(tf, vx, 3, 0, 120.0, 2.0, 5, 0.0, 0);
+    assert(tf->ncurves == 1);
+    double sv = 0.0, sw = 0.0;
+    assert(lp_traj_field_lookup_state(tf, &vx[1].id, &sv, &sw) == 1);
+    assert(fabs(sv - 120.0) < 1e-9 && sw > 1.0);
+    /* Populate real tier0 coordinates on the curve and score identical prefix */
+    for (int i = 0; i < 3; i++) {
+        lp_ref ar = lp_ref_atom(T0, (uint32_t)('a' + i));
+        lp_coord_xyzm(&ar.c, tf->curves[0].pts + (size_t)i * 4u);
+    }
+    tf->curves[0].plen = 3;
+    double qval = 0.0, qw = 0.0;
+    assert(lp_traj_field_score_curve(tf, tf->curves[0].pts, 2, 1, &qval, &qw) == 1);
+    assert(fabs(qval - 120.0) < 1e-6 && qw > 0.0);
+    lp_traj_field_free(tf);
+
+    /* 2. Causal lineage collapsing in witness_attribution_bp */
+    lp_id claim = { { 1 } }, w1 = { { 2 } }, w2 = { { 3 } }, shared_lin = { { 9 } };
+    Attested att[2] = {
+        { .claim = claim, .trunk = w1, .lineage = shared_lin, .games = 4.0, .tokens = 4.0, .score = 4.0, .trust = 0.9, .witness = 1, .has_lineage = 1 },
+        { .claim = claim, .trunk = w2, .lineage = shared_lin, .games = 4.0, .tokens = 4.0, .score = 4.0, .trust = 0.8, .witness = 1, .has_lineage = 1 }
+    };
+    LpWitnessShare shares[8];
+    int nw = witness_attribution_bp(att, 2, NULL, 0, 0, shares, 8);
+    assert(nw == 1 && lp_id_eq(&shares[0].witness, &shared_lin) && shares[0].share_bp == 10000);
+
+    /* 3. Firmware include directive + cycle rejection */
+    const char *base_f = "lp_test_inc_base.firmware";
+    const char *child_f = "lp_test_inc_child.firmware";
+    const char *cyc_f = "lp_test_inc_cycle.firmware";
+    FILE *f = fopen(base_f, "wb"); assert(f);
+    fputs("k 2.5\nfor pull\nrounds 4\n", f);
+    fclose(f);
+    f = fopen(child_f, "wb"); assert(f);
+    fputs("include lp_test_inc_base.firmware\nfor pull\nbreadth 32\n", f);
+    fclose(f);
+    f = fopen(cyc_f, "wb"); assert(f);
+    fputs("include lp_test_inc_cycle.firmware\n", f);
+    fclose(f);
+
+    Firmware fw = { 0 };
+    char ferr[256] = "";
+    assert(firmware_load_checked(child_f, FW_PULL, &fw, ferr, sizeof ferr) == 0);
+    assert(fabs(fw.k - 2.5) < 1e-9 && fw.rounds == 4 && fw.breadth == 32);
+    assert(firmware_load_checked(cyc_f, FW_PULL, &fw, ferr, sizeof ferr) != 0);
+    remove(base_f); remove(child_f); remove(cyc_f);
+
+    /* 4. Formal proof-state search fail-closed contract & JSON serialization offline */
+    LpProofResult pr = { 0 };
+    assert(lp_proof_search(NULL, "", NULL, 0, 0, 4, &pr) == 2 && pr.abstained == 1);
+    assert(lp_proof_search((PGconn *)1, "riemannZeta", NULL, 0, 1, 4, &pr) == 0 &&
+           pr.abstained == 1 && pr.db_probes == 0 && strcmp(pr.source, "abstained") == 0);
+    lp_buf pj = { 0 };
+    lp_proof_result_json(&pr, &pj);
+    lp_buf_byte(&pj, 0);
+    assert(strstr((const char *)pj.b, "\"abstained\":true") != NULL);
+    assert(strstr((const char *)pj.b, "\"source\":\"abstained\"") != NULL);
+    lp_buf_free(&pj);
+    puts("[PASS] Standardization offline suite (LpTrajField, proof_search fail-closed, lineage attribution, firmware include/cycle)");
+}
+
 int main(int argc, char **argv){
     int export_scope = argc == 2 && !strcmp(argv[1], "--export-scope");
     int offline = argc == 2 && !strcmp(argv[1], "--offline");
@@ -1413,6 +1486,7 @@ int main(int argc, char **argv){
     test_witness_attribution();
     test_chess_search_offline();
     test_ooda_ast_offline();
+    test_standardization_offline();
 
     AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
     test_abi_dll_offline(&abi);

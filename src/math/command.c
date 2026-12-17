@@ -1,6 +1,7 @@
 /* A computation is a receipt under explicit authorities. It contributes no
  * testimony to the manuscript, notation or dictionary witness. */
 #include "engine.h"
+#include "math_cache.h"
 #include "rational.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -21,7 +22,9 @@ typedef struct {
     MathProgram program;
 } MathContext;
 static lp_id handle(MathContext *ctx,const char *s){
-    return lp_text_decompose(ctx->text,(const uint8_t *)s,strlen(s),NULL,NULL).id;
+    lp_id id=lp_text_decompose(ctx->text,(const uint8_t *)s,strlen(s),NULL,NULL).id;
+    const lp_tier0_record *cached=math_cache_find(&id,NULL);
+    return cached?cached->id:id;
 }
 static lp_id triple(lp_id a,lp_id b,lp_id c){
     lp_id id,parts[]={a,b,c};lp_id_compose(parts,3,&id);return id;

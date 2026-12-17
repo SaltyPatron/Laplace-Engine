@@ -166,7 +166,8 @@ int cursor_project(const Layout *layout, TSNode root, const GInput *input, s_vis
             }
         } else if (rule && (rule->what == G_VALUE || rule->what == G_TEXT || rule->what == G_NOTE)) {
             TSNode payload = frame->node;
-            int text_mode = rule->raw | ((rule->compiled.flags & 4u) ? 8 : 0) | (rule->what == G_TEXT && layout->g.padded ? 2 : 0) |
+            int text_mode = rule->raw | ((rule->compiled.flags & 4u) ? 8 : 0) | ((rule->compiled.flags & 8u) ? 16 : 0) |
+                            (rule->what == G_TEXT && layout->g.padded ? 2 : 0) |
                             (!rule->join && (rule->trim || (rule->what == G_TEXT && layout->g.trim)) ? 4 : 0);
             field.kind = S_TEXT;
             if (rule->what == G_NOTE) {

@@ -171,7 +171,7 @@ int lp_model_ckpt_find_tensor(Ckpt *c, const char *hf_name, Tensor *out){
     if (c->wmap != LP_JSON_NONE) {
         const char *file = lp_json_string(c->idx, lp_json_get(c->idx, c->wmap, hf_name), NULL);
         if (!file) return 0;
-        sh = st_open_shard(c, file, 1);
+        sh = st_open_shard(c, file, 0);
         si = sh ? lp_safetensors_find(sh->st, hf_name) : -1;
     } else if (c->nshard > 0) {
         sh = &c->shard[0];

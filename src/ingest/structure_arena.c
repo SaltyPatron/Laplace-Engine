@@ -328,6 +328,7 @@ int layout_says(Layout *l, const char *path, char *tok){
             else if (!strcmp(w,"capture")) into=12;
             else if (!strcmp(w, "same-tier")) r->compiled.flags |= 1u;
             else if (!strcmp(w, "required")) r->compiled.flags |= 4u;
+            else if (!strcmp(w, "optional")) r->compiled.flags |= 8u;
             else if (!strcmp(w, "raw")) r->raw = 1; else if (!strcmp(w, "join")) r->join = 1; else if (!strcmp(w, "list")) r->list = 1; else if (!strcmp(w, "kind")) r->kind = 1; else if (!strcmp(w, "trim")) r->trim = 1;
             else if (into == 1 && r->nname < 4) str_set(r->name[r->nname++], 64, w); else if (into == 2) str_set(r->text, sizeof r->text, w);
             else { fprintf(stderr, "%s: node %s: %s is not something a node's line says\n", path, ty, w); return -1; } }
