@@ -269,13 +269,13 @@ module.exports = grammar({
     interpolated_string: $ => seq(
       token(prec(2, /[A-Za-z_][A-Za-z0-9_]*!"/)),
       repeat(choice(
-        token.immediate(/(?:[^"\\{]|\\.)+/),
+        token.immediate(/(?:[^"\\{]|\\[\s\S])+/),
         seq(token.immediate('{'), optional($.group_contents), '}'),
       )),
       token.immediate('"'),
     ),
 
-    string_literal: _ => token(/"(?:[^"\\]|\\.)*"/),
+    string_literal: _ => token(/"(?:[^"\\]|\\[\s\S])*"/),
     char_literal: _ => token(prec(1, /'(?:[^'\\\r\n]|\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.))'/)),
 
     // Fallback for any Lean/Mathlib operator, delimiter, or Unicode math symbol
