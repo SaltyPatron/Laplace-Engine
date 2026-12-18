@@ -101,28 +101,44 @@ def main():
                     errors.append(f"Raw XML markup leaked into FrameNet definition: {defs}")
 
             # Runtime check: ConceptNet concept_uri parses both standard [nvasr] POS
-            # and non-WordNet 4th segments (e.g. ConceptNet 5.7 `/c/el/αναδασωτεοσ/q`).
+            # and non-WordNet 4th segments (e.g. ConceptNet 5.7 `/c/el/αναδασωτεοσ/q`),
+            # and parallel streaming (f->emit with -j 4 across >1024 events) matches -j 1 bit-for-bit.
             cn_dir = root / "conceptnet"
             cn_dir.mkdir(parents=True, exist_ok=True)
-            (cn_dir / "assertions.csv").write_text(
+            cn_lines = [
                 '/a/[/r/RelatedTo/,/c/el/αναδασώνω/v/,/c/el/αναδασωτεοσ/q/]\t/r/RelatedTo\t'
-                '/c/el/αναδασώνω/v\t/c/el/αναδασωτεοσ/q\t{"dataset":"/d/wiktionary/en","weight":1.0}\n'
+                '/c/el/αναδασώνω/v\t/c/el/αναδασωτεοσ/q\t{"dataset":"/d/wiktionary/en","weight":1.0}\n',
                 '/a/[/r/IsA/,/c/en/dog/n/,/c/en/animal/n/wn/animal/]\t/r/IsA\t'
                 '/c/en/dog/n\t/c/en/animal/n/wn/animal\t{"dataset":"/d/wordnet/3.1","weight":2.0}\n',
-                encoding="utf-8",
-            )
+            ]
+            for i in range(1500):
+                cn_lines.append(
+                    f'/a/[/r/RelatedTo/,/c/en/term_{i}/n/,/c/en/target_{i % 37}/n/]\t/r/RelatedTo\t'
+                    f'/c/en/term_{i}/n\t/c/en/target_{i % 37}/n\t{{"dataset":"/d/wiktionary/en","weight":1.0}}\n'
+                )
+            (cn_dir / "assertions.csv").write_text("".join(cn_lines), encoding="utf-8")
             cn_res = subprocess.run(
                 [str(engine), "ingest", "--no-load", "--claims-tsv", "-j", "1", "-s", "conceptnet", str(cn_dir)],
                 env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
             )
+            cn_par = subprocess.run(
+                [str(engine), "ingest", "--no-load", "--claims-tsv", "-j", "4", "-s", "conceptnet", str(cn_dir)],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
             if cn_res.returncode != 0:
                 errors.append(f"ConceptNet non-WordNet POS check failed (exit {cn_res.returncode}): {cn_res.stdout}\n{cn_res.stderr}")
+            elif cn_par.returncode != 0:
+                errors.append(f"ConceptNet parallel streaming check failed (exit {cn_par.returncode}): {cn_par.stdout}\n{cn_par.stderr}")
             else:
-                cn_claims = [line for line in cn_res.stdout.splitlines() if line.startswith("claim\t")]
+                cn_tsv1 = [line for line in cn_res.stdout.splitlines() if line.startswith(("claim\t", "record\t"))]
+                cn_tsv4 = [line for line in cn_par.stdout.splitlines() if line.startswith(("claim\t", "record\t"))]
+                if cn_tsv1 != cn_tsv4:
+                    errors.append(f"ConceptNet parallel streaming (-j 4) diverged from -j 1 ({len(cn_tsv1)} vs {len(cn_tsv4)} rows)")
+                cn_claims = [line for line in cn_tsv1 if line.startswith("claim\t")]
                 if not any("[αναδασωτεοσ, language:ell, q]" in c for c in cn_claims):
-                    errors.append(f"ConceptNet outlier qualifier claim missing: {cn_claims}")
+                    errors.append(f"ConceptNet outlier qualifier claim missing: {cn_claims[:10]}")
                 if not any("[animal, language:eng, NOUN, wn/animal]" in c for c in cn_claims):
-                    errors.append(f"ConceptNet WordNet POS+qualifier claim missing: {cn_claims}")
+                    errors.append(f"ConceptNet WordNet POS+qualifier claim missing: {cn_claims[:10]}")
 
             # Runtime check: WSD data.recipe streams multi-root <corpus> documents at
             # <sentence> granularity, preserving per-sentence claims, corpus headers, and gold keys.

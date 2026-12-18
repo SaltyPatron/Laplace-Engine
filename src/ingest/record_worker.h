@@ -6,7 +6,7 @@
  * Bytecode is borrowed immutable state; operand views belong to one window. */
 #include "recipe_program.h"
 
-typedef struct { Ref *c; size_t n, cap; SayScratch *arena; } Refs;
+typedef struct { Ref *c; size_t n, cap; } Refs;
 /* A binding is a variable selected by a compiled name slot in a semantic
  * scope. The table stores references, not AST nodes, copied names or a second
  * parent/child tree. Multiple occurrences keep their source order. */

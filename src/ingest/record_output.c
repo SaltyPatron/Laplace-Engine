@@ -15,33 +15,38 @@ typedef struct { Ref head; int parent, first, next, last; } TNode;
 static uint64_t claims_unplaced;                                              /* a claim no reference could be made of: in no record (said) */
 
 void record_refs_push(Refs *a, const Ref *x){
-    if (!a->arena) { fputs("output references have no owning arena\n", stderr); abort(); }
     if (a->n == a->cap) {
         size_t capacity = a->cap ? a->cap * 2 : 256;
-        if (capacity < a->cap || capacity > SIZE_MAX / sizeof(Ref)) { fputs("output references exceed the arena\n", stderr); abort(); }
-        Ref *refs = arena_alloc(a->arena, capacity * sizeof *refs);
-        if (a->n) memcpy(refs, a->c, a->n * sizeof *refs);
-        a->c = refs; a->cap = capacity;
+        if (capacity < a->cap || capacity > SIZE_MAX / sizeof(Ref)) { fputs("output references exceed addressable memory\n", stderr); abort(); }
+        a->c = xrealloc(a->c, capacity * sizeof *a->c);
+        a->cap = capacity;
     }
     a->c[a->n++] = *x;
 }
 
-void record_worker_outputs(RecordWorker *sink){ sink->things.arena = sink->meta.arena = sink->grp.arena = &sink->output; }
+void record_worker_outputs(RecordWorker *sink){ (void)sink; }
 
 void record_event_push(RecordWorker *sink, const Event *event){
     Events *events = &sink->ev;
     if (events->n == events->cap) {
         uint64_t capacity = events->cap ? events->cap * 2 : 1024;
-        if (capacity < events->cap || capacity > SIZE_MAX / sizeof(Event)) { fputs("events exceed the output arena\n", stderr); abort(); }
-        Event *data = arena_alloc(&sink->output, (size_t)capacity * sizeof *data);
-        if (events->n) memcpy(data, events->e, (size_t)events->n * sizeof *data);
-        events->e = data; events->cap = capacity;
+        if (capacity < events->cap || capacity > SIZE_MAX / sizeof(Event)) { fputs("events exceed addressable memory\n", stderr); abort(); }
+        events->e = xrealloc(events->e, (size_t)capacity * sizeof *events->e);
+        events->cap = capacity;
     }
     events->e[events->n++] = *event;
 }
 
 void record_workers_free(RecordWorker *sinks, size_t count){
-    for (size_t i = 0; i < count; i++) arena_release(&sinks[i].output);
+    for (size_t i = 0; i < count; i++) {
+        free(sinks[i].ev.e);
+        free(sinks[i].things.c);
+        free(sinks[i].meta.c);
+        free(sinks[i].grp.c);
+        free(sinks[i].hr);
+        free(sinks[i].cs);
+        arena_release(&sinks[i].output);
+    }
     free(sinks);
 }
 
@@ -54,23 +59,27 @@ static char *output_text(RecordWorker *sink, const char *bytes, size_t length){
 void record_highway_entry(RecordWorker *k, int what, int line, const Ref *thing, const char *a, size_t al, const char *b, size_t bl){
     if (k->nhr == k->chr) {
         size_t capacity = k->chr ? k->chr * 2 : 1024;
-        if (capacity < k->chr || capacity > SIZE_MAX / sizeof(HwRec)) { fputs("highway records exceed the arena\n", stderr); abort(); }
-        HwRec *records = arena_alloc(&k->output, capacity * sizeof *records);
-        if (k->nhr) memcpy(records, k->hr, k->nhr * sizeof *records);
-        k->hr = records; k->chr = capacity;
+        if (capacity < k->chr || capacity > SIZE_MAX / sizeof(HwRec)) { fputs("highway records exceed addressable memory\n", stderr); abort(); }
+        k->hr = xrealloc(k->hr, capacity * sizeof *k->hr);
+        k->chr = capacity;
     }
     HwRec *x = &k->hr[k->nhr++]; x->what = what; x->line = line; if (thing) x->thing = *thing; else memset(&x->thing, 0, sizeof x->thing);
     x->a = output_text(k, a, al); x->b = output_text(k, b, bl);
 }
 static int said_already(RecordWorker *k, const lp_id *c, int repeated_observation){
-    if (!k->cs_epoch) k->cs_epoch = 1;                                      /* a slot never used is of epoch 0: no part's */
+    if (!k->cs_epoch) {
+        if (k->cs && k->cs_cap) memset(k->cs, 0, (size_t)k->cs_cap * sizeof *k->cs);
+        k->cs_epoch = 1;                                                     /* a slot never used is of epoch 0: no part's */
+    }
     lp_id qualifier; memset(&qualifier, 0, sizeof qualifier); if (k->qualified) qualifier = k->qualifier.id;     /* an unqualified source assertion: no qualifier ID */
     if ((k->cs_n + 1) * 2 > k->cs_cap) {                                     /* half full: twice the room, this part's keys moved */
         struct CSeen *o = k->cs; uint64_t oc = k->cs_cap; k->cs_cap = oc ? oc * 2 : 256;
-        if (k->cs_cap < oc || k->cs_cap > SIZE_MAX / sizeof(struct CSeen)) { fputs("claim index exceeds the output arena\n", stderr); abort(); }
-        k->cs = arena_alloc(&k->output, (size_t)k->cs_cap * sizeof *k->cs); memset(k->cs, 0, (size_t)k->cs_cap * sizeof *k->cs);
+        if (k->cs_cap < oc || k->cs_cap > SIZE_MAX / sizeof(struct CSeen)) { fputs("claim index exceeds addressable memory\n", stderr); abort(); }
+        k->cs = calloc((size_t)k->cs_cap, sizeof *k->cs);
+        if (!k->cs) { perror("claim index"); abort(); }
         for (uint64_t i = 0; i < oc; i++) if (o[i].epoch == k->cs_epoch) { uint64_t h, w, d; memcpy(&h, o[i].claim.b, 8); memcpy(&w, o[i].qualifier.b + 8, 8); memcpy(&d,o[i].dependence.b,8); uint64_t s = (h ^ w ^ d) & (k->cs_cap - 1);
             while (k->cs[s].epoch == k->cs_epoch) s = (s + 1) & (k->cs_cap - 1); k->cs[s] = o[i]; }
+        free(o);
     }
     uint64_t h, w, d; memcpy(&h, c->b, 8); memcpy(&w, qualifier.b + 8, 8); memcpy(&d,k->dependence.id.b,8); uint64_t s = (h ^ w ^ d) & (k->cs_cap - 1);
     while (k->cs[s].epoch == k->cs_epoch) { if (!memcmp(&k->cs[s].claim, c, 16) && !memcmp(&k->cs[s].qualifier, &qualifier, 16) && lp_id_eq(&k->cs[s].dependence,&k->dependence.id)) {

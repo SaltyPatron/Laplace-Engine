@@ -115,9 +115,17 @@ static void deferred_drain(RecordPipeline *pipeline){
 }
 void reset_record_worker(RecordPipeline *pipeline, RecordWorker *worker){
     SayScratch arena = worker->output; arena.used = arena.stack_used = 0;
+    Events ev = worker->ev; ev.n = 0;
+    Refs things = worker->things; things.n = 0;
+    Refs meta = worker->meta; meta.n = 0;
+    Refs grp = worker->grp; grp.n = 0;
+    struct HwRec *hr = worker->hr; size_t chr = worker->chr;
+    struct CSeen *cs = worker->cs; uint64_t cs_cap = worker->cs_cap, cs_epoch = worker->cs_epoch;
     *worker = (RecordWorker){.r=pipeline->recipe, .s=pipeline->say, .er=1500.0f, .ed=0.0f,
         .fw=pipeline->file->witness, .fname=pipeline->filename, .fstem=pipeline->stem, .file_scope=pipeline->file_scope,
-        .pair=pipeline->pair, .fabout=pipeline->about, .has_fabout=pipeline->has_about, .hw=pipeline->result->hw, .output=arena};
+        .pair=pipeline->pair, .fabout=pipeline->about, .has_fabout=pipeline->has_about, .hw=pipeline->result->hw,
+        .ev=ev, .things=things, .meta=meta, .grp=grp, .output=arena, .hr=hr, .chr=chr,
+        .cs=cs, .cs_cap=cs_cap, .cs_epoch=cs_epoch};
     worker->reserve_declarations = pipeline->key_gaps != 0;
     record_worker_outputs(worker);
 }

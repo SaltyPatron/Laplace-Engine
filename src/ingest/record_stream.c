@@ -416,9 +416,15 @@ static void read_records(RecordPipeline *pipeline){
 static void finish_laid(RecordPipeline *pipeline){
     const Recipe *r = pipeline->recipe; File *f = pipeline->file; const Say *sy = pipeline->say;
     RecordWorker *part = pipeline->result; size_t nc = 1; Hw *hw = part[0].hw;
-    Refs things = {.arena=&part[0].output}, meta = {.arena=&part[0].output}; uint64_t open = 0;
+    Refs things = {0}, meta = {0}; uint64_t open = 0;
+    if (!f->ev.n && nc == 1 && part[0].ev.n) {
+        f->ev = part[0].ev;
+        part[0].ev = (Events){0};
+    } else {
+        for (size_t i = 0; i < nc; i++)
+            for (uint64_t j = 0; j < part[i].ev.n; j++) ev_push(&f->ev, &part[i].ev.e[j]);
+    }
     for (size_t i = 0; i < nc; i++) {
-        for (uint64_t j = 0; j < part[i].ev.n; j++) ev_push(&f->ev, &part[i].ev.e[j]);
         for (size_t j = 0; j < part[i].things.n; j++) record_refs_push(&things, &part[i].things.c[j]);
         for (size_t j = 0; j < part[i].meta.n; j++) record_refs_push(&meta, &part[i].meta.c[j]);
         open += part[i].open[0]; record_collect_diagnostics(r->name, &part[i]);
@@ -433,7 +439,7 @@ static void finish_laid(RecordPipeline *pipeline){
       if (unk) { fprintf(stderr, "\n  %s: %llu keys in %s name a type no list of the highway holds, and say nothing; for instance:", r->name, (unsigned long long)unk, f->path);
           for (size_t i = 0, shown = 0; i < nc && shown < 3; i++) for (int j = 0; j < part[i].nunk && shown < 3; j++, shown++) fprintf(stderr, " [%s]", part[i].unknm[j]); fputc('\n', stderr); } }
     if (part[0].excluded) fprintf(stderr,"\n  %s: declared reference-domain exclusions: %llu records in %s\n",r->name,(unsigned long long)part[0].excluded,f->path);
-    if (f->emit) { file_stream_finish(f); record_workers_free(part, nc); free(pipeline); return; }
+    if (f->emit) { file_stream_finish(f); free(things.c); free(meta.c); record_workers_free(part, nc); free(pipeline); return; }
     if (hw) {                                                                /* for the highway: what the file says of its types, in the file's order */
         for (size_t i = 0; i < nc; i++) { for (size_t j = 0; j < part[i].nhr; j++) { HwRec *x = &part[i].hr[j]; const HwLine *h = &sy->hw[x->line];
                 if (x->what == 1) hw_type(hw, h->a.list, h->say, x->thing);
@@ -442,7 +448,7 @@ static void finish_laid(RecordPipeline *pipeline){
                 else hw_edge(hw, h->a.list, x->a, h->b.list, x->b);
             }
         }
-        record_workers_free(part, nc); free(pipeline); return; }
+        free(things.c); free(meta.c); record_workers_free(part, nc); free(pipeline); return; }
     /* the trunk: [metadata, content]. The metadata tree: the file's name, and what its parts say of the file itself.
      * The content tree: the things of its outermost tier, in the file's order. */
     /* A file read a stretch at a time gathers what each stretch held, and its trunk is made when the last is read. */
@@ -450,7 +456,7 @@ static void finish_laid(RecordPipeline *pipeline){
     { uint64_t need = f->nsaid + things.n + meta.n; if (need > f->csaid) { f->csaid = need * 2 + 1024; f->said = xrealloc(f->said, f->csaid * sizeof(Ref)); }
       for (size_t j = 0; j < meta.n; j++) { Ref x = meta.c[j]; x.said = LP_SAID_METADATA; f->said[f->nsaid++] = x; }
       for (size_t j = 0; j < things.n; j++) { Ref x = things.c[j]; if (x.said == LP_SAID_METADATA) x.said = 0; f->said[f->nsaid++] = x; } }
-    if (f->partial) { record_workers_free(part, nc); free(pipeline); return; }
+    if (f->partial) { free(things.c); free(meta.c); record_workers_free(part, nc); free(pipeline); return; }
     things.n = meta.n = 0;
     for (uint64_t j = 0; j < f->nsaid; j++) { Ref x = f->said[j]; if (x.said == LP_SAID_METADATA) { x.said = LP_SAID_TUPLE; record_refs_push(&meta, &x); } else record_refs_push(&things, &x); }
     free(f->said); f->said = NULL; f->nsaid = f->csaid = 0;
@@ -463,7 +469,7 @@ static void finish_laid(RecordPipeline *pipeline){
         if (nm) { f->file.said = 0; f->file.outcome = 0; f->file.position = 0; f->file.spare = 0; }   /* a file with no metadata is its content: it says in its source's trunk what its content is (records, or a record) */
         f->has_file = !f->incomplete && !f->invalid; f->trunk = content; }
     else if (f->ev.n && nm) { Ref two[1] = { said_metadata(metadata) }; f->file = two[0]; f->file.said = 0; f->has_file = 0; }
-    record_workers_free(part, nc); free(pipeline);
+    free(things.c); free(meta.c); record_workers_free(part, nc); free(pipeline);
 }
 static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw *hw, const SInput *input){
     /* The compiled recipe is immutable. File-specific headers and lexical
@@ -500,7 +506,10 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
         if (needs_scope) table_pin(&file_scope.id);
         if (f->has_lineage) table_pin(&f->lineage.id);
     }
-    uint32_t workers = (f->emit || omp_in_parallel()) ? 1u : (uint32_t)omp_get_max_threads();
+    /* Streaming files stay outside an outer OpenMP region so emit/load can open
+     * its own parallel loops, while read_records opens a parallel region per
+     * window and still dispatches across all worker lanes. */
+    uint32_t workers = omp_in_parallel() ? 1u : (uint32_t)omp_get_max_threads();
     if (!workers) workers = 1;
     if (workers > MAX_RECORD_LANES) workers = MAX_RECORD_LANES;
     PairBinding pair = {0};
