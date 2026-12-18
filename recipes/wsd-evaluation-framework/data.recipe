@@ -8,7 +8,10 @@ match *.data.xml
 format xml
 # Upstream SemCor+OMSTI (semcor+omsti.data.xml) concatenates two top-level <corpus>
 # documents (<corpus source="semcor"> followed by <corpus source="mun">).
+# Stream at <sentence> granularity so the 1.26 GB <corpus source="mun"> element
+# never bridges into memory as a single record while preserving corpus/text headers.
 scope-multiroot
+split sentence
 
 thing wf wf
 thing instance instance

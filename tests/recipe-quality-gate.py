@@ -100,6 +100,80 @@ def main():
                 elif any("<def-root>" in d or "<fen>" in d or "<fex" in d or "<t>" in d for d in defs):
                     errors.append(f"Raw XML markup leaked into FrameNet definition: {defs}")
 
+            # Runtime check: ConceptNet concept_uri parses both standard [nvasr] POS
+            # and non-WordNet 4th segments (e.g. ConceptNet 5.7 `/c/el/αναδασωτεοσ/q`).
+            cn_dir = root / "conceptnet"
+            cn_dir.mkdir(parents=True, exist_ok=True)
+            (cn_dir / "assertions.csv").write_text(
+                '/a/[/r/RelatedTo/,/c/el/αναδασώνω/v/,/c/el/αναδασωτεοσ/q/]\t/r/RelatedTo\t'
+                '/c/el/αναδασώνω/v\t/c/el/αναδασωτεοσ/q\t{"dataset":"/d/wiktionary/en","weight":1.0}\n'
+                '/a/[/r/IsA/,/c/en/dog/n/,/c/en/animal/n/wn/animal/]\t/r/IsA\t'
+                '/c/en/dog/n\t/c/en/animal/n/wn/animal\t{"dataset":"/d/wordnet/3.1","weight":2.0}\n',
+                encoding="utf-8",
+            )
+            cn_res = subprocess.run(
+                [str(engine), "ingest", "--no-load", "--claims-tsv", "-j", "1", "-s", "conceptnet", str(cn_dir)],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if cn_res.returncode != 0:
+                errors.append(f"ConceptNet non-WordNet POS check failed (exit {cn_res.returncode}): {cn_res.stdout}\n{cn_res.stderr}")
+            else:
+                cn_claims = [line for line in cn_res.stdout.splitlines() if line.startswith("claim\t")]
+                if not any("[αναδασωτεοσ, language:ell, q]" in c for c in cn_claims):
+                    errors.append(f"ConceptNet outlier qualifier claim missing: {cn_claims}")
+                if not any("[animal, language:eng, NOUN, wn/animal]" in c for c in cn_claims):
+                    errors.append(f"ConceptNet WordNet POS+qualifier claim missing: {cn_claims}")
+
+            # Runtime check: WSD data.recipe streams multi-root <corpus> documents at
+            # <sentence> granularity, preserving per-sentence claims, corpus headers, and gold keys.
+            wsd_recipe = (recipes_root / "wsd-evaluation-framework" / "data.recipe").read_text(encoding="utf-8")
+            if not any(strip_comment(l) == "split sentence" for l in wsd_recipe.splitlines()):
+                errors.append("wsd-evaluation-framework/data.recipe must declare `split sentence` to stream multi-GB <corpus> roots")
+            wsd_dir = root / "wsd"
+            wsd_dir.mkdir(parents=True, exist_ok=True)
+            (wsd_dir / "sample.data.xml").write_text(
+                '<?xml version="1.0" encoding="UTF-8" ?>\n'
+                '<corpus lang="en" source="semcor">\n'
+                '<text id="d000" source="br-e30">\n'
+                '<sentence id="d000.s000">\n'
+                '<wf lemma="the" pos="DET">The</wf>\n'
+                '<instance id="d000.s000.t000" lemma="dog" pos="NOUN">dog</instance>\n'
+                '</sentence>\n'
+                '<sentence id="d000.s001">\n'
+                '<wf lemma="the" pos="DET">The</wf>\n'
+                '<instance id="d000.s001.t000" lemma="cat" pos="NOUN">cat</instance>\n'
+                '</sentence>\n'
+                '</text>\n</corpus>\n'
+                '<corpus lang="en" source="mun">\n'
+                '<text id="d001" source="mun-1">\n'
+                '<sentence id="d001.s000">\n'
+                '<wf lemma="the" pos="DET">The</wf>\n'
+                '<instance id="d001.s000.t000" lemma="bird" pos="NOUN">bird</instance>\n'
+                '</sentence>\n'
+                '</text>\n</corpus>\n',
+                encoding="utf-8",
+            )
+            (wsd_dir / "sample.gold.key.txt").write_text(
+                "d000.s000.t000 dog%1:05:00::\n"
+                "d000.s001.t000 cat%1:05:00::\n"
+                "d001.s000.t000 bird%1:05:00::\n",
+                encoding="utf-8",
+            )
+            wsd_res = subprocess.run(
+                [str(engine), "ingest", "--no-load", "--claims-tsv", "-j", "1", "-s", "wsd-evaluation-framework", str(wsd_dir)],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if wsd_res.returncode != 0:
+                errors.append(f"WSD multi-root split check failed (exit {wsd_res.returncode}): {wsd_res.stdout}\n{wsd_res.stderr}")
+            else:
+                wsd_claims = [line for line in wsd_res.stdout.splitlines() if line.startswith("claim\t")]
+                if sum("The\tDET" in c for c in wsd_claims) != 3:
+                    errors.append(f"WSD split sentence expected 3 per-sentence `The\\tDET` claims, got: {wsd_claims}")
+                if not any("semcor\tlanguage:eng" in c for c in wsd_claims) or not any("mun\tlanguage:eng" in c for c in wsd_claims):
+                    errors.append(f"WSD split sentence missing corpus language claims: {wsd_claims}")
+                if sum("ili:" in c for c in wsd_claims) != 3:
+                    errors.append(f"WSD split sentence expected 3 resolved gold ILI claims, got: {wsd_claims}")
+
     if errors:
         for e in errors:
             print("RECIPE-QUALITY-GATE FAIL:", e, file=sys.stderr)
