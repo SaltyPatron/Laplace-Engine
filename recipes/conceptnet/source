@@ -7,6 +7,7 @@ class UserCuratedResource
 root $LAPLACE_DATA/ConceptNet
 # The publisher gzip and its extracted CSV represent one assertions release.
 prefer assertions.csv over conceptnet-assertions-5.7.0.csv.gz
+except */documentation/RECEIPT.tsv
 # Measured, not loaded: 254,147,905 compositions from 10,157 MB, at 750 bytes each with their indexes and standings.
 # Measured again with the ExternalURL lines not read (2026-10-17): at most 168,648,257 compositions (--no-load, counted
 # stretch by stretch, so a composition two stretches make is counted twice), and a 715,588-edge sample loaded took

@@ -18,6 +18,7 @@ void start_loader(const char *conninfo, int requested){
     writer.window_index = col_bool(q, 0, 2);
     writer.bucket_publish = (PQnfields(q) > 3 && !PQgetisnull(q, 0, 3)) ? col_bool(q, 0, 3) : 0;
     writer.direct_pending = (PQnfields(q) > 4 && !PQgetisnull(q, 0, 4)) ? col_bool(q, 0, 4) : 0;
+    writer.sub_bucket_publish = (PQnfields(q) > 5 && !PQgetisnull(q, 0, 5)) ? col_bool(q, 0, 5) : 0;
     int available = col_i32(q, 0, 0); PQclear(q);
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
@@ -292,7 +293,10 @@ void flush_series(Fold *f){
                 if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b], 1);
             }
         }
-        for (int b = 0; b < 16; b++) free(bidx[b]);
+        for (int b = 0; b < 16; b++) {
+            writer.pending_bucket_rows[b] += counts[b];
+            free(bidx[b]);
+        }
         writer.series_changed = 1;
         lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
         f->dirty.n = 0;

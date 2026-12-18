@@ -544,6 +544,7 @@ static void restore_file(const lp_id *id,const LoadWitness *roots,size_t count){
     db_exec_contract(writer.series,LP_SQL_STAGE_RESTORE_PRUNED,&args);
     args_free(&args);
     if(!writer.direct_pending)series_delta_apply();
+    else writer.restored_pending=1;
     writer.series_changed=1;
 }
 int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t count,const File *files,int nfiles){
@@ -619,27 +620,63 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
              * attestation + consensus concurrently with O(1) in-memory witness override. */
             if(PQtransactionStatus(writer.series)!=PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_COMMIT);
             int lane_failed=0;
-            /* One existing physical claim partition per backend call. Lower
-             * concurrency must lower peak memory, not grow each lane's input. */
-            #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:admitted) reduction(|:lane_failed)
+            int nsub_per_bucket[16];
+            unsigned total_waves=0;
+            for(int b=0;b<16;b++){
+                uint64_t brows=writer.pending_bucket_rows[b];
+                int nsub=1;
+                if(writer.sub_bucket_publish){
+                    if(brows>200000u){
+                        uint64_t want=(brows+199999u)/200000u;
+                        nsub=want>16u?16:(int)want;
+                    }else if(!brows && writer.restored_pending){
+                        nsub=4;
+                    }
+                }
+                nsub_per_bucket[b]=nsub;
+                total_waves+=(unsigned)nsub;
+            }
+            unsigned waves_done=0;
+            uint64_t admitted_live=0;
+            /* One existing physical claim partition per lane, further split into
+             * bounded (~200k-row) committed sub-bucket waves on large ingests so
+             * peak backend memory, WAL spikes, and transaction size stay flat. */
+            #pragma omp parallel for num_threads(lanes) schedule(dynamic,1) reduction(+:admitted) reduction(|:lane_failed)
             for(int b=0;b<16;b++){
                 int lane=omp_get_thread_num();
                 int32_t mask = 1 << b;
-                Args pa={0}; arg_text(&pa,writer.pending);
-                if(use_affected) arg_text(&pa,writer.pending); else arg_null(&pa);
-                if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
-                arg_i32(&pa,mask);
-                if(writer.has_single_witness) arg_id(&pa,&writer.single_witness); else arg_null(&pa);
-                if(PQtransactionStatus(writer.copy[lane])!=PQTRANS_IDLE) db_tx(writer.copy[lane],LP_SQL_TX_COMMIT);
-                PGresult *pub=db_call(writer.copy[lane],LP_SQL_STAGE_PUBLISH_ATTESTATIONS_FAST,&pa);
-                args_free(&pa);
-                if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
-                    fputs("attestation publication: invalid Native direct bucket result\n",stderr);
-                    if(pub)PQclear(pub);
-                    lane_failed=1;
-                }else{
-                    admitted+=(uint64_t)col_i64(pub,0,0);
+                int nsub = nsub_per_bucket[b];
+                for(int s=0;s<nsub;s++){
+                    int lo=(16*s)/nsub, hi=(16*(s+1))/nsub;
+                    int32_t sub_mask=0;
+                    for(int k=lo;k<hi;k++) sub_mask|=(1<<k);
+                    if(!sub_mask) continue;
+                    Args pa={0}; arg_text(&pa,writer.pending);
+                    if(use_affected) arg_text(&pa,writer.pending); else arg_null(&pa);
+                    if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
+                    arg_i32(&pa,mask);
+                    if(writer.has_single_witness) arg_id(&pa,&writer.single_witness); else arg_null(&pa);
+                    if(writer.sub_bucket_publish) arg_i32(&pa,sub_mask);
+                    if(PQtransactionStatus(writer.copy[lane])!=PQTRANS_IDLE) db_tx(writer.copy[lane],LP_SQL_TX_COMMIT);
+                    PGresult *pub=db_call(writer.copy[lane],
+                        writer.sub_bucket_publish?LP_SQL_STAGE_PUBLISH_ATTESTATIONS_SUB:LP_SQL_STAGE_PUBLISH_ATTESTATIONS_FAST,&pa);
+                    args_free(&pa);
+                    if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
+                        fputs("attestation publication: invalid Native direct bucket result\n",stderr);
+                        if(pub)PQclear(pub);
+                        lane_failed=1;
+                        break;
+                    }
+                    uint64_t wave_admitted=(uint64_t)col_i64(pub,0,0);
+                    admitted+=wave_admitted;
                     PQclear(pub);
+                    if(total_waves>16u){
+                        unsigned wd=__atomic_add_fetch(&waves_done,1u,__ATOMIC_RELAXED);
+                        uint64_t al=__atomic_add_fetch(&admitted_live,wave_admitted,__ATOMIC_RELAXED);
+                        if(wd==total_waves || (wd%8u)==0u)
+                            fprintf(stderr,"attestation publication: %u/%u waves (%llu rows admitted)\n",
+                                    wd,total_waves,(unsigned long long)al);
+                    }
                 }
             }
             if(lane_failed) return 1;
@@ -700,22 +737,39 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     free(drops);
     db_tx(writer.series,LP_SQL_TX_COMMIT);
     if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
-        /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables;
-         * refresh stats after substantial ingests (>= 100k rows) or whenever
-         * any parent table has never been analyzed, avoiding an 18s full
-         * ANALYZE tax on tiny single-file ingests. */
-        int need_analyze = (stats->ent_rows + stats->phy_rows + admitted >= 100000u);
-        if(!need_analyze){
-            char check_err[256];
-            PGresult *aq=db_call_try(writer.series,LP_SQL_PARENTS_NEED_ANALYZE,NULL,check_err,sizeof check_err);
-            if(aq){
-                if(PQntuples(aq)==1 && !PQgetisnull(aq,0,0) && col_bool(aq,0,0)) need_analyze=1;
-                PQclear(aq);
+        /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables.
+         * Refresh only parent tables that have never been analyzed or grew by
+         * >= max(100k, 5% of current tuples), running needed ANALYZEs in parallel
+         * so small ingests on a 290M-row substrate pay zero 41s ANALYZE tax. */
+        Args aa={0};
+        arg_i64(&aa,(int64_t)stats->ent_rows);
+        arg_i64(&aa,(int64_t)stats->phy_rows);
+        arg_i64(&aa,(int64_t)admitted);
+        char check_err[256];
+        PGresult *aq=db_call_try(writer.series,LP_SQL_SUBSTRATE_ANALYZE_NEEDED,&aa,check_err,sizeof check_err);
+        args_free(&aa);
+        if(aq){
+            LpSqlId jobs[4]; int njobs=0;
+            for(int r=0;r<PQntuples(aq) && njobs<4;r++){
+                if(PQgetisnull(aq,r,0))continue;
+                const char *rel=col_str(aq,r,0);
+                if(!strcmp(rel,"entity"))jobs[njobs++]=LP_SQL_ANALYZE_ENTITY;
+                else if(!strcmp(rel,"physicality"))jobs[njobs++]=LP_SQL_ANALYZE_PHYSICALITY;
+                else if(!strcmp(rel,"attestation"))jobs[njobs++]=LP_SQL_ANALYZE_ATTESTATION;
+                else if(!strcmp(rel,"consensus"))jobs[njobs++]=LP_SQL_ANALYZE_CONSENSUS;
             }
-        }
-        if(need_analyze){
-            char analyze_err[256];
-            db_exec_contract_try(writer.series,LP_SQL_ANALYZE_SUBSTRATE,NULL,analyze_err,sizeof analyze_err);
+            PQclear(aq);
+            if(njobs>0){
+                int a_lanes=njobs<writer.ncopy?njobs:writer.ncopy;
+                if(a_lanes<1)a_lanes=1;
+                #pragma omp parallel for num_threads(a_lanes) schedule(static,1)
+                for(int j=0;j<njobs;j++){
+                    int lane=omp_get_thread_num();
+                    PGconn *ac=(lane<writer.ncopy && writer.copy[lane])?writer.copy[lane]:writer.series;
+                    char analyze_err[256];
+                    db_exec_contract_try(ac,jobs[j],NULL,analyze_err,sizeof analyze_err);
+                }
+            }
         }
     }
     if(stats){stats->attestations+=admitted;stats->attestations_measured=1;}

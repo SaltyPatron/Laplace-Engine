@@ -472,8 +472,9 @@ int cmd_ingest(int argc, char **argv){
     /* Keep the recorded-key reader and its Native backend caches alive for
      * this source. Opening a backend for each known file discards those
      * caches and repeats connection/library initialization on every replay. */
-    uint64_t stream_threshold = batch / 4u;
+    uint64_t stream_threshold = (working_bytes > batch ? working_bytes : batch) / 2u;
     if (stream_threshold > (UINT64_C(512) << 20)) stream_threshold = (UINT64_C(512) << 20);
+    if (stream_threshold < (UINT64_C(64) << 20)) stream_threshold = batch / 4u;
     int allow_whole_file_parallel = (do_load && nfiles >= 2 &&
                                      !os_config()->record_window_bytes && !os_config()->stream_budget_bytes);
     for (int a0 = 0; a0 < nfiles; ) {
@@ -529,27 +530,64 @@ int cmd_ingest(int argc, char **argv){
             }
             t_dec += now() - td;
         } else {
-        /* the longest first: a long file begun last is decomposed on one core while every other waits for it */
-        int *order = malloc(sizeof(int) * (size_t)(b0 - a0)); for (int i = a0; i < b0; i++) order[i - a0] = i;
-        by_size_of = size; lp_sort(order, (size_t)(b0 - a0), sizeof(int), by_size);
-        #pragma omp parallel
-        #pragma omp single
-        for (int o = 0; o < b0 - a0; o++) {
+        /* Longest first: classify active files into record-parallel (run outside
+         * an outer OpenMP team so read_laid() + parallel outer parsing use all
+         * worker lanes with zero idle spin-wait) vs file-parallel (bounded to
+         * min(n_fp, threads) so spare threads never spin idle in libiomp5). */
+        int n_batch = b0 - a0;
+        int *order = malloc(sizeof(int) * (size_t)n_batch);
+        int *rec_par = malloc(sizeof(int) * (size_t)n_batch);
+        int *file_par = malloc(sizeof(int) * (size_t)n_batch);
+        for (int i = a0; i < b0; i++) order[i - a0] = i;
+        by_size_of = size; lp_sort(order, (size_t)n_batch, sizeof(int), by_size);
+        int active_files = 0, n_rp = 0, n_fp = 0;
+        uint64_t active_bytes = 0;
+        for (int o = 0; o < n_batch; o++) {
             int i = order[o];
             if (files[i].known || files[i].skipped) continue;
-            #pragma omp task firstprivate(i)
-            {
-                progress_file("file-start", &files[i]);
-                decompose_file(CTX[omp_get_thread_num()], &files[i]);
-                if (!do_load) progress_file("file-composed", &files[i]);
-                #pragma omp critical
+            active_files++; active_bytes += size[i];
+        }
+        for (int o = 0; o < n_batch; o++) {
+            int i = order[o];
+            if (files[i].known || files[i].skipped) continue;
+            int compiled_laid = say_input_compiled(files[i].recipe) && !(files[i].recipe && files[i].recipe->native);
+            if (active_files == 1 ||
+                (compiled_laid && (active_files < threads ||
+                                   (size[i] >= (UINT64_C(2) << 20) && size[i] * (uint64_t)threads > active_bytes)))) {
+                rec_par[n_rp++] = i;
+            } else {
+                file_par[n_fp++] = i;
+            }
+        }
+        if (n_fp == 1) { rec_par[n_rp++] = file_par[0]; n_fp = 0; }
+        for (int o = 0; o < n_rp; o++) {
+            int i = rec_par[o];
+            progress_file("file-start", &files[i]);
+            decompose_file(CTX[0], &files[i]);
+            if (!do_load) progress_file("file-composed", &files[i]);
+            bytes += files[i].bytes; done++;
+            if (progress_console()) fprintf(stderr, "\r  %d/%d files  %.1f MB  %.1f MB/s  %'llu nodes   ", done, nfiles, bytes / 1e6, bytes / 1e6 / (now() - t), (unsigned long long)table_count());
+        }
+        if (n_fp >= 2) {
+            int fp_threads = n_fp < threads ? n_fp : threads;
+            #pragma omp parallel num_threads(fp_threads)
+            #pragma omp single
+            for (int o = 0; o < n_fp; o++) {
+                int i = file_par[o];
+                #pragma omp task firstprivate(i)
                 {
-                    bytes += files[i].bytes; done++;
-                    if(progress_console()) fprintf(stderr, "\r  %d/%d files  %.1f MB  %.1f MB/s  %'llu nodes   ", done, nfiles, bytes / 1e6, bytes / 1e6 / (now() - t), (unsigned long long)table_count());
+                    progress_file("file-start", &files[i]);
+                    decompose_file(CTX[omp_get_thread_num()], &files[i]);
+                    if (!do_load) progress_file("file-composed", &files[i]);
+                    #pragma omp critical
+                    {
+                        bytes += files[i].bytes; done++;
+                        if(progress_console()) fprintf(stderr, "\r  %d/%d files  %.1f MB  %.1f MB/s  %'llu nodes   ", done, nfiles, bytes / 1e6, bytes / 1e6 / (now() - t), (unsigned long long)table_count());
+                    }
                 }
             }
         }
-        free(order); t_dec += now() - td;
+        free(file_par); free(rec_par); free(order); t_dec += now() - td;
         }
         }
         td = now();

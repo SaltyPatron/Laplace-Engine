@@ -40,23 +40,29 @@ void say_source_begin(void){
 
 static void page_about(RecordPipeline *pipeline, const SRecords *records){
     if (!pipeline->say->has_about) return;
-    SRecords view = *records;
-    view.tree = NULL; view.file_layout = NULL; view.started = view.done = view.failed = view.header_pending = view.descend = 0; view.ordinal = 0;
-    view.cursor = lp_tls_cursor(ts_tree_root_node(records->tree));
-    if (!view.cursor) { pipeline->failed = 1; return; }
-    SRecord record;
-    while (!pipeline->has_about && s_record_next(&view, &record)) {
-        uint32_t length = record.range.end_byte - record.range.start_byte;
-        if (!length || length >= 4096) continue;
-        char text[4096]; memcpy(text, pipeline->source + record.range.start_byte, length); text[length] = 0;
-        regmatch_t match[2];
-        if (!regexec(&pipeline->say->about_re, text, 2, match, 0) && match[1].rm_so >= 0 && match[1].rm_eo > match[1].rm_so) {
-            pipeline->about = string_ref((const uint8_t *)text + match[1].rm_so, (size_t)(match[1].rm_eo - match[1].rm_so));
-            pipeline->has_about = 1;
+    uint8_t nchunks = records->chunk_count ? records->chunk_count : 1;
+    for (uint8_t ci = 0; ci < nchunks && !pipeline->has_about && !pipeline->failed; ci++) {
+        TSTree *chunk_tree = records->chunk_count ? records->chunks[ci] : records->tree;
+        if (!chunk_tree) continue;
+        SRecords view = *records;
+        view.tree = NULL; view.file_layout = NULL; view.chunk_count = 0; view.chunk_index = 0; view.bridge_count = 0;
+        view.started = view.done = view.failed = view.header_pending = view.descend = 0; view.ordinal = 0;
+        view.cursor = lp_tls_cursor(ts_tree_root_node(chunk_tree));
+        if (!view.cursor) { pipeline->failed = 1; return; }
+        SRecord record;
+        while (!pipeline->has_about && s_record_next(&view, &record)) {
+            uint32_t length = record.range.end_byte - record.range.start_byte;
+            if (!length || length >= 4096) continue;
+            char text[4096]; memcpy(text, pipeline->source + record.range.start_byte, length); text[length] = 0;
+            regmatch_t match[2];
+            if (!regexec(&pipeline->say->about_re, text, 2, match, 0) && match[1].rm_so >= 0 && match[1].rm_eo > match[1].rm_so) {
+                pipeline->about = string_ref((const uint8_t *)text + match[1].rm_so, (size_t)(match[1].rm_eo - match[1].rm_so));
+                pipeline->has_about = 1;
+            }
         }
+        if (view.failed) pipeline->failed = 1;
+        s_records_close(&view);
     }
-    if (view.failed) pipeline->failed = 1;
-    s_records_close(&view);
     if(!pipeline->has_about && pipeline->say->about_file){pipeline->about=pipeline->stem;pipeline->has_about=1;}
 }
 static int has_cross_record_keys(const Say *s){

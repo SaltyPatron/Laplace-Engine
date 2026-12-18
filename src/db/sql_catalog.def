@@ -127,7 +127,8 @@ LP_SQL(POOL_SLOTS, 0,
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_stage_partitions(regclass)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_clean_partitions(oid[])') IS NOT NULL,"
     " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer)') IS NOT NULL,"
-    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3)') IS NOT NULL")
+    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3)') IS NOT NULL,"
+    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3,integer)') IS NOT NULL")
 LP_SQL(ENSURE_STAGE, 0,
     "SELECT @extschema@.laplace_ensure_stage()")
 LP_SQL(STAGE_RETIRE, 0,
@@ -153,6 +154,9 @@ LP_SQL(STAGE_PUBLISH_ATTESTATIONS_BUCKETS, 4,
 LP_SQL(STAGE_PUBLISH_ATTESTATIONS_FAST, 5,
     "SELECT admitted, consensus_rows"
     " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3)")
+LP_SQL(STAGE_PUBLISH_ATTESTATIONS_SUB, 6,
+    "SELECT admitted, consensus_rows"
+    " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3, $6::integer)")
 LP_SQL(MERGE_STAGE, 3,
     "SELECT * FROM @extschema@.laplace_merge_stage($1::text::regclass, $2::text::regclass, $3::boolean)")
 LP_SQL(MERGE_STAGE_DEFAULT, 2,
@@ -259,6 +263,24 @@ LP_SQL(SCHEMA_INDEXES, 0,
     "SELECT @extschema@.laplace_schema_indexes()")
 LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
+LP_SQL(ANALYZE_ENTITY, 0, "ANALYZE @extschema@.entity")
+LP_SQL(ANALYZE_PHYSICALITY, 0, "ANALYZE @extschema@.physicality")
+LP_SQL(ANALYZE_ATTESTATION, 0, "ANALYZE @extschema@.attestation")
+LP_SQL(ANALYZE_CONSENSUS, 0, "ANALYZE @extschema@.consensus")
+LP_SQL(SUBSTRATE_ANALYZE_NEEDED, 3,
+    "SELECT p.relname"
+    " FROM pg_catalog.pg_inherits i"
+    " JOIN pg_catalog.pg_class p ON p.oid = i.inhparent"
+    " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
+    " LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid"
+    " WHERE p.relnamespace = (SELECT extnamespace FROM pg_catalog.pg_extension WHERE extname = 'laplace')"
+    " AND p.relname IN ('entity', 'physicality', 'attestation', 'consensus')"
+    " AND c.relkind = 'r'"
+    " GROUP BY p.relname"
+    " HAVING bool_or(c.reltuples < 0 OR s.last_analyze IS NULL)"
+    " OR (p.relname = 'entity' AND $1::bigint >= GREATEST(100000::bigint, (COALESCE(sum(GREATEST(c.reltuples, 0)), 0) * 0.05)::bigint))"
+    " OR (p.relname = 'physicality' AND $2::bigint >= GREATEST(100000::bigint, (COALESCE(sum(GREATEST(c.reltuples, 0)), 0) * 0.05)::bigint))"
+    " OR (p.relname IN ('attestation', 'consensus') AND $3::bigint >= GREATEST(100000::bigint, (COALESCE(sum(GREATEST(c.reltuples, 0)), 0) * 0.05)::bigint))")
 LP_SQL(PARENTS_NEED_ANALYZE, 0,
     "SELECT EXISTS (SELECT 1"
     " FROM pg_catalog.pg_inherits i"

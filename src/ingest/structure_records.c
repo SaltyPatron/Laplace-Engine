@@ -78,7 +78,10 @@ static int records_open(SRecords *records, const Layout *layout, const uint8_t *
     records->header_pending = (uint8_t)(layout->ntier && layout->tier[0].header);
     return 1;
 }
+static int records_parallel_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length, int final, uint32_t *out_prefix);
 int s_records_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length){
+    uint32_t prefix = 0;
+    if (records_parallel_open(records, layout, source, length, 1, &prefix)) return 1;
     return records_open(records, layout, source, length, 0, 1);
 }
 static int record_policy(const SRecords *records, TSNode node){
@@ -166,6 +169,12 @@ static int record_advance(SRecords *records, int descend){
     if (descend && ts_tree_cursor_goto_first_child(records->cursor)) return 1;
     do { if (ts_tree_cursor_goto_next_sibling(records->cursor)) return 1; }
     while (ts_tree_cursor_goto_parent(records->cursor));
+    if (records->chunk_count && records->chunk_index + 1 < records->chunk_count) {
+        records->chunk_index++;
+        records->tree = records->chunks[records->chunk_index];
+        ts_tree_cursor_reset(records->cursor, ts_tree_root_node(records->tree));
+        return 1;
+    }
     records->done = 1; return 0;
 }
 static int scope_record_next(SRecords *records, SRecord *record){
@@ -275,6 +284,14 @@ void s_records_close(SRecords *records){
 int s_records_context_window(SRecords *records, const Layout *layout, const uint8_t *source, size_t length,
                      int final, size_t *consumed, SayScratch *headers, SContextStream *context_stream){
     *consumed = 0;
+    uint32_t par_prefix = 0;
+    if (records_parallel_open(records, layout, source, length, final, &par_prefix)) {
+        records->header_arena = headers;
+        records->context_stream = context_stream;
+        *consumed = par_prefix;
+        records->limit = par_prefix;
+        return 1;
+    }
     if (!records_open(records, layout, source, length, !final, 1)) return final ? -1 : 0;
     records->header_arena = headers;
     records->context_stream = context_stream;
@@ -451,6 +468,139 @@ static TSPoint advance_point(const uint8_t *src, uint32_t from, uint32_t to, TSP
     return pt;
 }
 static int is_ascii_alpha(uint8_t c){ return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+static int is_blank_line_end(const uint8_t *src, uint32_t cut, uint32_t limit){
+    if (cut < 2 || cut > limit || src[cut - 1] != '\n') return 0;
+    int blank = (src[cut - 2] == '\n') || (cut >= 3 && src[cut - 2] == '\r' && src[cut - 3] == '\n');
+    if (!blank) return 0;
+    return cut == limit || (src[cut] != '\n' && src[cut] != '\r');
+}
+static int flat_split_kind(const Layout *layout){
+    if (!layout->g.compiled || layout->g.unresolved) return 0;
+    if (layout->g.scope_count || layout->g.has_context) return 0;
+    if (layout->g.retain_syntax || layout->nlevels || layout->g.record_name_count) return 0;
+    if (layout->g.quoted || layout->g.escaped) return 0;
+    if (layout->g.record_children && layout->g.record_fallback.capture[0]) return 0;
+    if (layout->ntier >= 1) {
+        const STier *t0 = &layout->tier[0];
+        if (t0->header || t0->skip || t0->continued || t0->quoted || t0->escaped) return 0;
+        if (layout->ntier > 1 && (layout->tier[1].quoted || layout->tier[1].escaped)) return 0;
+        if (t0->seplen == 1 && t0->sep[0] == '\n') return 1;
+        if (t0->seplen == 2 && t0->sep[0] == '\n' && t0->sep[1] == '\n') return 2;
+        return 0;
+    }
+    if (!strcmp(layout->g.language, "conllu") || !strcmp(layout->g.language, "lp_conllu_records") ||
+        !strcmp(layout->g.language, "brown_tagged")) return 2;
+    if (!strcmp(layout->g.language, "wndb") || !strcmp(layout->g.language, "unicode_breaks") ||
+        !strcmp(layout->g.language, "emoji_palette") || !strcmp(layout->g.language, "lp_bidi_character")) return 1;
+    return 0;
+}
+static uint32_t find_safe_window_end(const uint8_t *src, uint32_t length, int split_kind){
+    if (split_kind == 1) {
+        /* Locate end of last complete line, then step back one line for lookahead. */
+        uint32_t p = length;
+        while (p > 0 && src[p - 1] != '\n') p--;
+        if (p < 2) return 0;
+        uint32_t q = p - 1;
+        while (q > 0 && src[q - 1] != '\n') q--;
+        return q;
+    }
+    /* Blank-line delimited records (\n\n or \r\n\r\n): keep final complete record as lookahead. */
+    uint32_t found = 0;
+    for (uint32_t p = length; p >= 2; p--) {
+        if (is_blank_line_end(src, p, length)) {
+            if (!found) { found = p; continue; }
+            return p;
+        }
+    }
+    return 0;
+}
+static uint32_t find_next_cut(const uint8_t *src, uint32_t start, uint32_t win_end, uint32_t prev_cut, int split_kind){
+    if (split_kind == 1) {
+        const uint8_t *nl = memchr(src + start, '\n', (size_t)(win_end - start));
+        if (!nl) return 0;
+        uint32_t cut = (uint32_t)(nl - src) + 1u;
+        return (cut > prev_cut && cut < win_end) ? cut : 0;
+    }
+    for (uint32_t p = start < 2 ? 2 : start; p < win_end; p++) {
+        if (is_blank_line_end(src, p, win_end) && p > prev_cut) return p;
+    }
+    return 0;
+}
+static void parse_flat_chunk(const Layout *layout, const uint8_t *source, uint32_t win_end,
+                             uint32_t start_byte, uint32_t end_byte, TSPoint start_pt, TSPoint end_pt,
+                             TSTree **out_tree, int *out_ok){
+    TSParser *parser = lp_tls_parser(layout->g.grammar_id);
+    if (!parser) return;
+    TSRange r = {.start_point=start_pt, .end_point=end_pt, .start_byte=start_byte, .end_byte=end_byte};
+    if (!ts_parser_set_included_ranges(parser, &r, 1)) return;
+    ts_parser_reset(parser);
+    GInput input = {.src=source, .length=win_end, .range=r};
+    TSInput stream = {&input, read_input, TSInputEncodingUTF8, NULL};
+    TSTree *tree = ts_parser_parse_with_options(parser, NULL, stream, (TSParseOptions){.progress_callback=reject_recovery});
+    ts_parser_set_included_ranges(parser, NULL, 0);
+    if (!tree) return;
+    if (!ts_node_has_error(ts_tree_root_node(tree))) {
+        *out_tree = tree;
+        *out_ok = 1;
+    } else {
+        ts_tree_delete(tree);
+    }
+}
+static int records_parallel_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length, int final, uint32_t *out_prefix){
+    int max_t = omp_in_parallel() ? omp_get_num_threads() : omp_get_max_threads();
+    if (max_t <= 1 || length < (256u << 10) || length > UINT32_MAX) return 0;
+    int split_kind = flat_split_kind(layout);
+    if (!split_kind) return 0;
+    uint32_t win_end = final ? (uint32_t)length : find_safe_window_end(source, (uint32_t)length, split_kind);
+    if (win_end < (256u << 10)) return 0;
+    uint32_t K = (uint32_t)max_t;
+    if (K > S_SCOPE_CHUNKS) K = S_SCOPE_CHUNKS;
+    uint32_t max_k = win_end / (128u << 10);
+    if (K > max_k) K = max_k;
+    if (K < 2) return 0;
+    uint32_t cuts[S_SCOPE_CHUNKS + 1]; uint32_t nc = 0;
+    cuts[nc++] = 0;
+    for (uint32_t c = 1; c < K; c++) {
+        uint32_t target = (uint32_t)((uint64_t)win_end * c / K);
+        uint32_t cut = find_next_cut(source, target, win_end, cuts[nc - 1], split_kind);
+        if (cut && cut > cuts[nc - 1] && cut < win_end) cuts[nc++] = cut;
+    }
+    cuts[nc++] = win_end;
+    uint32_t nchunks = nc - 1;
+    if (nchunks < 2) return 0;
+    TSPoint pts[S_SCOPE_CHUNKS + 1];
+    pts[0] = (TSPoint){0, 0};
+    for (uint32_t c = 0; c < nchunks; c++) pts[c + 1] = advance_point(source, cuts[c], cuts[c + 1], pts[c]);
+    TSTree *trees[S_SCOPE_CHUNKS] = {0};
+    int ok[S_SCOPE_CHUNKS] = {0};
+    if (omp_in_parallel()) {
+        #pragma omp taskloop grainsize(1) shared(trees, ok, cuts, pts)
+        for (uint32_t c = 0; c < nchunks; c++)
+            parse_flat_chunk(layout, source, win_end, cuts[c], cuts[c + 1], pts[c], pts[c + 1], &trees[c], &ok[c]);
+    } else {
+        #pragma omp parallel for num_threads(nchunks) schedule(static,1)
+        for (uint32_t c = 0; c < nchunks; c++)
+            parse_flat_chunk(layout, source, win_end, cuts[c], cuts[c + 1], pts[c], pts[c + 1], &trees[c], &ok[c]);
+    }
+    for (uint32_t c = 0; c < nchunks; c++) {
+        if (!ok[c] || !trees[c]) {
+            for (uint32_t j = 0; j < nchunks; j++) if (trees[j]) ts_tree_delete(trees[j]);
+            return 0;
+        }
+    }
+    TSTreeCursor *cursor = lp_tls_cursor(ts_tree_root_node(trees[0]));
+    if (!cursor) {
+        for (uint32_t c = 0; c < nchunks; c++) ts_tree_delete(trees[c]);
+        return 0;
+    }
+    *records = (SRecords){0};
+    records->layout = layout; records->source = source; records->length = win_end; records->limit = win_end;
+    records->tree = trees[0]; records->cursor = cursor;
+    records->chunk_count = (uint8_t)nchunks; records->chunk_index = 0;
+    for (uint32_t c = 0; c < nchunks; c++) { records->chunks[c] = trees[c]; records->chunk_end[c] = cuts[c + 1]; }
+    *out_prefix = win_end;
+    return 1;
+}
 static int scope_parallel_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length, int final, uint32_t *out_prefix){
     int max_t = omp_get_max_threads();
     if (max_t <= 1 || length < (256u << 10) || length > UINT32_MAX || !layout->g.compiled || layout->g.unresolved || !layout->g.scope_count) return 0;

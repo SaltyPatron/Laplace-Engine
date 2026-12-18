@@ -380,6 +380,7 @@ int layout_compile_grammar(Layout *l, const char *grammar_name){
     GMap *g = &l->g;
     if (g->compiled) return !g->unresolved;
     if (*g->language) grammar_name = g->language;
+    else if (grammar_name && *grammar_name) str_set(g->language, sizeof g->language, grammar_name);
     g->compiled = 1; g->grammar_id = grammar_id_for(grammar_name);
     if(g->record_fallback.what){
         GRule *r=&g->record_fallback;
