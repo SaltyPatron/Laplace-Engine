@@ -157,9 +157,17 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
         if (!ingest_progress.out) { perror("ingest progress"); return 1; }
     } else if (do_load > 0) {
         ingest_progress.explicit_out = 0;
-        const char *work = os_config_var("LAPLACE_WORK");
+        const char *runs_env = os_config_var("LAPLACE_INGEST_RUNS");
+        if (!runs_env || !*runs_env) runs_env = os_config_var("LAPLACE_INGEST_RUNS_DIR");
+        const char *work = (!runs_env || !*runs_env) ? os_config_var("LAPLACE_WORK") : NULL;
         char runs_dir[4100];
-        snprintf(runs_dir, sizeof runs_dir, "%s/logs/ingest/runs", (work && *work) ? work : ".");
+        if (runs_env && *runs_env) {
+            snprintf(runs_dir, sizeof runs_dir, "%s", runs_env);
+        } else if (work && *work) {
+            snprintf(runs_dir, sizeof runs_dir, "%s/logs/ingest/runs", work);
+        } else {
+            return 0;
+        }
         progress_mkdirs(runs_dir);
         snprintf(auto_path, sizeof auto_path, "%s/%s.jsonl", runs_dir, ingest_progress.run_id);
         ingest_progress.out = fopen(auto_path, "ab");
