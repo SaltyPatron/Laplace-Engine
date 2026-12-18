@@ -140,6 +140,28 @@ def main():
                 if not any("[animal, language:eng, NOUN, wn/animal]" in c for c in cn_claims):
                     errors.append(f"ConceptNet WordNet POS+qualifier claim missing: {cn_claims[:10]}")
 
+            # Runtime check: ConceptNet Relations.md table rows emit [Subject, relation, Object] with 0 obligations.
+            cn_doc = cn_dir / "Relations.md"
+            cn_doc.write_text(
+                "| Relation URI | Description | Examples\n"
+                "| ------------ | ----------- | --------\n"
+                "| /r/IsA | A is a subtype of B. | car → vehicle\n"
+                "| /r/CausesDesire| A makes someone want B. | having no food → go to a store\n",
+                encoding="utf-8",
+            )
+            cn_rel = subprocess.run(
+                [str(engine), "ingest", "--no-load", "--claims-tsv", "-j", "1", "-s", "conceptnet", str(cn_doc)],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if cn_rel.returncode != 0:
+                errors.append(f"ConceptNet Relations.md check failed (exit {cn_rel.returncode}): {cn_rel.stdout}\n{cn_rel.stderr}")
+            else:
+                rel_claims = [line for line in cn_rel.stdout.splitlines() if line.startswith("claim\t")]
+                if not any("\tIsA\tdefinition\tA is a subtype of B." in c for c in rel_claims):
+                    errors.append(f"ConceptNet Relations.md definition missing: {rel_claims}")
+                if not any("\tCausesDesire\texample\thaving no food → go to a store" in c for c in rel_claims):
+                    errors.append(f"ConceptNet Relations.md example missing: {rel_claims}")
+
             # Runtime check: WSD data.recipe streams multi-root <corpus> documents at
             # <sentence> granularity, preserving per-sentence claims, corpus headers, and gold keys.
             wsd_recipe = (recipes_root / "wsd-evaluation-framework" / "data.recipe").read_text(encoding="utf-8")

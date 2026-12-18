@@ -374,7 +374,10 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
              * an obligation, never a relation (Laplace-Engine#32) */
             if (s->line[i].mode == 3 && np == 2) record_obligation_note(k, 'o', &record_diagnostic_labels[DIAG_LINE_PREDICATE], (const uint8_t *)s->line[i].pred, s->line[i].pred_length, NULL, 0);
             else if(s->line[i].mode>=4) {
-                if(!k->has_fabout || np!=(s->line[i].mode==5?2:1)) {
+                if (s->line[i].mode == 4 && !k->has_fabout && np == 2) {
+                    Ref claim[]={part[0],record_text((const uint8_t *)s->line[i].pred,s->line[i].pred_length),part[1]};
+                    record_emit_claim(k,claim,3);
+                } else if(!k->has_fabout || np!=(s->line[i].mode==5?2:1)) {
                     record_obligation_note(k,'o',&record_diagnostic_labels[DIAG_LINE],(const uint8_t *)ln,x->vlen,NULL,0);
                 } else {
                     Ref subject=k->fabout;
