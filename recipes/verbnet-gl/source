@@ -1,4 +1,6 @@
 name verbnet-gl
+category lexical
+foundation
 # The vn-gl branch uses the same published VNCLASS schema as VerbNet.
 witness VerbNet Generative Lexicon
 lineage VerbNet

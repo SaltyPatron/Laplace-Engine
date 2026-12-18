@@ -1,4 +1,5 @@
 name latex-math
+category mathematics
 witness Laplace LaTeX rational notation
 class UserCuratedResource
 root $LAPLACE_DATA/LaTeX-Math

@@ -1,4 +1,5 @@
 name metamath
+category mathematics
 # Metamath set.mm (CC0 / Public Domain): ~40,000+ machine-checked ZFC, algebra, analysis,
 # and number-theory axioms, definitions, theorems, hypotheses, proof dependency DAG,
 # LaTeX symbol definitions ($t latexdef), and contributor/reviser/proof-shortener credit.

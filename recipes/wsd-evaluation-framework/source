@@ -1,4 +1,5 @@
 name wsd-evaluation-framework
+category reference
 # Raganato et al. (2017). Only the combined training pair belongs in this witness.
 # Its first XML corpus and key prefix already contain standalone SemCor.
 # Evaluation_Datasets, its ALL concatenation, the validation sample and system

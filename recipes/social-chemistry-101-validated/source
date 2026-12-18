@@ -1,5 +1,7 @@
 name social-chemistry-101-validated
 aliases socialchem-valid
+category social
+opt-in
 # A separately named, reproducible subset of the unchanged publisher export.
 # subset-receipt.json records the original hash, retained rows and quarantine.
 witness Social-Chem-101 Dataset (validated character references)

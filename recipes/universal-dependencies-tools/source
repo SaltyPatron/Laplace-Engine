@@ -1,4 +1,6 @@
 name universal-dependencies-tools
+category lexical
+foundation
 # The validator supplies the universal inventories in upos.json and udeprels.json.
 # Its other configuration, including language-specific features, has no recipe here.
 witness UniversalDependencies tools

@@ -1,5 +1,7 @@
 name agent-transcripts
 aliases agents
+category opt-in
+opt-in
 # The coding agents' own transcripts kept on this machine, as each agent writes them: Claude Code's sessions
 # (~/.claude/projects/<project>/<session>.jsonl), the Codex CLI's rollouts (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl)
 # and the Gemini CLI's chats (~/.gemini/tmp/<project>/chats/session-*.json). Each is a JSON document or a JSON line a

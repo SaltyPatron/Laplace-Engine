@@ -1,4 +1,6 @@
 name verbnet
+category lexical
+foundation
 # VerbNet's classes: their members, thematic roles and frames.
 witness VerbNet
 lineage VerbNet

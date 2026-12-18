@@ -1,4 +1,5 @@
 name tokenizers
+category models
 witness Model tokenizers
 class UserCuratedResource
 # The tokenizers of the models kept on this machine (Hugging Face tokenizer.json): each a JSON document, ordinary

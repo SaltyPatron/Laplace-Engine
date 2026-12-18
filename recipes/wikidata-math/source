@@ -1,4 +1,5 @@
 name wikidata-math
+category mathematics
 # Wikidata Mathematics and Algorithms Cartridge: theorems, conjectures, equations, functions,
 # constants, algorithms, data structures, defining formulas (P2534), formula symbol bindings (P7235/P9758),
 # time/space complexities (P3752-P3756), and external math authority crosswalks (DLMF, OEIS, ProofWiki,

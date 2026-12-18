@@ -1,4 +1,5 @@
 name syzygy
+category chess
 # Syzygy endgame tablebases (Ronald de Man; syzygy-tables.info, the lichess mirror tablebase.lichess.ovh/tables/standard):
 # every position of 3 to 5 pieces, its win/draw/loss under the 50-move rule (.rtbw) and its distance to zeroing (.rtbz),
 # a table a material (KQvK holds KvKQ too). A table is an index over its material's placements, a deterministic

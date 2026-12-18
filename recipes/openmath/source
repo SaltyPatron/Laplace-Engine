@@ -1,4 +1,5 @@
 name openmath
+category mathematics
 witness OpenMath Content Dictionaries
 class StandardsDerived
 root $LAPLACE_DATA/OpenMath

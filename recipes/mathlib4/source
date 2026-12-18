@@ -1,4 +1,5 @@
 name mathlib4
+category mathematics
 # Mathlib4 (pinned Lean 4 formal mathematics library matching OpenAI ERH): full Lean 4 AST
 # declarations, signatures, constructors, proof bodies, imports, Lake manifest, and module authors.
 witness Mathlib4 Lean Formal Mathematics Library

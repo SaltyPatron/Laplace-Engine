@@ -1,4 +1,5 @@
 name natural-earth
+category geography
 # Natural Earth cultural and physical vector shapefiles (*.shp decoded with sibling .dbf via input decode shapefile):
 # country polygons and populated places cross-bracing WIKIDATAID (Q...), ISO 3166 codes, GEONAMESID,
 # [NAME, LATITUDE, LONGITUDE], and multilingual NAME_* lexicalizations.

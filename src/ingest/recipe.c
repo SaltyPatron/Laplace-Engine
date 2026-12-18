@@ -362,6 +362,7 @@ static Source *sources; static int nsources;
 static int source_parse(const char *path, Source *s, int metadata){
     FILE *f = fopen(path, "r"); if (!f) return 0;
     memset(s, 0, sizeof *s); char line[4096];
+    int had_root = 0, had_files = 0;
     while (fgets(line, sizeof line, f)) {
         char *h = strchr(line, '#'); if (h && (h == line || h[-1] == ' ' || h[-1] == '\t')) *h = 0;
         char *tok = strtok(line, " \t\r\n"); if (!tok) continue;
@@ -370,14 +371,28 @@ static int source_parse(const char *path, Source *s, int metadata){
             if (s->naliases == 8 || strlen(tok) >= 64) { fprintf(stderr, "%s: too many or overlong aliases\n", path); fclose(f); return 0; }
             snprintf(s->aliases[s->naliases++], 64, "%s", tok);
         }
+        else if (!strcmp(tok, "category")) {
+            tok = strtok(NULL, " \t\r\n");
+            if (!tok || strlen(tok) >= sizeof s->category || strtok(NULL, " \t\r\n")) {
+                fprintf(stderr, "%s: category expects one short slug\n", path); fclose(f); return 0;
+            }
+            for (const char *p = tok; *p; p++) if (!(*p >= 'a' && *p <= 'z') && !isdigit((unsigned char)*p) && *p != '-') {
+                fprintf(stderr, "%s: invalid category slug %s\n", path, tok); fclose(f); return 0;
+            }
+            snprintf(s->category, sizeof s->category, "%s", tok);
+        }
+        else if (!strcmp(tok, "foundation")) s->foundation = 1;
+        else if (!strcmp(tok, "opt-in")) s->opt_in = 1;
         else if (!strcmp(tok, "witness")) rest_of(s->witness, sizeof s->witness);
         else if (!strcmp(tok, "lineage")) rest_of(s->lineage, sizeof s->lineage);
         else if (!strcmp(tok, "class")) s->trust = class_trust(path, strtok(NULL, " \t\r\n"));
         else if (!strcmp(tok, "trust") || !strcmp(tok, "deviation")) trust_by_number(path, tok);
         else if (!strcmp(tok, "root")) { tok = strtok(NULL, " \t\r\n"); if (tok && s->nroot < 8) {
+            had_root = 1;
             if (metadata) snprintf(s->root[s->nroot++], 512, "%s", tok);
             else if (!path_expand(tok, s->root[s->nroot++], 512, s->unset, sizeof s->unset)) s->nroot--; } }
         else if (!strcmp(tok, "files")) { tok = strtok(NULL, " \t\r\n"); if (tok && s->nfiles < 16) {
+            had_files = 1;
             if (metadata) snprintf(s->files[s->nfiles++], 512, "%s", tok);
             else if (!path_expand(tok, s->files[s->nfiles++], 512, s->unset, sizeof s->unset)) s->nfiles--; } }
         else if (!strcmp(tok, "room")) { tok = strtok(NULL, " \t\r\n"); if (tok) s->room = atof(tok); }
@@ -424,7 +439,10 @@ static int source_parse(const char *path, Source *s, int metadata){
             next=s->prefer[j].preferred;
         }
     }
+    if (s->foundation && s->opt_in) { fprintf(stderr, "%s: a source cannot be both foundation and opt-in\n", path); return 0; }
     if (metadata) return s->name[0] != 0;
+    /* Fallback roots/files declarations only fail when every entry in a declared group failed to expand. */
+    if ((!had_root || s->nroot > 0) && (!had_files || s->nfiles > 0)) s->unset[0] = 0;
     if (s->unset[0]) { s->nroot = s->nfiles = 0; return s->name[0] != 0; }   /* a root it names is not set: it is at none, and says why (source_unset) */
     /* Where the source is, which its files' pathnames are from (file_metadata.c within_source): its root, when it names
      * one. The first root that is there; of a pattern, the newest directory: an archive or a checksum kept beside the
@@ -698,6 +716,9 @@ int recipes_catalog(const char *dir, FILE *out, int json){
         const Source *s = &sources[i]; if (i) fputc(',', out);
         fputs("{\"name\":", out); lp_fput_json(out, s->name);
         fputs(",\"aliases\":", out); catalog_strings(out, (const char *)s->aliases, sizeof s->aliases[0], s->naliases);
+        fputs(",\"category\":", out); lp_fput_json(out, s->category);
+        fputs(",\"foundation\":", out); fputs(s->foundation ? "true" : "false", out);
+        fputs(",\"opt_in\":", out); fputs(s->opt_in ? "true" : "false", out);
         fputs(",\"witness\":", out); lp_fput_json(out, s->witness);
         fputs(",\"lineage\":", out); lp_fput_json(out, s->lineage);
         fputs(",\"held\":", out); lp_fput_json(out, s->held);
@@ -716,6 +737,21 @@ int recipes_catalog(const char *dir, FILE *out, int json){
     fputs("],\"formats\":[", out); int first = 1;
     for (int k = 0; k < n; k++) if (r[k].source < 0) { if (!first) fputc(',', out); catalog_recipe(out, &r[k]); first = 0; }
     fputs("]}\n", out); return ferror(out) ? 1 : 0;
+}
+int recipes_categories(const char *dir, FILE *out){
+    char order[4096]; snprintf(order, sizeof order, "%s/order", dir);
+    if (!os_exists(order)) { fprintf(stderr, "recipe estate has no order declaration: %s\n", dir); return 2; }
+    Recipe *r = NULL; int n = recipes_load_mode(dir, &r, 1);
+    if (!nsources) { fputs("recipe estate contains no sources\n", stderr); return 2; }
+    for (int i = 0; i < n; i++) if (r[i].broken) { fprintf(stderr, "catalog recipe metadata did not load: %s\n", r[i].file); return 2; }
+    const char *seen[64]; int nseen = 0;
+    for (int i = 0; i < nsources; i++) {
+        if (!sources[i].category[0]) continue;
+        int dup = 0;
+        for (int j = 0; j < nseen; j++) if (!strcmp(seen[j], sources[i].category)) { dup = 1; break; }
+        if (!dup && nseen < 64) { seen[nseen++] = sources[i].category; fprintf(out, "%s\n", sources[i].category); }
+    }
+    return ferror(out) ? 1 : 0;
 }
 Source *sources_loaded(int *n){ *n = nsources; return sources; }
 const Source *source_runtime(const char *witness, const char *class_label, const char *lineage, const char *root){

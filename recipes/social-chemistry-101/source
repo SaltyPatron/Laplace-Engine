@@ -1,5 +1,7 @@
 name social-chemistry-101
 aliases socialchem
+category social
+foundation
 # Rules-of-thumb written by workers about situations, and the breakdowns workers made of them. The README's title:
 # "Social-Chem-101 Dataset".
 witness Social-Chem-101 Dataset

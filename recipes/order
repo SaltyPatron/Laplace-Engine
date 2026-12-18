@@ -1,76 +1,97 @@
-# The order the sources go in: one name on a line. What everything is written in first, then languages, concepts,
-# words and what is said of them, the mappings between the resources, annotated text, what is said between terms,
-# and only then whole sentences and texts, names of places, and the sets about harm.
+# Canonical ingestion order: one source name per line.
+# Ordered to maximize content-addressed deduplication: Tier-0 atoms and schemas
+# first, then core lexicons and frames (smallest to largest), then social/safety
+# datasets (foundation), then domain corpora (geography, models, mathematics,
+# chess, media), then large reference/usage corpora, and finally opt-in local
+# sources (excluded from bare `laplace ingest` unless explicitly named).
+
+# --- Foundation: lexical & linguistic standards (smallest -> largest) ---
 unicode
 iso-639
+universal-dependencies-tools
 cili
+roget-thesaurus
 open-english-wordnet
-open-multilingual-wordnet
+brown
 princeton-wordnet
-propbank
+mapnet
+wordframenet
+verbatlas
 verbnet
 verbnet-gl
-framenet
+propbank
 semlink
 predicate-matrix
-mapnet
-verbatlas
-wordframenet
-universal-dependencies-tools
-universal-dependencies-documentation
-universal-dependencies
-wsd-evaluation-framework
-wiktionary-kaikki
-wiktionary
-conceptnet
-atomic-2020
+open-multilingual-wordnet
+framenet
 framebase
+atomic-2020
 atomic-10x
-tatoeba
-opensubtitles
-project-gutenberg
-webster-1913
-roget-thesaurus
-britannica-1911
-sloane-electrical
-tokenizers
-brown
-geonames
-wikidata
-wikipedia
-natural-earth
+
+# --- Foundation: social & safety corpora (smallest -> largest) ---
 hatecheck
-sghatecheck
 xstest
+sghatecheck
 social-bias-frames
-social-chemistry-101
-prosocial-dialog
 real-toxicity-prompts
-toxigen
+prosocial-dialog
 measuring-hate-speech
+social-chemistry-101
+toxigen
 civil-comments
-chess-com
-twic
-lumbras-gigabase
-laplace-chess
-openings
-syzygy
-fide
-fide-links
-chess-books
-coco
-laplace-assets
-laplace-operational
-agent-transcripts
-workspace-code
-openmath
+
+# --- Geography & cartography ---
+natural-earth
+geonames
+
+# --- Models & tokenizers ---
+tokenizers
+
+# --- Mathematics & formal corpora ---
 unicode-math
+openmath
 latex-math
 wikidata-catalog
 wikidata-math
-metamath
-oeis
-mathlib4
-the-algorithms
-alpoge-rh-2026
 openai-erh-2026
+the-algorithms
+metamath
+mathlib4
+oeis
+alpoge-rh-2026
+
+# --- Chess (openings & FIDE identities before games & tablebases) ---
+openings
+fide
+fide-links
+chess-books
+laplace-chess
+chess-com
+twic
+lumbras-gigabase
+syzygy
+
+# --- Media & visual assets ---
+laplace-assets
+coco
+
+# --- Reference, dictionaries, treebanks & usage corpora ---
+sloane-electrical
+webster-1913
+britannica-1911
+project-gutenberg
+wsd-evaluation-framework
+universal-dependencies-documentation
+universal-dependencies
+wiktionary-kaikki
+wiktionary
+conceptnet
+tatoeba
+opensubtitles
+wikidata
+wikipedia
+
+# --- Opt-in & local/personal sources (never run by bare `laplace ingest`) ---
+laplace-operational
+workspace-code
+agent-transcripts

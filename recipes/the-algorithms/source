@@ -1,4 +1,5 @@
 name the-algorithms
+category mathematics
 # TheAlgorithms (pinned Python and C repositories, MIT License): canonical algorithm implementations
 # parsed via Tree-sitter ASTs (function declarations, signatures, implementations) plus category index.
 witness TheAlgorithms Canonical Algorithm Corpus

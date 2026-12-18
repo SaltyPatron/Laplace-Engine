@@ -1,4 +1,6 @@
 name wordframenet
+category lexical
+foundation
 witness WordFrameNet
 called WordFrameNet
 class AcademicCurated

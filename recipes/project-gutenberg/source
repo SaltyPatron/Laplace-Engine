@@ -1,4 +1,5 @@
 name project-gutenberg
+category reference
 # Project Gutenberg books ($LAPLACE_DATA/ProjectGutenberg/text): separates PG header
 # bibliographic metadata (Title, Author, Language -> ISO 639, Release date, eBook #)
 # attested under StructuredCorpus from the unwrapped work body decomposed via UAX #29

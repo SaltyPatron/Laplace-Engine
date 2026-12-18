@@ -1,4 +1,5 @@
 name geonames
+category geography
 # The GeoNames gazetteer's extract files: the 'geoname' table, the alternate names, the hierarchy, and the tables of
 # the codes they are written with. readme.txt documents every file and names every column.
 # readme.txt's title: "Readme for GeoNames Gazetteer extract files"

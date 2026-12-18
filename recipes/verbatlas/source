@@ -1,4 +1,6 @@
 name verbatlas
+category lexical
+foundation
 # VerbAtlas 1.1.0: WordNet synsets clustered into frames, and what the package says of them: the frames, their
 # selectional preferences and argument structures, and its mappings from BabelNet, WordNet and PropBank, which the
 # highway reads for its keys and edges. The witness is named as the README's title names it: "VerbAtlas 1.1.0".

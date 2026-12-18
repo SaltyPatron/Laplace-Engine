@@ -1,4 +1,5 @@
 name wikidata
+category reference
 # Wikidata full entity JSON dump (latest-all.json / *.jsonl, optionally gzipped): one JSON entity object per line
 # (items Q..., properties P..., lexemes L...), carrying multilingual labels, descriptions, aliases, property claims
 # keyed by P..., and sitelinks.

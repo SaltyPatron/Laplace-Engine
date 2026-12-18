@@ -1,4 +1,5 @@
 name wikipedia
+category reference
 # Wikipedia article dumps in Wikimedia CirrusSearch JSONL (*.jsonl / *.json, linking wikibase_item Q... onto prose)
 # or MediaWiki XML (*-pages-articles*.xml), optionally gzipped.
 witness Wikipedia

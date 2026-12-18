@@ -1,5 +1,7 @@
 name open-multilingual-wordnet
 aliases omw
+category lexical
+foundation
 # Open Multilingual Wordnet 2.0: wordnets of many languages, one source trunk and one witness (Laplace-Engine#28).
 witness Open Multilingual Wordnet
 class AcademicCurated

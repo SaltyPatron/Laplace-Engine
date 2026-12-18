@@ -1,4 +1,6 @@
 name twic-validated
+category chess
+opt-in
 witness The Week in Chess (validated legal main lines)
 lineage The Week in Chess
 class StructuredCorpus

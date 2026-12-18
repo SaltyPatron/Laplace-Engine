@@ -1,4 +1,6 @@
 name brown
+category lexical
+foundation
 # The Brown tagged distribution read by NLTK's TaggedCorpusReader.
 witness Brown Corpus
 class AcademicCurated

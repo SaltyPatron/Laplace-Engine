@@ -1,4 +1,6 @@
 name framenet
+category lexical
+foundation
 # FrameNet Release 1.7 (Berkeley FrameNet, ICSI), in the form NLTK redistributes: frames with their frame elements
 # and lexical units, the relations between frames, the semantic types, the lemma and lexeme tables, and the annotated
 # sentences of the lexical units and of the full texts.

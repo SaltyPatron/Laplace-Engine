@@ -1,4 +1,5 @@
 name oeis
+category mathematics
 # On-Line Encyclopedia of Integer Sequences (OEIS): ~380,000+ named integer sequences (A-numbers),
 # mathematical definitions, canonical initial term prefixes, and inter-sequence cross-references
 # bridging directly to Wikidata P829.

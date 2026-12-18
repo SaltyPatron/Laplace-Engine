@@ -1,4 +1,5 @@
 name twic
+category chess
 # The Week in Chess (theweekinchess.com): a weekly issue of the over-the-board games of that week's events, one PGN file
 # an issue (twicNNNN.pgn, opened from twicNNNN.zip beside it; Laplace-Operations data.tsv). A corpus witnessing its
 # records, as chess-com's archive is: White and Black are participants named in each record, never witnesses.

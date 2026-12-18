@@ -1,4 +1,5 @@
 name openings
+category chess
 # lichess-org/chess-openings: eco, name, pgn; one named opening per TSV row.
 witness Lichess Chess Openings
 class AcademicCurated

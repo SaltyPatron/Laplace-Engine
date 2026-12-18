@@ -155,11 +155,15 @@ typedef struct {
     int nfound;                                       /* how many directories its root matched: found is the last of them by name */
     char unset[64];                                   /* a variable its root or files name that the environment does not set: it is nowhere until it is */
     int runtime;                                      /* a witness named at run time (laplace witness): no directory of recipes, its files read as any format reads them */
+    char category[32];                                /* canonical corpus category slug (lexical, social, reference, geography, mathematics, chess, media, models, opt-in) */
+    int foundation;                                   /* 1: member of the ordered bootstrap foundation ladder */
+    int opt_in;                                       /* 1: excluded from bare `laplace ingest` and bulk category sweeps unless explicitly named or --allow-opt-in */
 } Source;
 int     recipes_load(const char *dir, Recipe **out);
 int     recipes_load_declarations(const char *dir, Recipe **out);
 const char *recipes_directory(void);                /* selected estate, including an explicit -r */
 int     recipes_catalog(const char *dir, FILE *out, int json);
+int     recipes_categories(const char *dir, FILE *out);
 int     source_named(const Source *source, const char *name);
 static inline void lp_fput_json(FILE *out, const char *s){
     if (!s) { fputs("null", out); return; }

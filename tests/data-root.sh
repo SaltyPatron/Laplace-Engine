@@ -33,7 +33,18 @@ code=0
 out=$("$L" --config "$scratch/client.json" ingest --plan --one iso-639 2>&1) || code=$?
 [[ $code == 1 && $out == *'source iso-639 is not at any of its roots'* ]] || fail "empty configured data root: exit $code: $out"
 
+# Fallback root expansion: LAPLACE_FIDE_LINKS_DIR resolves fide-links even when LAPLACE_DATA is unset.
+mkdir -p "$scratch/fide-links"
+printf '{"Links":[]}\n' > "$scratch/fide-links/links.json"
+out=$(env -u LAPLACE_DATA LAPLACE_FIDE_LINKS_DIR="$scratch/fide-links" "$L" ingest --plan --one fide-links 2>&1) || fail "fide-links fallback root failed: $out"
+grep -q 'fide-player-links' <<<"$out" || fail "fide-links fallback root did not match recipe: $out"
+
+# Bare `laplace ingest --plan` skips opt-in sources (agent-transcripts, workspace-code, laplace-operational)
+# even when HOME / LAPLACE_SRC are unset.
+set +e; out=$(env -u HOME -u LAPLACE_SRC LAPLACE_DATA="$scratch" LAPLACE_MODELS="$scratch" "$L" ingest --plan 2>&1); set -e
+grep -qE 'agent-transcripts[[:space:]]+opt-in' <<<"$out" || fail "bare ingest --plan did not skip agent-transcripts as opt-in: $out"
+
 # Read the PGN fixture through the native grammar declared by the recipe.
 out=$(LAPLACE_DATA=$scratch "$L" ingest --claims -s chess-com "$here/chess/kinds.pgn" 2>&1) || fail "chess-com's recipe did not read kinds.pgn: $out"
 grep -q 'games:' <<<"$out" || fail "kinds.pgn: no games read: $out"
-echo "data-root: unset roots stop the ingest; the PGN recipe reads through its native grammar"
+echo "data-root: unset roots stop the ingest; fallback roots resolve; opt-in sources skip on bare ingest; PGN reads natively"

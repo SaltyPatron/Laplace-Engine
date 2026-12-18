@@ -1,5 +1,7 @@
 name open-english-wordnet
 aliases oewn
+category lexical
+foundation
 # Open English WordNet: one source trunk and one witness (Laplace-Engine#28).
 witness Open English WordNet
 lineage WordNet

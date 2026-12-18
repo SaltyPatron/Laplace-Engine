@@ -21,11 +21,27 @@ accepted = set()
 for path in root.glob("*/source"):
     source = sources[path.parent.name]
     aliases = []
+    category = ""
+    foundation = False
+    opt_in = False
     for line in path.read_text(encoding="utf-8").splitlines():
         fields = re.split(r"(?:^|\s)#", line, maxsplit=1)[0].split()
-        if fields and fields[0] == "aliases":
+        if not fields:
+            continue
+        if fields[0] == "aliases":
             aliases.extend(fields[1:])
+        elif fields[0] == "category":
+            category = fields[1]
+        elif fields[0] == "foundation":
+            foundation = True
+        elif fields[0] == "opt-in":
+            opt_in = True
+    assert category, f"missing category in {path}"
+    assert not (foundation and opt_in), f"source cannot be both foundation and opt-in: {path}"
     assert source["aliases"] == aliases, path
+    assert source["category"] == category, path
+    assert source["foundation"] is foundation, path
+    assert source["opt_in"] is opt_in, path
     for name in [source["name"], *aliases]:
         assert name not in accepted, name
         accepted.add(name)
@@ -38,5 +54,28 @@ for path in root.glob("*/source"):
         matches = [word for fields in lines if fields and fields[0] == "match" for word in fields[1:]]
         assert recipes[name]["match"] == matches, recipe
 assert len(catalog["formats"]) == len(list(root.glob("*.recipe")))
-print(f"CLI catalog: {len(sources)} sources, {len(accepted) - len(sources)} aliases, "
+assert sources["agent-transcripts"]["opt_in"] is True
+assert sources["agent-transcripts"]["foundation"] is False
+assert sources["natural-earth"]["category"] == "geography"
+assert sources["geonames"]["category"] == "geography"
+assert sources["hatecheck"]["category"] == "social" and sources["hatecheck"]["foundation"] is True
+
+cat_res = subprocess.run([str(engine), "ingest", "-r", str(root), "--list-categories"],
+                         env=env, capture_output=True, text=True, check=True)
+categories = [line.strip() for line in cat_res.stdout.splitlines() if line.strip()]
+for required in ("lexical", "social", "geography", "mathematics", "chess", "reference", "media", "models", "opt-in"):
+    assert required in categories, (required, categories)
+
+# opt-in category must refuse bulk ingest unless --allow-opt-in is supplied
+opt_fail = subprocess.run([str(engine), "ingest", "-r", str(root), "--category", "opt-in", "--plan"],
+                          env=env, capture_output=True, text=True)
+assert opt_fail.returncode == 2, (opt_fail.returncode, opt_fail.stdout, opt_fail.stderr)
+assert "opt-in" in opt_fail.stderr, opt_fail.stderr
+
+# unknown category must fail loudly
+bad_cat = subprocess.run([str(engine), "ingest", "-r", str(root), "--category", "does-not-exist", "--plan"],
+                         env=env, capture_output=True, text=True)
+assert bad_cat.returncode == 2, (bad_cat.returncode, bad_cat.stdout, bad_cat.stderr)
+
+print(f"CLI catalog: {len(sources)} sources, {len(categories)} categories, {len(accepted) - len(sources)} aliases, "
       f"{len(catalog['formats'])} file formats; complete matches; no database, cache or grammars required")

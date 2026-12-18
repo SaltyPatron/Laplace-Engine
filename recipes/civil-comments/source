@@ -1,4 +1,6 @@
 name civil-comments
+category social
+foundation
 # Comments from the Civil Comments platform with the labels Jigsaw added. The dataset card's title: Dataset Card for
 # "civil_comments". Its data is in Parquet files under data/, and the card is read as text.
 witness civil_comments

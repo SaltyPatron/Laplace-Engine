@@ -1,4 +1,6 @@
 name semlink
+category lexical
+foundation
 # SemLink 2: the mappings between PropBank, VerbNet and FrameNet.
 witness SemLink
 class AcademicCurated

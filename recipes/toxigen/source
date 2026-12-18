@@ -1,4 +1,6 @@
 name toxigen
+category social
+foundation
 # ToxiGen: machine-generated statements about groups, with labels. The dataset card's title: "Dataset Card for
 # ToxiGen"; pretty_name: ToxiGen.
 witness ToxiGen

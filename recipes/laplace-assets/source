@@ -1,4 +1,5 @@
 name laplace-assets
+category media
 # First-party Laplace logo, title-bar, and tier artwork under $LAPLACE_DATA/LaplaceAssets.
 # WebP files (*.webp) are excluded because stb_image does not decode WebP.
 witness Laplace

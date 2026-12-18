@@ -226,15 +226,20 @@ static const char *ingesting;
 const char *ingest_database(void){ return ingesting ? ingesting : laplace_db(); }
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
-    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0;
+    int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, list_categories = 0;
+    int foundation = 0, allow_opt_in = 0;
     int cli_trunks = 0, cli_one = 0; long long cli_batch_mb = 0;
-    const char *cli_run_id = NULL, *cli_progress = NULL;
+    const char *cli_run_id = NULL, *cli_progress = NULL, *category = NULL;
     const char *of = NULL; extern int load_whole;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-t", .kind = 's', .at = &t0p }, { .flag = "-r", .kind = 's', .at = &rdir }, { .flag = "-j", .kind = 'i', .at = &threads },
         { .flag = "-s", .kind = 's', .at = &of },                                                       /* the files named are this source's: a part of it at a time */
         { .flag = "--highway", .kind = 'b', .at = &highway },
         { .flag = "--catalog", .kind = 'b', .at = &catalog },
         { .flag = "--list-sources", .kind = 'b', .at = &list },
+        { .flag = "--list-categories", .kind = 'b', .at = &list_categories },
+        { .flag = "--category", .kind = 's', .at = &category },
+        { .flag = "--foundation", .kind = 'b', .at = &foundation },
+        { .flag = "--allow-opt-in", .kind = 'b', .at = &allow_opt_in },
         { .flag = "--whole", .kind = 'b', .at = &load_whole },                                          /* after a run that was cut off: every node is looked for */
         { .flag = "--no-load", .kind = 'v', .at = &do_load, .val = 0 }, { .flag = "--plan", .kind = 'v', .at = &do_load, .val = -1 },
         { .flag = "--claims", .kind = 'b', .at = &show_claims },                                        /* what the recipes attest, as text; nothing is loaded */
@@ -249,14 +254,14 @@ int cmd_ingest(int argc, char **argv){
     ingest_progress_set_cli(cli_run_id, cli_progress);
     cli_trunks_flag = cli_trunks;
     ingesting = conninfo;
-    if (catalog || list) {
-        if (a < argc || of || highway || show_claims || tsv_claims || entities || do_load != 1 || (catalog && list)) {
-            fputs("Use ingest --catalog or --list-sources with optional -r recipes.\n", stderr); return 2;
+    if (catalog || list || list_categories) {
+        if (a < argc || of || highway || show_claims || tsv_claims || entities || do_load != 1 || category || foundation || (catalog + list + list_categories > 1)) {
+            fputs("Use ingest --catalog, --list-sources, or --list-categories with optional -r recipes.\n", stderr); return 2;
         }
-        return recipes_catalog(rdir, stdout, catalog);
+        return list_categories ? recipes_categories(rdir, stdout) : recipes_catalog(rdir, stdout, catalog);
     }
     if (highway) {
-        if (a < argc || of || show_claims || tsv_claims || entities || do_load < 0) { fprintf(stderr, "--highway admits only the existing highway contents; use -d, -t, -j or --no-load\n"); return 2; }
+        if (a < argc || of || category || foundation || show_claims || tsv_claims || entities || do_load < 0) { fprintf(stderr, "--highway admits only the existing highway contents; use -d, -t, -j or --no-load\n"); return 2; }
         return ingest_highway(conninfo, t0p, threads, do_load);
     }
     if (tsv_claims && entities) { fprintf(stderr, "--claims-tsv writes claims, not entities\n"); return 2; }
@@ -265,7 +270,10 @@ int cmd_ingest(int argc, char **argv){
     int asking = do_load > 0;
     if (entities || tsv_claims) show_claims = 1;
     if (show_claims) do_load = 0;
-    if (a < argc && argv[a][0] == '-') { fprintf(stderr, "usage: laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes] [-j threads] [--whole] [--no-load] [--plan] [--claims] [--claims-tsv] [--entities] source|file...\n       laplace ingest [--catalog | --list-sources] [-r recipes]\n"); return 2; }
+    if (a < argc && argv[a][0] == '-') { fprintf(stderr, "usage: laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes] [-j threads] [--whole] [--no-load] [--plan] [--claims] [--claims-tsv] [--entities] [--foundation | --category CAT] [--allow-opt-in] source|file...\n       laplace ingest [--catalog | --list-sources | --list-categories] [-r recipes]\n"); return 2; }
+    if ((category || foundation) && (a < argc || of || show_claims || (category && foundation))) {
+        fprintf(stderr, "ingest: --foundation and --category select sources on their own (do not combine with each other, -s, --claims, or positional sources)\n"); return 2;
+    }
     /* what a recipe would say is shown of files: of nothing named it is no ingest of every source, and --entities, which
      * asks the database of every composition, is of files only, never a source by its name */
     if (show_claims && a >= argc) { fprintf(stderr, "--claims and --entities show what files would record: name the files\n"); return 2; }
@@ -305,6 +313,38 @@ int cmd_ingest(int argc, char **argv){
             && !strcmp(selected, declared)) {
             argv[a] = src[k].name; of = NULL; walking = NULL;
         }
+    }
+    if (category || foundation) {
+        int *want = calloc((size_t)(nsrc ? nsrc : 1), sizeof(int));
+        int selected = 0, matched_any = 0;
+        if (foundation) {
+            for (int k = 0; k < nsrc; k++) if (src[k].foundation && !src[k].opt_in) { want[k] = 1; selected++; matched_any++; }
+        } else {
+            char list_buf[512]; snprintf(list_buf, sizeof list_buf, "%s", category);
+            char *save = NULL;
+            for (char *slug = strtok_r(list_buf, ",", &save); slug; slug = strtok_r(NULL, ",", &save)) {
+                if (!*slug) continue;
+                int found_slug = 0;
+                for (int k = 0; k < nsrc; k++) {
+                    if (strcmp(src[k].category, slug)) continue;
+                    found_slug = 1; matched_any++;
+                    if (!src[k].opt_in || allow_opt_in) { want[k] = 1; selected++; }
+                }
+                if (!found_slug) {
+                    fprintf(stderr, "ingest: unknown category %s (use --list-categories)\n", slug);
+                    free(want); return 2;
+                }
+            }
+        }
+        if (!selected) {
+            if (matched_any)
+                fprintf(stderr, "ingest: category %s contains only opt-in/local sources; name a source explicitly or pass --allow-opt-in\n", category ? category : "foundation");
+            else
+                fprintf(stderr, "ingest: no sources matched selection\n");
+            free(want); return 2;
+        }
+        for (int k = nsrc - 1; k >= 0; k--) if (want[k]) for (int x = 0; x < src[k].nafter; x++) for (int j = 0; j < k; j++) if (!strcmp(src[j].name, src[k].after[x]) && !want[j]) want[j] = 2;
+        int rc = ingest_every(a, argv, src, nsrc, rec, nrec, want); free(want); return rc;
     }
     /* A bare declared source keeps its meaning when the current directory has
      * the same name. Explicit ./ or absolute paths still select file input. */

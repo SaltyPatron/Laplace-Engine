@@ -1,4 +1,5 @@
 name opensubtitles
+category reference
 # OpenSubtitles v2024 as OPUS packages it "in Moses format": for each pair of languages two files of plain text, one
 # sentence on a line, and a README and a LICENSE. The README's first line: "Corpus Name: OpenSubtitles".
 witness OpenSubtitles

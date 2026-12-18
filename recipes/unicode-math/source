@@ -1,4 +1,5 @@
 name unicode-math
+category mathematics
 # Unicode TR #25 MathClassEx (Unicode 17.0.0) and unicode-math LaTeX-to-Unicode symbol tables.
 witness Unicode Mathematical Symbol Crosswalk
 class StandardsDerived

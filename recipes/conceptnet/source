@@ -1,4 +1,5 @@
 name conceptnet
+category reference
 # ConceptNet 5.7's assertions: one edge on every line. ConceptNet's own documentation of the file (Downloads, Edges,
 # URI hierarchy, Relations) is beside it, in "documentation", and is read as the text it is.
 witness ConceptNet

@@ -1,4 +1,6 @@
 name prosocial-dialog
+category social
+foundation
 # ProsocialDialog: dialogues in which an utterance is answered by a response grounded in rules-of-thumb, with the
 # safety labels three workers gave. The dataset card's title: "Dataset Card for ProsocialDialog Dataset".
 witness ProsocialDialog
