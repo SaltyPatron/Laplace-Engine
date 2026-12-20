@@ -308,13 +308,16 @@ static void crosswalks(Evidence *e){
 /* Compare a typed slot [sense, n] with the numbered SemLink argument. The
  * schema prefix comes from the active firmware; no decimal ordinals are
  * interpreted as universal participant identities. */
-static int same_number(Evidence *e,lp_id sense,lp_id slot,lp_id argument){
+static int same_number(Evidence *e,lp_id sense,lp_id slot,lp_id argument,Ids *scratch){
     Reader *rd=e->st->rd;
-    lp_id parts[2], name[MAXOCC], prefix, suffix;
+    lp_id parts[2], prefix, suffix;
     if (reader_parts(rd,&slot,NULL,0)!=2 || reader_parts(rd,&slot,parts,2)!=2 ||
         !eq(parts[0],sense)) return 0;
     size_t n=reader_parts(rd,&argument,NULL,0);
-    if (n<2 || n>MAXOCC || reader_parts(rd,&argument,name,n)!=n) return 0;
+    if (n<2) return 0;
+    lp_vec_reserve(scratch,n);
+    lp_id *name=scratch->v;
+    if (reader_parts(rd,&argument,name,n)!=n) return 0;
     for (size_t k=1;k<n;k++) {
         lp_id_compose(name,k,&prefix);
         if (!eq(prefix,e->schema[FB_ARG_PREFIX])) continue;
@@ -323,7 +326,7 @@ static int same_number(Evidence *e,lp_id sense,lp_id slot,lp_id argument){
     }
     return 0;
 }
-static void index_roles(Evidence *e){
+static void index_roles(Evidence *e,Ids *scratch){
     for (size_t i=0;i<e->slots.n;i++) {
         const Strand *s=&e->slots.v[i];
         for (size_t j=0;j<e->links.n;j++) {
@@ -332,7 +335,7 @@ static void index_roles(Evidence *e){
             lp_id mapping=pair_id(s->a,cl->b);
             for (size_t k=0;k<e->mappings.n;k++) {
                 const Strand *m=&e->mappings.v[k];
-                if (!eq(m->a,mapping) || !same_number(e,s->a,s->b,m->rel)) continue;
+                if (!eq(m->a,mapping) || !same_number(e,s->a,s->b,m->rel,scratch)) continue;
                 const Strand *label=edge(&e->links,s->b,(lp_id){{0}},m->b);
                 if (!label) continue;
                 for (size_t z=0;z<e->pairs.n;z++) if (eq(e->pairs.v[z].id,mapping)) {
@@ -429,8 +432,7 @@ static void case_markers(Evidence *e,Frames *patterns,const Clause *cs,int nc){
 /* Source annotations are ordered by the realized UAX segments of the example,
  * not their row order, hash order, or numeric argument indices. Reject
  * ambiguous alignments in the absence of a source occurrence ordinal. */
-static int locate(Reader *rd, const lp_id *example, size_t count, lp_id phrase){
-    lp_id parts[MAXOCC];
+static int locate(Reader *rd, const lp_id *example, size_t count, lp_id phrase, Ids *scratch){
     int match = -1;
     for (size_t i = 0; i < count; i++) if (eq(example[i], phrase)) {
         if (match >= 0) return -1;
@@ -439,6 +441,8 @@ static int locate(Reader *rd, const lp_id *example, size_t count, lp_id phrase){
     if (match >= 0) return match;
     size_t n = reader_parts(rd, &phrase, NULL, 0);
     if (!n || n > count) return -1;
+    lp_vec_reserve(scratch,n);
+    lp_id *parts=scratch->v;
     if (reader_parts(rd, &phrase, parts, n) != n) return -1;
     for (size_t i = 0; i + n <= count; i++) if (!memcmp(example+i, parts, n*sizeof *parts)) {
         if (match >= 0) return -1;
@@ -467,13 +471,17 @@ static void templates(Evidence *e, Frames *out){
     uint64_t prev = reader_trips(rd);
     reader_prefetch_direct(rd,lp_idmap_keys(ids),lp_idmap_count(ids));
     lp_idmap_free(ids);
-    index_roles(e);
+    Ids scratch={0}, example={0};
+    index_roles(e,&scratch);
     for (size_t j = 0; j < e->predicates.n; j++) {
         const Strand *p = &e->predicates.v[j];
-        lp_id words[MAXOCC];
         size_t nw = reader_parts(rd,&p->a,NULL,0);
-        if (!nw || nw > MAXOCC || reader_parts(rd,&p->a,words,nw) != nw) continue;
-        int vi = locate(rd, words, nw, p->b);
+        if (!nw) continue;
+        if (nw>INT_MAX) { e->saturated=1; break; }
+        lp_vec_reserve(&example,nw);
+        lp_id *words=example.v;
+        if (reader_parts(rd,&p->a,words,nw) != nw) continue;
+        int vi = locate(rd, words, nw, p->b,&scratch);
         if (vi < 0) continue;
         for (size_t k = 0; k < e->senses.n; k++) {
             const Strand *s = &e->senses.v[k];
@@ -485,7 +493,7 @@ static void templates(Evidence *e, Frames *out){
                 /* An explicitly null source argument (unlocated trace)
                  * cannot serve as an overt participant in a new construction. */
                 if (eq(x->b,e->schema[FB_NULL_ARGUMENT])) { invalid=1; break; }
-                int pos = locate(rd, words, nw, x->b);
+                int pos = locate(rd, words, nw, x->b,&scratch);
                 if (pos < 0 || f.n >= FW_CHAIN || pos == vi) { invalid=1; break; }
                 if (pos < vi) f.before++;
                 Argument a0={.pos=pos,.occ=-1,.arg=x,.marker_occ=-1};
@@ -502,6 +510,7 @@ static void templates(Evidence *e, Frames *out){
             if (!invalid) lp_push(out,f);
         }
     }
+    lp_vec_free(&scratch); lp_vec_free(&example);
     st->trips += reader_trips(rd)-prev;
     st->work.db_probes += reader_trips(rd)-prev;
 }

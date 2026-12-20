@@ -32,6 +32,21 @@ static void test_predicate_policy(void){
     char error[512] = "";
     assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
     state->fw = fw;
+    /* The same operand must survive a change in its neighbours' mean.
+     * Explicit firmware eligibility and caller work limits stay distinct. */
+    double original_floor = fw->salience_floor;
+    fw->salience_floor = 0.125;
+    state->nocc=1; state->composed[0]=1; state->role[0]=0.25;
+    assert(lp_is_anchor_occ(state,0,0.2));
+    assert(lp_is_anchor_occ(state,0,0.9));
+    state->role[0]=0.0625;
+    assert(!lp_is_anchor_occ(state,0,0.01));
+    fw->salience_floor=original_floor;
+    state->nocc=0; state->composed[0]=0; state->role[0]=0;
+    lp_envelope local=lp_default_turn_envelope();
+    assert(!local.max_db_probes && !local.max_rows_scanned);
+    lp_envelope explicit_budget=lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    assert(explicit_budget.max_db_probes && explicit_budget.max_rows_scanned);
     const char *labels[] = { "nsubj", "iobj", "obj", "Agent", "Theme", "Recipient" };
     lp_id v[3] = {
         lp_text_decompose(text, (const uint8_t *)"subject", 7, NULL, NULL).id,
