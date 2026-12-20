@@ -63,7 +63,10 @@ void lp_spectral_solve(State *st,lp_idmap *nodes,lp_strmap *pairs){
     SpectralField *sf=&st->spectral;
     int k=n-2 < LP_SPEC_FEATURES ? n-2 : LP_SPEC_FEATURES;
     double *Y=lp_alloc((size_t)n*(size_t)k*sizeof *Y);
+    double started=lp_program_cli_times && st->trace_out ? now() : 0.0;
     int rc=lp_eigenmap_edges(edges,count,(size_t)n,(size_t)k,Y,sf->lambda);
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out,"[TIME] spectral components=%d modes=%d solve=%.1fms rc=%d\n",components,k,(now()-started)*1000.0,rc);
     lp_free(edges);
     /* The normalized Laplacian has one null direction per connected
      * component. Native omits one. A small positive eigenvalue is not

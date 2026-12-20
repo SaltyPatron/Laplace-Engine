@@ -49,7 +49,7 @@ static double anchor_weight(const Bits *b){
 }
 
 static int is_highway_concept_id(const lp_highway *hw, const State *st, const lp_id *id){
-    if (!hw || !id || lp_highway_bank_of(hw, id, NULL) != NULL) return 0;
+    if (!lp_highway_contains(hw,id) || lp_highway_bank_of(hw, id, NULL) != NULL) return 0;
     for (int y = 0; st && y < st->nlang; y++) if (lp_id_eq(id, &st->lang[y])) return 0;
     for (size_t li = 0; li < hw->nlists; li++) {
         if (!strcmp(hw->list[li].name, "language")) continue;
@@ -958,29 +958,22 @@ void lp_spectral_field_build(State *st, const Field *fd){
                 }
             }
         }
-        if (hw) {
-            for (size_t l = 0; l < hw->nlists; l++) {
-                int is_bank = 0;
-                for (size_t bk = 0; bk < hw->nbanks; bk++) is_bank |= (hw->bank[bk].list == &hw->list[l]);
-                if (is_bank) continue;
-                int64_t sl = lp_highway_slot(hw, &hw->list[l], &raw_nodes[r]);
-                if (sl < 0) continue;
-                for (size_t b = 0; b < hw->nlists; b++) {
-                    if (b == l) continue;
-                    int b_bank = 0;
-                    for (size_t bk = 0; bk < hw->nbanks; bk++) b_bank |= (hw->bank[bk].list == &hw->list[b]);
-                    if (b_bank) continue;
-                    const lp_edge *edges = NULL;
-                    size_t ne = lp_highway_edges(hw, hw->list[l].name, (uint32_t)sl, hw->list[b].name, &edges);
-                    for (size_t e = 0; e < ne; e++) {
-                        const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[e].to);
-                        if (!rec) continue;
-                        int64_t it = lp_idmap_find(raw_map, &rec->id);
-                        if (it < 0 || it >= nr || (int)it == r) continue;
-                        lp_spectral_edge(pairs,r,(int)it,hop_keep);
-                    }
+        int list; uint32_t slot;
+        if (lp_reading_of(hw,&raw_nodes[r],&list,&slot)) {
+            for (size_t b = 0; b < hw->nlists; b++) {
+                if (b == (size_t)list) continue;
+                int b_bank = 0;
+                for (size_t bk = 0; bk < hw->nbanks; bk++) b_bank |= (hw->bank[bk].list == &hw->list[b]);
+                if (b_bank) continue;
+                const lp_edge *edges = NULL;
+                size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
+                for (size_t e = 0; e < ne; e++) {
+                    const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[e].to);
+                    if (!rec) continue;
+                    int64_t it = lp_idmap_find(raw_map, &rec->id);
+                    if (it < 0 || it >= nr || (int)it == r) continue;
+                    lp_spectral_edge(pairs,r,(int)it,hop_keep);
                 }
-                break;
             }
         }
     }

@@ -354,7 +354,9 @@ static inline int lp_owed(const State *st, const Bits *support, const Bits *open
 }
 
 static inline int lp_reading_of(const lp_highway *h, const lp_id *id, int *list, uint32_t *slot){
-    if (!h || !id) return 0;
+    /* record_of and lp_highway_contains use the same active by-ID index.
+     * An absent ID cannot occur in any individual list. */
+    if (!lp_highway_contains(h,id)) return 0;
     for (size_t l = 0; l < h->nlists; l++) {
         int bank = 0;
         for (size_t k = 0; k < h->nbanks; k++) bank |= h->bank[k].list == &h->list[l];
