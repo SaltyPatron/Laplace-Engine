@@ -679,6 +679,15 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     }
 }
 
+/* SQL applies these before ranking. A filtered witness or prompt must
+ * not consume a slot. NULL means unrestricted, an empty scope admits none. */
+static void couple_scope_args(Args *args, const State *st){
+    if (st->witness_scoped) arg_ids(args,st->witness_scope,(size_t)st->nwitness_scope);
+    else arg_null(args);
+    arg_f64_bin(args,st->fw->k);
+    arg_id(args,&st->prompt);
+}
+
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep){
     if (!n) return 0;
     const Firmware *fw = st->fw;
@@ -711,11 +720,10 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
     Args a = { 0 };
     arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
     arg_i16(&a, (int16_t)(keep > 0 ? fw->shape : -1)); arg_f64_bin(&a, fw->shape_n);
-    arg_i32(&a, (int32_t)(keep > 0 ? keep + 1 : keep));
-    if (st->witness_scoped) arg_ids(&a, st->witness_scope, (size_t)st->nwitness_scope);
-    PGresult *q = call_st(st, st->witness_scoped ? LP_SQL_COUPLE_SCOPED : LP_SQL_COUPLE, &a);
-    int *held = calloc((size_t)n + 1, sizeof(int)), nn = 0;
-    for (int r = 0; r < PQntuples(q); r++) if (col_i16(q, r, 2) == 0) { int o = col_i32(q, r, 1); if (o >= 1 && o <= n) held[o - 1]++; }
+    arg_i32(&a,keep);
+    couple_scope_args(&a,st);
+    PGresult *q = call_st(st, LP_SQL_COUPLE, &a);
+    int nn=0;
     static const int OC[] = { 2, 1, 9, 0, 6, 7 };
     int *ord = rows_in_order(q, OC, 6);
     double hop_keep = lp_clamp01(1.0 - fw->lambda);
@@ -744,7 +752,6 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
         double conf = lp_cond_series(lp_confidence(&rt, fw->k), strand_weight(fw, fw->id.weigh, part, 3));
         x->force = lp_cond_parallel(x->force, lp_cond_series(conf, pull));
         x->routes[kind]++; if (occ >= 0) bit_set(&x->support, occ);
-        if (o >= 0 && held[o] > fw->fan) x->hub = 1;
         if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) {
             lp_id cid = {{0}};
             if (lp_id_eq(&part[0], &part[1])) { lp_id p2[2] = { part[0], part[2] }; lp_id_compose(p2, 2, &cid); }
@@ -752,7 +759,7 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             x->r = rt; x->has_r = 1; x->via = part[0]; x->rel = part[1]; x->claim_id = cid;
         }
     }
-    PQclear(q); args_free(&a); free(held); free(ord);
+    PQclear(q); args_free(&a); free(ord);
     return nn;
 }
 
@@ -864,8 +871,8 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
     Args a = { 0 }; arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
     arg_i16(&a, (int16_t)fw->shape); arg_f64_bin(&a, fw->shape_n); arg_i32(&a, fw->nearest);
-    if (st->witness_scoped) arg_ids(&a, st->witness_scope, (size_t)st->nwitness_scope);
-    PGresult *q = call_st(st, st->witness_scoped ? LP_SQL_COUPLE_SCAN_SCOPED : LP_SQL_COUPLE_SCAN, &a);
+    couple_scope_args(&a,st);
+    PGresult *q = call_st(st, LP_SQL_COUPLE_SCAN, &a);
     int m = PQntuples(q), nn = 0;
     Curve *all = malloc(sizeof(Curve) * (size_t)(m ? m : 1));
     for (int r = 0; r < m; r++) {

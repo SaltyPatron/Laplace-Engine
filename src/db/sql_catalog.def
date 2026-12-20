@@ -107,12 +107,12 @@ LP_SQL(KNN4D, 4,
 LP_SQL(KNN4D_TIER, 5,
     "SELECT ordinal, id, tier, coord, distance"
     " FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, $3::boolean, $4::smallint, $5::smallint)")
-LP_SQL(COUPLE, 6,
+LP_SQL(COUPLE, 9,
     "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
-    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer)")
-LP_SQL(COUPLE_SCAN, 6,
+    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[], $8::float8, $9::@extschema@.blake3)")
+LP_SQL(COUPLE_SCAN, 9,
     "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
-    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer)"
+    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[], $8::float8, $9::@extschema@.blake3)"
     " WHERE route = 2")
 
 /* Ingest, staging, diagnostics, maintenance, deployment, benchmarking */
@@ -186,7 +186,7 @@ LP_SQL(HIGHWAY_AUDIT, 0,
 LP_SQL(ESTATE_SUMMARY, 1,
     "SELECT @extschema@.laplace_estate_summary($1::boolean)::text")
 LP_SQL(WITNESSES_NAMED, 0,
-    "SELECT witness, trust, lineage, record_id, name, parts, readings FROM @extschema@.laplace_witnesses_named()")
+    "SELECT witness, trust, lineage, record_id, name, parts, readings FROM @extschema@.laplace_witnesses_named() ORDER BY witness")
 LP_SQL(AFTER_RECORDED, 1,
     "SELECT DISTINCT id FROM @extschema@.laplace_present_trunks($1::@extschema@.blake3[])")
 LP_SQL(SHOW_DATA_DIR, 0, "SHOW data_directory")
@@ -478,13 +478,6 @@ LP_SQL(STANDINGS_SCOPED, 2,
 LP_SQL(HOLDERS_WITH_STANDINGS_SCOPED, 9,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::boolean, $4::smallint, $5::bigint, $6::smallint, $7::smallint[], $8::smallint, $9::@extschema@.blake3[])")
-LP_SQL(COUPLE_SCOPED, 7,
-    "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
-    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[])")
-LP_SQL(COUPLE_SCAN_SCOPED, 7,
-    "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
-    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[])"
-    " WHERE route = 2")
 LP_SQL(FORWARD_TURN_SCOPED, 3,
     "SELECT i, j, paths, next, times FROM @extschema@.laplace_forward($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])"
     " ORDER BY j, i, times DESC, next")
