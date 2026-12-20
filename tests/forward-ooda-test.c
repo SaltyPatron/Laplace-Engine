@@ -1172,10 +1172,10 @@ static AbiVtable load_abi_dll(const char *path){
 
 /* Read-only comparison against a selected installed or candidate DLL.
  * Never pass a database credential in argv or return private text. */
-static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset, const char *witness, const char *history){
-    lp_id id;
-    if (witness && (strlen(witness) != 32 || !lp_id_unhex(witness, &id))) return 2;
-    LpEngineAuthorityScope scope = { .witnesses=&id, .nwitnesses=1, .scoped=1,
+static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset,
+                    const lp_id *witness, int nwitnesses, const char *history,
+                    const LpEngineChatMessage *dialogue, uint32_t count){
+    LpEngineAuthorityScope scope = { .witnesses=witness, .nwitnesses=nwitnesses, .scoped=1,
         .capabilities=LP_CAP_READ, .disposition=LP_DISPOSE_ALLOW };
     AbiVtable abi = load_abi_dll(library);
     const char *conn = getenv("LAPLACE_CONNINFO");
@@ -1190,14 +1190,17 @@ static int abi_read(const char *library, const char *session, const char *prompt
     LpEngineChatMessage messages[] = {
         { .role="user", .content=history }, { .role="user", .content=prompt }
     };
-    if (history) {
+    if (dialogue) {
+        req.messages = dialogue;
+        req.nmessages = count;
+    } else if (history) {
         req.messages = messages;
         req.nmessages = 2;
         if (preset!=LP_ENVELOPE_UNLIMITED) req.envelope = NULL;
     }
     LpEngineTurnResponse out = {0};
     int rc = 0;
-    for (int i = 0; i < (witness ? 2 : 1); i++) {
+    for (int i = 0; i < (witness && !dialogue ? 2 : 1); i++) {
         if (i) { abi.turn_free(&out); memset(&out, 0, sizeof out); }
         rc = abi.turn(h, &req, &out);
         if (rc) break;
@@ -1208,6 +1211,8 @@ static int abi_read(const char *library, const char *session, const char *prompt
                          (unsigned long long)out.work.wall_us, out.disposition);
     if (!rc) {
         printf("ABI_RESULT {\"prompt\":\"%s\",", (lp_id_hex(&out.prompt_id, hex), hex));
+        lp_id_hex(&out.response_id, hex);
+        printf("\"response\":\"%s\",\"ordinal\":%d,\"turns_before\":%d,", hex, out.ordinal, out.turns_before);
         lp_id_hex(&out.decision_id, hex);
         printf("\"decision\":\"%s\",", hex);
         printf("\"exhausted_reason\":%d,\"wall_us\":%llu,", (int)out.work.exhausted_reason,
@@ -2298,8 +2303,9 @@ int main(int argc, char **argv){
     int read_unlimited = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read-unlimited");
     int long_history = argc == 6 && !strcmp(argv[1], "--abi-read-history-unlimited");
     int read_history = long_history || (argc == 6 && !strcmp(argv[1], "--abi-read-history"));
+    int dialogue = argc >= 6 && !strcmp(argv[1], "--abi-dialogue");
     /* A malformed read command must never fall through into fixture writes. */
-    if (argc > 1 && !curves && !languages && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
+    if (argc > 1 && !curves && !languages && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history && !dialogue) {
         fputs("Expected --read-curves db first second, --read-languages db word present present absent, --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
@@ -2311,9 +2317,29 @@ int main(int argc, char **argv){
 
     if (curves) return live_curves(argv[2],argv+3);
     if (languages) return live_languages(argv[2],argv[3],argv+4);
-    if (read_standard || read_unlimited || read_history)
+    if (dialogue) {
+        /* --abi-dialogue LIBRARY WITNESS... -- ROLE CONTENT ... */
+        lp_id *scope=lp_alloc((size_t)argc*sizeof *scope);
+        LpEngineChatMessage *items=lp_alloc((size_t)argc*sizeof *items);
+        int i=3,n=0,nw=0,rc=2;
+        for (;i<argc && strcmp(argv[i],"--");i++) {
+            if (strlen(argv[i])!=32 || !lp_id_unhex(argv[i],&scope[nw++])) goto done;
+        }
+        if (++i>=argc || (argc-i)%2) goto done;
+        for (;i<argc;i+=2) items[n++]=(LpEngineChatMessage){argv[i],argv[i+1]};
+        if (strcmp(items[n-1].role,"user")) goto done;
+        rc=abi_read(argv[2],"stateless",NULL,LP_ENVELOPE_UNLIMITED,nw?scope:NULL,nw,NULL,items,(uint32_t)n);
+done:
+        lp_free(items); lp_free(scope);
+        return rc;
+    }
+    if (read_standard || read_unlimited || read_history) {
+        lp_id id;
+        int scoped=!read_history && argc==6;
+        if (scoped && (strlen(argv[5])!=32 || !lp_id_unhex(argv[5],&id))) return 2;
         return abi_read(argv[2], argv[3], argv[4], (read_unlimited || long_history) ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD,
-                        !read_history && argc == 6 ? argv[5] : NULL, read_history ? argv[5] : NULL);
+                        scoped ? &id : NULL, scoped, read_history ? argv[5] : NULL, NULL, 0);
+    }
     if (export_scope) {
         AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
         return test_abi_export_scope(&abi);
