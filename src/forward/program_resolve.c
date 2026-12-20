@@ -386,8 +386,7 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
     }
     weight_roles(st, best_score);
     apply_salience_roles(st, best_score);
-    /* A missing tag cannot erase measured salience. Only a complete
-     * unscoped mask read can establish absence from the substrate. */
+    /* A missing tag cannot erase measured salience. */
     if (any_claimed && !st->witness_scoped && st->df_ready) {
         for (int i = 0; i < st->nocc; i++) {
             if (!st->composed[i] || st->oov_occ[i] || claim_cnt[i] > 0 || best_score[i] > 0.0 ||
@@ -421,37 +420,42 @@ void resolve_roles(State *st){
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
     init_composed_words(st);
     double mask_score[MAXOCC];
-    typedef struct { int occ, role_idx; lp_id cid; } RoleCand;
+    /* A stored lexical union may be partial and belongs to one exact
+     * form. It cannot veto another attested reading of that form or of
+     * its separate variant. Resolve the finite firmware vocabulary once
+     * and send one set of exact pair IDs, as for historical words.
+     * standings_of_ids deduplicates IDs and restores repeated ordinals. */
+    int eligible[FW_WEIGHS],neligible=0;
+    if (upos_bank) for (int z=0;z<fw->nrole;z++)
+        if (lp_highway_slot(hw,upos_bank->list,&fw->id.role[z])>=0)
+            eligible[neligible++]=z;
+    typedef struct { int occ, role_idx; } RoleCand;
     size_t rcap = (size_t)(st->nocc > 0 ? st->nocc : 1) * (size_t)(fw->nrole > 0 ? fw->nrole * 2 : 2);
     RoleCand *rcands = malloc(sizeof(RoleCand) * rcap);
+    lp_id *cids = lp_alloc(rcap*sizeof *cids);
     int nrcands = 0;
     for (int i = 0; i < st->nocc; i++) {
         st->role_read[i] = st->role_claim[i] = (lp_id){{0}};
         st->role_confidence[i] = 0.0;
         st->role_lower[i] = 0.0;
-        if (!st->composed[i] || !upos_bank) continue;
-        int masked = st->has_occ_mask[i] && (st->occ_mask[i] & lp_mask_field(upos_bank));
-        if (!masked && (st->oov_occ[i] || (st->envelope && st->envelope->preset <= LP_ENVELOPE_FAST))) continue;
-        for (int z = 0; z < fw->nrole; z++) {
-            int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[z]);
-            if (slot < 0 || (masked && !lp_mask_has(st->occ_mask[i], upos_bank, (uint32_t)slot))) continue;
-            lp_id pair[2] = { st->occ[i], fw->id.role[z] }, cid;
-            lp_id_compose(pair, 2, &cid);
-            rcands[nrcands++] = (RoleCand){ i, z, cid };
+        if (!st->composed[i]) continue;
+        for (int j=0;j<neligible;j++) {
+            int z=eligible[j];
+            lp_id pair[2] = { st->occ[i], fw->id.role[z] };
+            lp_id_compose(pair, 2, cids+nrcands);
+            rcands[nrcands++] = (RoleCand){ i, z };
             if (st->has_occ_lower[i]) {
                 pair[0] = st->occ_lower[i];
-                lp_id_compose(pair, 2, &cid);
-                rcands[nrcands++] = (RoleCand){ i, z, cid };
+                lp_id_compose(pair, 2, cids+nrcands);
+                rcands[nrcands++] = (RoleCand){ i, z };
             }
         }
         /* Even a single mask bit only nominates a reading. Its claim must
          * have a standing in the effective scope, just like an ambiguous one. */
     }
-    if (nrcands > 0 && st->pg && can_spend_probes(st, 1)) {
-        lp_id *cids = malloc(sizeof(lp_id) * (size_t)nrcands);
+    if (nrcands > 0 && st->pg && (!st->witness_scoped || st->nwitness_scope) && can_spend_probes(st, 1)) {
         lp_rating *crats = malloc(sizeof(lp_rating) * (size_t)nrcands);
         uint8_t *chas = malloc((size_t)nrcands);
-        for (int k = 0; k < nrcands; k++) cids[k] = rcands[k].cid;
         standings_of_ids(st->pg, cids, nrcands,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, crats, NULL, chas);
         st->trips++; st->work.db_probes++;
@@ -460,8 +464,9 @@ void resolve_roles(State *st){
             st->work.rows_scanned++;
             consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &crats[k]);
         }
-        free(cids); free(crats); free(chas);
+        free(crats); free(chas);
     }
+    lp_free(cids);
     weight_roles(st, mask_score);
     free(rcands);
     memset(&st->open, 0, sizeof st->open);
