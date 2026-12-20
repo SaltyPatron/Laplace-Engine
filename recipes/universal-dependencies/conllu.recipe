@@ -90,9 +90,11 @@ pair record . of note:speaker_id
 pair record . of note:speaker
 pair record . of note:annotator
 pair row ^ of MISC.Annotator
-omit "newdoc id" "newpar id" sent_id
-omit note:X_ID note:X_IDs note:parallel_id note:original_sent_id note:s_24_sent_id note:orig_file_sentence note:sound_url note:converted_from_file note:corpus_name note:gold_annotation note:auto note:conversation_id
-omit MISC.SpaceAfter MISC.UI MISC.Ref MISC.ref MISC.LId MISC.LemmaId MISC.OccId MISC.ChunkId MISC.XmlId MISC.LvtbNodeId MISC.AlignBegin MISC.AlignEnd MISC.Entity MISC.KID MISC.Bridge
+# Keep the corpus locators with file metadata, outside shared sentence identity.
+metadata "newdoc id" "newpar id" sent_id
+metadata note:X_ID note:X_IDs note:parallel_id note:original_sent_id note:s_24_sent_id note:orig_file_sentence note:sound_url note:converted_from_file note:corpus_name note:gold_annotation note:auto note:conversation_id
+omit MISC.SpaceAfter
+metadata MISC.UI MISC.Ref MISC.ref MISC.LId MISC.LemmaId MISC.OccId MISC.ChunkId MISC.XmlId MISC.LvtbNodeId MISC.AlignBegin MISC.AlignEnd MISC.Entity MISC.KID MISC.Bridge
 # What the file writes about its own parts, not as their content: the file's metadata tree.
 # Specific documented UD comments and MISC keys come FIRST so first-match
 # disposition keeps them as content/claims; any other treebank-specific sentence
@@ -186,9 +188,11 @@ relation "orthographic form" note:text_ortho note:text_orth
 relation "transcription" note:text_transcription
 relation "original text" note:text_orig
 
+# The treebank supplies lexical evidence even on punctuation. Its head
+# remains on the sentence's ordered dependency axis.
 attest row UPOS
-when UPOS is-not PUNCT
 attest row LEMMA XPOS FEATS
+when UPOS is-not PUNCT
 # a HEAD that numbers no row (0, the root) names nothing: the word's relation alone
 relate row DEPREL to HEAD alone
 always

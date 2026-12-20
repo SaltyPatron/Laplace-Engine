@@ -39,6 +39,7 @@ void record_event_push(RecordWorker *sink, const Event *event){
 
 void record_workers_free(RecordWorker *sinks, size_t count){
     for (size_t i = 0; i < count; i++) {
+        lp_strmap_free(sinks[i].open_names);
         free(sinks[i].ev.e);
         free(sinks[i].things.c);
         free(sinks[i].meta.c);

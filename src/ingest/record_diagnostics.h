@@ -18,6 +18,7 @@ void record_obligation_node(RecordWorker *sink, const DiagnosticLabel *label, co
 void record_note_road_value(RecordWorker *k, const Dis *m, const Ref *v);
 void record_statement_count(RecordWorker *k, const Dis *m);
 
+void record_merge_open_names(lp_strmap **out, const RecordWorker *worker);
 void record_merge_diagnostics(RecordWorker *, const RecordWorker *);
 
 #endif

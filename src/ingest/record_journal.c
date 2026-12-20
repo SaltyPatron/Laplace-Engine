@@ -114,6 +114,7 @@ static void deferred_drain(RecordPipeline *pipeline){
     }
 }
 void reset_record_worker(RecordPipeline *pipeline, RecordWorker *worker){
+    lp_strmap_free(worker->open_names);
     SayScratch arena = worker->output; arena.used = arena.stack_used = 0;
     Events ev = worker->ev; ev.n = 0;
     Refs things = worker->things; things.n = 0;

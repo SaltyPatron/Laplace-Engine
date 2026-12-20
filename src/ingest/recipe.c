@@ -744,13 +744,15 @@ int recipes_categories(const char *dir, FILE *out){
     Recipe *r = NULL; int n = recipes_load_mode(dir, &r, 1);
     if (!nsources) { fputs("recipe estate contains no sources\n", stderr); return 2; }
     for (int i = 0; i < n; i++) if (r[i].broken) { fprintf(stderr, "catalog recipe metadata did not load: %s\n", r[i].file); return 2; }
-    const char *seen[64]; int nseen = 0;
+    lp_strmap *seen=lp_strmap_sized(sizeof(char));
     for (int i = 0; i < nsources; i++) {
-        if (!sources[i].category[0]) continue;
-        int dup = 0;
-        for (int j = 0; j < nseen; j++) if (!strcmp(seen[j], sources[i].category)) { dup = 1; break; }
-        if (!dup && nseen < 64) { seen[nseen++] = sources[i].category; fprintf(out, "%s\n", sources[i].category); }
+        const char *category=sources[i].category;
+        if (!category[0]) continue;
+        bool fresh;
+        lp_strmap_get(seen,category,strlen(category),&fresh);
+        if (fresh) fprintf(out,"%s\n",category);
     }
+    lp_strmap_free(seen);
     return ferror(out) ? 1 : 0;
 }
 Source *sources_loaded(int *n){ *n = nsources; return sources; }

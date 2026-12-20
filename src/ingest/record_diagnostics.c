@@ -28,11 +28,8 @@ typedef struct {
 void record_note_open_name(RecordWorker *sink, const uint8_t *name, uint32_t length, uint64_t count){
     if (!count) return;
     sink->open[0] += count;
-    for (int i = 0; i < sink->nopen; i++) if (sink->open_length[i] == length && (!length || !memcmp(sink->opennm[i], name, length))) return;
-    if (sink->nopen < 16) {
-        size_t n = length < 63 ? length : 63; if (n) memcpy(sink->opennm[sink->nopen], name, n);
-        sink->opennm[sink->nopen][n] = 0; sink->open_length[sink->nopen++] = (uint8_t)n;
-    }
+    if (!sink->open_names) sink->open_names=lp_strmap_sized(sizeof(char));
+    lp_strmap_get(sink->open_names,name,length,NULL);
 }
 
 void record_note_unhandled(RecordWorker *sink, const SemanticValue *value){
@@ -161,18 +158,19 @@ uint64_t say_obligations(FILE *o){
     return n;
 }
 
+void record_merge_open_names(lp_strmap **out, const RecordWorker *worker){
+    if (!worker->open_names) return;
+    if (!*out) *out=lp_strmap_sized(sizeof(char));
+    for (size_t i=0;i<lp_strmap_count(worker->open_names);i++) {
+        size_t len;
+        const char *name=lp_strmap_key(worker->open_names,i,&len);
+        lp_strmap_get(*out,name,len,NULL);
+    }
+}
+
 void record_merge_diagnostics(RecordWorker *result, const RecordWorker *worker){
     for (int i = 0; i < 256; i++) result->open[i] += worker->open[i];
-    for (int i = 0; i < worker->nopen; i++) {
-        int duplicate = 0;
-        for (int j = 0; j < result->nopen && !duplicate; j++)
-            duplicate = result->open_length[j] == worker->open_length[i] &&
-                !memcmp(result->opennm[j], worker->opennm[i], worker->open_length[i]);
-        if (!duplicate && result->nopen < 16) {
-            memcpy(result->opennm[result->nopen], worker->opennm[i], sizeof result->opennm[0]);
-            result->open_length[result->nopen++] = worker->open_length[i];
-        }
-    }
+    record_merge_open_names(&result->open_names,worker);
     result->unknown += worker->unknown;
     result->excluded += worker->excluded;
     for (int i = 0; i < worker->nunk && result->nunk < 8; i++)

@@ -2,6 +2,7 @@
  * Semantic evaluation is delegated to the record worker API. */
 #define _GNU_SOURCE
 #include "record_stream_internal.h"
+#include "record_diagnostics.h"
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -438,8 +439,12 @@ static void finish_laid(RecordPipeline *pipeline){
         for(int j=0;j<part[i].nobl;j++)if(part[i].obl[j].what=='o' && part[i].obl[j].count)f->invalid=1;
     }
     if (open) { fprintf(stderr, "\n  %s: %llu named parts of %s have no disposition in the recipe: they are left open, not read:", r->name, (unsigned long long)open, f->path);
-        char seen[64][64]; int ns = 0;
-        for (size_t i = 0; i < nc; i++) for (int j = 0; j < part[i].nopen; j++) { int dup = 0; for (int z = 0; z < ns && !dup; z++) dup = !strcmp(seen[z], part[i].opennm[j]); if (dup || ns == 64) continue; memcpy(seen[ns++], part[i].opennm[j], 64); fprintf(stderr, " %s", part[i].opennm[j]); }
+        lp_strmap *seen=NULL;
+        for (size_t i=0;i<nc;i++) record_merge_open_names(&seen,&part[i]);
+        if (seen) {
+            for (size_t i=0;i<lp_strmap_count(seen);i++) fprintf(stderr," %s",lp_strmap_key(seen,i,NULL));
+            lp_strmap_free(seen);
+        }
         fputc('\n', stderr); f->incomplete += open; }
     { uint64_t unk = 0; for (size_t i = 0; i < nc; i++) unk += part[i].unknown;
       if (unk) { fprintf(stderr, "\n  %s: %llu keys in %s name a type no list of the highway holds, and say nothing; for instance:", r->name, (unsigned long long)unk, f->path);

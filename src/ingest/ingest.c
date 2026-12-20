@@ -372,11 +372,18 @@ int cmd_ingest(int argc, char **argv){
     }
     if (a >= argc && !of) return ingest_every(argc, argv, src, nsrc, rec, nrec, NULL);         /* nothing named: every source, in order */
     int nfiles = npaths; if (nfiles <= 0) { fprintf(stderr, "no files\n"); return 2; }
-    { int stop = 0, direct = 0; const Source *seen[64]; int ns = 0;          /* a recipe that did not load stops its own source only */
-      for (int i = 0; i < nfiles; i++) { if (!path_of[i]) { direct = 1; continue; } int k = 0; while (k < ns && seen[k] != path_of[i]) k++; if (k == ns && ns < 64) seen[ns++] = path_of[i]; }
-      for (int k = 0; k < ns; k++) stop += recipes_broken(rec, nrec, seen[k]);
-      if (direct) stop += recipes_broken(rec, nrec, NULL);
-      if (stop) return 2; }
+    /* Validate every distinct source represented by this input set.
+     * NULL is the direct-file case. Runtime witnesses need not be present
+     * in the named catalog. */
+    lp_strmap *checked = lp_strmap_sized(sizeof(char));
+    int stop = 0;
+    for (int i = 0; i < nfiles; i++) {
+        bool fresh;
+        lp_strmap_get(checked, &path_of[i], sizeof(path_of[i]), &fresh);
+        if (fresh) stop += recipes_broken(rec, nrec, path_of[i]);
+    }
+    lp_strmap_free(checked);
+    if (stop) return 2;
     if (threads <= 0) threads = omp_get_max_threads();
     omp_set_num_threads(threads); omp_set_max_active_levels(1);
     setlocale(LC_NUMERIC, "en_US.UTF-8");

@@ -194,7 +194,7 @@ def main():
         conllu = ('# text = {text}\n# text_en = Translated.\n'
             '1\tsee\tsee\tVERB\tVB\tNumber=Sing|Tense=Pres\t0\troot\t_\tCxnElt=1:Agent\n'
             '2\ta\ta\tNOUN\tNN\t_\t1\tobj\t_\tSpaceAfter=No|CxnElt=named:Patient\n'
-            '3\t.\t.\tPUNCT\t.\t_\t1\tpunct\t_\t_\n\n')
+            '3\t.\t.\tPUNCT\t.\tPunctType=Peri\t1\tpunct\t_\t_\n\n')
         for spacing in ('see a.', 'see  a.', 'see\u00a0a.'):
             sentence.write_text(conllu.format(text=spacing), encoding='utf-8')
             readings = []
@@ -209,6 +209,7 @@ def main():
                 # Bare deprels must not double-attest unary [word, deprel] or duplicate root; PUNCT must not emit [., punct, verb] or self-XPOS.
                 assert claims.count(('see', 'root')) == 1, claims
                 assert ('a', 'obj') not in claims and ('a', 'obj', 'see') in claims, claims
+                assert ('.', 'lemma', '.') in claims and ('.', '[PunctType, Peri]') in claims, claims
                 assert ('.', 'PUNCT') in claims and ('.', 'punct', 'see') not in claims and ('.', 'part of speech', '.') not in claims, claims
                 assert 'unresolved obligations: 0 ' in text and 'mismatched 0' in text, text
                 readings.append(claims)
