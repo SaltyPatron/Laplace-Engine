@@ -816,6 +816,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         if (np && (shared_clause || (!nemit && !prompt_was_coordinated))) {
             int proposed = np;
+            /* Joint grounding inspects the structure of outstanding chain
+             * proposals. Queue all such handles before the first lookup. */
+            if (st->rd && !projection.active) {
+                for (int z=0; z<np; z++)
+                    if (pp[z].grounds>0 && pp[z].kind==P_CHAIN && pp[z].occ<0)
+                        reader_want(st->rd,&pp[z].id);
+            }
             lp_program_receipt_watch(req, st, &fd, "propose", step+1, NULL, 0, pp, np);
             np = lp_program_joint_proposals(st, &fd, pp, np, anchor_mask);
             lp_program_receipt_watch(req, st, &fd, "ground", step+1, NULL, 0, pp, np);

@@ -14,7 +14,6 @@
 #include <string.h>
 
 #define MAXOCC 256
-#define LANGS 64
 
 /* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
 #define LP_UPOS_SLOT_ADP   1u
@@ -155,7 +154,7 @@ typedef struct {
     uint8_t seed[32];
     int npos;
     Ids pass, emitted, emitted_claims, emitted_parts;
-    lp_id lang[8]; int nlang;
+    lp_id *lang; size_t lang_cap; int nlang;
     long df[MAXOCC], df_max; int df_ready;
     lp_idmap *walk_at; int *walk_visits; size_t walk_cap; uint64_t walk_steps, walk_homes; int walk_read;
     lp_idmap *walk_am; struct Adj_ *walk_adj; size_t walk_acap; int walk_nadj;
@@ -533,7 +532,8 @@ int resolve_salience(State *st);
 void resolve_polarity(State *st);
 void contextual_salience_lift(State *st, const Field *fd);
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
-int langs_of(State *st, const lp_id *w, int n, lp_id (*out)[LANGS], int *nout);
+typedef struct { bool known, matches; } WordLanguage;
+void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
 void resolve_prompt_langs(State *st, Field *fd);
 void state_free(State *st);
 

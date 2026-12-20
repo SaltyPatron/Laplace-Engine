@@ -539,10 +539,10 @@ void contextual_salience_lift(State *st, const Field *fd){
     }
 }
 
-int langs_of(State *st, const lp_id *w, int n, lp_id (*out)[LANGS], int *nout){
-    const Firmware *fw = st->fw; memset(nout, 0, sizeof(int) * (size_t)n);
-    if (!n || !fw->lexical[0][0]) return 0;
-    if (!st->lexical.np && !lexicalization_of(st->c, fw, &st->lexical)) return 0;
+void word_languages(State *st, const lp_id *w, int n, WordLanguage *out){
+    const Firmware *fw = st->fw;
+    if (!n || !fw->lexical[0][0]) return;
+    if (!st->lexical.np && !lexicalization_of(st->c, fw, &st->lexical)) return;
     const Lexicalization *lx = &st->lexical;
     int nc = 0, *src = NULL;
     Claim *cl = claims_each(st->pg, w, n, &lx->sense, CLAIM_FIRST, fw->fan, fw->k, &nc, &src);
@@ -557,13 +557,13 @@ int langs_of(State *st, const lp_id *w, int n, lp_id (*out)[LANGS], int *nout){
         int word = src[entry]; if (word < 0 || word >= n) continue;
         path_into(&parts, lp_path_of(h[row].path, (size_t)h[row].path_len));
         if (parts.n != (size_t)lx->np) continue;
-        const lp_id *language = &parts.v[lx->lang]; int duplicate = 0;
-        for (int index = 0; index < nout[word]; index++) duplicate |= lp_id_eq(&out[word][index], language);
-        if (!duplicate && nout[word] < LANGS) out[word][nout[word]++] = *language;
+        /* A word contributes once. Test every witnessed language, including
+         * matches that arrive after many alternative readings. */
+        out[word].known=true;
+        for (int y=0;y<st->nlang && !out[word].matches;y++)
+            out[word].matches=lp_id_eq(&parts.v[lx->lang],&st->lang[y]);
     }
-    int known = 0; for (int word = 0; word < n; word++) known += nout[word] > 0;
     lp_vec_free(&parts); holds_free(h, nh); free(sense); free(src); free(cl);
-    return known;
 }
 
 void resolve_prompt_langs(State *st, Field *fd){
@@ -573,34 +573,39 @@ void resolve_prompt_langs(State *st, Field *fd){
     const Lexicalization *lx = &st->lexical;
     if (lx->lang < 0 || lx->lang >= lx->np) return;
 
-    lp_id sense_ids[MAXOCC * 2], sense_cid[MAXOCC * 2];
-    Bits sense_occ[MAXOCC * 2], sense_nocc[MAXOCC * 2], sense_docc[MAXOCC * 2];
-    double sense_force[MAXOCC * 2], sense_cc[MAXOCC * 2];
-    lp_rating sense_r[MAXOCC * 2];
-    int sense_has_r[MAXOCC * 2], sense_pos[MAXOCC * 2];
-    int64_t sense_uses[MAXOCC * 2];
+    /* Bridges belong to the field. Their count is independent of the
+     * prompt's occurrence bitset. Keep every supported bridge in order. */
+    typedef struct {
+        lp_id cid; Bits occ, nocc, docc; double force, cc;
+        lp_rating r; int has_r, pos; int64_t uses;
+    } Sense;
+    size_t bridges=0;
+    for (int z=0;z<fd->n;z++) bridges+=fd->c[z].bridge!=0;
+    if (!bridges) return;
+    lp_id *sense_ids=lp_alloc(bridges*sizeof *sense_ids);
+    Sense *sense=lp_alloc(bridges*sizeof *sense);
     int ns = 0;
-    for (int z = 0; z < fd->n && ns < MAXOCC * 2; z++) {
+    for (int z = 0; z < fd->n; z++) {
         const Cell *x = &fd->c[z];
         if (!x->bridge) continue;
         if (!bit_count_and(&x->support, &x->support) && !bit_count_and(&x->neg_support, &x->neg_support)) continue;
         sense_ids[ns] = x->id;
-        sense_cid[ns] = x->claim_id;
-        sense_occ[ns] = x->support;
-        sense_nocc[ns] = x->neg_support;
-        sense_docc[ns] = x->direct_support;
-        sense_force[ns] = x->force;
-        sense_cc[ns] = x->chain_conf > 0.0 ? x->chain_conf : (x->has_r ? lp_confidence(&x->r, st->fw->k) : 0.0);
-        sense_r[ns] = x->r;
-        sense_has_r[ns] = x->has_r;
-        sense_pos[ns] = x->best_pos;
-        sense_uses[ns] = x->best_uses;
+        sense[ns].cid = x->claim_id;
+        sense[ns].occ = x->support;
+        sense[ns].nocc = x->neg_support;
+        sense[ns].docc = x->direct_support;
+        sense[ns].force = x->force;
+        sense[ns].cc = x->chain_conf > 0.0 ? x->chain_conf : (x->has_r ? lp_confidence(&x->r, st->fw->k) : 0.0);
+        sense[ns].r = x->r;
+        sense[ns].has_r = x->has_r;
+        sense[ns].pos = x->best_pos;
+        sense[ns].uses = x->best_uses;
         ns++;
     }
-    if (!ns) return;
+    if (!ns) { lp_free(sense_ids); lp_free(sense); return; }
 
     reader_prefetch_direct(st->rd, sense_ids, (size_t)ns);
-    lp_id parts[16];
+    lp_id *parts=lp_alloc((size_t)lx->np*sizeof *parts);
 
     if (ns > 0 && st->pg && can_spend_probes(st, 3)) {
         lp_rating *lex_r = calloc((size_t)ns, sizeof(lp_rating));
@@ -612,22 +617,22 @@ void resolve_prompt_langs(State *st, Field *fd){
         for (int i = 0; i < ns; i++) {
             if (!lex_has[i]) continue;
             /* The standing already sums games for this exact selection. */
-            if (lx->has_usage && lex_m[i] > sense_uses[i]) sense_uses[i] = lex_m[i];
+            if (lx->has_usage && lex_m[i] > sense[i].uses) sense[i].uses = lex_m[i];
             double lc = lp_confidence(&lex_r[i], st->fw->k);
-            sense_cc[i] = sense_cc[i] > 0.0 ? lp_cond_parallel(sense_cc[i], lc) : lc;
-            if (!sense_has_r[i] || lc > lp_confidence(&sense_r[i], st->fw->k)) {
-                sense_r[i] = lex_r[i];
-                sense_has_r[i] = 1;
-                sense_cid[i] = sense_ids[i];
+            sense[i].cc = sense[i].cc > 0.0 ? lp_cond_parallel(sense[i].cc, lc) : lc;
+            if (!sense[i].has_r || lc > lp_confidence(&sense[i].r, st->fw->k)) {
+                sense[i].r = lex_r[i];
+                sense[i].has_r = 1;
+                sense[i].cid = sense_ids[i];
             }
             Cell *scx = cell_find(fd, &sense_ids[i]);
             if (scx) {
-                scx->force = lp_cond_parallel(scx->force, lp_cond_series(sense_force[i], lc));
+                scx->force = lp_cond_parallel(scx->force, lp_cond_series(sense[i].force, lc));
                 if (!scx->has_r || lc > lp_confidence(&scx->r, st->fw->k)) {
                     scx->r = lex_r[i]; scx->has_r = 1; scx->claim_id = sense_ids[i];
                 }
-                if (sense_cc[i] > scx->chain_conf) scx->chain_conf = sense_cc[i];
-                sense_force[i] = scx->force;
+                if (sense[i].cc > scx->chain_conf) scx->chain_conf = sense[i].cc;
+                sense[i].force = scx->force;
             }
         }
         free(lex_r); free(lex_m); free(lex_has);
@@ -636,27 +641,27 @@ void resolve_prompt_langs(State *st, Field *fd){
         typedef struct { double tot; int cnt; } LemmaUsage;
         lp_idmap *lu = lp_idmap_sized(sizeof(LemmaUsage));
         for (int i = 0; i < ns; i++) {
-            size_t np = reader_parts(st->rd, &sense_ids[i], parts, 16);
-            if ((int)np != lx->np) continue;
+            size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
+            if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np)!=np) continue;
             bool fresh = false;
             LemmaUsage *m = lp_idmap_at(lu, lp_idmap_put(lu, &parts[0], &fresh));
             if (fresh) memset(m, 0, sizeof *m);
             m->cnt++;
-            if (sense_uses[i] > 0) m->tot += (double)sense_uses[i];
+            if (sense[i].uses > 0) m->tot += (double)sense[i].uses;
         }
         for (int i = 0; i < ns; i++) {
             Cell *scx = cell_find(fd, &sense_ids[i]);
-            if (scx && sense_uses[i] > scx->best_uses) scx->best_uses = sense_uses[i];
-            size_t np = reader_parts(st->rd, &sense_ids[i], parts, 16);
-            if ((int)np != lx->np) continue;
+            if (scx && sense[i].uses > scx->best_uses) scx->best_uses = sense[i].uses;
+            size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
+            if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np)!=np) continue;
             int64_t sl = lp_idmap_find(lu, &parts[0]);
             if (sl < 0) continue;
             const LemmaUsage *m = lp_idmap_at(lu, (size_t)sl);
             if (m->tot > 0.0 && m->cnt > 1) {
-                double share = ((double)(sense_uses[i] > 0 ? sense_uses[i] : 0) + 1.0) / (m->tot + (double)m->cnt);
-                sense_force[i] = lp_cond_series(sense_force[i], share);
-                sense_cc[i] = lp_cond_parallel(sense_cc[i], share);
-                if (scx) scx->force = sense_force[i];
+                double share = ((double)(sense[i].uses > 0 ? sense[i].uses : 0) + 1.0) / (m->tot + (double)m->cnt);
+                sense[i].force = lp_cond_series(sense[i].force, share);
+                sense[i].cc = lp_cond_parallel(sense[i].cc, share);
+                if (scx) scx->force = sense[i].force;
             }
         }
         lp_idmap_free(lu);
@@ -665,16 +670,16 @@ void resolve_prompt_langs(State *st, Field *fd){
     typedef struct { Bits b; double force; int64_t uses; double max_cc; } LangVote;
     lp_idmap *votes = lp_idmap_sized(sizeof(LangVote));
     for (int i = 0; i < ns; i++) {
-        size_t np = reader_parts(st->rd, &sense_ids[i], parts, 16);
-        if ((int)np != lx->np) continue;
+        size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
+        if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np)!=np) continue;
         const lp_id *lid = &parts[lx->lang];
         bool fresh = false;
         LangVote *lv = lp_idmap_at(votes, lp_idmap_put(votes, lid, &fresh));
         if (fresh) memset(lv, 0, sizeof *lv);
-        for (int w = 0; w < MAXOCC / 64; w++) lv->b.w[w] |= sense_occ[i].w[w] | sense_nocc[i].w[w];
-        if (sense_uses[i] > 0) lv->uses += sense_uses[i];
-        if (sense_cc[i] > lv->max_cc) lv->max_cc = sense_cc[i];
-        lv->force = lp_cond_parallel(lv->force, sense_force[i]);
+        for (int w = 0; w < MAXOCC / 64; w++) lv->b.w[w] |= sense[i].occ.w[w] | sense[i].nocc.w[w];
+        if (sense[i].uses > 0) lv->uses += sense[i].uses;
+        if (sense[i].cc > lv->max_cc) lv->max_cc = sense[i].cc;
+        lv->force = lp_cond_parallel(lv->force, sense[i].force);
     }
 
     int best_cnt = 0; int64_t best_uses = -1; double best_cc = -1.0, best_force = -1.0;
@@ -690,10 +695,11 @@ void resolve_prompt_langs(State *st, Field *fd){
         }
     }
     if (best_cnt > 0) {
-        for (size_t i = 0; i < nv && st->nlang < 8; i++) {
+        for (size_t i = 0; i < nv; i++) {
             const LangVote *lv = lp_idmap_at(votes, i);
             if (bit_count_and(&lv->b, &lv->b) == best_cnt && lv->uses == best_uses &&
                 lv->max_cc >= best_cc - 1e-6 && lv->force >= best_force - 1e-6) {
+                lp_reserve((void **)&st->lang,&st->lang_cap,(size_t)st->nlang+1,sizeof *st->lang);
                 st->lang[st->nlang++] = *lp_idmap_key(votes, i);
             }
         }
@@ -702,15 +708,14 @@ void resolve_prompt_langs(State *st, Field *fd){
 
     if (st->nlang > 0 && lx->neq > 0 && st->pg && can_spend_probes(st, 1)) {
         int base_nl = st->nlang;
-        for (int k = 0; k < lx->neq && st->nlang < 8; k++) {
-            if (st->nlang >= 2 && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && !can_spend_probes(st, 12))
-                break;
+        for (int k = 0; k < lx->neq; k++) {
+            if (!require_probes(st,1)) break;
             int neq_h = 0;
             Hold *eh = holds_both_scoped(st->pg, st->lang, base_nl, &lx->eq[k],
                 st->witness_scope, st->nwitness_scope, st->witness_scoped, &neq_h);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)neq_h;
             Ids eq_pts = { 0 };
-            for (int r = 0; r < neq_h && st->nlang < 8; r++) {
+            for (int r = 0; r < neq_h; r++) {
                 int s_ = eh[r].src;
                 if (s_ < 0 || s_ >= base_nl || !eh[r].claim || !eh[r].stood) continue;
                 path_into(&eq_pts, lp_path_of(eh[r].path, (size_t)eh[r].path_len));
@@ -718,7 +723,10 @@ void resolve_prompt_langs(State *st, Field *fd){
                 if (o < 0) continue;
                 int dup = 0;
                 for (int y = 0; y < st->nlang && !dup; y++) dup = lp_id_eq(&st->lang[y], &eq_pts.v[o]);
-                if (!dup) st->lang[st->nlang++] = eq_pts.v[o];
+                if (!dup) {
+                    lp_reserve((void **)&st->lang,&st->lang_cap,(size_t)st->nlang+1,sizeof *st->lang);
+                    st->lang[st->nlang++] = eq_pts.v[o];
+                }
             }
             lp_vec_free(&eq_pts);
             holds_free(eh, neq_h);
@@ -726,8 +734,8 @@ void resolve_prompt_langs(State *st, Field *fd){
     }
 
     for (int i = 0; i < ns; i++) {
-        size_t np = reader_parts(st->rd, &sense_ids[i], parts, 16);
-        if ((int)np != lx->np) continue;
+        size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
+        if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np)!=np) continue;
         int lang_ok = (st->nlang == 0);
         for (int y = 0; y < st->nlang && !lang_ok; y++) {
             if (lp_id_eq(&parts[lx->lang], &st->lang[y])) lang_ok = 1;
@@ -764,23 +772,23 @@ void resolve_prompt_langs(State *st, Field *fd){
             cx->layer = 0;
             cx->lateral_hop = 0;
             cx->inlang = 1;
-            cx->force = lp_cond_parallel(cx->force, sense_force[i]);
-            if (sense_uses[i] > cx->best_uses) cx->best_uses = sense_uses[i];
-            if (sense_pos[i] > 0 && (!cx->best_pos || sense_pos[i] < cx->best_pos)) cx->best_pos = sense_pos[i];
+            cx->force = lp_cond_parallel(cx->force, sense[i].force);
+            if (sense[i].uses > cx->best_uses) cx->best_uses = sense[i].uses;
+            if (sense[i].pos > 0 && (!cx->best_pos || sense[i].pos < cx->best_pos)) cx->best_pos = sense[i].pos;
             cx->routes[R_CLAIM]++;
             for (int w = 0; w < MAXOCC / 64; w++) {
-                cx->support.w[w] |= sense_occ[i].w[w];
-                cx->neg_support.w[w] |= sense_nocc[i].w[w];
-                cx->direct_support.w[w] |= sense_docc[i].w[w];
+                cx->support.w[w] |= sense[i].occ.w[w];
+                cx->neg_support.w[w] |= sense[i].nocc.w[w];
+                cx->direct_support.w[w] |= sense[i].docc.w[w];
             }
-            if (sense_has_r[i] && (!cx->has_r || sense_cc[i] > cx->chain_conf)) {
-                cx->r = sense_r[i];
+            if (sense[i].has_r && (!cx->has_r || sense[i].cc > cx->chain_conf)) {
+                cx->r = sense[i].r;
                 cx->has_r = 1;
                 cx->via = sense_ids[i];
                 cx->rel = lx->sense;
-                cx->claim_id = sense_cid[i];
+                cx->claim_id = sense[i].cid;
             }
-            if (sense_cc[i] > cx->chain_conf) cx->chain_conf = sense_cc[i];
+            if (sense[i].cc > cx->chain_conf) cx->chain_conf = sense[i].cc;
             if (st->fw->walks > 0 && st->fw->steps > 0) {
                 if (!st->walk_am) st->walk_am = lp_idmap_new();
                 if (!st->walk_at) st->walk_at = lp_idmap_new();
@@ -795,17 +803,19 @@ void resolve_prompt_langs(State *st, Field *fd){
                 int dup_h = 0;
                 for (int hk = 0; hk < ax->n && !dup_h; hk++) dup_h = lp_id_eq(&ax->h[hk].to, &parts[lx->concept]);
                 if (!dup_h) {
-                    double hw_w = sense_cc[i] > 0.0 ? sense_cc[i] : 1.0;
+                    double hw_w = sense[i].cc > 0.0 ? sense[i].cc : 1.0;
                     lp_reserve((void **)&ax->h, &ax->cap, (size_t)ax->n + 1, sizeof(Hop_));
                     ax->h[ax->n++] = (Hop_){ parts[lx->concept], hw_w };
                 }
             }
         }
     }
+    lp_free(parts); lp_free(sense_ids); lp_free(sense);
 }
 
 void state_free(State *st){
     if (!st) return;
+    lp_free(st->lang);
     lp_vec_free(&st->disc);
     lp_vec_free(&st->traj);
     lp_vec_free(&st->pass);
