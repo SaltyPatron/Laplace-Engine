@@ -11,9 +11,9 @@ void lp_spectral_edge(lp_strmap *pairs,int a,int b,double contribution){
     double *w=lp_strmap_get(pairs,pair,sizeof pair,&fresh);
     /* Preserve the existing reduction order and rounding. When subtracting
      * from 1 erases both inputs, use the equivalent a + (1-a)b form. */
-    double a=fresh ? 0.0 : *w, b=lp_clamp01(contribution);
-    double combined=lp_cond_parallel(a,b);
-    *w=combined>0.0 ? combined : a+(1.0-a)*b;
+    double prior=fresh ? 0.0 : *w, add=lp_clamp01(contribution);
+    double combined=lp_cond_parallel(prior,add);
+    *w=combined>0.0 ? combined : prior+(1.0-prior)*add;
 }
 
 static int edge_order(const void *left,const void *right){
