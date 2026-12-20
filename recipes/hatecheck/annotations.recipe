@@ -7,7 +7,7 @@ name hatecheck-annotations
 # Each label column identifies an annotation in this source. Its identifier is
 # content beside the judgment; HateCheck remains the witness of every judgment.
 # The case is its test case, the sentence; case_id and templ_id are keys.
-# The two counts are what the ten label columns already say, counted: read by nothing.
+# Keep reported totals separate from the individual labels and the majority.
 match all_annotations.csv test_suite_annotations.csv
 
 tier row by \n
@@ -18,7 +18,10 @@ tier field by ,
 thing row test_case
 key row case_id
 key row templ_id
-omit count_label_h count_label_nh
+content count_label_h count_label_nh
+relation "hateful vote count" count_label_h
+relation "non-hateful vote count" count_label_nh
+attest row count_label_h count_label_nh
 content test_case functionality label_gold label_annot_maj label_*
 # "**functionality** The shorthand for the functionality tested by the test case." and "**label_gold** The gold
 # standard label (hateful/non-hateful) of the test case." (README, "See above"): values of the set's own vocabularies.

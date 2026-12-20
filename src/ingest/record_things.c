@@ -7,6 +7,24 @@
 
 static int thing_compose(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out, int depth);
 
+static char *key_text(const void *bytes, size_t length){
+    char *copy = scratch_alloc(length + 1);
+    if (length) memcpy(copy, bytes, length);
+    copy[length] = 0;
+    return copy;
+}
+
+static void key_append(Keys *out, char *key){
+    if (out->n == INT32_MAX) { fputs("key count exceeds record addressing\n",stderr); abort(); }
+    if ((size_t)out->n == out->capacity) {
+        out->capacity = out->capacity ? out->capacity * 2 : 1;
+        char **next = scratch_alloc(out->capacity * sizeof *next);
+        if (out->n) memcpy(next, out->k, (size_t)out->n * sizeof *next);
+        out->k = next;
+    }
+    out->k[out->n++] = key;
+}
+
 int record_subject(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out){
     for (int32_t up = g; up >= 0; up = t->n[up].parent) { if (record_thing(k, t, up, out, 0)) return 1;
         for (int i = 0; i < k->s->nthing; i++) if (record_field_matches(&t->n[up], k->s->thing[i].tier)) return 0; }     /* a kind the recipe names a thing of, naming none here (a synset with no members), speaks of nothing: never of what holds it */
@@ -83,7 +101,7 @@ static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const 
         if (record_selector_code(th->name[0])->special == SELECT_SELF) { if (!record_entity(k, t, g, out)) return 0; out->said = 0; return 1; }        /* the thing is its content: the part itself, whole */
         if (th->of) {                                                        /* the path of what its parts of those names are, in the file's order */
             size_t mark = scratch_mark();
-            uint32_t max_k = x->arity ? x->arity : 64;
+            uint32_t max_k = x->arity ? x->arity : 1;
             Ref *pc = scratch_alloc(sizeof(Ref) * max_k); size_t np = 0;
             for (int32_t c = record_field_first(x); c >= 0; c = record_field_next(&t->n[c])) { int hit = 0; for (int z = 0; z < th->n && !hit; z++) hit = record_field_matches(&t->n[c], th->name[z]); if (!hit) continue;
                 /* An injected field can carry both its complete surface and
@@ -94,7 +112,14 @@ static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const 
                 if (child->kind == S_GROUP && !child->scalar) {
                     if (!record_thing(k, t, c, &v, depth + 1)) continue;
                 } else if (!record_value(k, t, c, &v, depth)) continue;
-                if (np < max_k) { if (v.said!=LP_SAID_TUPLE) v.said=0; pc[np++] = v; } }
+                if (np == max_k) {
+                    max_k = max_k > UINT32_MAX/2 ? UINT32_MAX : 2 * max_k;
+                    Ref *next = scratch_alloc(sizeof *next * max_k);
+                    memcpy(next,pc,np * sizeof *next); pc = next;
+                }
+                if (v.said!=LP_SAID_TUPLE) v.said=0;
+                pc[np++] = v;
+            }
             if (!np) { scratch_restore(mark); return 0; } Ref value=np==1 ? pc[0] : said_tuple(compose(pc,(uint32_t)np,ref_above(pc,np)));
             *out=thing_scope(k,t,g,th,value,depth); scratch_restore(mark); return 1; }
         if (th->span) {                                                      /* the stretch of the text of TEXT, found in what it is inside, from the character START to END */
@@ -150,7 +175,7 @@ static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const 
                     if (!field.has_text || !field.length) return 0;
                     Keys form = {.n=0};
                     if (th->form[z].has_re) { record_key_forms(&th->form[z], field.text, field.length, &form, t, g); if (!form.n) return 0; }
-                    else { if (field.length >= sizeof form.k[0]) return 0; memcpy(form.k[0], field.text, field.length); form.k[0][field.length] = 0; }
+                    else key_append(&form,key_text(field.text,field.length));
                     char *text = form.k[0]; if (th->space[z]) for (char *q = text; *q; q++) if (*q == th->space[z]) *q = ' ';
                     p[z] = record_text((const uint8_t *)text, strlen(text));
                 } else { if (!field.has_value) return 0; p[z] = field.value; }
@@ -163,7 +188,7 @@ static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const 
             if (th->form[z].has_re || th->space[z]) {                        /* the part's text as the source's notation parts it: what it writes, never what it is disposed as */
                 const SemanticValue *cn = &t->n[c]; if (cn->kind == S_GROUP && record_field_first(cn) >= 0 && record_field_next(&t->n[record_field_first(cn)]) < 0 && t->n[record_field_first(cn)].kind == S_TEXT) cn = &t->n[record_field_first(cn)];
                 if (cn->kind == S_GROUP || record_value_empty(k->s, cn)) return 0;
-                Keys kf; kf.n = 0; if (th->form[z].has_re) { record_key_forms(&th->form[z], cn->val, cn->vlen, &kf, t, c); if (!kf.n) return 0; } else { if (cn->vlen >= sizeof kf.k[0]) return 0; memcpy(kf.k[0], cn->val, cn->vlen); kf.k[0][cn->vlen] = 0; }
+                Keys kf = {0}; if (th->form[z].has_re) { record_key_forms(&th->form[z], cn->val, cn->vlen, &kf, t, c); if (!kf.n) return 0; } else key_append(&kf,key_text(cn->val,cn->vlen));
                 char *w = kf.k[0]; if (th->space[z]) for (char *q = w; *q; q++) if (*q == th->space[z]) *q = ' ';
                 p[z] = record_text((const uint8_t *)w, strlen(w)); p[z].said = 0; continue; }
             if (th->preserve && t->n[c].kind == S_GROUP && record_value(k, t, c, &p[z], depth)) {
@@ -210,8 +235,9 @@ int record_names_identity(RecordWorker *k, const SemanticRecord *t, int32_t g, c
 }
 
 void record_key_forms(const KSpec *spec, const uint8_t *value, size_t length, Keys *out, const SemanticRecord *tree, int32_t at){
-    if (!length || length >= 160) return;
-    char text[160]; memcpy(text, value, length); text[length] = 0;
+    if (!length) return;
+    char *text = key_text(value,length);
+    if (!spec->has_re && !spec->nas) { key_append(out,text); return; }
     regmatch_t matches[10];
     for (int i = 0; i < 10; i++) matches[i].rm_so = matches[i].rm_eo = -1;
     matches[0].rm_so = 0; matches[0].rm_eo = (regoff_t)length;
@@ -219,13 +245,13 @@ void record_key_forms(const KSpec *spec, const uint8_t *value, size_t length, Ke
     if (!spec->nas) {
         unsigned capture = spec->has_re && matches[1].rm_so >= 0 ? 1 : 0;
         size_t n = (size_t)(matches[capture].rm_eo - matches[capture].rm_so);
-        if (n && out->n < 16) { memcpy(out->k[out->n], text + matches[capture].rm_so, n); out->k[out->n++][n] = 0; }
+        if (n) { char *start=text + matches[capture].rm_so; start[n]=0; key_append(out,start); }
         return;
     }
     if (!spec->program) { fputs("key templates were not compiled at recipe load\n", stderr); abort(); }
-    for (int i = 0; i < spec->nas && out->n < 16; i++) {
+    for (int i = 0; i < spec->nas; i++) {
         const KeyTemplate *form = &spec->program->forms[i];
-        char *result = out->k[out->n]; size_t used = 0; int valid = 1;
+        char *result = NULL; size_t used = 0, capacity = 0; int valid = 1;
         for (uint16_t j = 0; j < form->count; j++) {
             const KeyInstruction *instruction = &form->instructions[j];
             const void *part = instruction->text.bytes; size_t n = instruction->text.length;
@@ -240,15 +266,22 @@ void record_key_forms(const KSpec *spec, const uint8_t *value, size_t length, Ke
                 if (sibling < 0 || !tree->n[sibling].vlen) { valid = 0; break; }
                 part = tree->n[sibling].val; n = tree->n[sibling].vlen;
             }
-            if (n >= 160 - used) { valid = 0; break; }
+            if (n >= SIZE_MAX - used) { fputs("key length overflow\n",stderr); abort(); }
+            if (used+n+1 > capacity) {
+                size_t required=used+n+1;
+                capacity = capacity <= SIZE_MAX/2 && capacity*2 > required ? capacity*2 : required;
+                char *next=scratch_alloc(capacity);
+                if (used) memcpy(next,result,used);
+                result=next;
+            }
             if (n) memcpy(result + used, part, n); used += n;
         }
-        result[used] = 0; if (valid && used) out->n++;
+        if (valid && used) { result[used] = 0; key_append(out,result); }
     }
 }
 
 static void keys_at(const Say *s, const SemanticRecord *t, int32_t g, const KSpec *ks, Keys *out){
-    out->n = 0; int32_t at[RECORD_REFERENCE_CAPACITY]; int na = record_select_all(t, g, ks->path, at, RECORD_REFERENCE_CAPACITY);
+    *out = (Keys){0}; int32_t *at; int na = record_select_all(t, g, ks->path, &at);
     for (int i = 0; i < na; i++) { const SemanticValue *x = &t->n[at[i]];
         const Dis *disposition=record_field_disposition(s,x); if (disposition && disposition->what==D_OMIT) continue;
         if (x->kind != S_GROUP) { if (!record_value_empty(s, x)) record_key_forms(ks, x->val, x->vlen, out, t, at[i]); continue; }

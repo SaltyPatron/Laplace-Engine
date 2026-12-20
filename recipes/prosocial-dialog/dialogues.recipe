@@ -3,17 +3,20 @@ name prosocial-dialog-dialogues
 # final verdict of the context according to `safety_annotations`"; `safety_annotations` "raw annotations from three
 # workers". So an object is the thing its "context" names, and every other member is said of it.
 # The card: `dialogue_id` "the dialogue index", `response_id` "the response index", `episode_done` "an indicator of
-# whether it is the end of the dialogue". A line is one turn of a dialogue; until the engine reads a dialogue as the
-# progression of its turns, the indexes are keys and episode_done is read by nothing.
+# whether it is the end of the dialogue". Bind the boundary to the ordered
+# turn, since the same context can occur in more than one conversation.
 match train.json test.json valid.json
 format json
 tier record by \n
 
-thing record context
-key record dialogue_id
-key record response_id
+# The release restarts numbering in each split.
+thing record literal "dialogue turn" dialogue_id response_id within-file
+content dialogue_id response_id episode_done
 content context response rots safety_label safety_annotations safety_annotation_reasons source etc
-omit episode_done
+together record
+relation "turn context" context
+relation "end of dialogue" episode_done
+attest record context episode_done
 # The card's "Data Fields":
 #   `safety_label` {__casual__, __possibly_needs_caution__, __probably_needs_caution__, __needs_caution__,
 #   __needs_intervention__}; `safety_annotations` "raw annotations from three workers: {casual, needs caution, needs
@@ -25,3 +28,4 @@ relation "safety_reason" safety_annotation_reasons
 relation "source" source
 relation "note" etc
 attest record response rots safety_label safety_annotations safety_annotation_reasons source etc
+attest record response rots safety_label safety_annotations safety_annotation_reasons of context

@@ -265,7 +265,11 @@ static uint32_t selector_offset(const Say *say, const char *name){
     if (offset>=things) {
         offset=p-(uintptr_t)say->att;
         if (offset>=(size_t)say->natt*sizeof *say->att) {
-            fputs("selector is outside its recipe\n",stderr); abort();
+            offset=p-(uintptr_t)say->att_names;
+            if (offset>=say->natt_names*sizeof *say->att_names) {
+                fputs("selector is outside its recipe\n",stderr); abort();
+            }
+            offset+=(size_t)say->natt*sizeof *say->att;
         }
         offset+=things;
     }
@@ -303,8 +307,11 @@ static void path_register(Say *say, const char *name){
     path_insert(program, (PathEntry){offset, code});
     if (*name == '>') path_register(say, name + 1);
 }
-static void register_att_paths(Say *say, const Att *att, int count){
+static void register_att_paths(Say *say, Att *att, int count){
     for (int i = 0; i < count; i++) {
+        /* Freeze the operand span only after the complete recipe (including
+         * inherited declarations) has finished growing the shared vector. */
+        if (att[i].n) att[i].name = say->att_names + att[i].first;
         path_register(say, att[i].tier); path_register(say, att[i].with); path_register(say, att[i].of);
         for (int j = 0; j < att[i].n; j++) path_register(say, att[i].name[j]);
     }

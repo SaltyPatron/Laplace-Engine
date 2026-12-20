@@ -48,7 +48,7 @@ void record_note_dropped(RecordWorker *sink, const SemanticRecord *record, uint3
 }
 
 int record_field_unmentioned(const Say *s, const SemanticValue *x){
-    if (!s->said || !x->nlen || x->nlen > 62) return 0;
+    if (!s->said || !x->nlen) return 0;
     return !recipe_program_mentions(s->paths, x->name, x->nlen);
 }
 

@@ -10,7 +10,9 @@ format json
 
 thing Links literal FIDE FideId
 metadata UpdatedAt CuratedBy
-omit Notes
+content Notes
+relation "identity link note" Notes
+attest Links Notes
 content FideId ChessCom Lichess Alias
 
 relation "Chess.com username" ChessCom

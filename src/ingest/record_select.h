@@ -33,7 +33,8 @@ const Dis *record_field_disposition(const Say *s, const SemanticValue *x);
 int record_field_defaulted(const Say *, const SemanticRecord *, int32_t field);
 int32_t record_path_first(const SemanticRecord *tree, int32_t root, const PathStep *step, const PathStep *stop);
 int32_t record_select_first(const SemanticRecord *tree, int32_t root, const char *name);
-int record_select_all(const SemanticRecord *tree, int32_t root, const char *name, int32_t *out, int capacity);
+/* The ordered span is owned by the current record's scratch arena. */
+int record_select_all(const SemanticRecord *tree, int32_t root, const char *name, int32_t **out);
 int record_conditions_match(const Say *s, const SemanticRecord *t, int32_t root, uint32_t which);
 
 #endif

@@ -296,31 +296,46 @@ int32_t record_path_first(const SemanticRecord *tree, int32_t root, const PathSt
     return root;
 }
 
-static int path_all(const SemanticRecord *tree, int32_t root, const PathStep *step, const PathStep *stop, int32_t *out, int capacity){
-    if (root < 0 || capacity <= 0) return 0;
-    if (!step || step == stop) { out[0] = root; return 1; }
+typedef struct { int32_t *nodes; size_t size, capacity; } PathMatches;
+
+static void path_all(const SemanticRecord *tree, int32_t root, const PathStep *step, PathMatches *out){
+    if (root < 0) return;
+    if (!step) {
+        if (out->size == INT32_MAX) { fputs("recipe match count exceeds record addressing\n",stderr); abort(); }
+        if (out->size == out->capacity) {
+            out->capacity = out->capacity ? out->capacity * 2 : 1;
+            int32_t *next = scratch_alloc(out->capacity * sizeof *next);
+            if (out->size) memcpy(next,out->nodes,out->size * sizeof *next);
+            out->nodes = next;
+        }
+        out->nodes[out->size++] = root;
+        return;
+    }
     if (step->operation == PATH_PARENT || step->operation == PATH_ANCESTOR || step->operation == PATH_SELF)
-        return path_all(tree, path_single(tree, root, step), step->next, stop, out, capacity);
-    int count = 0, named = 0;
+        { path_all(tree, path_single(tree, root, step), step->next, out); return; }
+    size_t before = out->size;
+    int named = 0;
     if (!selected.bindings) { fputs("semantic bindings were not prepared before path enumeration\n", stderr); abort(); }
     const BindingBucket *bucket = record_binding_find(selected.bindings, (uint32_t)root, step->name.slot);
-    for (uint32_t link = bucket ? bucket->first : 0; link && count < capacity; link = selected.bindings->links[link - 1].next) {
+    for (uint32_t link = bucket ? bucket->first : 0; link; link = selected.bindings->links[link - 1].next) {
         int32_t child = (int32_t)selected.bindings->links[link - 1].value;
         if (!path_filter(tree, child, step)) continue;
-        named = 1; count += path_all(tree, child, step->next, stop, out + count, capacity - count);
+        named = 1; path_all(tree, child, step->next, out);
     }
     if (!named && step->operation == PATH_POSITION)
-        count = path_all(tree, path_single(tree, root, step), step->next, stop, out, capacity);
-    if (!count && step->alternative) return path_all(tree, root, step->alternative, stop, out, capacity);
-    return count;
+        path_all(tree, path_single(tree, root, step), step->next, out);
+    if (out->size == before && step->alternative) path_all(tree, root, step->alternative, out);
 }
 
 int32_t record_select_first(const SemanticRecord *tree, int32_t root, const char *name){
     return record_path_first(tree, root, record_selector_code(name)->first, NULL);
 }
 
-int record_select_all(const SemanticRecord *tree, int32_t root, const char *name, int32_t *out, int capacity){
-    return path_all(tree, root, record_selector_code(name)->first, NULL, out, capacity);
+int record_select_all(const SemanticRecord *tree, int32_t root, const char *name, int32_t **out){
+    PathMatches matches = {0};
+    path_all(tree, root, record_selector_code(name)->first, &matches);
+    *out = matches.nodes;
+    return (int)matches.size;
 }
 
 static int where_matches_bytes(const Where *w, const uint8_t *v, size_t n){

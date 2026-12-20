@@ -23,12 +23,15 @@ key row situation-short-id
 # The corpus witnesses the author's rule and the breakdown worker's answers.
 content rot-worker-id breakdown-worker-id
 # m, the README: "How many workers did the RoT Breakdown for this RoT. Roughly corresponds to the split, but not
-# exactly." A count of workers: the set's bookkeeping, read by nothing.
-# rot-bad = 1 marks confusing, vague, very low quality, or unsplittable RoTs: suppress those rows (still keeping rows
-# where rot-bad is 0 or absent in minimal test slices).
-where rot-bad is-not 1
-omit split n-characters rot-bad
-omit m
+# exactly." A reported count does not multiply this worker's testimony.
+# Keep low-quality and disputed readings with the publisher's assessment.
+content split n-characters rot-bad m
+relation "release split" split
+relation "character count" n-characters
+relation "breakdown worker count" m
+relation "rule quality objection" rot-bad
+attest row split n-characters m
+attest row rot-bad with breakdown-worker-id
 content rot situation area rot-agree rot-categorization rot-moral-foundations rot-judgment action action-agency action-moral-judgment action-agree action-legal action-pressure action-hypothetical characters
 # char-N is a zero-based pointer into this row's character list. char-none is
 # the documented negative answer, not an unresolved character or a list index.

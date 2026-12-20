@@ -6,7 +6,7 @@
 #include "record_select.h"
 
 typedef struct { uint64_t unknown; int nunk; int32_t at[2]; uint8_t had[2]; } UnkMark;
-typedef struct { char k[16][160]; int n; } Keys;
+typedef struct { char **k; size_t capacity; int n; } Keys;
 typedef struct { int base, depth; long codepoint; char marker; } RecordValueFrame;
 RecordValueFrame record_values_enter(void);
 void record_values_leave(const RecordValueFrame *);

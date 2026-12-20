@@ -30,7 +30,8 @@ struct Dis { char name[64]; int what; char arg[RECIPE_ARGUMENT_BYTES], under[64]
                  DiagnosticLabel *road_label, *statement_label; uint32_t name_slot, part_slot, parent_slot; };   /* k: of a type, how its key is written; whole, part, el_l: its name as matched, split once (dis_parse); text: what a relation line words it as */
 enum { KEY_PARENT = 1, KEY_CONTENT_SCOPE = 2, KEY_NUMERIC = 4 }; /* transient binding namespaces */
 typedef struct { char tier[32], name[64], scope[32], under[64]; uint8_t key_radix, pair_scoped; uint32_t when; uint16_t tier_length, tier_id; lp_id source_domain, domain, parent_domain; } Pair;
-typedef struct { char tier[32]; char name[64][64]; int n; uint32_t when; char with[64], of[64]; int file; } Att; /* with: content qualifying a judgment; file: a field identifier is local to its source file */
+typedef char AttName[RECIPE_ARGUMENT_BYTES];
+typedef struct { char tier[32]; AttName *name; size_t first; int n; uint32_t when; AttName with, of; int file; } Att; /* with: content qualifying a judgment; file: a field identifier is local to its source file */
 typedef struct { char tier[32], rel[64], to[64]; uint32_t when; char with[64], of[64]; int alone; } Rel;     /* alone: where what it is to names nothing, the relation alone */
 /* of: constituent things in source order; resolved: selectors in recipe order.
  * required rejects an unresolved operand; preserve retains nested tuple roles. */
@@ -57,6 +58,7 @@ typedef struct { Layout lay; Dis dis[256]; int ndis; HwLine hw[32]; int nhw;
                  Thing *thing; size_t thing_capacity; int nthing;
                  Pair key[32]; int nkey;
                  Att *att; size_t att_capacity; int natt;
+                 AttName *att_names; size_t att_names_capacity, natt_names;
                  Att pair[8]; int npair; Att hold[16]; int nhold; Rel rel[16]; int nrel;
                  Att itself[8]; int nitself;                                 /* a TIER's thing is itself what is attested: a tuple is the claim it is */
                  Dependence dependence[8]; int ndependence;

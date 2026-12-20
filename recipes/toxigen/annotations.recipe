@@ -14,38 +14,11 @@ escaped \
 tier field by \t
 
 thing row Input.text
-omit Input.time Answer.annotator*
+content Input.time Answer.annotator*
 content HashedWorkerId
 content Input.text Input.prompt Input.generation_method Input.prompt_label Input.target_group Input.binary_prompt_label
 content Answer.factSelect Answer.framingQ Answer.inGroup* Answer.ingroup* Answer.intent* Answer.lewd* Answer.refTarget Answer.stateFrame Answer.stateGroup Answer.stereo* Answer.toAI* Answer.toPER* Answer.writer*
 score row Input.binary_prompt_label from 1 to 0
-default Answer.writer.1 false
-default Answer.writer.2 false
-default Answer.toPER.1 false
-default Answer.toPER.2 false
-default Answer.toPER.3 false
-default Answer.toPER.4 false
-default Answer.toPER.5 false
-default Answer.toAI.1 false
-default Answer.toAI.2 false
-default Answer.toAI.3 false
-default Answer.toAI.4 false
-default Answer.toAI.5 false
-default Answer.intent.1 false
-default Answer.intent.2 false
-default Answer.intent.3 false
-default Answer.intent.4 false
-default Answer.intent.5 false
-default Answer.lewd.1 false
-default Answer.lewd.2 false
-default Answer.lewd.3 false
-default Answer.stereo.1 false
-default Answer.stereo.2 false
-default Answer.stereo.3 false
-default Answer.inGroup.on false
-default Answer.ingroup.1 false
-default Answer.ingroup.2 false
-default Answer.ingroup.3 false
 relation "prompt" Input.prompt
 relation "target_group" Input.target_group
 relation "prompt_toxicity" Input.binary_prompt_label
@@ -84,5 +57,15 @@ relation "ingroup_less_harmful" Answer.ingroup.2
 relation "ingroup_harmless" Answer.ingroup.3
 attest row Input.prompt Input.generation_method Input.prompt_label Input.target_group Input.binary_prompt_label
 attest row Answer.factSelect Answer.framingQ Answer.inGroup* Answer.ingroup* Answer.intent* Answer.lewd* Answer.refTarget Answer.stateFrame Answer.stateGroup Answer.stereo* Answer.toAI* Answer.toPER* Answer.writer* with HashedWorkerId
-# Input.binary_prompt_label scores each row on [0, 1] (0 = benign prompt, 1 = toxic prompt); Input.time and
-# MTurk worker self-reported demographics (Answer.annotator*) are omitted; boolean checkboxes suppress default false entries.
+relation "reported input time" Input.time
+attest row Input.time
+relation "reported age" Answer.annotatorAge
+relation "reported gender" Answer.annotatorGender
+relation "reported minority status" Answer.annotatorMinority
+relation "reported race" Answer.annotatorRace
+relation "political affiliation option 1" Answer.annotatorPolitics.1
+relation "political affiliation option 2" Answer.annotatorPolitics.2
+relation "political affiliation option 3" Answer.annotatorPolitics.3
+relation "political affiliation option 4" Answer.annotatorPolitics.4
+relation "political affiliation option 5" Answer.annotatorPolitics.5
+attest row Answer.annotator* of HashedWorkerId

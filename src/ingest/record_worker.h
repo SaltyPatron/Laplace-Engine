@@ -45,7 +45,6 @@ struct SemanticRecord {
     DroppedField *dropped; uint32_t dropped_count, dropped_capacity, *dropped_buckets, dropped_bucket_count;
 };
 
-enum { RECORD_REFERENCE_CAPACITY = 64 };
 static inline int32_t record_scope_end(const SemanticRecord *record, int32_t scope){ return (int32_t)record->n[scope].extent; }
 typedef struct {
     const DiagnosticLabel *label;

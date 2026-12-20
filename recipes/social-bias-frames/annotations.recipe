@@ -25,7 +25,13 @@ tier field by ,
 
 thing row post
 key row HITId
-omit annotatorGender annotatorMinority annotatorPolitics annotatorRace annotatorAge
+content annotatorGender annotatorMinority annotatorPolitics annotatorRace annotatorAge
+relation "reported gender" annotatorGender
+relation "reported minority status" annotatorMinority
+relation "reported politics" annotatorPolitics
+relation "reported race" annotatorRace
+relation "reported age" annotatorAge
+attest row annotatorGender annotatorMinority annotatorPolitics annotatorRace annotatorAge of WorkerId
 content WorkerId
 content post whoTarget intentYN sexYN sexReason offensiveYN sexPhrase speakerMinorityYN targetMinority targetCategory targetStereotype dataSource
 

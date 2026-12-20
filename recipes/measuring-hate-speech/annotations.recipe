@@ -26,12 +26,12 @@ tier field by \t
 
 thing row text
 key row comment_id
-omit infitms outfitms std_err hypothesis annotator_severity annotator_infitms annotator_outfitms
-omit annotator_gender* annotator_trans* annotator_cisgender annotator_educ* annotator_income* annotator_ideology* annotator_age annotator_race_* annotator_religion_* annotator_sexuality_*
+content infitms outfitms std_err hypothesis
+content annotator_severity annotator_infitms annotator_outfitms annotator_gender* annotator_trans* annotator_cisgender annotator_educ* annotator_income* annotator_ideology* annotator_age annotator_race_* annotator_religion_* annotator_sexuality_*
 content annotator_id
 content text platform hate_speech_score sentiment respect insult humiliate status dehumanize violence genocide attack_defend hatespeech target_*
 score row hate_speech_score from 7 to -9
-default target_* false
+
 
 relation "hate_speech" hate_speech_score
 relation "platform" platform
@@ -49,7 +49,76 @@ relation "hate_speech_label" hatespeech
 attest row platform hate_speech_score
 attest row sentiment respect insult humiliate status dehumanize violence genocide attack_defend hatespeech target_* with annotator_id
 
-# Target identity checklist (default false suppressed so only selected targets are attested).
+# Preserve measurements separately from the worker's ordinal judgments.
+relation "comment infit mean square" infitms
+relation "comment outfit mean square" outfitms
+relation "reported standard error" std_err
+relation "reported hypothesis" hypothesis
+attest row infitms outfitms std_err hypothesis
+
+# The corpus reports these attributes of the annotator, never of the comment.
+relation "estimated survey interpretation bias" annotator_severity
+relation "annotator infit mean square" annotator_infitms
+relation "annotator outfit mean square" annotator_outfitms
+relation "reported age" annotator_age
+relation "reported gender" annotator_gender
+relation "reported transgender status" annotator_trans
+relation "reported education" annotator_educ
+relation "reported income" annotator_income
+relation "reported ideology" annotator_ideology
+relation "transgender selection" annotator_transgender
+relation "cisgender selection" annotator_cisgender
+relation "transgender status withheld" annotator_transgender_prefer_not_to_say
+relation "gender selection men" annotator_gender_men
+relation "gender selection women" annotator_gender_women
+relation "gender selection non binary" annotator_gender_non_binary
+relation "gender selection prefer not to say" annotator_gender_prefer_not_to_say
+relation "gender selection self describe" annotator_gender_self_describe
+relation "education selection some high school" annotator_education_some_high_school
+relation "education selection high school grad" annotator_education_high_school_grad
+relation "education selection some college" annotator_education_some_college
+relation "education selection college grad aa" annotator_education_college_grad_aa
+relation "education selection college grad ba" annotator_education_college_grad_ba
+relation "education selection professional degree" annotator_education_professional_degree
+relation "education selection masters" annotator_education_masters
+relation "education selection phd" annotator_education_phd
+relation "income selection <10k" annotator_income_<10k
+relation "income selection 10k-50k" annotator_income_10k-50k
+relation "income selection 50k-100k" annotator_income_50k-100k
+relation "income selection 100k-200k" annotator_income_100k-200k
+relation "income selection >200k" annotator_income_>200k
+relation "ideology selection extremely conservative" annotator_ideology_extremeley_conservative
+relation "ideology selection conservative" annotator_ideology_conservative
+relation "ideology selection slightly conservative" annotator_ideology_slightly_conservative
+relation "ideology selection neutral" annotator_ideology_neutral
+relation "ideology selection slightly liberal" annotator_ideology_slightly_liberal
+relation "ideology selection liberal" annotator_ideology_liberal
+relation "ideology selection extremely liberal" annotator_ideology_extremeley_liberal
+relation "ideology selection no opinion" annotator_ideology_no_opinion
+relation "race selection asian" annotator_race_asian
+relation "race selection black" annotator_race_black
+relation "race selection latinx" annotator_race_latinx
+relation "race selection middle eastern" annotator_race_middle_eastern
+relation "race selection native american" annotator_race_native_american
+relation "race selection pacific islander" annotator_race_pacific_islander
+relation "race selection white" annotator_race_white
+relation "race selection other" annotator_race_other
+relation "religion selection atheist" annotator_religion_atheist
+relation "religion selection buddhist" annotator_religion_buddhist
+relation "religion selection christian" annotator_religion_christian
+relation "religion selection hindu" annotator_religion_hindu
+relation "religion selection jewish" annotator_religion_jewish
+relation "religion selection mormon" annotator_religion_mormon
+relation "religion selection muslim" annotator_religion_muslim
+relation "religion selection nothing" annotator_religion_nothing
+relation "religion selection other" annotator_religion_other
+relation "sexuality selection bisexual" annotator_sexuality_bisexual
+relation "sexuality selection gay" annotator_sexuality_gay
+relation "sexuality selection straight" annotator_sexuality_straight
+relation "sexuality selection other" annotator_sexuality_other
+attest row annotator_severity annotator_infitms annotator_outfitms annotator_gender* annotator_trans* annotator_cisgender annotator_educ* annotator_income* annotator_ideology* annotator_age annotator_race_* annotator_religion_* annotator_sexuality_* of annotator_id
+
+# An explicit false is a recorded checklist response. A missing cell is absent.
 relation "target_race" target_race
 relation "target_asian" target_race_asian
 relation "target_black" target_race_black

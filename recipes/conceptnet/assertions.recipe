@@ -28,7 +28,8 @@ type pos.category upos crosswalk wordnet-pos
 
 thing concept resolved lexicalization/lemma required lexicalization/language required pos/category qualifier
 thing edge preserve start rel/2 end
-itself edge with json/sources/contributor
+# The JSON array and each member object carry the array field name.
+itself edge with json/sources/sources/contributor
 
 omit json.weight
 score edge json/weight from 0 to 2

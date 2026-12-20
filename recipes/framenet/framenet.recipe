@@ -42,11 +42,20 @@ thing superType superTypeName
 thing corpus name
 thing document name within
 thing sentence text
-# Character-offset annotation layers (start, end, rank, PENN/BNC/GF/PT/NER/WSL/Target)
-# bake ephemeral byte/character offsets into millions of un-reusable entities and are
-# explicitly refused by every firmware. Omit annotationSet while keeping frames, FEs,
-# lexical units, frame/FE relations, semantic types, valence patterns, and example sentences.
-omit annotationSet
+# A label occupies a span of this sentence or is explicitly null-instantiated.
+# Keep each layer's complete ordered label path in its target's scope. Positions
+# belong to the annotation, never to the lexical unit or word in isolation.
+thing annotationSet luID layer[name=Target]/label/start layer[name=Target]/label/end
+thing annotationSet ^lexUnit/ID layer[name=Target]/label/start layer[name=Target]/label/end
+thing annotationSet cxnName layer[name=Target]/label/start layer[name=Target]/label/end
+thing layer of name rank label within
+thing label start end name feID
+thing label start end name
+thing label itype name feID
+thing label itype name
+thing label name
+content start end rank itype
+
 
 # Who made an entry is content of this source's record, not a new witness.
 content cBy
@@ -125,6 +134,34 @@ relate frameRelation type to relatedFrame
 # properties of the LU. A second layers declaration preserves the lexeme axes.
 thing pattern literal "valence pattern" within
 layers pattern valenceUnit FE PT GF
+
+# A sentence can have several readings of the same stretch. Record the tagset
+# and rank inside the bundle. Only the tagger layers are derived evidence.
+when name matches ^(BNC|PENN)$
+dependence layer DerivedCalculation
+relation "part of speech" layer.name
+when name is FE
+relation "frame element" layer.name
+when name is GF
+relation "grammatical function" layer.name
+when name is PT
+relation "phrase type" layer.name
+when name is NER
+relation "Named Entity Recognition" layer.name
+when name is Target
+relation "Target" layer.name
+when name is WSL
+relation "word status" layer.name
+when name is Other
+relation "special syntactic phenomena" layer.name
+when name is Sent
+relation "sentence annotation" layer.name
+when name matches ^(Noun|Verb|Adj|Adv|Prep|Scon|Art)$
+relation "part-of-speech-specific annotation" layer.name
+when name matches ^(CEE|CE|CstrPT|GovX)$
+relation "construction annotation layer" layer.name
+always
+relate layer name to . of ^sentence/text
 
 # the highway: frames, frame elements and lexical units, by their numbers and (a frame) by its name, as VerbNet and
 # PropBank write it; a frame element (as its frame defines it: with its core type) and a lexical unit map to their frame

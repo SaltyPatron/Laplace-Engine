@@ -64,9 +64,11 @@ static int qualifier_of(RecordWorker *k, const SemanticRecord *t, int32_t c){
     if (c<0 || (t->n[c].kind!=S_GROUP && record_value_empty(k->s,&t->n[c])) || !record_value(k,t,c,&k->qualifier,0)) return 0;
     k->qualified=1; return 1;
 }
-static int qualifiers(const Say *s, const SemanticRecord *t, int32_t g, const char *path, int32_t *out){
+static int qualifiers(const Say *s, const SemanticRecord *t, int32_t g, const char *path, int32_t **matches){
+    *matches = NULL;
     if (!path[0] || record_selector_code(path)->special==SELECT_LABEL) return 0;
-    int n=record_select_all(t,g,path,out,RECORD_REFERENCE_CAPACITY), count=0;
+    int n=record_select_all(t,g,path,matches), count=0;
+    int32_t *out = *matches;
     for (int i=0; i<n; i++) if (out[i]>=0 && (t->n[out[i]].kind==S_GROUP ||
         (t->n[out[i]].vlen && !record_value_empty(s,&t->n[out[i]])))) out[count++]=out[i];
     return count;
@@ -118,7 +120,6 @@ static uint32_t games_of(const Say *s, const SemanticRecord *t, int32_t g){
 }
 
 typedef struct { int32_t end; uint64_t e0; Ref about; int has; } Pend;
-static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, uint32_t g1, int speaks, Pend *pend, int *npp);
 
 typedef struct { RecordSelectionFrame selection; RecordValueFrame values; } Tls;
 static Tls tls_save(const SemanticRecord *t, int16_t *dm, const Say *say, const BindingMatrix *bindings){
@@ -149,8 +150,10 @@ static int has_kv_children(const SemanticRecord *t, const SemanticValue *y){
 }
 
 /* Execute statement instructions in the record's source order. */
-static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, uint32_t g1, int speaks, Pend *pend, int *npp){
-    const Say *s = k->s; int np_ = *npp;
+static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, uint32_t g1, int speaks){
+    const Say *s = k->s;
+    Pend *pend = NULL;
+    size_t np_ = 0, capacity = 0;
     for (uint32_t g = g0; g < g1; g++) { const SemanticValue *x = &t->n[g];
         if (x->context) continue;
         /* a part of a wide part is a part of its own: what it says is said once in it (said_already), never once in the run
@@ -176,7 +179,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
         record_emit_layers(k,t,(int32_t)g);
         for (int a = 0; a < s->nitself; a++) { if (!record_field_named(x, s->itself[a].tier, strlen(s->itself[a].tier)) || !record_conditions_match(s, t, (int32_t)g, s->itself[a].when)) continue;
             Ref X; if (!record_thing(k, t, (int32_t)g, &X, 0)) break;
-            int32_t who[RECORD_REFERENCE_CAPACITY]; int nw = qualifiers(s, t, (int32_t)g, s->itself[a].with, who), was = k->qualified; Ref wv = k->qualifier;
+            int32_t *who; int nw = qualifiers(s, t, (int32_t)g, s->itself[a].with, &who), was = k->qualified; Ref wv = k->qualifier;
             for (int wi = 0; wi < (nw ? nw : 1); wi++) { if (nw && !qualifier_of(k, t, who[wi])) continue;
                 record_emit_event(k, &X.id, sc); }
             k->qualified = was; k->qualifier = wv; }
@@ -196,7 +199,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
             Ref S0 = S; int had = has, was = k->qualified; Ref wv = k->qualifier;
             if (s->att[a].of[0]) { int32_t oc = record_select_first(t, (int32_t)g, s->att[a].of); if (oc < 0 || !record_value(k, t, oc, &S, 0)) continue; has = 1; }      /* said of another of its parts */
             else { if (has < 0) has = record_subject(k, t, (int32_t)g, &S); if (!has) break; }
-            int32_t who[RECORD_REFERENCE_CAPACITY]; int nw = qualifiers(s, t, (int32_t)g, s->att[a].with, who);
+            int32_t *who; int nw = qualifiers(s, t, (int32_t)g, s->att[a].with, &who);
             for (int wi = 0; wi < (nw ? nw : 1); wi++) { if (nw && !qualifier_of(k, t, who[wi])) continue;
             for (int z = 0; z < s->att[a].n; z++) {
             if (lp_pair_is_token(s->att[a].name[z])) {
@@ -296,7 +299,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
             Ref subject;
             if (s->rel[a].of[0]) { int32_t at=record_select_first(t,(int32_t)g,s->rel[a].of); if (at<0 || !record_value(k,t,at,&subject,0)) continue; }
             else { if (has < 0) has = record_subject(k, t, (int32_t)g, &S); if (!has) break; subject=S; }
-            int was = k->qualified; Ref wv = k->qualifier; int32_t who[RECORD_REFERENCE_CAPACITY]; int nw = qualifiers(s, t, (int32_t)g, s->rel[a].with, who);
+            int was = k->qualified; Ref wv = k->qualifier; int32_t *who; int nw = qualifiers(s, t, (int32_t)g, s->rel[a].with, &who);
             for (int wi = 0; wi < (nw ? nw : 1); wi++) { if (nw && !qualifier_of(k, t, who[wi])) continue;
             Ref rel, o; const lp_bank *rel_bank = NULL; int64_t rel_slot = -1;
             if (record_selector_code(s->rel[a].rel)->special == SELECT_FILE) { if (!wi) record_obligation_note(k, 'o', &record_diagnostic_labels[DIAG_RELATE], (const uint8_t *)"{file}", 6, NULL, 0); break; }     /* a file's name is never a relation */
@@ -331,9 +334,20 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
         if (s->ngames) { uint32_t games = games_of(s, t, (int32_t)g);                 /* a count the source states of what it attests: the run its claims are said, never a part of them */
             if (games > 1) for (uint64_t i = e0; i < k->ev.n; i++) if (k->ev.e[i].kind == EV_CLAIM) { k->ev.e[i].run = games; k->ev.e[i].games = 1; } }
         for (int a = 0; a < s->ntogether; a++) if (record_field_named(x, s->together[a].tier, strlen(s->together[a].tier)) && record_conditions_match(s, t, (int32_t)g, s->together[a].when)) {
-            if (np_ < 64) { pend[np_].end = record_scope_end(t, (int32_t)g); pend[np_].e0 = e0; pend[np_].has = record_thing(k, t, (int32_t)g, &pend[np_].about, 0); np_++; } break; }      /* closed when the reading passes the last node inside it */
+            if (np_ == capacity) {
+                capacity = capacity ? capacity * 2 : 1;
+                Pend *next = scratch_alloc(capacity * sizeof *next);
+                if (np_) memcpy(next, pend, np_ * sizeof *next);
+                pend = next;
+            }
+            pend[np_].end = record_scope_end(t, (int32_t)g);
+            pend[np_].e0 = e0;
+            pend[np_].has = record_thing(k, t, (int32_t)g, &pend[np_].about, 0);
+            np_++;
+            break;
+        }
     }
-    *npp = np_;
+    while (np_) { np_--; record_group_claims(k, pend[np_].e0, pend[np_].has ? &pend[np_].about : NULL); }
 }
 
 /* Own the evaluation frame and restore it before another record runs. */
@@ -391,9 +405,8 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
             else if (s->line[i].mode == 0 && np == 2 && k->has_fabout) record_obligation_note(k, 'o', &record_diagnostic_labels[DIAG_LINE], (const uint8_t *)ln + m[1].rm_so, (size_t)(m[1].rm_eo - m[1].rm_so), NULL, 0); }
         scratch_restore(mark); }
     int speaks = record_conditions_match(s, t, root, s->whole);
-    Pend pend[64]; int np_ = 0;      /* the parts whose claims are said together, still open */
     score_off = 0;
-    unit_range(k, t, 0, t->count, speaks, pend, &np_);
+    unit_range(k, t, 0, t->count, speaks);
     if (s->nstrict && strict_tier(s, &t->n[root])) {
         if (score_off) strict_refuse(ordinal, "writes a score that is no number on its scale");
         else if (k->ev.n == ev0) strict_refuse(ordinal, "attests nothing");
@@ -409,12 +422,11 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
         if (ancestor >= 0) continue;
         for (uint32_t at = t->n[scope].dropped_first; at; at = t->dropped[at - 1].scope_next) {
             const DroppedField *field = &t->dropped[at - 1];
-            if (!field->length || field->length > 62 || !s->said || recipe_program_mentions(s->paths, field->name, field->length)) continue;
+            if (!field->length || !s->said || recipe_program_mentions(s->paths, field->name, field->length)) continue;
             DroppedField *mutable_field = &t->dropped[at - 1];
             if (field->all > field->seen) { record_note_open_name(k, field->name, field->length, field->all - field->seen); mutable_field->seen = field->all; }
         }
     }
-    while (np_) { np_--; record_group_claims(k, pend[np_].e0, pend[np_].has ? &pend[np_].about : NULL); }
     record_publish_keys(k, t, root, 0);
     /* A named curated record holds its thing and its claims. Composing all
      * packaging fields beside that thing would record pointers and JSON keys

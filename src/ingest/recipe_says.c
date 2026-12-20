@@ -91,6 +91,13 @@ static Thing *append_thing(Say *s){
     memset(thing,0,sizeof *thing);
     return thing;
 }
+static void append_att_name(Say *s, Att *rule, const char *name){
+    if (!rule->n) rule->first = s->natt_names;
+    lp_reserve((void **)&s->att_names, &s->att_names_capacity,
+               s->natt_names + 1, sizeof *s->att_names);
+    memcpy(s->att_names[s->natt_names++], name, strlen(name) + 1);
+    rule->n++;
+}
 static char *name_next(char **at, char *out, size_t cap){
     char *p = *at; if (!p) return NULL; while (*p == ' ' || *p == '\t') p++;
     if (!*p || *p == '\r' || *p == '\n') return NULL;
@@ -205,7 +212,7 @@ int recipe_product_format(Recipe *r, const char *name){
 }
 int say_says(Recipe *r, const char *path, char *tok){
     Say *s = r->say; if (!s) s = r->say = calloc(1, sizeof(Say)); s->laid_line = 0;
-    char nm[160], a2[RECIPE_ARGUMENT_BYTES], *at;
+    char nm[RECIPE_ARGUMENT_BYTES], a2[RECIPE_ARGUMENT_BYTES], *at;
     #define LAID (s->lay.ntier || s->lay.g.n)
     if (!strcmp(tok,"admit") && LAID) {
         at=strtok(NULL,"\r\n"); char mode[64]; int before=s->nadmission;
@@ -283,7 +290,7 @@ int say_says(Recipe *r, const char *path, char *tok){
         return 1; }
     if (!strcmp(tok, "holds") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2) || s->nhold == 16) { fprintf(stderr, "%s: holds TIER NAME... [via]\n", path); return -1; }
         Att *x = &s->hold[s->nhold++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;
-        while (x->n < 64 && name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "via")) { x->file = 1; continue; } snprintf(x->name[x->n++], 64, "%s", nm); }    /* via: under the name of the element between the two (RDF's property) */
+        while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "via")) { x->file = 1; continue; } append_att_name(s,x,nm); }
         if (!x->n) { fprintf(stderr, "%s: holds TIER NAME...\n", path); return -1; } return 1; }
     if (!strcmp(tok, "key") && LAID) { at = strtok(NULL, "\r\n");
         if (!name_next(&at, a2, sizeof a2) || !name_next(&at, nm, sizeof nm) || s->nkey == S_TIERS) { fprintf(stderr, "%s: key TIER NAME\n", path); return -1; }
@@ -324,7 +331,7 @@ int say_says(Recipe *r, const char *path, char *tok){
         }
         if (!LAID || s->npair == 8) { fprintf(stderr, "%s: pair TIER NAME...\n", path); return -1; }
         Att *x = &s->pair[s->npair++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;
-        while (x->n < 64 && name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "of")) { if (!name_next(&at, x->of, sizeof x->of)) { fprintf(stderr, "%s: pair TIER NAME... [of PATH]\n", path); return -1; } continue; } snprintf(x->name[x->n++], 64, "%s", nm); }
+        while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "of")) { if (!name_next(&at, x->of, sizeof x->of)) { fprintf(stderr, "%s: pair TIER NAME... [of PATH]\n", path); return -1; } continue; } append_att_name(s,x,nm); }
         if (!x->n) { fprintf(stderr, "%s: pair TIER NAME... [of PATH]\n", path); return -1; } return 1; }
     if (!strcmp(tok, "score") && LAID) { char w1[16], lo[32], w2[16], hi[32]; at = strtok(NULL, "\r\n");
         if (!name_next(&at, a2, sizeof a2) || !name_next(&at, nm, sizeof nm) || s->nscore == 4) { fprintf(stderr, "%s: score TIER NAME [from A to B]\n", path); return -1; }
@@ -532,10 +539,10 @@ int say_says(Recipe *r, const char *path, char *tok){
     if (!strcmp(tok, "attest") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2)) { fprintf(stderr, "%s: attest TIER NAME... [of NAME] [with NAME]\n", path); return -1; }
         lp_reserve((void **)&s->att,&s->att_capacity,(size_t)s->natt+1,sizeof *s->att);
         Att *x = &s->att[s->natt++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;
-        while (x->n < 64 && name_next(&at, nm, sizeof nm)) {
+        while (name_next(&at, nm, sizeof nm)) {
             if (!strcmp(nm,"within-file")) { x->file=1; continue; }
-            if (!strcmp(nm, "with") || !strcmp(nm, "of")) { char w[64]; if (!name_next(&at, w, sizeof w)) { fprintf(stderr, "%s: attest ... %s NAME\n", path, nm); return -1; } snprintf(nm[0] == 'w' ? x->with : x->of, 64, "%s", w); continue; }
-            snprintf(x->name[x->n++], 64, "%s", nm); }
+            if (!strcmp(nm, "with") || !strcmp(nm, "of")) { if (!name_next(&at, nm[0] == 'w' ? x->with : x->of, sizeof x->with)) { fprintf(stderr, "%s: attest ... %s NAME\n", path, nm); return -1; } continue; }
+            append_att_name(s,x,nm); }
         if (!x->n || (x->file && strcmp(x->with,"{field}"))) { fprintf(stderr, "%s: attest TIER NAME... [of NAME] [with NAME]; within-file requires with {field}\n", path); return -1; } return 1; }
     if ((!strcmp(tok, "about") || !strcmp(tok, "line")) && LAID) {           /* PATTERN: the rest of the line; its parentheses are the parts it says */
         char *rest = strtok(NULL, "\r\n"); if (!rest) { fprintf(stderr, "%s: %s PATTERN\n", path, tok); return -1; } while (*rest == ' ' || *rest == '\t') rest++;

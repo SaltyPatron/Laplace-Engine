@@ -14,6 +14,8 @@ thing row Text
 key row "Sentence id"
 content Text
 type Lang language node
-omit "Date last modified"
+content "Date last modified"
+relation "sentence last modified" "Date last modified"
+attest row "Date last modified"
 relation "language" Lang
 attest row Lang

@@ -91,6 +91,47 @@ def main():
             assert actual == expected_fields, (workers, actual, expected_fields)
         print('PASS escaped text, record boundaries and all subsequent score columns')
 
+        # A trailing subject applies to the entire declaration. Losing
+        # it silently transfers the readings to the record's default subject.
+        fields = [f'column{i}' for i in range(97)]
+        (source / 'wide.recipe').write_text(
+            'name wide-annotations\nmatch wide.tsv\ntier row by \\n\nheader\ntier field by \\t\n'
+            'thing row item\ncontent item observer column*\nrelation "reading" column*\n'
+            'attest row ' + ' '.join(fields) + ' of observer\n', encoding='utf8')
+        wide = data / 'wide.tsv'
+        wide.write_text('item\tobserver\t' + '\t'.join(fields) + '\n'
+                        'item-A\treader-B\t' + '\t'.join(str(i) for i in range(len(fields))) + '\n',
+                        encoding='utf8')
+        for workers in (1, 4):
+            output = run('ingest', '--claims-tsv', '-j', workers, '-s', 'semantic-alignment', wide)
+            actual = sorted(tuple(line.split('\t')[3:]) for line in output.splitlines() if line.startswith('claim\t'))
+            assert actual == sorted(('reader-B', 'reading', str(i)) for i in range(len(fields))), actual
+        wide.unlink()
+        print('PASS all wide record fields retain the trailing subject')
+
+        (source / 'voters.recipe').write_text(
+            'name multi-voter\nmatch voters.tsv\ntier row by \\n\nnames item grade json\ntier field by \\t\n'
+            'part json grammar json\nthing row item\ncontent item grade contributor\n'
+            'relation "judgment" grade\nattest row grade with json/sources/sources/contributor\n', encoding='utf8')
+        voters = data / 'voters.tsv'
+        ids = [f'observer-{i:03d}' for i in range(97)]
+        for order in (ids, ids[::-1]):
+            voters.write_text('item-A\tpositive\t' + json.dumps({
+                'sources': [{'contributor': who} for who in order]}) + '\n', encoding='utf8')
+            prior = None
+            for workers in (1, 4):
+                output = run('ingest', '--claims-tsv', '-j', workers, '-s', 'semantic-alignment', voters)
+                actual = [line.split('\t')[3:] for line in output.splitlines() if line.startswith('claim\t')]
+                assert actual == [['item-A', 'judgment', 'positive']] * len(order), len(actual)
+                records = [line for line in output.splitlines() if line.startswith('record\t')]
+                assert records and (prior is None or prior == records), records
+                prior = records
+                display = ''.join(records)
+                positions = [display.index(who) for who in order]
+                assert positions == sorted(positions), positions
+        voters.unlink()
+        print('PASS all nested contributors preserve source order and worker-invariant record identities')
+
         dependencies=root/'omw-dependencies.xml'
         dependencies.write_text('<LexicalResource>' + ''.join(
             f'<Lexicon id="wordnet-{version}" label="Wordnet {version}" language="en" email="owner@example.test" '
@@ -366,19 +407,27 @@ def main():
             '<pattern><valenceUnit FE="Agent" PT="NP" GF="Ext"/><valenceUnit FE="Action" PT="DNI" GF=""/></pattern>'
             '<pattern><valenceUnit FE="Agent" PT="NP" GF="Obj"/><valenceUnit FE="Action" PT="DNI" GF=""/></pattern>'
             '</FEGroupRealization></valences><subCorpus><sentence><text>They ran.</text>'
-            '<annotationSet luID="14839">'+layers+'</annotationSet></sentence></subCorpus></lexUnit>', encoding='utf-8')
+            '<annotationSet luID="14839">'+layers+
+            '<layer name="FE" rank="2"><label itype="DNI" name="Agent"/>'
+            '<label start="0" end="3" name="Person"/></layer>'
+            '</annotationSet></sentence></subCorpus></lexUnit>', encoding='utf-8')
         lu='[Abandonment, abandon.v]'
         expected_frame=[
             (lu,'abandon','VERB'),(lu,'VERB'),(lu,'consist of','abandon'),
             ('['+lu+', valence pattern]','AgentAction','NPDNI','Ext_'),
             ('['+lu+', valence pattern]','AgentAction','NPDNI','Obj_'),
             (lu,'example','They ran.')]
+        expected_frame += [('They ran.', meaning,
+            '[[Abandonmentabandon.v, 5, 7], ['+name+', 1, ['+('5, 7, Target' if name=='Target' else '0, 3, Marker')+']]]')
+            for name, meaning in meanings.items()]
+        expected_frame.append(('They ran.', 'frame element',
+            '[[Abandonmentabandon.v, 5, 7], [FE, 2, [DNI, Agent], [0, 3, Person]]]'))
         for workers in (1,4):
             text=run('ingest','--claims-tsv','-j',workers,'-s','framenet',frame)
             claims=[tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
             assert sorted(claims)==sorted(expected_frame),(workers,claims,text)
             assert 'mismatched 0' in text,text
-        print('PASS FrameNet lexical units, complete valence patterns, examples, and omitted offset annotation layers')
+        print('PASS FrameNet valence, ordered layers, target offsets, ranks and null instantiation')
 
         brown=root/'ca01'
         brown.write_text('\n\nCount/nn //in minute/nn ./.\nUse/vb and/or/cc !/.\n'
@@ -516,7 +565,7 @@ def main():
             ('target_group', 'group, one'), ('target_group', 'group two'),
             ('target_category', 'category'),
             ('implied_stereotype', 'A quoted "word".'), ('implied_stereotype', 'Ω text'),
-            ('source', 'fixture')]]
+            ('source', 'fixture'), ('reported biased implication flag', '0')]]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'social-bias-frames', bias_frames)
             claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
@@ -531,7 +580,15 @@ def main():
             'Comment.\tworker-B\tfalse\ttrue\ttrue\tfalse\t25\n', encoding='utf-8')
         expected_checklist = [
             ('Comment.', 'target_asian', 'true'),
+            ('Comment.', 'target_asian', 'false'),
             ('Comment.', 'target_buddhist', 'true'),
+            ('Comment.', 'target_buddhist', 'false'),
+            ('worker-A', 'reported age', '24'),
+            ('worker-B', 'reported age', '25'),
+            ('worker-A', 'race selection asian', 'false'),
+            ('worker-B', 'race selection asian', 'true'),
+            ('worker-A', 'gender selection prefer not to say', 'true'),
+            ('worker-B', 'gender selection prefer not to say', 'false'),
         ]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'measuring-hate-speech', checklist)
