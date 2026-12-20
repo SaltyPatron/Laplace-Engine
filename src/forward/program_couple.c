@@ -566,7 +566,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         }
         for (int u = 0; u < fw->nup && nhk && require_probes(st,1); u++) {
             int n2 = 0;
-            Hold *h2 = holds_both_capped_scoped(st->pg, hk, nhk, &fw->id.up[u], fw->fan,
+            Hold *h2 = holds_relations_scoped(st->pg, hk, nhk, &fw->id.up[u],
                 st->witness_scope, st->nwitness_scope, st->witness_scoped, &n2);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)n2;
             lp_index_internal_heads(st, h2, n2);
@@ -709,10 +709,12 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             keys[nk] = ids[o]; of[nk++] = o;
         }
         if (nk && !require_probes(st,1)) { free(of); free(keys); return 0; }
-        int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;
-        Hold *h = nk ? holds_capped_scoped(st->pg, keys, nk, fw->fan, 1, 3,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
-        if (nk) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
+        int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1));
+        ForwardHolders batch=forward_holders(st->pg,keys,nk,fw->fan,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub);
+        Hold *h=batch.rows;
+        int nh=batch.n;
+        if (batch.owner) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)PQntuples(batch.owner); }
         couple_ingest_holds(st, fd, h, nh, hub, keys, of, nk, occ_of, kind);
         Curve *ranked = NULL;
         int nn = keep > 0 ? shape_measured(st, ids, n, occ_of, h, nh, &ranked) : 0;
@@ -724,7 +726,7 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             free(ranked);
             if (nn > keep) nn = keep;
         }
-        holds_free(h, nh); free(hub); free(keys); free(of);
+        forward_holders_free(&batch); free(hub); free(keys); free(of);
         return nn;
     }
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;

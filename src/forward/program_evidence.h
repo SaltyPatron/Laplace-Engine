@@ -85,13 +85,9 @@ static inline void collect(Evidence *e, lp_idmap *keys, const lp_id *rel, Strand
     int nk = (int)lp_idmap_count(keys);
     if (!nk || (rel && !allowed(e, *rel)) || !room(e)) return;
     int nh = 0;
-    int *hub = calloc((size_t)nk * 2, sizeof *hub);
-    /* Saturating a frame operand can hide the only valid binding or its
-     * competitor. A frame requires the full relation intersection. */
-    Hold *h = holds_relations_scoped(st->pg, lp_idmap_keys(keys), nk, rel, e->schema ? -1 : st->fw->fan,
-        st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
+    Hold *h = holds_relations_scoped(st->pg, lp_idmap_keys(keys), nk, rel,
+        st->witness_scope, st->nwitness_scope, st->witness_scoped, &nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
-    for (int i = 0; i < nk; i++) if (hub[i*2]) e->saturated = 1;
     for (int i = 0; i < nh; i++) {
         if (!h[i].claim || !h[i].stood || h[i].matches <= 0 || h[i].r.rating <= LP_GLICKO_RATING) continue;
         lp_path p = lp_path_of(h[i].path, (size_t)h[i].path_len);
@@ -105,7 +101,6 @@ static inline void collect(Evidence *e, lp_idmap *keys, const lp_id *rel, Strand
                      lp_confidence(&h[i].r, st->fw->k), w, 0 };
         lp_push(dest, x);
     }
-    free(hub);
     holds_free(h, nh);
 }
 static inline void remember_annotation(Evidence *e,lp_id claim, const lp_rating *rating){

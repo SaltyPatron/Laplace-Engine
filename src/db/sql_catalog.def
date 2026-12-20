@@ -44,6 +44,17 @@ LP_SQL(HOLDERS, 8,
 LP_SQL(HOLDERS_WITH_STANDINGS, 8,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::boolean, $4::smallint, $5::bigint, $6::smallint, $7::smallint[], $8::smallint)")
+/* The two kinds have independent posting sets. Resolve every testimony
+ * through the claim-mask index. Only the structural nomination uses fan.
+ * Scope applies on both branches, before any paths reach the client. */
+LP_SQL(FORWARD_HOLDERS, 3,
+    "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
+    " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true,"
+    " (-1)::smallint, -1::bigint, 1::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])"
+    " UNION ALL"
+    " SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
+    " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true,"
+    " (-1)::smallint, $2::bigint, 2::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])")
 LP_SQL(JOINT_HOLDERS, 3,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], false,"

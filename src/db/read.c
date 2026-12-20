@@ -148,10 +148,30 @@ Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int n,int cap,int standin
     if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
     return holders_scoped(pg,keys,n,-1,1,standing,NULL,cap,kinds,0,witnesses,nwitnesses,scoped,hub,nout);
 }
-Hold *holds_relations_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *rel,int cap,
-                              const lp_id *scope,int nscope,int scoped,int *hub,int *nout){
-    if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
-    return holders_scoped(pg,keys,n,-1,1,1,rel,cap,1,0,scope,nscope,scoped,hub,nout);
+ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int observation_fan,
+                               const lp_id *scope,int nscope,int scoped,int *hub){
+    ForwardHolders out={0};
+    if(n<=0)return out;
+    memset(hub,0,sizeof(int)*2*(size_t)n);
+    if(scoped && (!scope || nscope<=0))return out;
+    Args args={0};
+    arg_ids(&args,keys,(size_t)n);
+    arg_i64(&args,observation_fan);
+    if(scoped)arg_ids(&args,scope,(size_t)nscope);
+    else arg_null(&args);
+    PGresult *rows=db_call(pg,LP_SQL_FORWARD_HOLDERS,&args);
+    args_free(&args);
+    out.rows=unpack_holders(pg,rows,n,1,1,hub,&out.n,&out.owner);
+    return out;
+}
+void forward_holders_free(ForwardHolders *out){
+    lp_free(out->rows);
+    PQclear(out->owner);
+    *out=(ForwardHolders){0};
+}
+Hold *holds_relations_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *rel,
+                              const lp_id *scope,int nscope,int scoped,int *nout){
+    return holders_scoped(pg,keys,n,-1,1,1,rel,-1,1,0,scope,nscope,scoped,NULL,nout);
 }
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
@@ -160,14 +180,6 @@ Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,
 Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,int cap,
                             const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
     return holders_scoped(pg,keys,n,-1,1,0,with,cap,2,0,witnesses,nwitnesses,scoped,NULL,nout);
-}
-Hold *holds_both_capped_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with,int cap,
-                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
-    return holders_scoped(pg,keys,n,-1,1,1,with,cap,3,0,witnesses,nwitnesses,scoped,NULL,nout);
-}
-Hold *holds_pair_capped_scoped(PGconn *pg,const lp_id *a,const lp_id *b,int cap,
-                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
-    return holds_both_capped_scoped(pg,a,1,b,cap,witnesses,nwitnesses,scoped,nout);
 }
 static LpSalienceRow *read_salience(PGconn *pg,LpSqlId query,const lp_id *ids,int n,
                                      const lp_id *scope,int nscope,const lp_id *variants,

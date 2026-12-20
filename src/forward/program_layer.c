@@ -688,9 +688,9 @@ static int fork_choice(void *vc, const Claim *cl, int n){
     Ids rv = { 0 };
     for (size_t at=0;at<keys.n;) {
         size_t len=keys.n-at; if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
-        int m1=0, *hb=lp_alloc(sizeof(int)*2*len);
-        Hold *c1=holds_capped_scoped(st->pg,keys.v+at,(int)len,fw->fan,0,1,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,hb,&m1);
+        int m1=0;
+        Hold *c1=holds_capped_scoped(st->pg,keys.v+at,(int)len,-1,0,1,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,NULL,&m1);
         st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)m1;
         for (int r=0;r<m1;r++) {
             int src=c1[r].src;
@@ -700,7 +700,7 @@ static int fork_choice(void *vc, const Claim *cl, int n){
             int other=lp_tuple_other(rv.v,rv.n,&keys.v[pos]);
             if (other>=0) lp_idmap_put(rec[branch.v[pos]],&rv.v[other],NULL);
         }
-        holds_free(c1,m1); lp_free(hb); at+=len;
+        holds_free(c1,m1); at+=len;
     }
     lp_vec_free(&rv);
     /* Each identity is expanded at most once per branch. Prefetch the

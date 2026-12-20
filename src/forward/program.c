@@ -324,10 +324,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_idmap *uniq = lp_idmap_new();
         int *bocc = lp_alloc((prompt_keys + st->disc.n) * sizeof *bocc);
         int nb = 0;
-        /* Posting frequency measures specificity, not admissibility. Probe
-         * every composed key with possible support. A saturated claim set
-         * can still supply selective (key, firmware relation) intersections
-         * in couple_ingest_holds. Skipping it here also lost those probes. */
+        /* Include every composed key with possible posting support.
+         * Testimony is independent of the structural nomination fan. */
         for (int i = 0; i < st->nocc; i++) {
             if (!st->composed[i]) continue;
             if (!st->witness_scoped && st->df_ready && st->df[i] == 0) {
@@ -360,14 +358,20 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         const lp_id *bkeys = lp_idmap_keys(uniq);
 
-        int *hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int)), nh = 0;
+        int *hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int));
         double t_holders=now();
-        Hold *hh = nb ? holds_capped_scoped(st->pg, bkeys, nb, fw.fan, 1, 3,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
-        if (lp_program_cli_times && st->trace_out)
-            fprintf(st->trace_out,"[TIME] initial holders=%0.1fms keys=%d rows=%d\n",
-                    (now()-t_holders)*1000.0,nb,nh);
-        if (nb) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
+        ForwardHolders initial=forward_holders(st->pg,bkeys,nb,fw.fan,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub);
+        int nh=initial.n;
+        Hold *hh=initial.rows;
+        if (lp_program_cli_times && st->trace_out) {
+            int claims=0,stood=0,obs_hubs=0,claim_hubs=0;
+            for (int r=0;r<nh;r++) if (hh[r].claim) { claims++; stood+=hh[r].stood; }
+            for (int k=0;k<nb;k++){ claim_hubs+=hub[2*k]; obs_hubs+=hub[2*k+1]; }
+            fprintf(st->trace_out,"[TIME] initial holders=%0.1fms keys=%d rows=%d claims=%d stood=%d observations=%d claim_hubs=%d observation_hubs=%d\n",
+                    (now()-t_holders)*1000.0,nb,nh,claims,stood,nh-claims,claim_hubs,obs_hubs);
+        }
+        if (initial.owner) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)PQntuples(initial.owner); }
         if (st->trace_out && st->disc.n) {
             int hits = 0;
             for (int i = 0; i < nh; i++) hits += hh[i].src >= before_discourse;
@@ -407,7 +411,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (need_field && st->nocc>1 && !envelope_hit(st))
             scan_coverage=lp_scan_claim_coverage(st,uniq,hub,hh,nh);
         lp_program_receipt_watch(req, st, &fd, "couple", 0, hh, nh, NULL, 0);
-        lp_free(seq_of); holds_free(hh, nh); lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
+        lp_free(seq_of); forward_holders_free(&initial); lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
         for (int i = 0; i < st->nocc; i++) { Cell *x = cell_find(&fd, &st->occ[i]); if (x) x->force = 0.0; }
         contextual_salience_lift(st, &fd);
         if (!envelope_hit(st))

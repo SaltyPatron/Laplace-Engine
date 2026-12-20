@@ -55,8 +55,12 @@ Hold *holds_ends_scoped(PGconn *pg,const lp_id *keys,int n,int cap,
                          const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
 Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
-Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,int,
-                              const lp_id *,int,int,int *,int *);
+Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,
+                              const lp_id *,int,int,int *);
+/* Paths are owned by the result and live until forward_holders_free. */
+typedef struct { PGresult *owner; Hold *rows; int n; } ForwardHolders;
+ForwardHolders forward_holders(PGconn *,const lp_id *,int,int,const lp_id *,int,int,int *);
+void forward_holders_free(ForwardHolders *);
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
@@ -64,10 +68,6 @@ Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *
 /* Joint path bytes borrow the returned result until the join has finished. */
 Hold *joint_holders(PGconn *pg,const lp_id *keys,int nkeys,int kinds,
                     const lp_id *witnesses,int nwitnesses,int scoped,int *nout,PGresult **owner);
-Hold *holds_both_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
-                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
-Hold *holds_pair_capped_scoped(PGconn *pg,const lp_id *a,const lp_id *b,int cap,
-                               const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 typedef struct {
     int32_t ord;
     int16_t tier;
