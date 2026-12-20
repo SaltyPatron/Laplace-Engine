@@ -37,8 +37,9 @@ void lp_index_internal_heads(State *st, const Hold *holds, int count){
         const Hold *h = &holds[i];
         if (!h->claim || !h->stood || !h->path || h->path_len <= 0) continue;
         lp_path path = lp_path_of(h->path, (size_t)h->path_len);
-        if (path.n < 3) continue;
-        lp_id id = lp_path_id(path, 1);
+        lp_claim_parts parts;
+        if (!lp_claim_decode(path,&parts) || !parts.has_relation) continue;
+        lp_id id=parts.rel;
         if (internal_head(st, &id)) continue;
         if (firmware_internal_bank(st->fw, hw, &id)) lp_idmap_put(st->internal_heads, &id, NULL);
         else if (st->rd && lp_tier0_codepoint(T0, &id) < 0) lp_idmap_put(pending, &id, NULL);
@@ -101,7 +102,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
     Hold *h = malloc(sizeof(Hold) * (size_t)(nh0 ? nh0 : 1));
     if (nh0 > 0) memcpy(h, h0, sizeof(Hold) * (size_t)nh0);
     int nh = nh0;
-    int allow_knn = fw->nearest > 0 && can_spend_probes(st, 4);
+    int allow_knn = fw->nearest > 0 && !envelope_hit(st);
     if (allow_knn) {
         /* GiST nomination width belongs to the active firmware. */
         int knn_k = fw->nearest;
@@ -128,7 +129,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
             }
             if (w > 0.0) { for (int d = 0; d < 4; d++) cen[d] += w * pc[4 * k + d]; wsum += w; }
         }
-        if (m >= 2) {
+        if (m >= 2 && require_probes(st,1)) {
             if (wsum > 0.0) { for (int d = 0; d < 4; d++) cen[d] /= wsum; }
             else { for (int d = 0; d < 4; d++) cen[d] = raw_cen[d] / m; }
             uint8_t pt[64]; size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
@@ -138,8 +139,10 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
             lp_id *gid = malloc(sizeof(lp_id) * (size_t)(nq ? nq : 1));
             for (int r = 0; r < nq; r++) memcpy(gid[r].b, PQgetvalue(q, r, 0), 16);
             PQclear(q); args_free(&a);
-            int ng = 0; Hold *g = nq ? paths_of(st->pg, gid, nq, &ng) : NULL;
-            if (nq) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ng; }
+            int ng = 0;
+            bool read_paths=nq && require_probes(st,1);
+            Hold *g = read_paths ? paths_of(st->pg, gid, nq, &ng) : NULL;
+            if (read_paths) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ng; }
             if (ng > 0) {
                 h = realloc(h, sizeof(Hold) * ((size_t)nh + ng));
                 memcpy(h + nh, g, sizeof(Hold) * (size_t)ng);
@@ -179,7 +182,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
     }
     for (int k = 0; k < n; k++) { bool f; lp_idmap_put(verts, &ids[k], &f); }
     size_t nv = lp_idmap_count(verts);
-    if (nv > 0 && !can_spend_probes(st, 1)) {
+    if (envelope_hit(st)) {
         for (int c = 0; c < np_; c++) free(cv[c]);
         for (int i = nh0; i < nh; i++) free(h[i].path);
         free(h); free(cv); free(cn); free(pick);
@@ -562,7 +565,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             for (int j = 0; j < nk; j++) if (lp_id_eq(&keys[j],id)) { present = 1; break; }
             if (!present) hk[nhk++] = *id;
         }
-        for (int u = 0; u < fw->nup && nhk && can_spend_probes(st,1); u++) {
+        for (int u = 0; u < fw->nup && nhk && require_probes(st,1); u++) {
             int n2 = 0;
             Hold *h2 = holds_both_capped_scoped(st->pg, hk, nhk, &fw->id.up[u], fw->fan,
                 st->witness_scope, st->nwitness_scope, st->witness_scoped, &n2);
@@ -633,7 +636,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     }
 
     int nsense = (int)lp_idmap_count(senses);
-    if (fw->order_witness && nsense >= 1 && st->pg && can_spend_probes(st, 3)) {
+    if (fw->order_witness && nsense >= 1 && st->pg && require_probes(st,1)) {
         Claim *sc = lp_zalloc(sizeof *sc * (size_t)nsense);
         for (int k = 0; k < nsense; k++) {
             SenseOrder *order = lp_idmap_at(senses, (size_t)k);
@@ -641,9 +644,16 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             sc[k].part = &order->subject;
             sc[k].np = 1;
         }
-        positions_of(st->pg, sc, nsense);
-        st->trips += 2; st->work.db_probes += 2;
-        for (int k = 0; k < nsense; k++) {
+        /* One attestation read. Only unresolved ordinals need a second
+         * holder read, so a single remaining probe can still suffice. */
+        int reads=claim_position_reads(st->pg,sc,nsense,can_spend_probes(st,2));
+        st->trips+=reads<0 ? 1 : reads;
+        st->work.db_probes+=reads<0 ? 1 : reads;
+        if (reads<0) {
+            st->work.truncated=1;
+            st->work.exhausted_reason=LP_LIMIT_DB_PROBES;
+        }
+        for (int k = 0; reads>0 && k < nsense; k++) {
             if (sc[k].position > 0) {
                 Cell *sx = cell_find(fd, &((SenseOrder *)lp_idmap_at(senses, (size_t)k))->target);
                 if (sx) {
@@ -697,6 +707,7 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             if (occ_of && occ_of[o] >= 0 && occ_of[o] < st->nocc && !st->composed[occ_of[o]]) continue;
             keys[nk] = ids[o]; of[nk++] = o;
         }
+        if (nk && !require_probes(st,1)) { free(of); free(keys); return 0; }
         int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;
         Hold *h = nk ? holds_capped_scoped(st->pg, keys, nk, fw->fan, 1, 3,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
@@ -716,6 +727,7 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
         return nn;
     }
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
+    if (!require_probes(st,1)) return 0;
     Args a = { 0 };
     arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
     arg_i16(&a, (int16_t)(keep > 0 ? fw->shape : -1)); arg_f64_bin(&a, fw->shape_n);
@@ -829,7 +841,7 @@ int follows(State *st, Next **result, int first){
     *result = NULL;
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
     int n = st->ntraj;
-    if (n <= 0) return 0;
+    if (n <= 0 || !require_probes(st,1)) return 0;
     if (first>=0 && first<n-1 && n==st->nocc) return joint_follows(st,result,first);
     Args a = { 0 };
     arg_ids(&a, st->traj.v, (size_t)n);
@@ -859,6 +871,7 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
     if (!os_config()->couple_sql) {
         lp_id *keys = malloc(sizeof(lp_id) * (size_t)n); int nk = 0;
         for (int i = 0; i < n; i++) if (lp_tier0_codepoint(T0, &ids[i]) < 0) keys[nk++] = ids[i];
+        if (nk && !require_probes(st,1)) { free(keys); return 0; }
         int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;
         Hold *h = nk ? holds_capped_scoped(st->pg, keys, nk, fw->fan, 0, 2,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
@@ -868,6 +881,7 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
         return k;
     }
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
+    if (!require_probes(st,1)) return 0;
     Args a = { 0 }; arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
     arg_i16(&a, (int16_t)fw->shape); arg_f64_bin(&a, fw->shape_n); arg_i32(&a, fw->nearest);
     couple_scope_args(&a,st);
@@ -898,7 +912,7 @@ void context(State *st, int from, int to){
         if (k < 0) { keys[nk] = st->occ[i]; k = nk++; }
         at[i - from] = k;
     }
-    if (!nk) return;
+    if (!nk || !require_probes(st,1)) return;
     int *hub = malloc(sizeof(int) * 2 * (size_t)nk), nh = 0;
     Hold *h = holds_capped_scoped(st->pg, keys, nk, st->fw->fan, 0, 2,
         st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
@@ -1063,7 +1077,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
         holds_free(ph, npair);
     }
     size_t nvm = lp_idmap_count(vmap);
-    if (nvm > 0 && can_spend_probes(st, 2)) {
+    if (nvm > 0 && !envelope_hit(st)) {
         TrajectoryCandidate *topv=lp_alloc(nvm*sizeof *topv);
         int ntopv=0;
         for (size_t vi=0;vi<nvm;vi++) {
@@ -1077,6 +1091,11 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
             for (int vi = 0; vi < ntopv; vi++) vids[vi] = topv[vi].id;
             const lp_highway *vhw = lp_highway_map(NULL);
             const lp_bank *role_bk = lp_program_candidate_roles(st, vhw, vids, ntopv, vmask);
+            if (!require_probes(st,1)) {
+                lp_free(vids); lp_free(vmask); lp_free(topv);
+                lp_idmap_free(voted_paths); lp_idmap_free(vmap); lp_vec_free(&prn);
+                return;
+            }
             int nvsal = 0;
             LpSalienceRow *vsal = salience_df_of(st->pg, vids, ntopv, &nvsal);
             st->trips++; st->work.db_probes++;

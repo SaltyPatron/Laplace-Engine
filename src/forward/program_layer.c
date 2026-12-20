@@ -287,7 +287,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
         int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
         note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
-        if (!edge_lat && !flip && rn.n == 3 && other == 2 && (other!=0) &&
+        if (!edge_lat && !flip && rn.n == 3 && other == 2 &&
             is_gloss_rel(st, &rel) && !internal_head(st, &rel))
             project_evidence(st, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
@@ -386,7 +386,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
     lp_vec_free(&descriptions);
 
-    if (fw->order_witness && ngloss_ord >= 2 && st->pg && can_spend_probes(st, 1)) {
+    if (fw->order_witness && ngloss_ord >= 2 && st->pg && require_probes(st,1)) {
         lp_id *gclaims=lp_alloc(sizeof *gclaims*(size_t)ngloss_ord);
         for (int k = 0; k < ngloss_ord; k++) gclaims[k] = gloss_ord[k].claim;
         int ngh = 0;
@@ -427,7 +427,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
 
     if (hw && st->nlang > 0 && st->lexical.np >= 3 &&
         st->lexical.concept >= 0 && st->lexical.concept < st->lexical.np &&
-        st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np && can_spend_probes(st, 1)) {
+        st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np) {
         size_t ccap = (size_t)m + (size_t)fd->n;
         lp_id *ckeys = malloc(sizeof(lp_id) * ccap);
         Bits *csup = malloc(sizeof(Bits) * ccap), *cdsup = malloc(sizeof(Bits) * ccap);
@@ -466,7 +466,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (nc > 0) {
             const lp_id *synset_words_rel = (fw->nsense_predicate > 1) ? &fw->id.sense_rel[1] : NULL;
             const lp_id *synonym_rel = (fw->nsense_predicate > 3) ? &fw->id.sense_rel[3] : NULL;
-            for (int y = 0; y < st->nlang && can_spend_probes(st, 1); y++) {
+            for (int y = 0; y < st->nlang && require_probes(st,1); y++) {
                 double t_lx0 = now();
                 int nh_lx = 0;
                 Hold *hlx = holds_both_scoped(st->pg, ckeys, nc, &st->lang[y],
@@ -523,7 +523,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         ci_cnt[ci]++;
                         at+=3;
                     }
-                    if (at && can_spend_probes(st,1)) {
+                    if (at && require_probes(st,1)) {
                         standings_of_ids(st->pg,st_ids,(int)at,
                             st->witness_scope,st->nwitness_scope,st->witness_scoped,st_rat,st_mat,st_has);
                         st->trips++; st->work.db_probes++;
@@ -752,7 +752,7 @@ static int fork_choice(void *vc, const Claim *cl, int n){
     double *prev = calloc((size_t)n, sizeof(double)); double ptotal = 0.0;
     if (st->lexical.has_usage) {
         int64_t *uses = calloc((size_t)n, sizeof(int64_t));
-        if (n && can_spend_probes(st, 1)) {
+        if (n && require_probes(st,1)) {
             standings_of_ids(st->pg, ends, n, st->witness_scope, st->nwitness_scope, st->witness_scoped, NULL, uses, NULL);
             st->trips++;
             st->work.db_probes++;

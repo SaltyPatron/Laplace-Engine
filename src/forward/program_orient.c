@@ -89,7 +89,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         double pc[MAXOCC * 4]; uint8_t hc[MAXOCC];
         int nq = st->nocc > 0 ? st->nocc : 0;
         if (nq > 0) {
-            program_coords(st, st->occ, nq, pc, hc);
+            if (!program_coords(st, st->occ, nq, pc, hc)) { lp_frontier_free(fr); return; }
             double wsum = 0.0;
             for (int i = 0; i < nq; i++) {
                 if (!hc[i] || !st->composed[i]) continue;
@@ -109,7 +109,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
     lp_vec(lp_reached) wave={0};
     lp_vec(int) sources={0};
     Ids operands={0};
-    while (rounds++ < fw->hops && can_spend_probes(st, 1)) {
+    while (rounds++ < fw->hops && !envelope_hit(st)) {
         wave.n=0;
         while ((x=lp_frontier_next(fr))) lp_push(&wave,*x);
         if (!wave.n) break;
@@ -118,15 +118,19 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         lp_vec_reserve(&operands,wave.n); lp_vec_reserve(&sources,wave.n);
         lp_id *ids=operands.v;
         int *who=sources.v;
+        /* Centres can already carry the depth of earlier layers. */
+        uint32_t depth=st->work.hops;
         for (int i = 0; i < n; i++) {
             if ((int)batch[i].hops >= fw->hops) continue;
             if (rounds > 1) {
                 const Cell *bc = cell_find(fd, &batch[i].id);
                 if (bc && bc->lateral_hop) continue;
             }
+            if (batch[i].hops>depth) depth=batch[i].hops;
             ids[m] = batch[i].id; who[m++] = i;
         }
         if (!m) continue;
+        if (!require_depth(st,depth+1)) break;
         st->work.hops++;
 
         if (hw) {
@@ -284,10 +288,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             if (nu) {
                 pts=lp_alloc(sizeof(double)*4*nu);
                 has=lp_zalloc(nu);
-                if (!program_coords(st,lp_idmap_keys(hm),(int)nu,pts,has)) {
-                    st->work.truncated=1;
-                    st->work.exhausted_reason=LP_LIMIT_DB_PROBES;
-                }
+                program_coords(st,lp_idmap_keys(hm),(int)nu,pts,has);
             }
             if (lp_program_cli_times && st->trace_out)
                 fprintf(st->trace_out,"[TIME] scan[%d] nonterminal=%d coordinate_keys=%zu\n",rounds,nneed_h,nu);

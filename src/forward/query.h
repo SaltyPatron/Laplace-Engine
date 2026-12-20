@@ -83,6 +83,8 @@ Claim *claims_of(PGconn *, const lp_id *e, int fan, double k, int *n, int *cappe
 typedef enum { CLAIM_ANY, CLAIM_FIRST, CLAIM_LAST } ClaimPosition;
 Claim *claims_each(PGconn *, const lp_id *keys, int nk, const lp_id *rel, ClaimPosition position, int fan, double k, int *n, int **src);   /* the claims of each of a set, one set: src[i] is the place in keys of claim i */
 void   positions_of(PGconn *, Claim *, int n);
+/* Returns reads performed, or -1 when an unresolved position needs a second read. */
+int    claim_position_reads(PGconn *, Claim *, int n, bool allow_holders);
 int    claim_by_position(const void *, const void *);
 int    claim_by_conf(const void *, const void *);
 int    refused(PGconn *, lp_text *, const Firmware *, Claim *, int n);

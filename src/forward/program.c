@@ -109,10 +109,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     if (req->envelope && req->envelope->max_tokens_out > 0 && max_emit_eff > 0 && req->envelope->max_tokens_out < (uint32_t)max_emit_eff)
         max_emit_eff = (int)req->envelope->max_tokens_out;
-    /* A row allowance measures actual work. It cannot imply a smaller
-     * geometric neighbourhood, relation fan or walk width. */
-    if (req->envelope && req->envelope->max_hops > 0 && fw.hops > 0 && (uint32_t)fw.hops > req->envelope->max_hops)
-        fw.hops = (int)req->envelope->max_hops;
+    /* Leave firmware traversal intact. A caller's smaller resource envelope
+     * is checked when a route needs the next crossing, never as a reason
+     * to declare a shallower search sufficient. */
 
     char err[512] = "";
     int fwrc = firmware_ids_checked(&fw, err, sizeof err);
@@ -376,9 +375,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         for (int i = 0; i < nb; i++) seq_of[i] = i;
         couple_ingest_holds(st, &fd, hh, nh, hub, bkeys, seq_of, nb, bocc, R_CLAIM);
 
-        if (can_spend_probes(st, 2))
-            lp_program_couple_joint_anchors(st, &fd, elect_horizon);
-        if (st->nocc >= 2 && fw.nearest > 0 && can_spend_probes(st, 1)) {
+        /* The number of SQL calls depends on missing keys. Check required
+         * reads where the keys are known. A cache hit costs no probe. */
+        if (!envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon);
+        if (st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
             int p_occ[MAXOCC]; for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
             nnear = shape_near(st, st->occ, st->nocc, p_occ, hh, nh, &near);
         }
@@ -386,7 +386,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_free(seq_of); holds_free(hh, nh); lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
         for (int i = 0; i < st->nocc; i++) { Cell *x = cell_find(&fd, &st->occ[i]); if (x) x->force = 0.0; }
         contextual_salience_lift(st, &fd);
-        if (can_spend_probes(st, 3) && (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST))
+        if (!envelope_hit(st))
             resolve_prompt_langs(st, &fd);
 
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st);
@@ -435,7 +435,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         projection = lp_program_frames(st,req,st->stored_count!=0,req->receipt_out);
         double t_lay0 = now();
-        for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && can_spend_probes(st, 2); round++) {
+        for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && !envelope_hit(st); round++) {
             lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
             int fresh_n = layer_round(st, &fd, round, hm);
             lp_program_receipt_watch(req, st, &fd, "layer", round, NULL, 0, NULL, 0);
@@ -445,10 +445,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         double t_lay1 = now();
         st->npos = st->nocc;
-        if (!projection.active && !ungrounded_oov && fw.walks > 0 && fw.steps > 0 && can_spend_probes(st, fw.steps + 6))
+        if (!projection.active && !ungrounded_oov && fw.walks > 0 && fw.steps > 0 && !envelope_hit(st))
             lp_program_walk(st, 0, st->nocc);
         double t_wk1 = now();
-        if (!projection.active && !ungrounded_oov && can_spend_probes(st, 2))
+        if (!projection.active && !ungrounded_oov && !envelope_hit(st))
             context(st, 0, st->nocc);
         double t_ctx1 = now();
         if (!projection.active && !ungrounded_oov)
@@ -555,7 +555,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 need_scan = 0;
         }
     }
-    if (!projection.active && !ungrounded_oov && need_scan && can_spend_probes(st, 4) && ncentre > 0) {
+    if (!projection.active && !ungrounded_oov && need_scan && !envelope_hit(st) && ncentre > 0) {
         lp_program_scan(st, &fd, centre, ncentre);
         if (fd.n > fd_before_scan) lp_spectral_field_build(st, &fd);
     }
@@ -630,7 +630,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         Next *nx = NULL;
         int nn = 0;
         const int joint = shared_clause || (!nemit && !prompt_was_coordinated);
-        if (!projection.active && !step_in_memory_frontier && can_spend_probes(st,1)) {
+        if (!projection.active && !step_in_memory_frontier && !envelope_hit(st)) {
             int first = joint ? lp_program_joint_first(st,anchor_mask,NULL,NULL,NULL) : -1;
             nn = follows(st,&nx,first);
         }
@@ -739,7 +739,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (d) pp[z].shape = *d;
             }
         }
-        if (step > 0 && !step_in_memory_frontier && st->pass.n >= 2 && can_spend_probes(st, 2)) {
+        if (step > 0 && !step_in_memory_frontier && st->pass.n >= 2 && !envelope_hit(st)) {
             if (st->pass.n > INT_MAX) {
                 lp_free(pp); st->work.truncated=1;
                 disposition="truncated: shape input exceeds indexed ordinal capacity"; break;
@@ -872,7 +872,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                         pp[z].inlang = 1;
                     }
                 }
-                if (st->nlang > 0 && st->pg && npre > 0 && fw.language[0][0] && can_spend_probes(st, 1)) {
+                if (st->nlang > 0 && st->pg && npre > 0 && fw.language[0][0]) {
                     const lp_id lp_lang_rel = fw.id.language[0];
                     Ids lq_ids = {0};
                     lp_vec(size_t) candidate = {0};
@@ -889,7 +889,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     for (size_t at=0;at<lq_ids.n;) {
                         size_t len=lq_ids.n-at;
                         if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
-                        if (at && !require_probes(st,1)) break;
+                        if (!require_probes(st,1)) break;
                         uint8_t *present=lp_alloc(len);
                         lp_rating *rs=lp_alloc(len*sizeof *rs);
                         standings_of_ids(st->pg,lq_ids.v+at,(int)len,st->witness_scope,st->nwitness_scope,
@@ -929,8 +929,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             st->work.db_probes+=reads;
 
             double global_hub_h = 0.0;
-            if (st->pg && npre >= 1 &&
-                (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST)) {
+            if (st->pg && npre >= 1) {
                 if (!require_probes(st, 1)) {
                     lp_free(top_ids); lp_free(pp);
                     disposition = "truncated: candidate salience budget exhausted";
@@ -1224,7 +1223,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         int curated_hit = 0;
         if (step == 0 && nt == 1 && fw.fact <= 1.0 && st->pg &&
-            !lp_id_eq(&attribution, &(lp_id){{0}}) && can_spend_probes(st, 1)) {
+            !lp_id_eq(&attribution, &(lp_id){{0}}) && require_probes(st,1)) {
             int natt = 0; uint64_t arows = 0;
             Attested *att = attested(st->pg, &attribution, 1, &natt, &arows);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += arows;
@@ -1270,9 +1269,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             break;
         }
         int open_in_fd = (open_anchors > 0) && open_anchors_covered_in_field(st, &fd, hw, &rem_operand_anchors, st->emitted.v, nemit, skipped);
-        int can_recouple = open_in_fd || !st->envelope || (st->envelope->preset > LP_ENVELOPE_FAST &&
-                           (!st->envelope->max_db_probes || st->work.db_probes + 3 < st->envelope->max_db_probes));
-        int coord_clauses = fw.combine_clauses && can_recouple && (prompt_was_coordinated || lp_program_anchors_coordinated(st, hw));
+        /* A resource preset cannot discharge open obligations. If the field
+         * cannot cover them, the actual RECOUPLE reads below must succeed. */
+        int coord_clauses = fw.combine_clauses && (prompt_was_coordinated || lp_program_anchors_coordinated(st, hw));
         if (lp_program_should_stop_enough(sel.kind == P_FOLLOW, coord_clauses, rem, owed0, fw.enough, open_anchors)) {
             disposition = bit_count_and(&st->open, &st->open)
                 ? "complete: what is still owed is within what the firmware leaves open"
@@ -1287,7 +1286,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         /* Forward 20.12: advance directly over the in-memory working frontier fd when remaining open operand anchors
          * already have grounded answer cells in fd; perform SQL RECOUPLE only when new external coupling is needed. */
         step_in_memory_frontier = open_in_fd;
-        if (!open_in_fd && step + 1 < budget && can_spend_probes(st, 2) && bit_count_and(&st->open, &st->open) > 0) {
+        if (!open_in_fd && step + 1 < budget && !envelope_hit(st) && bit_count_and(&st->open, &st->open) > 0) {
             lp_idmap *keys=lp_idmap_new();
             lp_idmap_put(keys,&sel.id,NULL);
             for (size_t sk=0;sk<n_sel_sub;sk++) {
@@ -1327,7 +1326,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     if (envelope_hit(st)) {
         st->work.truncated = 1;
-        st->work.exhausted_reason = lp_work_exceeded(st->envelope, &st->work);
+        int reason = lp_work_exceeded(st->envelope, &st->work);
+        if (reason != LP_LIMIT_NONE) st->work.exhausted_reason = reason;
         disposition = "truncated: compute envelope exhausted";
     }
     /* The receipt can retain diagnostic steps. A partially evaluated prefix

@@ -222,6 +222,23 @@ static void test_predicate_policy(void){
     lp_envelope explicit_budget=lp_envelope_preset(LP_ENVELOPE_STANDARD);
     assert(explicit_budget.max_db_probes && explicit_budget.max_rows_scanned);
     assert(lp_work_exceeded(&explicit_budget, &elapsed) == LP_LIMIT_WALL_US);
+    Claim last_position={.position=INT_MAX}, absent={0};
+    assert(claim_by_position(&last_position,&absent)<0);
+    assert(claim_by_position(&absent,&last_position)>0);
+    lp_envelope one_probe={.max_db_probes=1};
+    State *probe=lp_zalloc(sizeof *probe);
+    probe->envelope=&one_probe;
+    assert(require_probes(probe,1));
+    assert(!can_spend_probes(probe,2) && !probe->work.truncated);
+    probe->work.db_probes=1;
+    assert(!require_probes(probe,1));
+    assert(envelope_hit(probe) && probe->work.exhausted_reason==LP_LIMIT_DB_PROBES);
+    probe->work=(lp_work_counters){0};
+    one_probe.max_hops=2;
+    assert(require_depth(probe,1) && require_depth(probe,2));
+    assert(!require_depth(probe,3) && probe->work.truncated);
+    assert(probe->work.exhausted_reason==LP_LIMIT_HOPS);
+    lp_free(probe);
     const char *labels[] = { "nsubj", "iobj", "obj", "Agent", "Theme", "Recipient" };
     lp_id v[3] = {
         lp_text_decompose(text, (const uint8_t *)"subject", 7, NULL, NULL).id,
@@ -269,6 +286,12 @@ static void test_predicate_policy(void){
         Hold claim = { .claim=1, .stood=1, .path=ewkb,
                        .path_len=(int)lp_ewkb_path(v, 3, ewkb, sizeof ewkb) };
         assert(claim.path_len > 0);
+        lp_id repeated_head[]={v[1],v[1],v[2]};
+        uint8_t compact[128];
+        Hold compressed={.claim=1,.stood=1,.path=compact,
+            .path_len=(int)lp_ewkb_path(repeated_head,3,compact,sizeof compact)};
+        lp_index_internal_heads(state,&compressed,1);
+        assert(internal_head(state,&v[1]));
         lp_index_internal_heads(state, &claim, 1);
         assert(internal_head(state, &v[1]));
         Cell endpoint = { .id=v[2], .has_r=1, .rel=v[1] };

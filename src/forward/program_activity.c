@@ -212,10 +212,12 @@ void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anch
     ActivityProof p={0};
     /* Each end can traverse a form, a lexicalization and a class edge,
      * then rejoin the terminal sense in the normal lexical projection. */
-    if (!upos || !upos->list || fw->hops<4 || !st->nlang || st->lexical.np!=3 ||
+    enum { activity_depth=4 };
+    if (!upos || !upos->list || fw->hops<activity_depth || !st->nlang || st->lexical.np!=3 ||
         st->lexical.lang<1 || st->lexical.lang>2 || st->lexical.concept<1 || st->lexical.concept>2 ||
         !operands(&e,anchors,&p) || !allowed(&e,st->lexical.sense)) return;
     for (int i=0;i<ACTION;i++) if (!allowed(&e,schema[i])) return;
+    if (!require_depth(st,activity_depth)) return;
     lp_idmap *keys=lp_idmap_new(), *parts=lp_idmap_sized(sizeof(Run));
     lp_idmap *verbs=lp_idmap_new();
     Senses subjects={0}, objects={0};

@@ -364,7 +364,7 @@ static inline int envelope_hit(State *st){
         st->work.rows_scanned=st->read_counts->rows-st->read_start.rows;
     }
     st->work.wall_us = (uint64_t)((now() - st->t_start_s) * 1e6);
-    return st->path_error || (st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE);
+    return st->path_error || st->work.truncated || (st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE);
 }
 /* A local call without an explicit resource contract uses the firmware's
  * search policy. Explicit API and tenant envelopes are passed through. */
@@ -373,22 +373,37 @@ static inline lp_envelope lp_default_turn_envelope(void){
      * The selected firmware still specifies the search and output scope. */
     return lp_envelope_preset(LP_ENVELOPE_UNLIMITED);
 }
+/* A depth allowance is inclusive. Testing the next required crossing
+ * avoids truncating a search that finished exactly at the allowance. */
+static inline int require_depth(State *st, uint32_t depth){
+    if (!st->envelope || !st->envelope->max_hops || depth<=st->envelope->max_hops) return 1;
+    if (!st->work.truncated) {
+        st->work.truncated=1;
+        st->work.exhausted_reason=LP_LIMIT_HOPS;
+    }
+    return 0;
+}
 static inline int can_spend_probes(State *st, uint64_t need){
     if (envelope_hit(st)) return 0;
     if (st->envelope && st->envelope->max_db_probes > 0 &&
-        st->work.db_probes + need > st->envelope->max_db_probes) return 0;
+        need > st->envelope->max_db_probes - st->work.db_probes) return 0;
     return 1;
 }
 /* Coordinate batches can be entirely local, or require several transport
  * windows. Count the actual calls before spending the next probe. */
 static inline int program_coords(State *st, const lp_id *ids, int n, double *out, uint8_t *has){
+    if (envelope_hit(st)) { if (n>0) memset(has,0,(size_t)n); return 0; }
     uint64_t budget = UINT64_MAX, rows = 0;
     if (st->envelope && st->envelope->max_db_probes) {
         uint64_t max = st->envelope->max_db_probes;
         budget = max > st->work.db_probes ? max - st->work.db_probes : 0;
     }
     int probes = coords_bounded(st->pg, ids, n, out, has, budget, &rows);
-    if (probes < 0) return 0;
+    if (probes < 0) {
+        st->work.truncated=1;
+        st->work.exhausted_reason=LP_LIMIT_DB_PROBES;
+        return 0;
+    }
     st->work.rows_scanned += rows;
     st->trips += (uint64_t)probes;
     st->work.db_probes += (uint64_t)probes;
@@ -398,6 +413,7 @@ static inline int program_coords(State *st, const lp_id *ids, int n, double *out
  * envelope, stop before the read and record why even at the exact ceiling. */
 static inline int require_probes(State *st, uint64_t need){
     if (can_spend_probes(st, need)) return 1;
+    if (st->work.truncated || st->path_error) return 0;
     int reason = lp_work_exceeded(st->envelope, &st->work);
     st->work.truncated = 1;
     st->work.exhausted_reason = reason == LP_LIMIT_NONE ? LP_LIMIT_DB_PROBES : reason;

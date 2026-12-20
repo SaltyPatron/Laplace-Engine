@@ -184,7 +184,7 @@ void lp_program_walk(State *st, int from, int to){
         if (lp_program_cli_times && st->trace_out)
             fprintf(st->trace_out,"[TIME] walk[%d] positions=%d restart=%d structural=%d missing=%d\n",
                     s,nw,restarts,structural,nn);
-        if (nn && !can_spend_probes(st,1)){ lp_idmap_free(missing); break; }
+        if (nn && !require_probes(st,1)){ lp_idmap_free(missing); break; }
         if (nn){
             const lp_id *need=lp_idmap_keys(missing);
             EndpointRows rows=read_endpoints(st,need,nn,false);

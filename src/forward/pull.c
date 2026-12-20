@@ -184,8 +184,8 @@ Claim *claims_of(PGconn *pg, const lp_id *e, int fan, double k, int *n, int *cap
 }
 /* The position each claim was given by the records that gave one: the least, as each record's vertex for it carries it
  * (provenance by containment: a walk up from the claims to the records and trunks that hold them). */
-void positions_of(PGconn *pg, Claim *c, int n){
-    if (!n) return;
+int claim_position_reads(PGconn *pg, Claim *c, int n, bool allow_holders){
+    if (!n) return 0;
     /* A position read needs neither witness display names nor lineage.
      * Scatter each minimum positive position to every matching input. */
     lp_idmap *positions = lp_idmap_sized(sizeof(int));
@@ -209,6 +209,7 @@ void positions_of(PGconn *pg, Claim *c, int n){
      * gave them. For the claims no record gave a place, the paths that hold each are fetched as one set, and the
      * claim's place is where it stands in the path, the least when several records hold it. */
     int need = 0; for (int i = 0; i < n; i++) need += !c[i].position;
+    if (need && !allow_holders) return -1;
     if (need) {                                                              /* the paths that hold any of them, one set (holds_above gives each path to the claims it holds) */
         lp_id *want = malloc(sizeof(lp_id) * (size_t)need); int *of = malloc(sizeof(int) * (size_t)need), nw = 0;
         for (int i = 0; i < n; i++) if (!c[i].position) { want[nw] = c[i].id; of[nw++] = i; }
@@ -224,11 +225,18 @@ void positions_of(PGconn *pg, Claim *c, int n){
         }
         holds_free(h, nh); free(want); free(of);
     }
+    return need ? 2 : 1;
+}
+void positions_of(PGconn *pg, Claim *c, int n){
+    (void)claim_position_reads(pg,c,n,true);
 }
 /* As given first, then by how hard the strand tugs back. */
 int claim_by_position(const void *a, const void *b){
-    const Claim *x = a, *y = b; int px = x->position ? x->position : 1 << 30, py = y->position ? y->position : 1 << 30;
-    return px != py ? (px < py ? -1 : 1) : claim_by_conf(a, b);
+    const Claim *x = a, *y = b;
+    /* Every positive ordinal precedes an unknown one, including INT_MAX. */
+    if ((x->position==0) != (y->position==0)) return x->position ? -1 : 1;
+    if (x->position != y->position) return x->position < y->position ? -1 : 1;
+    return claim_by_conf(a, b);
 }
 
 /* The kinds of strand a firmware refuses, taken out of a set before it is used: a claim that holds a refused

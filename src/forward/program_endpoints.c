@@ -10,6 +10,7 @@
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches, const lp_id *goal){
     EndpointRows result={0};
     if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
+    if (!require_probes(st,1)) return result;
     const Firmware *fw=st->fw;
     int16_t claim=LP_KIND_CLAIM;
     Args args={0};

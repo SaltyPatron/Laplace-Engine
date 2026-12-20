@@ -280,6 +280,7 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
     if (n<=0) return bank;
     memset(masks,0,(size_t)n*sizeof *masks);
     if (!bank || fw->nrole<=0) return NULL;
+    if ((!st->witness_scoped || st->nwitness_scope) && !require_probes(st,1)) return NULL;
     if (!st->witness_scoped) {
         entity_masks_of(st->pg,ids,n,masks,NULL);
     } else {
@@ -450,7 +451,7 @@ void resolve_roles(State *st){
         /* Even a single mask bit only nominates a reading. Its claim must
          * have a standing in the effective scope, just like an ambiguous one. */
     }
-    if (nrcands > 0 && st->pg && (!st->witness_scoped || st->nwitness_scope) && can_spend_probes(st, 1)) {
+    if (nrcands > 0 && st->pg && (!st->witness_scoped || st->nwitness_scope) && require_probes(st,1)) {
         lp_rating *crats = malloc(sizeof(lp_rating) * (size_t)nrcands);
         uint8_t *chas = malloc((size_t)nrcands);
         standings_of_ids(st->pg, cids, nrcands,
@@ -609,7 +610,7 @@ void resolve_prompt_langs(State *st, Field *fd){
     reader_prefetch_direct(st->rd, sense_ids, (size_t)ns);
     lp_id *parts=lp_alloc((size_t)lx->np*sizeof *parts);
 
-    if (ns > 0 && st->pg && can_spend_probes(st, 3)) {
+    if (ns > 0 && st->pg && require_probes(st,1)) {
         lp_rating *lex_r = calloc((size_t)ns, sizeof(lp_rating));
         int64_t *lex_m = calloc((size_t)ns, sizeof(int64_t));
         uint8_t *lex_has = calloc((size_t)ns, 1);
@@ -708,7 +709,7 @@ void resolve_prompt_langs(State *st, Field *fd){
     }
     lp_idmap_free(votes);
 
-    if (st->nlang > 0 && lx->neq > 0 && st->pg && can_spend_probes(st, 1)) {
+    if (st->nlang > 0 && lx->neq > 0 && st->pg) {
         int base_nl = st->nlang;
         for (int k = 0; k < lx->neq; k++) {
             if (!require_probes(st,1)) break;
