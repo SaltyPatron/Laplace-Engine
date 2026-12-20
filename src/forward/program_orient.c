@@ -484,11 +484,15 @@ int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, c
             else if (!(bw > w + tol) && sn == bs) {
                 lvl = 1;
             }
-        } else if (st->spectral.ready && st->spectral.k >= 1 && pick >= 0 && fabs(eff_s - best) <= st->fw->top_within + 1e-6) {
+        } else if (st->spectral.ready && st->spectral.fiedler_mode >= 0 && pick >= 0 && fabs(eff_s - best) <= st->fw->top_within + 1e-6) {
             int64_t ia = lp_idmap_find(st->spectral.idx_of, &ca->id);
             int64_t ip = lp_idmap_find(st->spectral.idx_of, &fd->c[R->cand[pick].cell].id);
+            /* Null modes distinguish components. Their arbitrary signs
+             * cannot establish opposite readings within a basin. */
+            size_t mode = (size_t)st->spectral.fiedler_mode;
             if (ia >= 0 && ip >= 0 &&
-                st->spectral.Y[(size_t)ia * (size_t)st->spectral.k] * st->spectral.Y[(size_t)ip * (size_t)st->spectral.k] < -1e-9) {
+                *lp_idmap_value(st->spectral.idx_of,(size_t)ia) == *lp_idmap_value(st->spectral.idx_of,(size_t)ip) &&
+                st->spectral.Y[(size_t)ia * (size_t)st->spectral.k + mode] * st->spectral.Y[(size_t)ip * (size_t)st->spectral.k + mode] < -1e-9) {
                 lvl = 1;
             }
         }
