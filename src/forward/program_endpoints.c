@@ -2,6 +2,60 @@
 #include "program_endpoints.h"
 #include <omp.h>
 
+/* Let the GIN operator intersect the claim bit and requested end(s),
+ * check packed roles, arity and tiers, then join the scoped standings.
+ * SQL NULL fan requests the complete qualified set. An empty authorized
+ * scope has no solutions. */
+EndpointRows read_endpoints(State *st, const lp_id *keys, int nk){
+    EndpointRows result={0};
+    if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
+    const Firmware *fw=st->fw;
+    int16_t claim=LP_KIND_CLAIM;
+    Args args={0};
+    arg_ids(&args,keys,(size_t)nk);
+    arg_null(&args);
+    arg_i16_array(&args,&claim,1);
+    arg_ids(&args,fw->id.refuse,(size_t)fw->nrefuse_predicate);
+    arg_i16(&args,3); /* first or last */
+    if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
+    else arg_null(&args);
+    arg_i64(&args,0);
+    arg_null(&args); /* unrestricted opposite endpoint */
+    if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
+    else arg_null(&args);
+    PGresult *q=db_call(st->pg,LP_SQL_CLAIMS_EACH_SCOPED,&args);
+    args_free(&args);
+    result.owner=q;
+    result.n=PQntuples(q);
+    st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)result.n;
+    if (!result.n) return result;
+    result.rows=lp_alloc((size_t)result.n*sizeof *result.rows);
+    int invalid=0;
+    #pragma omp parallel for schedule(static) reduction(|:invalid)
+    for (int r=0;r<result.n;r++){
+        int64_t ordinal=col_i64(q,r,0);
+        if (ordinal<1 || ordinal>nk || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
+            invalid=1; continue;
+        }
+        result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=-1,.claim=1,.stood=1,
+            .path=(uint8_t *)PQgetvalue(q,r,2),.path_len=PQgetlength(q,r,2),
+            .r=col_rating(q,r,3),.matches=col_i64(q,r,6)};
+    }
+    if (invalid){
+        st->path_error=1;
+        release_endpoint_rows(&result);
+        return result;
+    }
+    if (result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
+    return result;
+}
+
+void release_endpoint_rows(EndpointRows *rows){
+    if (rows->owner) PQclear(rows->owner);
+    lp_free(rows->rows);
+    *rows=(EndpointRows){0};
+}
+
 EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold *h,
                                 int nh, const int *hub, int grain, const char *stage){
     EndpointBatch batch={0};
@@ -26,7 +80,7 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
         #pragma omp for schedule(static,block)
         for (int r=0;r<nh;r++){
             int s=h[r].src;
-            if (s<0 || s>=nk || hub[2*s] || !h[r].claim || !h[r].stood) continue;
+            if (s<0 || s>=nk || (hub && hub[2*s]) || !h[r].claim || !h[r].stood) continue;
             active=1;
             if (lp_is_metadata_path(&tag,h[r].path,(size_t)h[r].path_len)) continue;
             lp_path path=lp_path_of(h[r].path,(size_t)h[r].path_len);

@@ -4,7 +4,11 @@
 
 static int hop_cmp(const void *a, const void *b){
     const Hop_ *x = a, *y = b; int c = memcmp(&x->to, &y->to, 16);
-    return c ? c : (x->w < y->w ? -1 : x->w > y->w ? 1 : x->tag-y->tag);
+    if (c) return c;
+    if (x->w!=y->w) return x->w<y->w ? -1 : 1;
+    c=memcmp(&x->entity,&y->entity,sizeof(lp_id));
+    if (c) return c;
+    return x->position<y->position ? -1 : x->position>y->position;
 }
 
 void lp_program_walk_index(Adj *x){
@@ -26,7 +30,7 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
     int added=0;
     for (int e=0;e<nk;e++){
         slot[e]=-1;
-        if (hub[2*e]) continue;
+        if (hub && hub[2*e]) continue;
         bool fresh;
         size_t k=lp_idmap_put(st->walk_am,keys+e,&fresh);
         if (fresh){
@@ -66,12 +70,16 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
             if (parts.n>=3 && is_lateral_hop_rel(st,parts.v+1)) w=lp_cond_series(w,fw->lambda);
             if (!(w>0.0)) continue;
             const lp_id *to=parts.v+row->other;
-            /* A label in a different position or a different relation
-             * remains an ordinary operand, even with the same identity. */
-            int tag=hw && parts.n==2 && row->other==1 && lp_highway_bank_of(hw,to,NULL);
-            if (!tag && languages && parts.n==3 && fw->language[0][0] &&
+            /* Membership alone cannot turn a subject or a literal into a
+             * property. Require the value position of a typed strand. */
+            int value=row->other==(int)parts.n-1;
+            int tag=value && hw && (parts.n==2 || (parts.n==3 && fw->role_by[0] &&
+                lp_id_eq(parts.v+1,&fw->id.role_by))) && lp_highway_bank_of(hw,to,NULL);
+            if (value && !tag && languages && parts.n==3 && fw->language[0][0] &&
                 lp_id_eq(parts.v+1,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
-            x->h[x->n++]=(Hop_){.to=*to,.w=w,.tag=tag};
+            x->h[x->n++]=(Hop_){.to=*to,.entity=h[r].entity,.w=w,.tag=tag,
+                .relation=parts.n>2 ? parts.v[1] : (lp_id){{0}},
+                .arity=(uint32_t)parts.n,.position=(uint32_t)row->other};
         }
         lp_program_walk_index(x);
     }
@@ -84,6 +92,49 @@ void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *h, int nh
     EndpointBatch batch=project_endpoints(st,keys,nk,h,nh,hub,st->fw->walk_fan,"walk");
     walk_seed_batch(st,keys,nk,h,nh,hub,&batch);
     release_endpoints(&batch);
+}
+
+/* A slot reached as a property relates the active carriers of that
+ * property. Invert the scoped incidence already projected this turn.
+ * Keep the whole slot key: same tag in a different argument position,
+ * direction, predicate or arity does not license the reverse transfer.
+ * Explicit prompt origins keep their own unrestricted adjacency. */
+typedef struct { lp_id tag, relation; uint32_t arity,position; } SlotKey;
+typedef struct {
+    lp_strmap *by_slot;
+    lp_vec(Adj) rows;
+} SlotIndex;
+
+static void index_slots(const State *st, SlotIndex *slots){
+    for (int i=0;i<st->walk_nadj;i++){
+        Adj *source=st->walk_adj+i;
+        if (!source->complete || source->indexed) continue;
+        for (int j=0;j<source->n;j++){
+            Hop_ *edge=source->h+j;
+            if (!edge->tag) continue;
+            SlotKey key={edge->to,edge->relation,edge->arity,edge->position};
+            bool fresh;
+            size_t *slot=lp_strmap_get(slots->by_slot,(const uint8_t *)&key,sizeof key,&fresh);
+            if (fresh){
+                *slot=slots->rows.n;
+                lp_push(&slots->rows,((Adj){0}));
+            }
+            edge->tag=(int)*slot+1;
+            Adj *reverse=slots->rows.v+*slot;
+            lp_reserve((void **)&reverse->h,&reverse->cap,(size_t)reverse->n+1,sizeof(Hop_));
+            Hop_ back=*edge;
+            back.to=*lp_idmap_key(st->walk_am,(size_t)i);
+            back.position=edge->position ? 0 : edge->arity-1;
+            back.tag=0;
+            reverse->h[reverse->n++]=back;
+            reverse->complete=0;
+        }
+        source->indexed=1;
+    }
+    for (size_t i=0;i<slots->rows.n;i++){
+        Adj *x=slots->rows.v+i;
+        if (!x->complete){ lp_program_walk_index(x); x->complete=1; }
+    }
 }
 
 void lp_program_walk(State *st, int from, int to){
@@ -107,12 +158,11 @@ void lp_program_walk(State *st, int from, int to){
     if (!st->walk_at) st->walk_at=lp_idmap_new();
     int lanes=omp_get_max_threads();
     if (lanes>nw) lanes=nw;
-    uint8_t *tags=lp_zalloc((size_t)nw);
+    int *tags=lp_zalloc((size_t)nw*sizeof *tags);
+    SlotIndex slots={.by_slot=lp_strmap_sized(sizeof(size_t))};
+    for (int i=0;i<st->walk_nadj;i++) st->walk_adj[i].indexed=0;
     for (int s=0;s<fw->steps;s++){
-        /* Decide independent restarts before the join. A language or bank
-         * vertex reached as a structural tag still receives its visit. As
-         * in LAYER, it does not license a path to every other occurrence
-         * of that tag. An explicit input remains a valid origin. */
+        /* Decide independent restarts and scoped slot joins before SQL. */
         int structural=0, restarts=0;
         #pragma omp parallel for num_threads(lanes) schedule(static) reduction(+:structural,restarts)
         for (int i=0;i<nw;i++){
@@ -121,14 +171,13 @@ void lp_program_walk(State *st, int from, int to){
             if (draw(st,(uint32_t)o,(uint32_t)(i%W),2u*(uint32_t)s)<fw->restart){
                 restarts++; continue;
             }
-            if (tags[i] && !lp_id_eq(&pos[i],&st->occ[o])){
-                structural++; continue;
-            }
+            if (tags[i] && lp_id_eq(&pos[i],&st->occ[o])) tags[i]=0;
+            if (tags[i]) structural++;
             moved[i]=1;
         }
         lp_idmap *missing=lp_idmap_new();
         for (int i=0;i<nw;i++){
-            if (!moved[i]) continue;
+            if (!moved[i] || tags[i]) continue;
             int64_t k=lp_idmap_find(st->walk_am,pos+i);
             if (k<0 || !st->walk_adj[k].complete) lp_idmap_put(missing,pos+i,NULL);
         }
@@ -139,10 +188,10 @@ void lp_program_walk(State *st, int from, int to){
         if (nn && !can_spend_probes(st,1)){ lp_idmap_free(missing); break; }
         if (nn){
             const lp_id *need=lp_idmap_keys(missing);
-            int *hub=lp_zalloc(2*(size_t)nn*sizeof *hub), nh=0;
-            Hold *hh=holds_ends_scoped(st->pg,need,nn,-1,
-                st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,&nh);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+            EndpointRows rows=read_endpoints(st,need,nn);
+            if (st->path_error){lp_idmap_free(missing);break;}
+            int nh=rows.n;
+            Hold *hh=rows.rows;
             if (lp_program_cli_times && st->trace_out){
                 int *counts=lp_zalloc((size_t)nn*sizeof *counts);
                 for (int r=0;r<nh;r++) if (hh[r].src>=0 && hh[r].src<nn) counts[hh[r].src]++;
@@ -152,18 +201,20 @@ void lp_program_walk(State *st, int from, int to){
                 }
                 lp_free(counts);
             }
-            walk_seed_holds(st,need,nn,hh,nh,hub);
-            lp_free(hub); holds_free(hh,nh);
+            walk_seed_holds(st,need,nn,hh,nh,NULL);
+            release_endpoint_rows(&rows);
         }
         lp_idmap_free(missing);
+        index_slots(st,&slots);
         /* Draws are addressed by occurrence, walker and step. The completion
          * order of lanes never decides an observation's position. */
         #pragma omp parallel for num_threads(lanes) schedule(static)
         for (int i=0;i<nw;i++){
             int o=org[i/W],w=i%W;
-            tags[i]=0;
+            int slot=tags[i]; tags[i]=0;
             if (!moved[i]) { pos[i]=st->occ[o]; continue; }
-            const Adj *x=st->walk_adj+lp_idmap_find(st->walk_am,pos+i);
+            const Adj *x=slot ? slots.rows.v+slot-1 :
+                st->walk_adj+lp_idmap_find(st->walk_am,pos+i);
             moved[i]=0;
             if (!x->n){
                 pos[i]=st->occ[o]; continue;
@@ -176,7 +227,7 @@ void lp_program_walk(State *st, int from, int to){
                 else hi=mid;
             }
             pos[i]=x->h[lo].to;
-            tags[i]=(uint8_t)x->h[lo].tag;
+            tags[i]=x->h[lo].tag;
             moved[i]=1;
         }
         for (int i=0;i<nw;i++){
@@ -192,5 +243,8 @@ void lp_program_walk(State *st, int from, int to){
             st->walk_visits[vi*MAXOCC+(size_t)org[i/W]]++;
         }
     }
+    for (size_t i=0;i<slots.rows.n;i++) lp_free(slots.rows.v[i].h);
+    lp_vec_free(&slots.rows);
+    lp_strmap_free(slots.by_slot);
     lp_free(tags); lp_free(moved); lp_free(pos);
 }

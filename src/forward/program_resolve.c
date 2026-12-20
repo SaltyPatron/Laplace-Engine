@@ -805,7 +805,8 @@ void resolve_prompt_langs(State *st, Field *fd){
                 if (!dup_h) {
                     double hw_w = sense[i].cc > 0.0 ? sense[i].cc : 1.0;
                     lp_reserve((void **)&ax->h, &ax->cap, (size_t)ax->n + 1, sizeof(Hop_));
-                    ax->h[ax->n++] = (Hop_){ .to=parts[lx->concept], .w=hw_w };
+                    ax->h[ax->n++] = (Hop_){ .to=parts[lx->concept], .entity=sense_ids[i],
+                        .relation=lx->sense, .arity=(uint32_t)np, .position=(uint32_t)lx->concept, .w=hw_w };
                     if (ax->complete) lp_program_walk_index(ax);
                 }
             }

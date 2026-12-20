@@ -161,19 +161,15 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-    int *hub = malloc(sizeof(int) * 2 * (size_t)m), nh = 0;
-    /* Coupling needs every supported endpoint, even when a key would
-     * exceed the traversal policy. A walk budget cannot decide evidence. */
-    Hold *h = holds_ends_scoped(st->pg, keys, m, -1,
-        st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
+    EndpointRows wave=read_endpoints(st,keys,m);
+    int nh=wave.n;
+    Hold *h=wave.rows;
     double t_lr1 = now();
     if (want_times && st->trace_out)
         fprintf(st->trace_out, "[TIME] layer[%d] endpoints(%d)=%.1fms nh=%d\n", round, m, (t_lr1 - t_lr0) * 1000.0, nh);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
-
     lp_index_internal_heads(st, h, nh);
-    EndpointBatch batch=project_endpoints(st,keys,m,h,nh,hub,fw->breadth,"layer");
-    walk_seed_batch(st,keys,m,h,nh,hub,&batch);
+    EndpointBatch batch=project_endpoints(st,keys,m,h,nh,NULL,fw->breadth,"layer");
+    walk_seed_batch(st,keys,m,h,nh,NULL,&batch);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     double *role_mul = malloc(sizeof(double) * (size_t)m);
     for (int i = 0; i < m; i++) role_mul[i] = 0.0;
@@ -379,7 +375,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     }
 
     release_endpoints(&batch);
-    holds_free(h,nh); free(hub);
+    release_endpoint_rows(&wave);
     if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
     lp_vec_free(&descriptions);
 

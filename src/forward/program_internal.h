@@ -524,8 +524,13 @@ static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v,
 typedef struct { lp_id id; double d; lp_id *v; int nv; } Curve;
 typedef struct { long strands; double force; Bits support; } HeadStat;
 typedef struct { lp_id id; int64_t times; int len; } Next;
-typedef struct { lp_id to; double w, cumulative; int tag; } Hop_;
-typedef struct Adj_ { Hop_ *h; int n; size_t cap; int complete; } Adj;
+typedef struct {
+    lp_id to, entity, relation;
+    double w, cumulative;
+    uint32_t arity, position;
+    int tag;
+} Hop_;
+typedef struct Adj_ { Hop_ *h; int n; size_t cap; int complete, indexed; } Adj;
 void lp_program_walk_index(Adj *);
 
 enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND };

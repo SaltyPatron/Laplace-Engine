@@ -1,6 +1,11 @@
 #pragma once
 #include "program_internal.h"
 
+/* Hold paths borrow the binary result until the entire wave is reduced. */
+typedef struct { PGresult *owner; Hold *rows; int n; } EndpointRows;
+EndpointRows read_endpoints(State *, const lp_id *, int);
+void release_endpoint_rows(EndpointRows *);
+
 /* Entries use the ordinal of the sorted holder result. Worker arenas may
  * grow during projection, so publish slices by offset until the barrier. */
 typedef struct {

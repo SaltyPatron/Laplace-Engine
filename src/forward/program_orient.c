@@ -107,7 +107,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
     }
     int rounds = 0; const lp_reached *x;
     lp_vec(lp_reached) wave={0};
-    lp_vec(int) sources={0}, hubs={0};
+    lp_vec(int) sources={0};
     Ids operands={0};
     while (rounds++ < fw->hops && can_spend_probes(st, 1)) {
         wave.n=0;
@@ -185,12 +185,10 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             m = km;
             if (!m) continue;
         }
-        lp_vec_reserve(&hubs,2*(size_t)m);
-        int *hub=hubs.v,nh=0;
         double scan_start=now();
-        Hold *hh = holds_ends_scoped(st->pg, ids, m, -1,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
+        EndpointRows rows=read_endpoints(st,ids,m);
+        int nh=rows.n;
+        Hold *hh=rows.rows;
 
         if (lp_program_cli_times && st->trace_out)
             fprintf(st->trace_out,"[TIME] scan[%d] endpoints(%d)=%.1fms nh=%d\n",rounds,m,(now()-scan_start)*1000.0,nh);
@@ -207,7 +205,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         if (lanes > nh) lanes = nh ? nh : 1;
         int workers=0;
         double project_start=now();
-        EndpointBatch endpoints=project_endpoints(st,ids,m,hh,nh,hub,fw->breadth,"scan");
+        EndpointBatch endpoints=project_endpoints(st,ids,m,hh,nh,NULL,fw->breadth,"scan");
         #pragma omp parallel num_threads(lanes) reduction(+:workers)
         {
         int active = 0;
@@ -342,9 +340,9 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             }
         }
         free(pts); free(has); free(tids); free(pushes);
-        holds_free(hh, nh);
+        release_endpoint_rows(&rows);
     }
-    lp_vec_free(&operands); lp_vec_free(&sources); lp_vec_free(&hubs); lp_vec_free(&wave);
+    lp_vec_free(&operands); lp_vec_free(&sources); lp_vec_free(&wave);
     lp_frontier_free(fr);
 }
 
