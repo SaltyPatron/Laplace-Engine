@@ -96,6 +96,19 @@ static void test_session_projection(lp_text *text){
     assert(lp_match_prompt_predicate_occ(st,triple,3,&positive,&negative,NULL));
     assert(positive.w[0]==1 && negative.w[0]==4);
     lp_idmap_free(st->occurrence_keys);
+    lp_idmap_free(st->witness_positions);
+    st->nocc=66;
+    st->occ[65]=response;
+    st->composed[65]=1;
+    st->role[65]=1;
+    st->witness_positions=index_witness_positions(st);
+    Bits covered;
+    lp_id repeated[]={response,control,response,st->prompt};
+    assert(tuple_support(st,&st->prompt,&response,repeated,2,&covered));
+    assert(covered.w[0]==3 && covered.w[1]==0);
+    assert(tuple_support(st,&st->prompt,&response,repeated,4,&covered));
+    assert(covered.w[0]==3 && covered.w[1]==2);
+    lp_idmap_free(st->witness_positions);
     free(st);
     puts("[PASS] Stored roots exclude framing and preserve repeated occurrences, boundaries and polarity");
 }
@@ -141,6 +154,36 @@ static void test_predicate_policy(void){
     };
     const int nrefuse = fw->nrefuse_predicate;
     assert(!fw->nonly_predicate && nrefuse < FW_NAMES);
+    /* Contract check for source grouping, the final partial block, and
+     * idempotent seeding. The fixture only exercises packed path handling. */
+    {
+        int saved=fw->walk_fan;
+        fw->walk_fan=2;
+        State *walk=calloc(1,sizeof *walk);
+        walk->fw=fw; walk->c=text;
+        lp_id input[]={v[0],v[2]};
+        uint8_t path[7][128];
+        Hold h[7]={0};
+        int hub[4]={0};
+        for (int i=0;i<7;i++){
+            lp_id marker;
+            char name[]="role-A"; name[5]+=(char)i;
+            assert(lp_text_id(text,name,strlen(name),&marker));
+            lp_id triple[]={v[0],marker,v[2]};
+            h[i]=(Hold){.src=i%2,.claim=1,.stood=1,.path=path[i],.r=lp_rating_stock(),
+                .path_len=(int)lp_ewkb_path(triple,3,path[i],sizeof path[i])};
+            assert(h[i].path_len>0);
+            lp_id_compose(triple,3,&h[i].entity);
+        }
+        walk_seed_holds(walk,input,2,h,7,hub);
+        assert(walk->walk_nadj==2 && walk->walk_adj[0].n==4 && walk->walk_adj[1].n==3);
+        double mass=walk->walk_adj[0].h[3].cumulative;
+        assert(mass>0.0 && eq(walk->walk_adj[0].h[3].to,v[2]) && eq(walk->walk_adj[1].h[2].to,v[0]));
+        fw->walk_fan=saved;
+        walk_seed_holds(walk,input,2,h,7,hub);
+        assert(walk->walk_read==2 && walk->walk_adj[0].n==4 && walk->walk_adj[0].h[3].cumulative==mass);
+        state_free(walk);
+    }
     for (size_t k = 0; k < sizeof labels / sizeof labels[0]; k++) {
         v[1] = lp_text_decompose(text, (const uint8_t *)labels[k], strlen(labels[k]), NULL, NULL).id;
         assert(lp_highway_bank_of(hw, &v[1], NULL));
@@ -225,6 +268,7 @@ static void test_predicate_policy(void){
     state->occ[3] = lp_text_decompose(text, (const uint8_t *)"property", 8, NULL, NULL).id;
     state->role[0] = state->role[3] = 1;
     state->composed[0] = state->composed[3] = 1;
+    state->witness_positions=index_witness_positions(state);
     candidate->direct_support = anchors;
     Prop proposal = { .kind=P_CHAIN, .id=v[2], .occ=-1, .grounds=1 };
     lp_id rel = lp_text_decompose(text, (const uint8_t *)"another", 7, NULL, NULL).id;
@@ -245,6 +289,8 @@ static void test_predicate_policy(void){
         assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors) == (i==2));
     }
     assert(lp_id_eq(&candidate->evidence, &claim) && proposal.conf == 0.4);
+    lp_idmap_free(state->witness_positions);
+    state->witness_positions=NULL;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
     state->polarity[3]=-1;
     assert(!lp_program_joint_proposals(state,&field,&proposal,1,single));

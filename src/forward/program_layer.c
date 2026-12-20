@@ -1,5 +1,5 @@
-/* Forward multi-round LAYER propagation, deterministic random WALK, CHAIN forks, and Laplacian Eigenmaps SPECTRAL field. */
-#include "program_internal.h"
+/* Forward multi-round LAYER propagation, CHAIN forks, and Laplacian Eigenmaps SPECTRAL field. */
+#include "program_endpoints.h"
 #include "laplace/geometry.h"
 
 /* Join the prompt's witnessed sense to an independently attested
@@ -128,8 +128,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             (!x->segment && x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
             (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
              (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
-        int own = 0; for (int i = 0; i < st->nocc && !own; i++) own = lp_id_eq(&st->occ[i], &x->id);
-        if (own || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
+        const WitnessPositions *own=lp_idmap_lookup(st->witness_positions,&x->id);
+        if ((own && own->exact) || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
             (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
         c[m++] = x;
     }
@@ -172,18 +172,17 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
 
     lp_index_internal_heads(st, h, nh);
+    EndpointBatch batch=project_endpoints(st,keys,m,h,nh,hub,fw->breadth,"layer");
+    walk_seed_batch(st,keys,m,h,nh,hub,&batch);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     double *role_mul = malloc(sizeof(double) * (size_t)m);
     for (int i = 0; i < m; i++) role_mul[i] = 0.0;
-    Ids rn = { 0 };
     for (int r = 0; r < nh; r++) {
         int s = h[r].src;
-        if (s < 0 || s >= m || hub[2 * s] || !h[r].claim || !h[r].stood) continue;
-        if (lp_is_internal_metadata_path(st->c, h[r].path, (size_t)h[r].path_len)) continue;
-        path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+        if (!batch.rows[r].n) continue;
+        Ids rn=endpoint_tuple(&batch,r);
         if (rn.n == 2) {
-            int other_r = lp_tuple_other(rn.v, rn.n, &keys[s]);
+            int other_r = batch.rows[r].other;
             if (other_r >= 0) {
                 for (int ri = 0; ri < fw->nrole; ri++) {
                     if (lp_id_eq(&fw->id.role[ri], &rn.v[other_r]) && fw->role[ri] > role_mul[s])
@@ -192,7 +191,6 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             }
             continue;
         }
-        if (lp_tuple_other(rn.v, rn.n, &keys[s]) < 0) continue;
         lp_id rel_k = rn.v[1];
         uint8_t sr_key[20];
         memcpy(sr_key, &s, 4);
@@ -209,13 +207,11 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     int fresh_n = 0;
     for (int r = 0; r < nh; r++) {
         int s = h[r].src;
-        if (s < 0 || s >= m || hub[2 * s] || !h[r].claim || !h[r].stood) continue;
-        if (lp_is_internal_metadata_path(st->c, h[r].path, (size_t)h[r].path_len)) continue;
-        path_into(&rn, lp_path_of(h[r].path, (size_t)h[r].path_len));
-        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+        if (!batch.rows[r].n) continue;
+        Ids rn=endpoint_tuple(&batch,r);
         if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
                           lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
-        int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
+        int other = batch.rows[r].other;
         if (other < 0 || lp_id_eq(&rn.v[other], &keys[s]) || lp_id_eq(&rn.v[other], &st->prompt) || lp_id_eq(&rn.v[other], &st->handle) || lp_id_eq(&rn.v[other], &vias[s]) || (hw && lp_highway_bank_of(hw, &rn.v[other], NULL)) || (lang_list && lp_highway_slot(hw, lang_list, &rn.v[other]) >= 0)) continue;
 
         int claim_inlang = 0, claim_foreign = 0;
@@ -239,12 +235,12 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int flip = 0;
         for (size_t p = 1; p + 1 < rn.n && !flip; p++) flip = is_neg_rel(st, &rn.v[p]);
         double lat_mul = is_lateral_hop_rel(st, &rel) ? fw->lambda : 1.0;
-        double edge_c = lp_confidence(&h[r].r, fw->k);
+        double edge_c = batch.rows[r].confidence;
         double step_c = (cconf[s] > 0.0) ? lp_cond_series(cconf[s], edge_c) : edge_c;
         double src_fo = fo[s];
         Bits pred_sup = { 0 }, pred_nsup = { 0 };
         int has_pred_occ = lp_match_prompt_predicate_occ(st, rn.v, rn.n, &pred_sup, &pred_nsup, &src_fo);
-        double sw = strand_weight(fw, fw->id.weigh, rn.v, (int)rn.n);
+        double sw = batch.rows[r].weight;
         double conf = lp_cond_series(lp_cond_series(edge_c, sw), lp_cond_series(lat_mul, src_fo)) / (double)rdeg;
         int before = fd->n; Cell *x = cell(fd, &rn.v[other]);
         int is_new = (fd->n > before);
@@ -290,12 +286,10 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             for (int w = 0; w < MAXOCC / 64; w++) prop_dsup.w[w] &= LAYER_ANCHORS.w[w];
         }
         int active_flip = flip && bit_count_and(&prop_nsup, &LAYER_ANCHORS) > 0;
-        int fan_sqrt = fw->breadth > 0 ? fw->breadth : 16;
-        int broad_hub_fanout = (rdeg > fan_sqrt && !is_gloss_rel(st, &rel) && !active_flip && !has_pred_occ);
         int nary_sibling_spray = (rn.n >= 4 && lp_id_eq(&rn.v[0], &keys[s]) && !lp_id_eq(&rn.v[1], &vias[s]));
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
-        int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || broad_hub_fanout || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
+        int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
         note_tuple_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, rn.v, rn.n);
         if (!edge_lat && !flip && rn.n == 3 && other == 2 && lp_id_eq(&keys[s], &rn.v[0]) &&
             is_gloss_rel(st, &rel) && !internal_head(st, &rel))
@@ -384,6 +378,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         }
     }
 
+    release_endpoints(&batch);
+    holds_free(h,nh); free(hub);
     if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
     lp_vec_free(&descriptions);
 
@@ -446,8 +442,11 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             cfo[nc] = fo[i]; cccf[nc] = cconf[i]; ccr[nc] = cr[i]; ccid[nc] = ccid_snap[i]; cchr[nc] = chas_r[i];
             nc++;
         }
-        /* An exact multi-anchor sense is eligible even when the
-         * concept is outside the single-token breadth ranking. */
+        /* The round's inputs can still lead to navigation candidates.
+         * For new terminal concepts, use the very same incoming testimony
+         * project_evidence requires. Pooled route bits alone cannot license
+         * a name. Keep those routes in the field for the other operators. */
+        int navigation=nc;
         for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
             if (!(cx->lexical_conf > 0.0) || bit_count_and(&cx->lexical_support, &st->open) < 2) continue;
@@ -458,19 +457,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             ccid[nc] = cx->origin_claim; cchr[nc] = cx->has_r ? 1 : 0;
             nc++;
         }
-        if (round + 1 >= fw->rounds && !lp_program_anchors_coordinated(st, hw)) {
-            for (int z = 0; z < fd->n && (size_t)nc < ccap; z++) {
-                const Cell *cx = &fd->c[z];
-                if (cx->layer < 1 || cx->lateral_hop || cx->hub || !(cx->force > 0.0)) continue;
-                if (bit_count_and(&cx->direct_support, &LAYER_ANCHORS) < 2) continue;
-                if (!is_highway_concept_id(hw, st, &cx->id)) continue;
-                bool fresh; lp_idmap_put(concepts,&cx->id,&fresh);
-                if (!fresh) continue;
-                ckeys[nc] = cx->id; csup[nc] = cx->support; cdsup[nc] = cx->direct_support;
-                cfo[nc] = cx->force; cccf[nc] = cx->chain_conf; ccr[nc] = cx->r; ccid[nc] = cx->claim_id; cchr[nc] = cx->has_r ? 1 : 0;
-                nc++;
-            }
-        }
+        if (want_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] layer[%d] field=%d lexical_inputs=%d additional_witnessed=%d\n",
+                    round,fd->n,navigation,nc-navigation);
         if (nc > 0) {
             const lp_id *synset_words_rel = (fw->nsense_predicate > 1) ? &fw->id.sense_rel[1] : NULL;
             const lp_id *synonym_rel = (fw->nsense_predicate > 3) ? &fw->id.sense_rel[3] : NULL;
@@ -483,7 +472,33 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                     fprintf(st->trace_out, "[TIME] layer[%d] lx_proj(nc=%d)=%.1fms nh=%d\n", round, nc, (now() - t_lx0) * 1000.0, nh_lx);
                 st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh_lx;
                 if (nh_lx > 0) {
-                    size_t n_cand_st = (size_t)nh_lx * 3u;
+                    /* Intersect arity, concept ordinal and language ordinal
+                     * before requesting standings. Keep the exact lexical
+                     * identity even when a word has several readings. */
+                    typedef struct { lp_id word; int matched; } LexicalHit;
+                    LexicalHit *lex=lp_zalloc((size_t)nh_lx*sizeof *lex);
+                    #pragma omp parallel if(nh_lx>1)
+                    {
+                        Ids tuple={0};
+                        #pragma omp for schedule(static)
+                        for (int r=0;r<nh_lx;r++){
+                            int ci=hlx[r].src;
+                            if (ci<0 || ci>=nc) continue;
+                            lp_path path=lp_path_of(hlx[r].path,(size_t)hlx[r].path_len);
+                            if (lp_path_len(path)!=(size_t)st->lexical.np) continue;
+                            path_into(&tuple,path);
+                            if (!lp_id_eq(tuple.v+st->lexical.concept,ckeys+ci) ||
+                                !lp_id_eq(tuple.v+st->lexical.lang,st->lang+y)) continue;
+                            lex[r]=(LexicalHit){tuple.v[0],1};
+                        }
+                        lp_vec_free(&tuple);
+                    }
+                    size_t nmatch=0;
+                    for (int r=0;r<nh_lx;r++) nmatch+=lex[r].matched;
+                    if (nmatch>INT_MAX/3) {
+                        lp_free(lex); holds_free(hlx,nh_lx); st->path_error=1; break;
+                    }
+                    size_t n_cand_st=nmatch*3u;
                     lp_id *st_ids = calloc(n_cand_st, sizeof(lp_id));
                     lp_rating *st_rat = calloc(n_cand_st, sizeof(lp_rating));
                     int64_t *st_mat = calloc(n_cand_st, sizeof(int64_t));
@@ -491,54 +506,40 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                     long long *lx_uses = calloc((size_t)nh_lx, sizeof(long long));
                     double *ci_tot_uses = calloc((size_t)nc, sizeof(double));
                     int *ci_cnt = calloc((size_t)nc, sizeof(int));
-                    for (int r = 0; r < nh_lx; r++) {
-                        st_ids[(size_t)r * 3u + 0u] = hlx[r].entity;
-                        path_into(&rn, lp_path_of(hlx[r].path, (size_t)hlx[r].path_len));
-                        if ((int)rn.n == st->lexical.np) {
-                            lp_id w1[3] = { rn.v[0], st->lexical.sense, hlx[r].entity };
-                            lp_id_compose(w1, 3, &st_ids[(size_t)r * 3u + 1u]);
-                            if (synset_words_rel) {
-                                lp_id w2[3] = { rn.v[st->lexical.concept], *synset_words_rel, hlx[r].entity };
-                                lp_id_compose(w2, 3, &st_ids[(size_t)r * 3u + 2u]);
-                            } else {
-                                st_ids[(size_t)r * 3u + 2u] = hlx[r].entity;
-                            }
-                        } else {
-                            st_ids[(size_t)r * 3u + 1u] = hlx[r].entity;
-                            st_ids[(size_t)r * 3u + 2u] = hlx[r].entity;
-                        }
+                    size_t at=0;
+                    for (int r=0;r<nh_lx;r++) if (lex[r].matched){
+                        int ci=hlx[r].src;
+                        lex[r].matched=(int)at+1;
+                        st_ids[at]=hlx[r].entity;
+                        lp_id w1[3]={lex[r].word,st->lexical.sense,hlx[r].entity};
+                        lp_id_compose(w1,3,st_ids+at+1);
+                        if (synset_words_rel){
+                            lp_id w2[3]={ckeys[ci],*synset_words_rel,hlx[r].entity};
+                            lp_id_compose(w2,3,st_ids+at+2);
+                        } else st_ids[at+2]=hlx[r].entity;
+                        ci_cnt[ci]++;
+                        at+=3;
                     }
-                    if (can_spend_probes(st, 1)) {
-                        standings_of_ids(st->pg, st_ids, (int)n_cand_st,
-                            st->witness_scope, st->nwitness_scope, st->witness_scoped, st_rat, st_mat, st_has);
+                    if (at && can_spend_probes(st,1)) {
+                        standings_of_ids(st->pg,st_ids,(int)at,
+                            st->witness_scope,st->nwitness_scope,st->witness_scoped,st_rat,st_mat,st_has);
                         st->trips++; st->work.db_probes++;
                     }
-                    if (st->lexical.has_usage)
-                        for (int r = 0; r < nh_lx; r++) lx_uses[r] = st_mat[(size_t)r * 3u];
-                    for (int r = 0; r < nh_lx; r++) {
-                        int ci = hlx[r].src;
-                        if (ci < 0 || ci >= nc) continue;
-                        path_into(&rn, lp_path_of(hlx[r].path, (size_t)hlx[r].path_len));
-                        if ((int)rn.n != st->lexical.np) continue;
-                        if (!lp_id_eq(&rn.v[st->lexical.concept], &ckeys[ci]) || !lp_id_eq(&rn.v[st->lexical.lang], &st->lang[y])) continue;
-                        ci_cnt[ci]++;
-                        if (lx_uses[r] > 0) ci_tot_uses[ci] += (double)lx_uses[r];
-                    }
-                    for (int r = 0; r < nh_lx; r++) {
-                        int ci = hlx[r].src;
-                        if (ci < 0 || ci >= nc) continue;
-                        path_into(&rn, lp_path_of(hlx[r].path, (size_t)hlx[r].path_len));
-                        if ((int)rn.n != st->lexical.np) continue;
-                        if (!lp_id_eq(&rn.v[st->lexical.concept], &ckeys[ci]) || !lp_id_eq(&rn.v[st->lexical.lang], &st->lang[y])) continue;
-                        if (lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[0], &st->handle)) continue;
-                        int own = 0;
-                        for (int oi = 0; oi < st->nocc && !own; oi++) {
-                            own = lp_id_eq(&st->occ[oi], &rn.v[0]) ||
-                                  (st->has_occ_lower[oi] && lp_id_eq(&st->occ_lower[oi], &rn.v[0]));
+                    if (st->lexical.has_usage) {
+                        for (int r=0;r<nh_lx;r++) if (lex[r].matched){
+                            lx_uses[r]=st_mat[lex[r].matched-1];
+                            if (lx_uses[r]>0) ci_tot_uses[hlx[r].src]+=(double)lx_uses[r];
                         }
-                        if (own) continue;
+                    }
+                    for (int r=0;r<nh_lx;r++){
+                        if (!lex[r].matched) continue;
+                        int ci=hlx[r].src;
+                        size_t base=(size_t)(lex[r].matched-1);
+                        const lp_id *word=&lex[r].word;
+                        if (lp_id_eq(word,&st->prompt) || lp_id_eq(word,&st->handle) ||
+                            lp_idmap_find(st->occurrence_keys,word)>=0) continue;
                         int before_lx = fd->n;
-                        Cell *lx_c = cell(fd, &rn.v[0]);
+                        Cell *lx_c = cell(fd, word);
                         int first_claim_lx = (!lx_c->has_r && !lx_c->routes[R_CLAIM] && !lx_c->routes[R_LAYER] && !lx_c->routes[R_SCAN] && !lx_c->routes[R_DISCOURSE]);
                         int is_new_lx = (fd->n > before_lx);
                         int single_anc_synonym = (round >= 1 && bit_count_and(&csup[ci], &LAYER_ANCHORS) < 2 &&
@@ -587,9 +588,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         double row_hc = 0.0;
                         int row_has = 0;
                         for (size_t v = 0; v < 3u; v++) {
-                            size_t si = (size_t)r * 3u + v;
+                            size_t si = base + v;
                             if (!st_has[si]) continue;
-                            if (v > 0 && lp_id_eq(&st_ids[si], &st_ids[(size_t)r * 3u])) continue;
+                            if (v > 0 && lp_id_eq(&st_ids[si], &st_ids[base])) continue;
                             double vc = lp_confidence(&st_rat[si], fw->k);
                             row_hc = row_has ? lp_cond_parallel(row_hc, vc) : vc;
                             row_has = 1;
@@ -614,8 +615,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                          * surface. Concept membership or a route rating alone
                          * cannot supply an answer claim. */
                         const Cell *origin = cell_find(fd, &ckeys[ci]);
-                        size_t target = (size_t)r * 3u + 1u;
-                        lp_id terminal[3] = {rn.v[0], st->lexical.sense, hlx[r].entity};
+                        size_t target = base + 1u;
+                        lp_id terminal[3] = {*word, st->lexical.sense, hlx[r].entity};
                         if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
                             st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
                             !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
@@ -627,6 +628,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         }
                         if (lx_step_c > lx_c->chain_conf) lx_c->chain_conf = lx_step_c;
                     }
+                    lp_free(lex);
                     free(st_ids); free(st_rat); free(st_mat); free(st_has); free(lx_uses); free(ci_tot_uses); free(ci_cnt);
                 }
                 holds_free(hlx, nh_lx);
@@ -635,9 +637,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         lp_idmap_free(concepts);
         free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(ccid); free(cchr);
     }
-    walk_seed_holds(st, keys, m, h, nh, hub);
     lp_strmap_free(rel_deg);
-    holds_free(h, nh); free(hub); free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r); lp_vec_free(&rn);
+    free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r);
     return fresh_n;
 }
 
@@ -665,155 +666,6 @@ void heads_say(State *st, lp_idmap *hm, const char *label){
         free(tn);
     }
     printf("\n"); free(ord);
-}
-
-static int hop_cmp(const void *a, const void *b){
-    const Hop_ *x = a, *y = b; int c = memcmp(&x->to, &y->to, 16);
-    return c ? c : (x->w < y->w ? -1 : x->w > y->w);
-}
-
-void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub){
-    const Firmware *fw = st->fw;
-    if (fw->walks <= 0 || fw->steps <= 0 || !keys || nk <= 0) return;
-    if (!st->walk_am) st->walk_am = lp_idmap_new();
-    if (!st->walk_at) st->walk_at = lp_idmap_new();
-
-    int *idx_of = malloc(sizeof(int) * (size_t)nk);
-    int *counts = calloc((size_t)nk, sizeof(int));
-    for (int e = 0; e < nk; e++) {
-        bool fresh; size_t slot = lp_idmap_put(st->walk_am, &keys[e], &fresh);
-        if (fresh) {
-            lp_reserve((void **)&st->walk_adj, &st->walk_acap, (size_t)st->walk_nadj + 1, sizeof(Adj));
-            memset(&st->walk_adj[st->walk_nadj], 0, sizeof(Adj));
-            idx_of[e] = st->walk_nadj++;
-        } else {
-            idx_of[e] = (int)slot;
-        }
-    }
-    Ids rn = { 0 };
-    for (int r = 0; r < nh; r++) {
-        int e = hh[r].src; if (e < 0 || e >= nk || hub[2 * e] || !hh[r].claim || !hh[r].stood) continue;
-        if (lp_is_internal_metadata_path(st->c, hh[r].path, (size_t)hh[r].path_len)) continue;
-        counts[e]++;
-        if (counts[e] > fw->walk_fan) continue;
-        path_into(&rn, lp_path_of(hh[r].path, (size_t)hh[r].path_len));
-        if (!head_read(fw, rn.v, rn.n)) continue;
-        int other = lp_tuple_other(rn.v, rn.n, &keys[e]);
-        if (other < 0 || lp_id_eq(&rn.v[other], &keys[e])) continue;
-        lp_rating rt = hh[r].r;
-        double w = lp_cond_series(lp_confidence(&rt, fw->k), strand_weight(fw, fw->id.weigh, rn.v, (int)rn.n));
-        if (rn.n >= 3 && is_lateral_hop_rel(st, &rn.v[1])) w = lp_cond_series(w, fw->lambda);
-        if (!(w > 0.0)) continue;
-        Adj *x = &st->walk_adj[idx_of[e]];
-        lp_reserve((void **)&x->h, &x->cap, (size_t)x->n + 1, sizeof(Hop_));
-        x->h[x->n++] = (Hop_){ rn.v[other], w };
-    }
-    for (int e = 0; e < nk; e++) {
-        Adj *x = &st->walk_adj[idx_of[e]];
-        x->hub = (hub[2 * e] || counts[e] > fw->walk_fan);
-        if (x->n > 1) lp_sort(x->h, (size_t)x->n, sizeof(Hop_), hop_cmp);
-    }
-    st->walk_read += nk;
-    lp_vec_free(&rn); free(counts); free(idx_of);
-}
-
-void lp_program_walk(State *st, int from, int to){
-    const Firmware *fw = st->fw; if (fw->walks <= 0 || fw->steps <= 0) return;
-    int org[MAXOCC], no = 0;
-    double mean_r = lp_mean_composed_role(st);
-    for (int i = from; i < to; i++) {
-        if (st->composed[i] && !st->ctx_hub[i] &&
-            (lp_is_anchor_occ(st, i, mean_r) || (fw->salience_floor > 0.0 && st->role[i] >= fw->salience_floor)))
-            org[no++] = i;
-    }
-    if (!no) for (int i = from; i < to; i++) if (st->composed[i] && !st->ctx_hub[i] && st->role[i] > 0.0) org[no++] = i;
-    if (!no) return;
-    int W = fw->walks, nw = no * W;
-    lp_id *pos = malloc(sizeof(lp_id) * (size_t)nw), *need = malloc(sizeof(lp_id) * (size_t)nw);
-    for (int o = 0; o < no; o++) for (int w = 0; w < W; w++) pos[o * W + w] = st->occ[org[o]];
-    if (!st->walk_am) st->walk_am = lp_idmap_new();
-    if (!st->walk_at) st->walk_at = lp_idmap_new();
-    lp_idmap *am = st->walk_am; Adj *adj = st->walk_adj; size_t acap = st->walk_acap; int nadj = st->walk_nadj;
-    Ids rn = { 0 }; Args a = { 0 };
-    for (int s = 0; s < fw->steps; s++) {
-        int nn = 0;
-        for (int i = 0; i < nw; i++) {
-            bool fresh; lp_idmap_put(am, &pos[i], &fresh);
-            if (fresh) { lp_reserve((void **)&adj, &acap, (size_t)nadj + 1, sizeof(Adj)); memset(&adj[nadj++], 0, sizeof(Adj)); need[nn++] = pos[i]; }
-        }
-        if (nn && !can_spend_probes(st, 1)) {
-            st->walk_adj=adj; st->walk_acap=acap; st->walk_nadj=nadj;
-            break;
-        }
-        if (nn) {
-            int *hub = malloc(sizeof(int) * 2 * (size_t)nn), nh = 0;
-            Hold *hh = holds_ends_scoped(st->pg, need, nn, fw->walk_fan,
-                st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
-            int *held = calloc((size_t)nn, sizeof(int));
-            for (int e = 0; e < nn; e++) held[e] = hub[2 * e] ? fw->walk_fan + 1 : 0;
-            for (int r = 0; r < nh; r++) {
-                int e = hh[r].src; if (e < 0 || e >= nn || held[e] > fw->walk_fan || !hh[r].claim || !hh[r].stood) continue;
-                if (lp_is_internal_metadata_path(st->c, hh[r].path, (size_t)hh[r].path_len)) continue;
-                path_into(&rn, lp_path_of(hh[r].path, (size_t)hh[r].path_len));
-                if (!head_read(fw, rn.v, rn.n)) continue;
-                int other = lp_tuple_other(rn.v, rn.n, &need[e]);
-                if (other < 0 || lp_id_eq(&rn.v[other], &need[e])) continue;
-                lp_rating rt = hh[r].r;
-                double w = lp_cond_series(lp_confidence(&rt, fw->k), strand_weight(fw, fw->id.weigh, rn.v, (int)rn.n));
-                if (rn.n >= 3 && is_lateral_hop_rel(st, &rn.v[1])) w = lp_cond_series(w, fw->lambda);
-                if (!(w > 0.0)) continue;
-                Adj *x = &adj[lp_idmap_find(am, &need[e])];
-                lp_reserve((void **)&x->h, &x->cap, (size_t)x->n + 1, sizeof(Hop_));
-                x->h[x->n++] = (Hop_){ rn.v[other], w };
-            }
-            for (int e = 0; e < nn; e++) { Adj *x = &adj[lp_idmap_find(am, &need[e])]; x->hub = held[e] > fw->walk_fan; }
-            if (fw->nup) {
-                lp_id *hk = malloc(sizeof(lp_id) * (size_t)nn); int nhk = 0;
-                for (int e = 0; e < nn; e++) if (held[e] > fw->walk_fan) hk[nhk++] = need[e];
-                for (int u = 0; u < fw->nup && nhk; u++) {
-                    int n2 = 0;
-                    Hold *h2 = holds_both_scoped(st->pg, hk, nhk, &fw->id.up[u],
-                        st->witness_scope, st->nwitness_scope, st->witness_scoped, &n2);
-                    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)n2;
-                    for (int r2 = 0; r2 < n2; r2++) {
-                        int s_ = h2[r2].src; if (s_ < 0 || s_ >= nhk || !h2[r2].claim || !h2[r2].stood) continue;
-                        path_into(&rn, lp_path_of(h2[r2].path, (size_t)h2[r2].path_len));
-                        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
-                        int other = lp_tuple_other(rn.v, rn.n, &hk[s_]);
-                        if (other < 0 || lp_id_eq(&rn.v[other], &hk[s_])) continue;
-                        double w = lp_confidence(&h2[r2].r, fw->k); if (!(w > 0.0)) continue;
-                        Adj *x = &adj[lp_idmap_find(am, &hk[s_])];
-                        lp_reserve((void **)&x->h, &x->cap, (size_t)x->n + 1, sizeof(Hop_));
-                        x->h[x->n++] = (Hop_){ rn.v[other], w }; x->hub = 0;
-                    }
-                    holds_free(h2, n2);
-                }
-                free(hk);
-            }
-            for (int e = 0; e < nn; e++) { Adj *x = &adj[lp_idmap_find(am, &need[e])]; if (x->n > 1) lp_sort(x->h, (size_t)x->n, sizeof(Hop_), hop_cmp); }
-            st->walk_read += nn; free(held); free(hub); holds_free(hh, nh);
-        }
-        for (int o = 0; o < no; o++) for (int w = 0; w < W; w++) {
-            int i = o * W + w; const Adj *x = &adj[lp_idmap_find(am, &pos[i])];
-            if (draw(st, (uint32_t)org[o], (uint32_t)w, (uint32_t)(2 * s)) < fw->restart || x->hub || !x->n) {
-                pos[i] = st->occ[org[o]]; st->walk_homes++; continue;
-            }
-            double tot = 0; for (int k = 0; k < x->n; k++) tot += x->h[k].w;
-            double u = draw(st, (uint32_t)org[o], (uint32_t)w, (uint32_t)(2 * s + 1)) * tot;
-            int k = 0; while (k + 1 < x->n && u >= x->h[k].w) { u -= x->h[k].w; k++; }
-            pos[i] = x->h[k].to; st->walk_steps++;
-            bool fresh; size_t vi = lp_idmap_put(st->walk_at, &pos[i], &fresh);
-            if (fresh) {
-                size_t need_ = (vi + 1) * MAXOCC, old = st->walk_cap;
-                lp_reserve((void **)&st->walk_visits, &st->walk_cap, need_, sizeof(int));
-                memset(st->walk_visits + old, 0, (st->walk_cap - old) * sizeof(int));
-            }
-            st->walk_visits[vi * MAXOCC + (size_t)org[o]]++;
-        }
-        st->walk_adj = adj; st->walk_acap = acap; st->walk_nadj = nadj;
-    }
-    free(pos); free(need); lp_vec_free(&rn); args_free(&a);
 }
 
 typedef struct { State *st; const lp_id *word; int last_hold, last_n; } ForkCtx;

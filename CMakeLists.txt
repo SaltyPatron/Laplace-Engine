@@ -35,6 +35,8 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_frames.c
     src/forward/program_history.c
     src/forward/program_couple.c
+    src/forward/program_endpoints.c
+    src/forward/program_walk.c
     src/forward/program_layer.c
     src/forward/program_activity.c
     src/forward/program_orient.c

@@ -29,10 +29,10 @@
 #   shape frechet | outliers N | dtw | edr N
 #                              which shape of the tree to favor, and how many variable vertices a match may skip
 #   rounds N                   coupling rounds a pass spends: layers, each a routed processing and fold round (Forward 20.2)
-#   breadth N                  how many of a round's hardest-responding entities the next round couples from
+#   breadth N                  maximum path block per worker in LAYER and SCAN, all blocks participate
 #   nearest N                  how many entities nearest a curve's centroid the GiST nominates for its shape
 #   walks N                    a turn's walkers from each position (0: none); every draw is BLAKE3 of the seed and its place
-#   walkfan N                  a place holding more strands than this is reached by a walker, not crossed: it goes home
+#   walkfan N                  maximum path block per worker when building WALK adjacency, all blocks participate
 #   steps N                    how many steps each walker takes
 #   restart P                  how often a walker goes home instead of stepping (0 to 1)
 #   sure N                     how many standard errors separate two counts of the walks; within them, nothing tells them apart
@@ -136,7 +136,7 @@ for pull
   up @wn-lmf/Sense
   # A fork's prior uses observed counts of the lexicalization, then the witness's order.
   usages wordnet-cntlist tag_cnt
-  # layers: coupling rounds, each carrying on the entities that responded hardest in the round before
+  # Each layer processes the entire eligible frontier of the previous round.
   rounds 3
   breadth 64
   nearest 512

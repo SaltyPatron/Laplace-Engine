@@ -139,6 +139,7 @@ typedef struct {
     Lexicalization lexical;
     lp_vec(ActivityProof *) activities;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
+    lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
@@ -192,34 +193,57 @@ static inline lp_id lp_answer_attribution(const Cell *x, lp_id terminal){
     return terminal;
 }
 
-/* Keep coverage attached to one eligible edge. A navigation cell may
- * accumulate unrelated routes to the same endpoint. None of their votes
- * can be added to the coverage of the claim used for attribution. */
-static inline void note_tuple_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
-                                      int lateral, int predicate, double confidence,
-                                      const lp_id *tuple, size_t n){
-    if (lateral || internal_head(st, &rel) || !(confidence > 0.0)) return;
-    Bits covered = {0};
-    int linked = predicate;
-    for (size_t p = 0; p < n; p++) {
-        if (lp_id_eq(&tuple[p], &x->id)) continue;
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i] || !(st->role[i] > 0.0) || st->polarity[i] < 0 ||
-                ((covered.w[i >> 6] >> (i & 63)) & 1)) continue;
-            if (lp_id_eq(&tuple[p], &st->occ[i]) ||
-                (st->has_occ_lower[i] && lp_id_eq(&tuple[p], &st->occ_lower[i]))) {
-                bit_set(&covered, i);
-                if (lp_id_eq(&tuple[p], &via)) linked = 1;
-                break;
-            }
-        }
-        for (int i = 0; i < st->nspans; i++) if (lp_id_eq(&tuple[p], &st->spans[i])) {
-            for (int w = 0; w < MAXOCC / 64; w++) covered.w[w] |= st->span_bits[i].w[w];
-            if (lp_id_eq(&tuple[p], &via)) linked = 1;
-            break;
-        }
+typedef struct { Bits positions, span; int exact; } WitnessPositions;
+static inline WitnessPositions *position_entry(lp_idmap *map, const lp_id *id){
+    bool fresh;
+    WitnessPositions *entry = lp_idmap_get(map, id, &fresh);
+    if (fresh) memset(entry, 0, sizeof *entry);
+    return entry;
+}
+static inline lp_idmap *index_witness_positions(const State *st){
+    lp_idmap *map = lp_idmap_sized(sizeof(WitnessPositions));
+    for (int i=0; i<st->nocc; i++) {
+        WitnessPositions *entry = position_entry(map, &st->occ[i]);
+        entry->exact = 1;
+        if (!st->composed[i] || !(st->role[i] > 0.0) || st->polarity[i] < 0) continue;
+        bit_set(&entry->positions,i);
+        if (st->has_occ_lower[i]) bit_set(&position_entry(map,&st->occ_lower[i])->positions,i);
     }
-    if (!linked) return;
+    for (int i=0; i<st->nspans; i++)
+        position_entry(map,&st->spans[i])->span = st->span_bits[i];
+    return map;
+}
+
+/* Match packed operands against a frozen index. One vertex satisfies at
+ * most one repeated word position, or its recorded multi-position span. */
+static inline int tuple_support(const State *st, const lp_id *target, const lp_id *via,
+                                const lp_id *tuple, size_t n, Bits *covered){
+    int linked = 0;
+    *covered = (Bits){0};
+    if (!st->witness_positions) return 0;
+    for (size_t p = 0; p < n; p++) {
+        if (lp_id_eq(&tuple[p], target)) continue;
+        const WitnessPositions *entry = lp_idmap_lookup(st->witness_positions,&tuple[p]);
+        if (!entry) continue;
+        int taken = 0, matches = 0;
+        for (int w=0; w<MAXOCC/64; w++) {
+            uint64_t remaining = entry->positions.w[w] & ~covered->w[w];
+            if (!taken && remaining) {
+                covered->w[w] |= remaining & (0 - remaining);
+                taken = 1;
+            }
+            covered->w[w] |= entry->span.w[w];
+            matches |= entry->span.w[w] != 0;
+        }
+        if ((taken || matches) && lp_id_eq(&tuple[p],via)) linked=1;
+    }
+    return linked;
+}
+
+/* Keep coverage attached to one eligible edge. Accumulated navigation
+ * votes cannot add coverage to the testimony used for attribution. */
+static inline void retain_tuple_support(const State *st, Cell *x, lp_id claim, int predicate,
+                                        double confidence, Bits covered){
     int coverage = bit_count_and(&covered, &st->open);
     int previous = bit_count_and(&x->evidence_support, &st->open);
     if (coverage < previous || (coverage == previous && predicate < x->evidence_predicate)) return;
@@ -232,6 +256,15 @@ static inline void note_tuple_evidence(const State *st, Cell *x, lp_id claim, lp
     x->evidence_support = covered;
     x->evidence_predicate = predicate;
     x->evidence_conf = confidence;
+}
+
+static inline void note_tuple_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
+                                      int lateral, int predicate, double confidence,
+                                      const lp_id *tuple, size_t n){
+    if (lateral || internal_head(st, &rel) || !(confidence > 0.0)) return;
+    Bits covered;
+    if (!tuple_support(st, &x->id, &via, tuple, n, &covered) && !predicate) return;
+    retain_tuple_support(st, x, claim, predicate, confidence, covered);
 }
 
 static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
@@ -345,6 +378,7 @@ static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
 /* Keep all directed readings allowed by the current firmware and
  * witness scope. No spelling transformation creates a form edge. */
 static inline void lp_program_index_occurrences(State *st){
+    st->witness_positions=index_witness_positions(st);
     st->occurrence_keys=lp_idmap_sized(sizeof(Bits));
     for (int j=0; j<st->nocc; j++) {
         for (int v=0; v<=!!st->has_occ_lower[j]; v++) {
@@ -402,20 +436,27 @@ static inline int is_neg_rel(const State *st, const lp_id *rel){
         if (lp_id_eq(&st->fw->id.negate_relation[i], rel)) return 1;
     return 0;
 }
-static inline int lp_is_internal_metadata_path(lp_text *c, const uint8_t *path, size_t path_len){
+static inline lp_id lp_metadata_tag(lp_text *c){
     static _Thread_local int init = 0;
     static _Thread_local lp_id tag = { { 0 } };
+    if (!init) {
+        tag = lp_text_decompose(c, (const uint8_t *)"compiled reference binding v1", 29, NULL, NULL).id;
+        init = 1;
+    }
+    return tag;
+}
+static inline int lp_is_metadata_path(const lp_id *tag, const uint8_t *path, size_t path_len){
     if (!path || !path_len) return 0;
     lp_path p = lp_path_of(path, path_len);
     if (p.n == 0) return 0;
     if (lp_path_said(p, 0) == LP_SAID_METADATA) return 1;
     if (p.n == 2 && lp_path_said(p, 0) == LP_SAID_TUPLE) return 1;
-    if (!init) {
-        tag = lp_text_decompose(c, (const uint8_t *)"compiled reference binding v1", 29, NULL, NULL).id;
-        init = 1;
-    }
     lp_id first = lp_path_id(p, 0);
-    return lp_id_eq(&first, &tag);
+    return lp_id_eq(&first, tag);
+}
+static inline int lp_is_internal_metadata_path(lp_text *c, const uint8_t *path, size_t path_len){
+    lp_id tag=lp_metadata_tag(c);
+    return lp_is_metadata_path(&tag,path,path_len);
 }
 /* UAX #29 lexical word test over Tier-0 flags across all scripts. */
 static inline int lp_is_uax29_word_atom_id(const lp_id *id){
@@ -483,8 +524,9 @@ static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v,
 typedef struct { lp_id id; double d; lp_id *v; int nv; } Curve;
 typedef struct { long strands; double force; Bits support; } HeadStat;
 typedef struct { lp_id id; int64_t times; int len; } Next;
-typedef struct { lp_id to; double w; } Hop_;
-typedef struct Adj_ { Hop_ *h; int n; size_t cap; int hub; } Adj;
+typedef struct { lp_id to; double w, cumulative; int tag; } Hop_;
+typedef struct Adj_ { Hop_ *h; int n; size_t cap; int complete; } Adj;
+void lp_program_walk_index(Adj *);
 
 enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND };
 enum { CH_STRAND, CH_WALK, CH_BESIDE };

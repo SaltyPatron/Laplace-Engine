@@ -557,8 +557,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             for (int z = 0; z < fd.n && !has_joint; z++) {
                 const Cell *cx = &fd.c[z];
                 if (!cx->has_r || cx->lateral_hop || !lp_program_is_realizable_answer_cell(st, hw, cx)) continue;
+                if (!(cx->evidence_conf > 0.0)) continue;
                 Bits jsup = cx->direct_support;
-                for (int w = 0; w < MAXOCC / 64; w++) jsup.w[w] |= cx->support.w[w];
+                for (int w = 0; w < MAXOCC / 64; w++) jsup.w[w] &= cx->evidence_support.w[w];
                 if (bit_count_and(&jsup, &init_operand_mask) == n_init_operands) has_joint = 1;
             }
             if (has_joint) need_scan = 0;

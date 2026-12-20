@@ -805,7 +805,8 @@ void resolve_prompt_langs(State *st, Field *fd){
                 if (!dup_h) {
                     double hw_w = sense[i].cc > 0.0 ? sense[i].cc : 1.0;
                     lp_reserve((void **)&ax->h, &ax->cap, (size_t)ax->n + 1, sizeof(Hop_));
-                    ax->h[ax->n++] = (Hop_){ parts[lx->concept], hw_w };
+                    ax->h[ax->n++] = (Hop_){ .to=parts[lx->concept], .w=hw_w };
+                    if (ax->complete) lp_program_walk_index(ax);
                 }
             }
         }
@@ -825,6 +826,7 @@ void state_free(State *st){
     for (size_t i=0; i<st->activities.n; i++) free(st->activities.v[i]);
     lp_vec_free(&st->activities);
     lp_idmap_free(st->occurrence_keys);
+    lp_idmap_free(st->witness_positions);
     lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
     free(st->salience_rows);
