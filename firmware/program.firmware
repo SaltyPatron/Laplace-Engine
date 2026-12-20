@@ -23,6 +23,13 @@
 #                              other paths. Neither control certifies the unrestricted optimum.
 #   top always | within N      whether the top of a set is taken every time, or how near a tie has to be before
 #                              another strand can be taken (the temperature of that choice)
+#   property LIST PREDICATE    In pull, a triple with a subject in this highway list assigns a value.
+#                              Keep the claim and value. Relate active carriers through the same
+#                              slot. The value alone supplies no onward relation to its other uses.
+#                              Reverse reads and independent paths to the same ID remain available.
+#   property LIST value:NAME   Match exactly the binary assignment [subject, NAME] in this domain.
+#   property LIST axis:N:TYPE  Bind the terminal of an aligned record when logical position N
+#                              (one-based, between subject and terminal) belongs to TYPE.
 #   refuse predicate NAME...   kinds of strand refused before they are scored
 #   refuse witness NAME...     claims only these witnesses hold: a witness by its source's name (in quotes where it has spaces)
 #   negate WORD...             words that flip polarity within a local scope
@@ -131,6 +138,22 @@ for pull
   # An occurrence relation may guide the search. Its endpoint in another
   # observation cannot by itself justify an answer about this occurrence.
   internal bank deprel vnrole
+  # cili/ili.recipe preserves RDF type in predicate position. wn-lmf.recipe
+  # declares lexicalized as a boolean. Sharing either value does not relate
+  # two senses. The binding applies only to triples on the ILI highway.
+  property ili a
+  property ili "is lexicalized"
+  # framenet.recipe aligns lexeme, POS and flags inside a lexical unit.
+  # axis:3:upos requires an actual POS at logical position three and
+  # a following value. A flag belongs to this record, not to every
+  # unrelated record whose terminal happens to contain the same bytes.
+  property fnlu axis:3:upos
+  # iso-639/iso-639-3.recipe encodes Scope (I M S) and Language_Type
+  # (C E H L S) as binary values. Both columns use S. The ordered
+  # pair preserves the classification. A bare letter in an unrelated
+  # tuple carries no such restriction, even when the bytes coincide.
+  property language value:I language value:M language value:S
+  property language value:C language value:E language value:H language value:L
   # Infer a possible activity from a class and a witnessed verb phrase.
   # Form, upward class edge, predicate membership and permitted activity heads.
   activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor

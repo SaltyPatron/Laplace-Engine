@@ -30,7 +30,10 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
      * activity test otherwise consumes the consensus match count. */
     LpSqlId sql=goal ? LP_SQL_CLAIMS_EACH_TO_GOAL :
         (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
+    const int trace=lp_program_cli_times && st->trace_out;
+    double started=trace ? now() : 0.0;
     PGresult *q=db_call(st->pg,sql,&args);
+    double received=trace ? now() : 0.0;
     args_free(&args);
     result.owner=q;
     result.n=PQntuples(q);
@@ -55,7 +58,15 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     }
     /* The named final hop counts cheaper competitors per source. Its
      * reduction is order independent and needs no intermediate sort. */
+    double decoded=trace ? now() : 0.0;
     if (!goal && result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
+    if (trace) {
+        double ordered=now();
+        size_t bytes=0;
+        for (int i=0;i<result.n;i++) bytes+=(size_t)result.rows[i].path_len;
+        fprintf(st->trace_out,"[TIME] endpoint_read keys=%d rows=%d path_bytes=%zu query=%.1fms decode=%.1fms order=%.1fms\n",
+                nk,result.n,bytes,(received-started)*1000,(decoded-received)*1000,(ordered-decoded)*1000);
+    }
     return result;
 }
 
@@ -80,6 +91,7 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
     double start=now();
     const lp_id tag=lp_metadata_tag(st->c);
     const Firmware *fw=st->fw;
+    const lp_highway *hw=fw->nproperty ? lp_highway_map(NULL) : NULL;
     int lanes=omp_get_max_threads();
     if (lanes>nh) lanes=nh;
     /* A width controls scheduling only. Cover the entire result even when
@@ -87,8 +99,8 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
     int block=1+(nh-1)/lanes;
     if (grain>0 && grain<block) block=grain;
     batch.rows=lp_zalloc((size_t)nh*sizeof *batch.rows);
-    int refused=0, accepted=0, workers=0, invalid=0;
-    #pragma omp parallel num_threads(lanes) reduction(+:refused,accepted,workers) reduction(|:invalid)
+    int refused=0, accepted=0, properties=0, workers=0, invalid=0;
+    #pragma omp parallel num_threads(lanes) reduction(+:refused,accepted,properties,workers) reduction(|:invalid)
     {
         int active=0;
         #pragma omp for schedule(static,block)
@@ -112,9 +124,12 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
             double weight=1.0;
             for (int j=0;j<fw->nweigh;j++)
                 if (fw->weigh[j]<weight && lp_path_middle_any(path,fw->id.weigh+j,1)) weight=fw->weigh[j];
-            batch.rows[r]=(Endpoint){.to=first?parts.obj:parts.subj,.relation=parts.rel,
-                .n=(int)parts.arity,.other=first?(int)parts.arity-1:0,
+            int other=first?(int)parts.arity-1:0;
+            batch.rows[r]=(Endpoint){.property=lp_property_edge(fw,hw,keys+s,&parts.rel,parts.arity,other,tuple_packed(path)),
+                .to=first?parts.obj:parts.subj,.relation=parts.rel,
+                .n=(int)parts.arity,.other=other,
                 .confidence=lp_confidence(&h[r].r,fw->k),.weight=weight};
+            properties+=batch.rows[r].property!=0;
             accepted++;
         }
         workers+=active;
@@ -122,8 +137,8 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
     if (invalid) st->path_error=1;
     batch.refused=refused;
     if (lp_program_cli_times && st->trace_out)
-        fprintf(st->trace_out,"[TIME] %s projection=%.1fms keys=%d rows=%d endpoints=%d workers=%d\n",
-                stage,(now()-start)*1000.0,nk,nh,accepted,workers);
+        fprintf(st->trace_out,"[TIME] %s projection=%.1fms keys=%d rows=%d endpoints=%d properties=%d workers=%d\n",
+                stage,(now()-start)*1000.0,nk,nh,accepted,properties,workers);
     return batch;
 }
 

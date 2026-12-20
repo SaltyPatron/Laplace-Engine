@@ -40,6 +40,9 @@ typedef struct {
     char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
     char refuse_predicate[FW_NAMES][96], refuse_witness[FW_NAMES][96]; int nrefuse_predicate, nrefuse_witness;
+    /* Alternating subject lists and property selectors. Pairs are checked
+     * together before the firmware is activated. */
+    char property[FW_NAMES][96]; int nproperty;
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
     char negate[FW_NAMES][96], negate_relation[FW_NAMES][96], scope_stop[FW_NAMES][96]; int nnegate, nnegate_relation, nscope_stop;
     char only_predicate[FW_NAMES][96]; int nonly_predicate;
@@ -57,6 +60,7 @@ typedef struct {
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
+    struct { const lp_list *subjects, *axis; size_t position; int binary; lp_id predicate; } slot[FW_NAMES/2];
     struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */

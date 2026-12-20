@@ -27,6 +27,7 @@ static void project_evidence(const State *st, Cell *value, const Cell *origin, l
     value->evidence_conf = conf;
     value->evidence_predicate = 0;
     value->lateral_hop = 0;
+    value->onward=ROUTE_OPEN;
     bit_union(st->pool, &value->direct_support, &origin->lexical_support);
     bit_union(st->pool, &value->support, &origin->lexical_support);
 }
@@ -122,7 +123,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     int m = 0;
     for (int z = 0; z < fd->n; z++) {
         Cell *x = &fd->c[z];
-        if (x->layer != round - 1 || x->hub || x->lateral_hop || !(x->force > 0) ||
+        if (x->layer != round - 1 || x->onward==ROUTE_PROPERTY || x->hub || x->lateral_hop || !(x->force > 0) ||
             (!x->segment && x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
             (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
              (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
@@ -282,6 +283,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
         int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
+        int was_property=x->onward==ROUTE_PROPERTY;
+        lp_note_onward(x,edge_lat,rn.property);
         note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
         if (!edge_lat && !flip && rn.n == 3 && other == 2 &&
             is_gloss_rel(st, &rel) && !internal_head(st, &rel))
@@ -308,7 +311,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (!is_new && x->layer < round &&
             (bit_count_and(&x->support, &LAYER_ANCHORS) > prev_anc ||
              bit_count_and(&x->direct_support, &LAYER_ANCHORS) > prev_danc ||
-             (prev_lat && !x->lateral_hop))) {
+             (prev_lat && !x->lateral_hop) || (was_property && x->onward==ROUTE_OPEN))) {
             x->layer = round;
             fresh_n++;
         }
@@ -349,6 +352,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 if (is_new_xa) { xa->layer = round; xa->lateral_hop = edge_lat; fresh_n++; }
                 else if (first_claim_xa) { xa->layer = round; xa->lateral_hop = edge_lat; }
                 else if (!edge_lat) xa->lateral_hop = 0;
+                lp_note_onward(xa,edge_lat,0);
                 xa->force = lp_cond_parallel(xa->force, arg_share); xa->routes[R_LAYER]++;
                 if (flip) {
                     bit_union(st->pool, &xa->support, &prop_nsup);

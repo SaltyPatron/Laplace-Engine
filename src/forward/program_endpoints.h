@@ -12,7 +12,7 @@ void release_endpoint_rows(EndpointRows *);
  * Consumers that need interior positions borrow the original packed path. */
 typedef struct {
     lp_id to, relation;
-    int n, other;
+    int n, other, property;
     double confidence, weight;
 } Endpoint;
 typedef struct { Endpoint *rows; int refused; } EndpointBatch;

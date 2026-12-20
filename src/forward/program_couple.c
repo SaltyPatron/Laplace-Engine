@@ -423,6 +423,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             x->force = lp_cond_parallel(x->force, step_g);
             x->routes[eff_kind]++;
             int edge_lat = ((rn.n == 2) || edge_lat_rel) && !has_pred_occ;
+            lp_note_onward(x,edge_lat,lp_property_edge(fw,hw,keys+s,&rel,rn.n,other,tuple_ids(rn.v,rn.n)));
             note_tuple_evidence(st, x, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
             if (is_new || first_claim) x->lateral_hop = edge_lat;
             else if (!edge_lat) x->lateral_hop = 0;
@@ -497,6 +498,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                     if (!edge_lat) bit_union(st->pool, &xa->direct_support, &pred_sup);
                     bit_union(st->pool, &xa->neg_support, &pred_nsup);
                 }
+                lp_note_onward(xa,edge_lat,0);
                 note_tuple_evidence(st, xa, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
                 if (!xa->has_r || conf > lp_confidence(&xa->r, fw->k)) {
                     xa->r = h[i].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[i].entity;
@@ -534,7 +536,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             x->segment = 1; x->tier = h[i].tier;
             x->routes[R_CONTAIN]++;
             if (is_new_obs && (!joint_obs || is_coord)) x->lateral_hop = 1;
-            else if (joint_obs && !is_coord) x->lateral_hop = 0;
+            else if (joint_obs && !is_coord) { x->lateral_hop = 0; x->onward=ROUTE_OPEN; }
             size_t plen = nv > 0 ? nv : (size_t)(obs_anchors > 0 ? obs_anchors : 1);
             double density = lp_clamp01((double)obs_anchors / (double)plen);
             double obs_g = lp_cond_series((joint_obs && !is_coord) ? 1.0 : fw->lambda, lp_cond_series(pull, density));
@@ -611,6 +613,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 }
                 x->force = lp_cond_parallel(x->force, step_g); x->routes[eff_kind]++;
                 int edge_lat = (rn.n == 2) || is_lateral_hop_rel(st, &rel);
+                lp_note_onward(x,edge_lat,lp_property_edge(fw,hw,hk+s,&rel,rn.n,other,tuple_ids(rn.v,rn.n)));
                 note_tuple_evidence(st, x, h2[i].entity, hk[s], rel, edge_lat, 0, conf, rn.v, rn.n);
                 if (occ >= 0) {
                     int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ is_neg_rel(st, &rel);
@@ -1009,7 +1012,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
                 for (size_t p = 0; p < prn.n; p++) {
                     if (p == 1 || lp_id_eq(&prn.v[p], &st->occ[piv_occ]) || lp_id_eq(&prn.v[p], &st->occ[p_occ]) || lp_id_eq(&prn.v[p], &st->prompt)) continue;
                     Cell *x = cell(fd, &prn.v[p]);
-                    x->layer = 0; x->lateral_hop = 0;
+                    x->layer = 0; x->lateral_hop = 0; x->onward=ROUTE_OPEN;
                     x->force = lp_cond_parallel(x->force, lp_cond_series(sc, pair_pull));
                     note_tuple_evidence(st, x, path->entity, st->occ[piv_occ], prn.v[1], 0, predicate, sc, prn.v, prn.n);
                     x->routes[R_CLAIM]++;
@@ -1022,7 +1025,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
                 continue;
             }
             Cell *x = cell(fd, &path->entity);
-            x->layer = 0; x->lateral_hop = 0; x->segment = 1; x->tier = path->tier;
+            x->layer = 0; x->lateral_hop = 0; x->onward=ROUTE_OPEN; x->segment = 1; x->tier = path->tier;
             size_t plen = prn.n;
             double dens = lp_clamp01(2.0 / (double)(plen >= 2 ? plen : 2));
             double pair_pull = lp_cond_parallel(st->role[piv_occ], st->role[p_occ]);

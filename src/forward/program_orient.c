@@ -217,7 +217,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         typedef struct { Bits sup, nsup, dsup; int bridge, lateral_hop; } ScanSource;
         typedef struct {
             lp_id target, entity, rel; lp_rating r; double g; Bits covered;
-            int source, coord, flip, is_bridge, lat, linked; uint32_t hops;
+            int source, coord, flip, is_bridge, lat, linked, property; uint32_t hops;
         } ScanPush;
         ScanPush *pushes = lp_zalloc((size_t)(nh ? nh : 1)*sizeof *pushes);
         ScanSource *parents = lp_zalloc((size_t)m * sizeof *parents);
@@ -261,6 +261,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             ScanPush *sp = &pushes[r];
             *sp = (ScanPush){
                 .target=rn.to, .source=e, .entity=hh[r].entity, .rel=rel, .r=rt, .g=cost,
+                .property=rn.property,
                 .flip=flip, .is_bridge=is_bridge, .lat=lat, .hops=at->hops+1
             };
             if (!lat && !flip && !internal_head(st,&rel) && endpoints.rows[r].confidence>0.0)
@@ -273,7 +274,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         release_endpoint_rows(&rows);
         int npush=0, nneed_h=0;
         for (int r=0; r<nh; r++) if (pushes[r].hops) {
-            if ((int)pushes[r].hops < fw->hops) nneed_h++;
+            if (!pushes[r].property && (int)pushes[r].hops < fw->hops) nneed_h++;
             if (npush!=r) pushes[npush]=pushes[r];
             npush++;
         }
@@ -287,7 +288,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             for (int i = 0; i < npush; i++) {
                 ScanPush *sp=pushes+i;
                 sp->coord=-1;
-                if ((int)sp->hops >= fw->hops) continue;
+                if (sp->property || (int)sp->hops >= fw->hops) continue;
                 /* The angle only orders an improved frontier entry. The
                  * incumbent cost/hops pair can only improve during reduction.
                  * Keep even dominated routes for the evidence folds below. */
@@ -322,11 +323,14 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             double h_est = fw->lambda * lp_clamp01(1.0 - lp_cond_parallel(ang_keep, c_ct));
             const lp_reached *parent = lp_frontier_find(fr, from);
             if (parent && !parent->closed) continue; /* superseded within this batch */
-            int improved = lp_frontier_reach(fr, &sp->target, from, &sp->entity, sp->g, h_est, sp->hops);
+            /* Fold terminal evidence without occupying the cost slot of
+             * an independent route that can continue to another edge. */
+            int improved = sp->property || lp_frontier_reach(fr, &sp->target, from, &sp->entity, sp->g, h_est, sp->hops);
             int before_cx = fd->n;
             Cell *cx = cell(fd, &sp->target); cx->routes[R_SCAN]++;
             double scan_g = lp_cond_series(exp(-sp->g), lp_spectral_basin_align(&st->spectral, &sp->target));
             cx->force = lp_cond_parallel(cx->force, scan_g);
+            lp_note_onward(cx,sp->lat,sp->property);
             int is_new_cx = (fd->n > before_cx);
             int first_claim_cx = (!cx->has_r && !cx->routes[R_CLAIM] && !cx->routes[R_LAYER] && cx->routes[R_SCAN] == 1);
             if (is_new_cx) { cx->lateral_hop = sp->lat; cx->layer = (int)sp->hops; }

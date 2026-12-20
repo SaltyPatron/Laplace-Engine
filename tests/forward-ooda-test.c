@@ -315,6 +315,52 @@ static void test_spectral_field(Firmware *fw){
     }
     free(st);
 }
+static lp_id first_live_id(const lp_highway *hw,const char *list){
+    const lp_list *l=lp_highway_list(hw,list);
+    assert(l);
+    for (uint32_t i=0;i<l->count;i++){
+        const lp_tier0_record *v=lp_highway_at(hw,l,i);
+        if (v) return v->id;
+    }
+    assert(0 && "empty highway list");
+    return (lp_id){0};
+}
+
+static void test_property_policy(const Firmware *fw,const lp_highway *hw,lp_text *text){
+    lp_id ili=first_live_id(hw,"ili"), unit=first_live_id(hw,"fnlu");
+    lp_id pos=first_live_id(hw,"upos");
+    lp_id a=lp_text_decompose(text,(const uint8_t *)"a",1,NULL,NULL).id;
+    lp_id lexical=lp_text_decompose(text,(const uint8_t *)"is lexicalized",14,NULL,NULL).id;
+    lp_id parts[]={ili,a,unit,pos};
+    assert(lp_property_edge(fw,hw,&ili,&a,3,2,tuple_ids(parts,3)));
+    assert(!lp_property_edge(fw,hw,&unit,&a,3,0,tuple_ids(parts,3)));
+    assert(!lp_property_edge(fw,hw,&ili,&a,4,3,tuple_ids(parts,4)));
+    parts[0]=unit;
+    assert(!lp_property_edge(fw,hw,&unit,&a,3,2,tuple_ids(parts,3)));
+    assert(!lp_property_edge(fw,hw,&unit,&a,4,3,tuple_ids(parts,4)));
+    parts[2]=pos;
+    parts[3]=ili;
+    assert(lp_property_edge(fw,hw,&unit,&a,4,3,tuple_ids(parts,4)));
+    assert(!lp_property_edge(fw,hw,&unit,&a,3,2,tuple_ids(parts,3)));
+    parts[0]=ili;
+    parts[1]=lexical;
+    assert(lp_property_edge(fw,hw,&ili,&lexical,3,2,tuple_ids(parts,3)));
+    parts[0]=first_live_id(hw,"language");
+    parts[1]=lp_ref_atom(T0,'L').id;
+    assert(lp_property_edge(fw,hw,parts,NULL,2,1,tuple_ids(parts,2)));
+    assert(!lp_property_edge(fw,hw,parts+1,NULL,2,0,tuple_ids(parts,2)));
+    parts[0]=unit;
+    assert(!lp_property_edge(fw,hw,parts,NULL,2,1,tuple_ids(parts,2)));
+    /* Order of evidence must never decide whether a value can be a pivot. */
+    Cell x={0};
+    lp_note_onward(&x,0,1);
+    lp_note_onward(&x,1,0);
+    assert(x.onward==ROUTE_PROPERTY);
+    lp_note_onward(&x,0,0);
+    lp_note_onward(&x,0,1);
+    assert(x.onward==ROUTE_OPEN);
+}
+
 static void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *text = lp_text_new(T0);
@@ -335,6 +381,7 @@ static void test_predicate_policy(void){
     assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
     state->fw = fw;
     test_spectral_field(fw);
+    test_property_policy(fw,hw,text);
     /* The same operand must survive a change in its neighbours' mean.
      * Explicit firmware eligibility and caller work limits stay distinct. */
     double original_floor = fw->salience_floor;

@@ -64,6 +64,8 @@ typedef struct {
     int evidence_predicate;
     lp_rating r;
     int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes;
+    /* How this cell was reached, independently of which standing wins. */
+    enum { ROUTE_UNSET, ROUTE_PROPERTY, ROUTE_OPEN } onward;
     int layer;
     lp_id first_head, *more_heads;
     size_t nheads, head_capacity;
@@ -534,6 +536,39 @@ static inline int is_gloss_rel(const State *st, const lp_id *rel){
     }
     return 0;
 }
+/* A declared property describes its subject. Its value may still answer
+ * a question or be named directly. The restriction belongs to this
+ * directed assignment, never the identity or its global posting count. */
+static inline int lp_property_edge(const Firmware *fw,const lp_highway *hw,
+                                   const lp_id *subject,const lp_id *rel,size_t n,int other,TupleRuns tuple){
+    if (!fw->nproperty || n<2 || other<0 || (size_t)other+1!=n) return 0;
+    for (int i=0;i<fw->nproperty/2;i++) {
+        size_t pos=fw->slot[i].position;
+        if (fw->slot[i].binary) {
+            if (n!=2 || !tuple.count) continue;
+            lp_id value=tuple_key(tuple,tuple.count-1);
+            if (!lp_id_eq(&fw->slot[i].predicate,&value)) continue;
+        } else if (!pos) {
+            if (n!=3 || !lp_id_eq(&fw->slot[i].predicate,rel)) continue;
+        } else if (pos>=n) continue;
+        if (lp_highway_slot(hw,fw->slot[i].subjects,subject)<0) continue;
+        if (!pos) return i+1;
+        /* Axis ordinals are logical and one-based. A repeated packed
+         * vertex can span the tested position without being expanded. */
+        for (size_t v=0;v<tuple.count;v++) {
+            size_t run=tuple_repeats(tuple,v);
+            if (pos>run) { pos-=run; continue; }
+            lp_id id=tuple_key(tuple,v);
+            if (lp_highway_slot(hw,fw->slot[i].axis,&id)>=0) return i+1;
+            break;
+        }
+    }
+    return 0;
+}
+static inline void lp_note_onward(Cell *cell,int lateral,int property){
+    if (!lateral && cell->onward!=ROUTE_OPEN)
+        cell->onward=property ? ROUTE_PROPERTY : ROUTE_OPEN;
+}
 static inline int is_lateral_hop_rel(const State *st, const lp_id *rel){
     if (!st || !rel || !st->fw) return 0;
     for (int i = 0; i < st->nocc; i++) if (lp_id_eq(&st->occ[i], rel)) return 0;
@@ -654,6 +689,7 @@ typedef struct {
     double w, cumulative;
     uint32_t arity, position;
     int tag;
+    uint32_t property; /* stable rule, independent of each walk's transient slot index */
 } Hop_;
 typedef struct Adj_ { Hop_ *h; int n; size_t cap; int complete, indexed; } Adj;
 void lp_program_walk_index(Adj *);

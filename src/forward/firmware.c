@@ -45,14 +45,29 @@ static int names_chk(char (*into)[96], int *n, int cap, const char *path, int li
     while ((tok = strtok(NULL, " \t\r\n"))) {
         if (tok[0] == '#') break;
         if (*n >= cap) return fw_fail(err, err_cap, 2, "%s:%d: more names than a firmware holds (%d)\n", path, line, cap);
-        if (tok[0] == '"') {
-            char nm[96]; size_t l = (size_t)snprintf(nm, sizeof nm, "%s", tok + 1);
-            while ((!l || nm[l - 1] != '"') && (tok = strtok(NULL, " \t\r\n")))
-                l += (size_t)snprintf(nm + l, l < sizeof nm ? sizeof nm - l : 0, " %s", tok);
-            if (l && l < sizeof nm && nm[l - 1] == '"') nm[--l] = 0;
-            snprintf(into[(*n)++], 96, "%s", nm); any = 1; continue;
+        /* The destination is the firmware ABI field. Never truncate an
+         * identity or use snprintf's would-have-written size as an index. */
+        int quoted = tok[0]=='"';
+        if (quoted) tok++;
+        size_t used=0;
+        for (;;) {
+            size_t len=strlen(tok);
+            int done=!quoted || (len && tok[len-1]=='"');
+            if (done && quoted) len--;
+            size_t space=used!=0;
+            if (used+space+len>=sizeof *into)
+                return fw_fail(err,err_cap,2,"%s:%d: name exceeds firmware field\n",path,line);
+            if (space) into[*n][used++]=' ';
+            memcpy(into[*n]+used,tok,len);
+            used+=len;
+            if (done) break;
+            tok=strtok(NULL," \t\r\n");
+            if (!tok) return fw_fail(err,err_cap,2,"%s:%d: unterminated name\n",path,line);
         }
-        snprintf(into[(*n)++], 96, "%s", tok); any = 1;
+        if (!used) return fw_fail(err,err_cap,2,"%s:%d: empty name\n",path,line);
+        into[*n][used]=0;
+        (*n)++;
+        any=1;
     }
     if (!any) return fw_fail(err, err_cap, 2, "%s:%d: nothing is named\n", path, line);
     return 0;
@@ -171,6 +186,13 @@ static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap,
                 rc = names_chk(fw.agreement, &fw.nagreement, FW_NAMES, fw.path, line, err, err_cap);
                 if (!rc && (!fw.nagreement || fw.nagreement%2))
                     rc = fw_fail(err, err_cap, 2, "%s:%d: agreement requires attribute and value pairs\n", fw.path, line);
+            }
+        } else if (!strcmp(tok, "property")) {
+            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: property requires for pull\n",fw.path,line);
+            else {
+                rc=names_chk(fw.property,&fw.nproperty,FW_NAMES,fw.path,line,err,err_cap);
+                if (!rc && fw.nproperty%2)
+                    rc=fw_fail(err,err_cap,2,"%s:%d: property requires highway list and predicate pairs\n",fw.path,line);
             }
         } else if (!strcmp(tok, "internal")) {
             v = strtok(NULL, " \t\r\n");
@@ -481,6 +503,27 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     for (int i = 0; i < fw->nrefuse_predicate; i++) fw->id.refuse[i] = NAMED(fw->refuse_predicate[i]);
     for (int i = 0; i < fw->nonly_predicate; i++) fw->id.only[i] = NAMED(fw->only_predicate[i]);
     for (int i = 0; i < fw->nrefuse_witness; i++) fw->id.refuse_witness[i] = NAMED(fw->refuse_witness[i]);
+    for (int i=0;!rc && i<fw->nproperty;i+=2) {
+        const lp_highway *hw=lp_highway_map(NULL);
+        int slot=i/2;
+        const char *spec=fw->property[i+1];
+        fw->slot[slot].subjects=hw ? lp_highway_list(hw,fw->property[i]) : NULL;
+        if (!fw->slot[slot].subjects)
+            rc=fw_fail(err,err_cap,2,"%s: unknown property subject list %s\n",fw->path,fw->property[i]);
+        else if (!strncmp(spec,"axis:",5)) {
+            char *end=NULL;
+            long pos=strtol(spec+5,&end,10);
+            if (pos<2 || pos>=INT_MAX || !end || *end!=':' ||
+                !(fw->slot[slot].axis=lp_highway_list(hw,end+1)))
+                rc=fw_fail(err,err_cap,2,"%s: expected axis:POSITION:LIST, got %s\n",fw->path,spec);
+            else fw->slot[slot].position=(size_t)pos;
+        } else {
+            fw->slot[slot].binary=!strncmp(spec,"value:",6);
+            if (fw->slot[slot].binary) spec+=6;
+            if (!*spec) rc=fw_fail(err,err_cap,2,"%s: empty property value\n",fw->path);
+            else rc=firmware_name_chk(c,fw,spec,&fw->slot[slot].predicate,err,err_cap);
+        }
+    }
     for (int i = 0; !rc && i < fw->nlateral_relation; i++) rc = firmware_name_chk(c, fw, fw->lateral_relation[i], &fw->id.lateral[i], err, err_cap);
     for (int i = 0; i < fw->nnegate; i++) fw->id.negate[i] = NAMED(fw->negate[i]);
     for (int i = 0; !rc && i < fw->nnegate_relation; i++) rc = firmware_name_chk(c, fw, fw->negate_relation[i], &fw->id.negate_relation[i], err, err_cap);
@@ -604,6 +647,7 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("refuse_predicate", fw.refuse_predicate, fw.nrefuse_predicate);
     json_str_list("only_predicate", fw.only_predicate, fw.nonly_predicate);
     json_str_list("refuse_witness", fw.refuse_witness, fw.nrefuse_witness);
+    json_str_list("property", fw.property, fw.nproperty);
     json_str_list("lateral_relation", fw.lateral_relation, fw.nlateral_relation);
     json_str_list("negate", fw.negate, fw.nnegate);
     json_str_list("negate_relation", fw.negate_relation, fw.nnegate_relation);

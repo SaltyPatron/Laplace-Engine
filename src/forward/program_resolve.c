@@ -833,6 +833,7 @@ void resolve_prompt_langs(State *st, Field *fd){
             }
             cx->layer = 0;
             cx->lateral_hop = 0;
+            cx->onward = ROUTE_OPEN;
             cx->inlang = 1;
             cx->force = lp_cond_parallel(cx->force, sense[i].force);
             if (sense[i].uses > cx->best_uses) cx->best_uses = sense[i].uses;

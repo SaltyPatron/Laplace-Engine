@@ -592,7 +592,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     lp_id *centre = lp_alloc((size_t)st->nocc * sizeof *centre);
     for (int i = 0; i < st->nocc; i++) {
         capped |= bind[i].capped;
-        if (bind[i].choice >= 0 && bit_test(&st->open, i)) centre[ncentre++] = fd.c[bind[i].choice].id;
+        if (bind[i].choice >= 0 && bit_test(&st->open, i)) {
+            const Cell *reading=fd.c+bind[i].choice;
+            /* An assigned value can answer the occurrence. Start a further
+             * search from its actual origin unless it has a route of its own. */
+            centre[ncentre++] = reading->onward==ROUTE_PROPERTY ? st->occ[i] : reading->id;
+        }
     }
     free(R.cand); free(R.first);
 
