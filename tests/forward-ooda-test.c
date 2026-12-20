@@ -508,7 +508,7 @@ static AbiVtable load_abi_dll(const char *path){
 
 /* Read-only comparison against a selected installed or candidate DLL.
  * Never pass a database credential in argv or return private text. */
-static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset, const char *witness){
+static int abi_read(const char *library, const char *session, const char *prompt, int32_t preset, const char *witness, const char *history){
     lp_id id;
     if (witness && (strlen(witness) != 32 || !lp_id_unhex(witness, &id))) return 2;
     LpEngineAuthorityScope scope = { .witnesses=&id, .nwitnesses=1, .scoped=1,
@@ -523,6 +523,14 @@ static int abi_read(const char *library, const char *session, const char *prompt
     if (!witness && preset == LP_ENVELOPE_STANDARD) env.max_wall_us = 10000000;
     LpEngineTurnRequest req = { .user="transfer-check", .session=session, .prompt=prompt, .authority=witness ? &scope : NULL,
         .firmware_path=firmware_path(), .read_only=1, .seed=1, .temperature=-1, .envelope=&env };
+    LpEngineChatMessage messages[] = {
+        { .role="user", .content=history }, { .role="user", .content=prompt }
+    };
+    if (history) {
+        req.messages = messages;
+        req.nmessages = 2;
+        req.envelope = NULL;
+    }
     LpEngineTurnResponse out = {0};
     int rc = 0;
     for (int i = 0; i < (witness ? 2 : 1); i++) {
@@ -1459,9 +1467,10 @@ int main(int argc, char **argv){
     int policy_only = argc == 2 && !strcmp(argv[1], "--predicate-policy");
     int read_standard = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read");
     int read_unlimited = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read-unlimited");
+    int read_history = argc == 6 && !strcmp(argv[1], "--abi-read-history");
     /* A malformed read command must never fall through into fixture writes. */
-    if (argc > 1 && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited) {
-        fputs("Expected --offline, --export-scope, --predicate-policy, --chess-only, or --abi-read[-unlimited] library session prompt [witness]\n", stderr);
+    if (argc > 1 && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
+        fputs("Expected --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history library session prompt history\n", stderr);
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1470,8 +1479,9 @@ int main(int argc, char **argv){
     table_init();
     ctx_open(1);
 
-    if (read_standard || read_unlimited)
-        return abi_read(argv[2], argv[3], argv[4], read_unlimited ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD, argc == 6 ? argv[5] : NULL);
+    if (read_standard || read_unlimited || read_history)
+        return abi_read(argv[2], argv[3], argv[4], read_unlimited ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD,
+                        !read_history && argc == 6 ? argv[5] : NULL, read_history ? argv[5] : NULL);
     if (export_scope) {
         AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
         return test_abi_export_scope(&abi);

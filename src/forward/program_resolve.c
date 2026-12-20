@@ -790,6 +790,12 @@ void resolve_prompt_langs(State *st, Field *fd){
 
 void state_free(State *st){
     if (!st) return;
+    lp_vec_free(&st->disc);
+    lp_vec_free(&st->traj);
+    lp_vec_free(&st->pass);
+    lp_vec_free(&st->emitted);
+    lp_vec_free(&st->emitted_claims);
+    lp_vec_free(&st->emitted_parts);
     for (size_t i=0; i<st->activities.n; i++) free(st->activities.v[i]);
     lp_vec_free(&st->activities);
     lp_idmap_free(st->forms);

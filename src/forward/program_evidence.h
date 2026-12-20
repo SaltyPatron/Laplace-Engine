@@ -6,7 +6,9 @@
 typedef struct {
     lp_id id, a, rel, b;
     double confidence, policy_weight;
+    size_t bridge; /* one-based index, zero for a direct claim */
 } Strand;
+typedef struct { Strand source, peer; } LexicalBridge;
 typedef lp_vec(Strand) Strands;
 typedef struct {
     const Strand *label, *role, *class_link, *mapping;
@@ -18,6 +20,7 @@ typedef struct {
     const lp_bank *upos;
     const lp_highway *hw;
     Strands lemmas, senses, slots, links, predicates, mappings, pairs, annotations;
+    lp_vec(LexicalBridge) bridges;
     lp_id focus_claim;
     lp_vec(RolePath) roles;
     int exhausted, saturated;
@@ -59,7 +62,9 @@ static inline void collect(Evidence *e, lp_idmap *keys, const lp_id *rel, Strand
     if (!nk || (rel && !allowed(e, *rel)) || !room(e)) return;
     int nh = 0;
     int *hub = calloc((size_t)nk * 2, sizeof *hub);
-    Hold *h = holds_relations_scoped(st->pg, lp_idmap_keys(keys), nk, rel, st->fw->fan,
+    /* Saturating a frame operand can hide the only valid binding or its
+     * competitor. A frame requires the full relation intersection. */
+    Hold *h = holds_relations_scoped(st->pg, lp_idmap_keys(keys), nk, rel, e->schema ? -1 : st->fw->fan,
         st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
     for (int i = 0; i < nk; i++) if (hub[i*2]) e->saturated = 1;
@@ -73,7 +78,7 @@ static inline void collect(Evidence *e, lp_idmap *keys, const lp_id *rel, Strand
         double w = strand_weight(st->fw, st->fw->id.weigh, v, (int)p.n);
         if (!(w > 0)) continue;
         Strand x = { h[i].entity, v[0], p.n == 3 ? v[1] : (lp_id){{0}}, v[p.n-1],
-                     lp_confidence(&h[i].r, st->fw->k), w };
+                     lp_confidence(&h[i].r, st->fw->k), w, 0 };
         lp_push(dest, x);
     }
     free(hub);
@@ -83,7 +88,7 @@ static inline void remember_annotation(Evidence *e,lp_id claim, const lp_rating 
     Strand s={.id=claim,.confidence=lp_confidence(rating,e->st->fw->k),.policy_weight=1};
     lp_push(&e->annotations,s);
 }
-static inline void probe(Evidence *e, lp_id *ids, int n, uint8_t *yes){
+static inline void probe(Evidence *e, const lp_id *ids, int n, uint8_t *yes){
     State *st = e->st;
     memset(yes, 0, (size_t)n);
     if (!n || !room(e)) return;

@@ -10,9 +10,11 @@ Ref lp_program_session_handle(const char *user, const char *session, Ref *who){
 }
 
 Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *handle, int *nturn, int *ordinal){
-    int have[3] = { 2, 0, 0 }, n = 0, cap = 0, kept = 0;
+    int have[3] = { 2, 0, 0 }, n = 0, kept = 0;
     lp_id part[3] = { *handle, *handle, *handle };
-    Claim *tc = claims_like(pg, part, have, fw->fan, fw->k, &n, &cap);
+    /* Session membership is an exact read. Ranking by confidence before
+     * looking up positions can drop the most recent turn. */
+    Claim *tc = claims_like(pg, part, have, -1, fw->k, &n, NULL);
     positions_of(pg, tc, n); lp_sort(tc, (size_t)n, sizeof(Claim), claim_by_position);
     *ordinal = 1;
     for (int i = 0; i < n; i++) {
@@ -83,6 +85,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
     fputs(",\"user\":", R); lp_fput_json(R, user); fputs(",\"session\":", R); lp_fput_json(R, session);
     fprintf(R, ",\"ordinal\":%d,\"turns_before\":%d", ordinal, nturn);
     if (st) {
+        fprintf(R, ",\"discourse_count\":%zu", st->disc.n);
         if (st->witness_scoped) fprintf(R, ",\"scope_count\":%d", st->nwitness_scope);
         fputs(",\"elect\":[", R);
         for (int i = 0; i < st->fw->nelect; i++) {
@@ -465,8 +468,8 @@ int cmd_turn(int argc, char **argv){
     if (show_times || os_config()->times) setvbuf(stdout, NULL, _IONBF, 0);
 
     int unbounded = want_unbounded || os_config()->unbounded;
-    lp_envelope cli_env = lp_envelope_preset(unbounded
-                                            ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD);
+    lp_envelope cli_env = unbounded ? lp_envelope_preset(LP_ENVELOPE_UNLIMITED)
+                                    : lp_default_turn_envelope();
     if (cli_env.preset == LP_ENVELOPE_STANDARD) {
         cli_env.max_wall_us = 10000000;
         if (fw.emit > (int)cli_env.max_tokens_out) cli_env.max_tokens_out = (uint32_t)fw.emit;

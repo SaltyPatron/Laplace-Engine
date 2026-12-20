@@ -66,23 +66,17 @@ static double shape_measure(int shape, double shape_n, const double *a, size_t n
     }
 }
 
-int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve *near, int keep){
-    if (n < 2 || keep <= 0) return 0;
+static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result){
+    *result = NULL;
+    if (n < 2) return 0;
     const Firmware *fw = st->fw;
 
-    Hold *h = malloc(sizeof(Hold) * (size_t)(nh0 + fw->fan + 1));
+    Hold *h = malloc(sizeof(Hold) * (size_t)(nh0 ? nh0 : 1));
     if (nh0 > 0) memcpy(h, h0, sizeof(Hold) * (size_t)nh0);
     int nh = nh0;
-    int obs_in_h0 = 0;
-    for (int i = 0; i < nh0; i++) {
-        if (!h[i].claim && !lp_id_eq(&h[i].entity, &st->prompt) &&
-            !lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len))
-            obs_in_h0++;
-    }
-    int allow_knn = fw->nearest > 0 && obs_in_h0 < 4 && can_spend_probes(st, 4);
+    int allow_knn = fw->nearest > 0 && can_spend_probes(st, 4);
     if (allow_knn) {
-        /* The forward pass has already applied the caller's row budget to
-         * this copy of the firmware. Unlimited also has an envelope. */
+        /* GiST nomination width belongs to the active firmware. */
         int knn_k = fw->nearest;
         double *pc = malloc(sizeof(double) * 4 * (size_t)n);
         uint8_t *hc = malloc((size_t)n);
@@ -119,9 +113,10 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
             PQclear(q); args_free(&a);
             int ng = 0; Hold *g = nq ? paths_of(st->pg, gid, nq, &ng) : NULL;
             if (nq) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ng; }
-            for (int i = 0; i < ng; i++) {
-                if (nh < nh0 + fw->fan + 1) h[nh++] = g[i];
-                else free(g[i].path);
+            if (ng > 0) {
+                h = realloc(h, sizeof(Hold) * ((size_t)nh + ng));
+                memcpy(h + nh, g, sizeof(Hold) * (size_t)ng);
+                nh += ng;
             }
             free(g); free(gid);
         }
@@ -131,8 +126,9 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     lp_idmap *seen = lp_idmap_new();
     int *pick = malloc(sizeof(int) * (size_t)(nh ? nh : 1)), np_ = 0;
     lp_idmap *verts = lp_idmap_new();
-    int max_cand = fw->nearest > 0 ? fw->nearest : 256;
-    for (int i = 0; i < nh && np_ < max_cand; i++) {
+    /* nearest governs the GiST request. It cannot cut off trajectories
+     * already admitted through indexed containment. */
+    for (int i = 0; i < nh; i++) {
         if (h[i].claim || lp_id_eq(&h[i].entity, &st->prompt) ||
             lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len))
             continue;
@@ -147,11 +143,13 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     }
     lp_id **cv = malloc(sizeof(lp_id *) * (size_t)np_);
     int *cn = malloc(sizeof(int) * (size_t)np_);
+    size_t longest = 1;
     for (int c = 0; c < np_; c++) {
         const Hold *x = &h[pick[c]];
         size_t nv = lp_path_ids(x->path, (size_t)x->path_len, NULL, 0);
         cv[c] = malloc(sizeof(lp_id) * (nv ? nv : 1));
         cn[c] = (int)lp_path_ids(x->path, (size_t)x->path_len, cv[c], nv);
+        if (nv > longest) longest = nv;
         for (int k = 0; k < cn[c]; k++) { bool f; lp_idmap_put(verts, &cv[c][k], &f); }
     }
     for (int k = 0; k < n; k++) { bool f; lp_idmap_put(verts, &ids[k], &f); }
@@ -174,10 +172,10 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     }
     Curve *all = malloc(sizeof(Curve) * (size_t)(np_ ? np_ : 1));
     int na = 0;
-    double *b = malloc(sizeof(double) * 4 * 4096);
+    double *b = malloc(sizeof(double) * 4 * longest);
     for (int c = 0; c < np_ && npa >= 2; c++) {
         int m = 0;
-        for (int k = 0; k < cn[c] && m < 4096; k++) {
+        for (int k = 0; k < cn[c]; k++) {
             int64_t q = lp_idmap_find(verts, &cv[c][k]);
             if (q >= 0 && has[q]) { memcpy(b + 4 * m, xyz + 4 * q, 32); m++; }
         }
@@ -189,12 +187,14 @@ int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const 
     lp_sort(all, (size_t)na, sizeof(Curve), curve_order);
     int k = 0;
     for (int i = 0; i < na; i++) {
-        if (k < keep && isfinite(all[i].d)) near[k++] = all[i];
+        if (isfinite(all[i].d)) all[k++] = all[i];
         else free(all[i].v);
     }
+    if (k) *result = all;
+    else free(all);
     for (int c = 0; c < np_; c++) free(cv[c]);
     for (int i = nh0; i < nh; i++) free(h[i].path);
-    free(h); free(cv); free(cn); free(all); free(b); free(pa); free(xyz); free(has); free(pick);
+    free(h); free(cv); free(cn); free(b); free(pa); free(xyz); free(has); free(pick);
     lp_idmap_free(seen); lp_idmap_free(verts);
     return k;
 }
@@ -215,9 +215,9 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
     lp_idmap *obs = st->ctx_obs; Ids ids = { 0 };
     lp_idmap **km = calloc((size_t)(nk ? nk : 1), sizeof *km);
     int *kn = calloc((size_t)(nk ? nk : 1), sizeof(int));
-    for (int k = 0; k < nk; k++) {
-        int active = 0; for (int i = from; i < to && !active; i++) active = (at[i - from] == k);
-        if (active && !hub[2 * k + 1]) km[k] = lp_idmap_new();
+    for (int i = from; i < to; i++) {
+        int k = at[i - from];
+        if (k >= 0 && k < nk && !km[k] && !hub[2 * k + 1]) km[k] = lp_idmap_new();
     }
     for (int z = 0; z < nh; z++) {
         int k = h[z].src; if (k < 0 || k >= nk || !km[k] || h[z].claim) continue;
@@ -247,12 +247,11 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     Ids rn = { 0 };
-    int key_to_occ[MAXOCC * 3];
-    for (int k = 0; k < nk && k < MAXOCC * 3; k++) key_to_occ[k] = -1;
-
     if (kind == R_CLAIM && occ_of && nk > 0) {
+        int *key_to_occ = lp_alloc(sizeof(int) * (size_t)nk);
         int any_prompt_occ = 0;
-        for (int s = 0; s < nk && s < MAXOCC * 3; s++) {
+        for (int s = 0; s < nk; s++) {
+            key_to_occ[s] = -1;
             int o = of[s], occ = occ_of[o];
             if (occ >= 0 && occ < st->nocc) { key_to_occ[s] = occ; any_prompt_occ = 1; }
             else if (occ <= -1000) {
@@ -261,7 +260,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             }
         }
         if (any_prompt_occ)
-            lp_program_roles_fallback(st, h, nh, keys, key_to_occ, nk < MAXOCC * 3 ? nk : MAXOCC * 3);
+            lp_program_roles_fallback(st, h, nh, keys, key_to_occ, nk);
+        lp_free(key_to_occ);
     }
 
     int prompt_words = 0, prompt_anchors = 0;
@@ -301,8 +301,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         (*cnt)++;
     }
 
-    lp_id sense_claim[64], sense_target[64], sense_subj[64];
-    int nsense = 0;
+    typedef struct { lp_id target, subject; } SenseOrder;
+    lp_idmap *senses = lp_idmap_sized(sizeof(SenseOrder));
 
     for (int i = 0; i < nh; i++) {
         int s = h[i].src; if (s < 0 || s >= nk) continue;
@@ -359,11 +359,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
             if (is_sense_edge && (size_t)other == rn.n - 1) {
                 x->bridge = 1;
-                if (fw->order_witness && kind == R_CLAIM && nsense < 64) {
-                    sense_claim[nsense] = h[i].entity;
-                    sense_target[nsense] = rn.v[other];
-                    sense_subj[nsense] = rn.v[0];
-                    nsense++;
+                if (fw->order_witness && kind == R_CLAIM) {
+                    SenseOrder *order = lp_idmap_get(senses, &h[i].entity, NULL);
+                    *order = (SenseOrder){ rn.v[other], rn.v[0] };
                 }
             } else if (is_sense_edge && other == 0) {
                 x->bridge = 0;
@@ -558,11 +556,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
                 if (is_sense_edge && (size_t)other == rn.n - 1) {
                     x->bridge = 1;
-                    if (fw->order_witness && kind == R_CLAIM && nsense < 64) {
-                        sense_claim[nsense] = h2[i].entity;
-                        sense_target[nsense] = rn.v[other];
-                        sense_subj[nsense] = rn.v[0];
-                        nsense++;
+                    if (fw->order_witness && kind == R_CLAIM) {
+                        SenseOrder *order = lp_idmap_get(senses, &h2[i].entity, NULL);
+                        *order = (SenseOrder){ rn.v[other], rn.v[0] };
                     }
                 } else if (is_sense_edge && other == 0) {
                     x->bridge = 0;
@@ -595,19 +591,20 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         free(hk); free(hof);
     }
 
+    int nsense = (int)lp_idmap_count(senses);
     if (fw->order_witness && nsense >= 1 && st->pg && can_spend_probes(st, 3)) {
-        Claim sc[64];
+        Claim *sc = lp_zalloc(sizeof *sc * (size_t)nsense);
         for (int k = 0; k < nsense; k++) {
-            memset(&sc[k], 0, sizeof sc[k]);
-            sc[k].id = sense_claim[k];
-            sc[k].part = &sense_subj[k];
+            SenseOrder *order = lp_idmap_at(senses, (size_t)k);
+            sc[k].id = *lp_idmap_key(senses, (size_t)k);
+            sc[k].part = &order->subject;
             sc[k].np = 1;
         }
         positions_of(st->pg, sc, nsense);
         st->trips += 2; st->work.db_probes += 2;
         for (int k = 0; k < nsense; k++) {
             if (sc[k].position > 0) {
-                Cell *sx = cell_find(fd, &sense_target[k]);
+                Cell *sx = cell_find(fd, &((SenseOrder *)lp_idmap_at(senses, (size_t)k))->target);
                 if (sx) {
                     if (!sx->best_pos || sc[k].position < sx->best_pos) sx->best_pos = sc[k].position;
                     if (sc[k].position > 1) {
@@ -618,19 +615,23 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 }
             }
         }
+        lp_free(sc);
     }
+    lp_idmap_free(senses);
     lp_strmap_free(rel_deg);
     lp_vec_free(&rn);
 
     if (kind == R_CLAIM && occ_of && nk > 0) {
         int at[MAXOCC]; for (int i = 0; i < st->nocc; i++) at[i] = -1;
+        lp_idmap *index = lp_idmap_sized(sizeof(int));
+        for (int k = nk-1; k >= 0; k--) *(int *)lp_idmap_get(index, &keys[k], NULL) = k;
         for (int i = 0; i < st->nocc; i++) {
             if (!st->composed[i] || st->role[i] <= 0.0) continue;
-            for (int k = 0; k < nk; k++) if (lp_id_eq(&keys[k], &st->occ[i])) { at[i] = k; break; }
-            if (at[i] < 0 && st->has_occ_lower[i]) {
-                for (int k = 0; k < nk; k++) if (lp_id_eq(&keys[k], &st->occ_lower[i])) { at[i] = k; break; }
-            }
+            const int *k = lp_idmap_lookup(index, &st->occ[i]);
+            if (!k && st->has_occ_lower[i]) k = lp_idmap_lookup(index, &st->occ_lower[i]);
+            if (k) at[i] = *k;
         }
+        lp_idmap_free(index);
         lp_program_context_fill(st, 0, st->nocc, at, nk, h, nh, hub, keys);
         walk_seed_holds(st, keys, nk, h, nh, hub);
     }
@@ -651,7 +652,16 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
         if (nk) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
         couple_ingest_holds(st, fd, h, nh, hub, keys, of, nk, occ_of, kind);
-        int nn = keep > 0 ? shape_measured(st, ids, n, occ_of, h, nh, near, keep) : 0;
+        Curve *ranked = NULL;
+        int nn = keep > 0 ? shape_measured(st, ids, n, occ_of, h, nh, &ranked) : 0;
+        if (nn > 0) {
+            for (int i = 0; i < nn; i++) {
+                if (i < keep) near[i] = ranked[i];
+                else free(ranked[i].v);
+            }
+            free(ranked);
+            if (nn > keep) nn = keep;
+        }
         holds_free(h, nh); free(hub); free(keys); free(of);
         return nn;
     }
@@ -704,27 +714,35 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
     return nn;
 }
 
-int follows(State *st, Next *out, int cap){
+int follows(State *st, Next **result){
+    *result = NULL;
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
-    int from = st->ntraj > 24 ? st->ntraj - 24 : 0, n = st->ntraj - from;
+    int n = st->ntraj;
     if (n <= 0) return 0;
     Args a = { 0 };
-    arg_ids(&a, st->traj + from, (size_t)n);
+    arg_ids(&a, st->traj.v, (size_t)n);
     arg_i64(&a, (int64_t)st->fw->fan);
     if (st->witness_scoped) arg_ids(&a, st->witness_scope, (size_t)st->nwitness_scope);
     PGresult *q = call_st(st, st->witness_scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a);
+    /* Ordered longest suffix first. Keep the most specific count for
+     * each distinct successor without double counting shorter suffixes. */
+    Next *out = PQntuples(q) ? lp_alloc(sizeof *out * (size_t)PQntuples(q)) : NULL;
+    *result = out;
     int m = 0; lp_idmap *seen = lp_idmap_new();
-    for (int r = 0; r < PQntuples(q) && m < cap; r++) {
+    for (int r = 0; r < PQntuples(q); r++) {
         int len = col_i32(q, r, 1) - col_i32(q, r, 0) + 1;
         bool fresh; lp_idmap_put(seen, col_id(q, r, 2), &fresh); if (!fresh) continue;
-        out[m].id = *col_id(q, r, 2); out[m].times = (long)col_i64(q, r, 3); out[m].len = len; m++;
+        out[m].id = *col_id(q, r, 2); out[m].times = col_i64(q, r, 3); out[m].len = len; m++;
     }
     lp_idmap_free(seen); PQclear(q); args_free(&a);
     return m;
 }
 
-int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep){
-    if (n < 2 || keep <= 0) return 0;
+int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result){
+    *result = NULL;
+    if (n < 2 || st->fw->nearest <= 0) return 0;
+    if (occ_of && !os_config()->couple_sql)
+        return shape_measured(st, ids, n, occ_of, initial, nh_initial, result);
     const Firmware *fw = st->fw;
     if (!os_config()->couple_sql) {
         lp_id *keys = malloc(sizeof(lp_id) * (size_t)n); int nk = 0;
@@ -733,13 +751,13 @@ int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep){
         Hold *h = nk ? holds_capped_scoped(st->pg, keys, nk, fw->fan, 0, 2,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
         if (nk) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
-        int k = shape_measured(st, ids, n, NULL, h, nh, near, keep);
+        int k = shape_measured(st, ids, n, NULL, h, nh, result);
         holds_free(h, nh); free(hub); free(keys);
         return k;
     }
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
     Args a = { 0 }; arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
-    arg_i16(&a, (int16_t)fw->shape); arg_f64_bin(&a, fw->shape_n); arg_i32(&a, (int32_t)(keep + 4));
+    arg_i16(&a, (int16_t)fw->shape); arg_f64_bin(&a, fw->shape_n); arg_i32(&a, fw->nearest);
     if (st->witness_scoped) arg_ids(&a, st->witness_scope, (size_t)st->nwitness_scope);
     PGresult *q = call_st(st, st->witness_scoped ? LP_SQL_COUPLE_SCAN_SCOPED : LP_SQL_COUPLE_SCAN, &a);
     int m = PQntuples(q), nn = 0;
@@ -751,11 +769,9 @@ int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep){
         c->v = malloc(sizeof(lp_id) * (na ? na : 1)); c->nv = (int)lp_pg_ids_read(v, vl, c->v, na);
     }
     lp_sort(all, (size_t)nn, sizeof(Curve), curve_order);
-    int k = nn < keep ? nn : keep;
-    for (int i = 0; i < k; i++) near[i] = all[i];
-    for (int i = k; i < nn; i++) free(all[i].v);
-    free(all); PQclear(q); args_free(&a);
-    return k;
+    *result = all;
+    PQclear(q); args_free(&a);
+    return nn;
 }
 
 void context(State *st, int from, int to){

@@ -143,15 +143,15 @@ typedef struct {
     lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
     int8_t polarity[MAXOCC];
     lp_id role_read[MAXOCC], role_claim[MAXOCC]; double role_confidence[MAXOCC];
-    lp_id disc[MAXOCC]; int ndisc;
-    lp_id traj[4096]; int ntraj;
+    Ids disc;
+    Ids traj; int ntraj;
     Bits open;
     uint64_t trips;
     uint64_t admitted;
     uint64_t refused;
     uint8_t seed[32];
     int npos;
-    lp_id pass[4096]; int npass;
+    Ids pass, emitted, emitted_claims, emitted_parts;
     lp_id lang[8]; int nlang;
     long df[MAXOCC], df_max; int df_ready;
     lp_idmap *walk_at; int *walk_visits; size_t walk_cap; uint64_t walk_steps, walk_homes; int walk_read;
@@ -271,6 +271,14 @@ static inline double draw(const State *st, uint32_t a, uint32_t b, uint32_t c){
 static inline int envelope_hit(State *st){
     st->work.wall_us = (uint64_t)((now() - st->t_start_s) * 1e6);
     return st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE;
+}
+/* A local call without an explicit resource contract uses the firmware's
+ * search policy. Explicit API and tenant envelopes are passed through. */
+static inline lp_envelope lp_default_turn_envelope(void){
+    lp_envelope env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    env.max_db_probes = 0;
+    env.max_rows_scanned = 0;
+    return env;
 }
 static inline int can_spend_probes(State *st, uint64_t need){
     if (envelope_hit(st)) return 0;
@@ -405,9 +413,8 @@ static inline int lp_is_uax29_word_atom_id(const lp_id *id){
     return (gc && nd >= 0 && lp_flags_get(fl, (uint32_t)cp, gc) == (uint32_t)nd) ? 1 : 0;
 }
 static inline void pass_add(State *st, const lp_id *id){
-    if (st->npass >= 4096 || !lp_is_uax29_word_atom_id(id)) return;
-    if (st->npass && lp_id_eq(&st->pass[st->npass - 1], id)) return;
-    st->pass[st->npass++] = *id;
+    if (!lp_is_uax29_word_atom_id(id)) return;
+    lp_push(&st->pass,*id);
 }
 static inline double lp_mean_composed_role(const State *st){
     if (!st || st->nocc <= 0) return 0.0;
@@ -505,7 +512,7 @@ static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v,
 
 typedef struct { lp_id id; double d; lp_id *v; int nv; } Curve;
 typedef struct { long strands; double force; Bits support; } HeadStat;
-typedef struct { lp_id id; long times; int len; } Next;
+typedef struct { lp_id id; int64_t times; int len; } Next;
 typedef struct { lp_id to; double w; } Hop_;
 typedef struct Adj_ { Hop_ *h; int n; size_t cap; int hub; } Adj;
 
@@ -516,7 +523,7 @@ typedef struct {
     lp_id chain_claim;
     int kind, grounds, cont;
     double conf, hub, info_bits, force;
-    long times;
+    int64_t times;
     int occ, agree;
     long cooc, walk;
     Bits by[3];
@@ -569,9 +576,8 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
 void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
-int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve *near, int keep);
-int follows(State *st, Next *out, int cap);
-int shape_near(State *st, const lp_id *ids, int n, Curve *near, int keep);
+int follows(State *st, Next **result);
+int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);
 

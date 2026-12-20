@@ -19,7 +19,7 @@ typedef struct {
 typedef lp_vec(Frame) Frames;
 typedef struct {
     int word[MAXOCC], n, focus, passive, predicate, auxiliary;
-    lp_id predicate_id;
+    lp_id predicate_id, stem_claim;
     lp_id aux_claim, voice_claim, agent_claim, case_claim;
     lp_id det_claims[MAXOCC];
     int ndet;
@@ -35,79 +35,188 @@ static inline lp_id clause_pred_id(const State *st, const Clause *c){
     return !missing(c->predicate_id) ? c->predicate_id : (c->predicate >= 0 ? st->occ[c->predicate] : (lp_id){{0}});
 }
 
-/* When UAX #29 splits an agglutinative verb+auxiliary on a script transition
- * (e.g. Han+Hiragana "渡"+"した" where UD attests [渡し, VERB], or "受け"+"取"+"っ"+"たか"
- * where UD attests [受け取っ, VERB]), probe attested Tier-0 codepoint prefix compositions
- * ONLY across strictly contiguous prompt segments (zero whitespace separator between them). */
-static int resolve_agglutinative_predicate(Evidence *e, Clause *c){
-    State *st = e->st;
-    Reader *rd = st->rd;
-    const lp_tier0_record *verb_rec = lp_highway_at(e->hw, e->upos->list, LP_UPOS_SLOT_VERB);
-    if (!verb_rec || !rd || c->n < 2) return 0;
-    for (int start = 0; start <= c->n - 2; start++) {
-        int max_span = c->n - start;
-        if (max_span > 6) max_span = 6;
-        for (int span = max_span; span >= 2; span--) {
-            /* Only merge segments with no separator vertex between them in st->occ. */
-            int contiguous = 1;
-            for (int k = 1; k < span; k++) {
-                if (c->word[start + k] != c->word[start + k - 1] + 1) { contiguous = 0; break; }
-            }
-            if (!contiguous) continue;
-            /* Never swallow an ADP postposition or focus interrogative into a verb stem. */
-            int has_nonverb_part = 0;
-            for (int k = 0; k < span; k++) {
-                int o = c->word[start + k];
-                if (o == c->focus || tag(e, o, LP_UPOS_SLOT_ADP) || tag(e, o, LP_UPOS_SLOT_PUNCT)) {
-                    has_nonverb_part = 1;
-                    break;
+/* A predicate split across adjacent UAX segments has the same codepoint
+ * composition as the recorded form. Build candidates locally from the
+ * actual prompt. Each consumed segment must contribute to that stem. */
+typedef struct {
+    size_t test;
+    lp_id stem;
+    int clause, start, end;
+} Stem;
+static void resolve_predicates(Evidence *e, Clause *cs, int nc){
+    State *st=e->st;
+    const lp_tier0_record *verb=lp_highway_at(e->hw,e->upos->list,LP_UPOS_SLOT_VERB);
+    lp_idmap *tests=lp_idmap_new();
+    lp_vec(Stem) stems={0};
+    Ids cps={0};
+    for (int k=0;k<nc;k++) {
+        Clause *c=&cs[k];
+        int pos=-1, negative=0;
+        for (int j=0;j<c->n;j++) {
+            int o=c->word[j];
+            negative |= st->polarity[o]<0;
+            if (tag(e,o,LP_UPOS_SLOT_VERB)) pos=j;
+        }
+        if (negative) continue;
+        if (pos>=0) {
+            c->predicate=c->word[pos];
+            c->predicate_id=st->occ[c->predicate];
+            if (!(pos && c->word[pos-1]+1==c->predicate) &&
+                !(pos+1<c->n && c->word[pos+1]==c->predicate+1)) continue;
+        }
+        if (!verb || !st->prompt_text) continue;
+        for (int start=0;start+1<c->n;start++) {
+            if (c->word[start]+1!=c->word[start+1]) continue;
+            cps.n=0;
+            for (int j=start;j<c->n;j++) {
+                int o=c->word[j];
+                if ((j>start && o!=c->word[j-1]+1) || o==c->focus ||
+                    tag(e,o,LP_UPOS_SLOT_ADP) || tag(e,o,LP_UPOS_SLOT_PUNCT)) break;
+                size_t at=st->occ_off[o], end=at+st->occ_len[o];
+                if (end<=at || end>st->prompt_len ||
+                    (j>start && st->occ_off[o-1]+st->occ_len[o-1]!=at)) break;
+                uint32_t cp;
+                while (at<end && lp_utf8_next(st->prompt_text,end,&at,&cp)) {
+                    lp_id scalar;
+                    lp_id_codepoint(cp,&scalar);
+                    lp_push(&cps,scalar);
+                    if (j==start) continue;
+                    Stem s={.clause=k,.start=start,.end=j};
+                    lp_id_compose(cps.v,cps.n,&s.stem);
+                    lp_id claim=pair_id(s.stem,verb->id);
+                    s.test=lp_idmap_put(tests,&claim,NULL);
+                    lp_push(&stems,s);
                 }
-            }
-            if (has_nonverb_part) continue;
-            lp_id cps[64];
-            size_t ncp = 0;
-            int valid = 1;
-            for (int k = 0; k < span && valid; k++) {
-                lp_id tid = st->occ[c->word[start + k]];
-                int64_t cp = lp_tier0_codepoint(lp_tier0_map(NULL), &tid);
-                if (cp >= 0) {
-                    if (ncp >= 64) { valid = 0; break; }
-                    cps[ncp++] = tid;
-                } else {
-                    lp_id sub[32];
-                    size_t ns = reader_parts(rd, &tid, sub, 32);
-                    if (!ns || ns > 32 || ncp + ns > 64) { valid = 0; break; }
-                    for (size_t s = 0; s < ns; s++) cps[ncp++] = sub[s];
-                }
-            }
-            if (!valid || ncp < 2) continue;
-            lp_id tests[64];
-            lp_id stems[64];
-            int nt = 0;
-            for (size_t k = ncp; k >= 2 && nt < 64; k--) {
-                if (ncp - k > 4) break;
-                lp_id stem;
-                lp_id_compose(cps, k, &stem);
-                stems[nt] = stem;
-                tests[nt++] = pair_id(stem, verb_rec->id);
-            }
-            if (!nt) continue;
-            uint8_t ok[64];
-            probe(e, tests, nt, ok);
-            for (int t = 0; t < nt; t++) {
-                if (!ok[t]) continue;
-                /* Collapse the contiguous verb+inflection span into a single predicate slot at `start`. */
-                c->predicate = c->word[start];
-                c->predicate_id = stems[t];
-                int tail = start + span;
-                int keep = start + 1;
-                for (int r = tail; r < c->n; r++) c->word[keep++] = c->word[r];
-                c->n = keep;
-                return 1;
             }
         }
     }
-    return 0;
+    lp_vec_free(&cps);
+    size_t count=lp_idmap_count(tests);
+    if (count) {
+        const lp_id *keys=lp_idmap_keys(tests);
+        uint8_t *ok=lp_alloc(count);
+        for (size_t at=0;at<count;) {
+            size_t len=count-at;
+            if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
+            probe(e,keys+at,(int)len,ok+at);
+            at+=len;
+        }
+        /* Preserve leftmost, then longest, only after all tests. */
+        size_t best[MAXOCC]={0};
+        for (size_t i=0;i<stems.n;i++) {
+            Stem *s=stems.v+i;
+            size_t *b=best+s->clause;
+            if (ok[s->test] && (!*b || stems.v[*b-1].start==s->start)) *b=i+1;
+        }
+        for (int k=0;k<nc;k++) if (best[k]) {
+            Stem *s=stems.v+best[k]-1;
+            Clause *c=cs+k;
+            c->predicate=c->word[s->start];
+            c->predicate_id=s->stem;
+            c->stem_claim=keys[s->test];
+            memmove(c->word+s->start+1,c->word+s->end+1,(size_t)(c->n-s->end-1)*sizeof(int));
+            c->n-=s->end-s->start;
+        }
+        lp_free(ok);
+    }
+    lp_idmap_free(tests);
+    lp_vec_free(&stems);
+}
+
+/* Join source lexicalizations to peer lexicalizations by the configured
+ * concept slot. A path containing a concept nominates a tuple. Both typed
+ * sense links still need positive scoped testimony. */
+typedef lp_vec(size_t) Indices;
+static void free_indices(lp_idmap *m){
+    for (size_t i=0;i<lp_idmap_count(m);i++) {
+        Indices *v=lp_idmap_at(m,i);
+        lp_vec_free(v);
+    }
+    lp_idmap_free(m);
+}
+static void index_peer_senses(Evidence *e, const lp_list *pb, lp_idmap *words, lp_idmap *senses){
+    State *st=e->st;
+    const Lexicalization *lx=&st->lexical;
+    if (!pb || missing(lx->sense) || lx->np!=3 || lx->concept<1 || lx->concept>2 ||
+        lx->lang<1 || lx->lang>2 || lx->concept==lx->lang) return;
+    lp_idmap *direct=lp_idmap_new(), *unmapped=lp_idmap_new();
+    for (size_t i=0;i<e->senses.n;i++) {
+        const Strand *s=e->senses.v+i;
+        if (lp_idmap_find(senses,&s->b)>=0) lp_idmap_put(direct,&s->a,NULL);
+    }
+    for (size_t i=0;i<lp_idmap_count(words);i++) {
+        const lp_id *w=lp_idmap_key(words,i);
+        if (lp_idmap_find(direct,w)<0) lp_idmap_put(unmapped,w,NULL);
+    }
+    lp_idmap_free(direct);
+    Strands src={0}, peers={0}, roles={0};
+    collect(e,unmapped,&lx->sense,&src);
+    lp_idmap *tuples=lp_idmap_new();
+    for (size_t i=0;i<src.n;i++)
+        if (lp_idmap_find(unmapped,&src.v[i].a)>=0) lp_idmap_put(tuples,&src.v[i].b,NULL);
+    lp_idmap *by_concept=lp_idmap_sized(sizeof(Indices));
+    if (lp_idmap_count(tuples) && room(e)) {
+        uint64_t prev=reader_trips(st->rd);
+        reader_prefetch_direct(st->rd,lp_idmap_keys(tuples),lp_idmap_count(tuples));
+        for (size_t i=0;i<src.n;i++) {
+            const Strand *s=src.v+i;
+            lp_id parts[3];
+            if (lp_idmap_find(unmapped,&s->a)<0 || reader_parts(st->rd,&s->b,NULL,0)!=3 ||
+                reader_parts(st->rd,&s->b,parts,3)!=3 || !eq(parts[0],s->a)) continue;
+            Indices *indices=lp_idmap_get(by_concept,&parts[lx->concept],NULL);
+            lp_push(indices,i);
+        }
+        uint64_t trips=reader_trips(st->rd)-prev;
+        st->trips+=trips; st->work.db_probes+=trips;
+    }
+    lp_idmap_free(unmapped); lp_idmap_free(tuples);
+    typedef struct { lp_id word, concept; } Lexeme;
+    lp_idmap *peer_tuples=lp_idmap_sized(sizeof(Lexeme));
+    if (lp_idmap_count(by_concept) && room(e)) {
+        int nh=0;
+        Hold *h=holds_capped_scoped(st->pg,lp_idmap_keys(by_concept),(int)lp_idmap_count(by_concept),
+            -1,0,3,st->witness_scope,st->nwitness_scope,st->witness_scoped,NULL,&nh);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+        for (int i=0;i<nh;i++) {
+            lp_path p=lp_path_of(h[i].path,(size_t)h[i].path_len);
+            if (p.n!=3) continue;
+            lp_id concept=lp_path_id(p,lx->concept);
+            if (lp_idmap_find(by_concept,&concept)<0) continue;
+            Lexeme *v=lp_idmap_get(peer_tuples,&h[i].entity,NULL);
+            *v=(Lexeme){lp_path_id(p,0),concept};
+        }
+        holds_free(h,nh);
+    }
+    collect(e,peer_tuples,&lx->sense,&peers);
+    lp_idmap *by_peer=lp_idmap_sized(sizeof(Indices));
+    for (size_t i=0;i<peers.n;i++) {
+        const Strand *peer=peers.v+i;
+        Lexeme *v=lp_idmap_lookup(peer_tuples,&peer->b);
+        if (!v || !eq(peer->a,v->word)) continue;
+        Indices *indices=lp_idmap_get(by_peer,&peer->a,NULL);
+        lp_push(indices,i);
+    }
+    collect(e,by_peer,&e->schema[FB_SENSE],&roles);
+    for (size_t i=0;i<roles.n;i++) {
+        Strand role=roles.v[i];
+        Indices *p=lp_idmap_lookup(by_peer,&role.a);
+        if (!p || lp_highway_slot(e->hw,pb,&role.b)<0) continue;
+        for (size_t j=0;j<p->n;j++) {
+            const Strand *peer=peers.v+p->v[j];
+            Lexeme *v=lp_idmap_lookup(peer_tuples,&peer->b);
+            Indices *sources=lp_idmap_lookup(by_concept,&v->concept);
+            for (size_t k=0;k<sources->n;k++) {
+                const Strand *source=src.v+sources->v[k];
+                if (eq(source->a,peer->a)) continue;
+                lp_push(&e->bridges,((LexicalBridge){*source,*peer}));
+                role.bridge=e->bridges.n;
+                lp_push(&e->senses,role);
+                lp_idmap_put(senses,&role.b,NULL);
+            }
+        }
+    }
+    free_indices(by_peer); free_indices(by_concept); lp_idmap_free(peer_tuples);
+    lp_vec_free(&roles); lp_vec_free(&peers); lp_vec_free(&src);
 }
 
 static void index_examples(Evidence *e, Clause *clauses, int nc){
@@ -131,96 +240,7 @@ static void index_examples(Evidence *e, Clause *clauses, int nc){
         Strand *x = &e->senses.v[i];
         if (pb && lp_highway_slot(e->hw,pb,&x->b) >= 0) lp_idmap_put(senses,&x->b,NULL);
     }
-    /* Cross-language ILI crosswalk via firmware lexicalization (e.g. [渡す, lexical sense, [渡す, jpn, i32898]]
-     * -> [give, eng, i32898] -> [give, sense, give.01]) when a predicate has no direct pbroleset link. */
-    if (!missing(st->lexical.sense) && st->lexical.np >= 3 && st->lexical.concept >= 0 && st->lexical.concept < 3) {
-        lp_idmap *unmapped = lp_idmap_new();
-        for (size_t i = 0; i < lp_idmap_count(words); i++) {
-            const lp_id *wid = lp_idmap_key(words, i);
-            int has_pb = 0;
-            for (size_t j = 0; j < e->senses.n && !has_pb; j++) {
-                if (eq(e->senses.v[j].a, *wid) && pb && lp_highway_slot(e->hw, pb, &e->senses.v[j].b) >= 0)
-                    has_pb = 1;
-            }
-            if (!has_pb) lp_idmap_put(unmapped, wid, NULL);
-        }
-        if (lp_idmap_count(unmapped) > 0 && room(e)) {
-            Strands lex_src = { 0 };
-            collect(e, unmapped, &st->lexical.sense, &lex_src);
-            lp_idmap *lex_tuples = lp_idmap_new();
-            for (size_t i = 0; i < lex_src.n; i++) {
-                lp_id tid = lp_idmap_find(unmapped, &lex_src.v[i].a) >= 0 ? lex_src.v[i].b : lex_src.v[i].a;
-                lp_idmap_put(lex_tuples, &tid, NULL);
-            }
-            if (lp_idmap_count(lex_tuples) > 0 && room(e)) {
-                reader_prefetch_direct(st->rd, lp_idmap_keys(lex_tuples), lp_idmap_count(lex_tuples));
-                lp_idmap *ilis = lp_idmap_new();
-                lp_id ili_src_word[128];
-                lp_id ili_id_arr[128];
-                int n_ili_map = 0;
-                for (size_t i = 0; i < lex_src.n; i++) {
-                    lp_id word_id, tuple_id;
-                    if (lp_idmap_find(unmapped, &lex_src.v[i].a) >= 0) {
-                        word_id = lex_src.v[i].a; tuple_id = lex_src.v[i].b;
-                    } else if (lp_idmap_find(unmapped, &lex_src.v[i].b) >= 0) {
-                        word_id = lex_src.v[i].b; tuple_id = lex_src.v[i].a;
-                    } else continue;
-                    lp_id parts[4];
-                    if (reader_parts(st->rd, &tuple_id, parts, 4) == (size_t)st->lexical.np) {
-                        lp_id ili = parts[st->lexical.concept];
-                        lp_idmap_put(ilis, &ili, NULL);
-                        if (n_ili_map < 128) {
-                            ili_src_word[n_ili_map] = word_id;
-                            ili_id_arr[n_ili_map] = ili;
-                            n_ili_map++;
-                        }
-                    }
-                }
-                if (lp_idmap_count(ilis) > 0 && room(e)) {
-                    Strands peers = { 0 };
-                    collect(e, ilis, NULL, &peers);
-                    lp_idmap *peer_words = lp_idmap_new();
-                    lp_id peer_to_src_w[256], peer_to_peer_w[256];
-                    int n_pw = 0;
-                    for (size_t i = 0; i < peers.n; i++) {
-                        if (eq(peers.v[i].b, (lp_id){{0}})) continue;
-                        for (int m = 0; m < n_ili_map; m++) {
-                            if (!eq(peers.v[i].b, ili_id_arr[m])) continue;
-                            if (eq(peers.v[i].a, ili_src_word[m])) continue;
-                            lp_idmap_put(peer_words, &peers.v[i].a, NULL);
-                            if (n_pw < 256) {
-                                peer_to_peer_w[n_pw] = peers.v[i].a;
-                                peer_to_src_w[n_pw] = ili_src_word[m];
-                                n_pw++;
-                            }
-                        }
-                    }
-                    if (lp_idmap_count(peer_words) > 0 && room(e)) {
-                        Strands bridged = { 0 };
-                        collect(e, peer_words, &e->schema[FB_SENSE], &bridged);
-                        for (size_t i = 0; i < bridged.n; i++) {
-                            Strand b = bridged.v[i];
-                            if (!pb || lp_highway_slot(e->hw, pb, &b.b) < 0) continue;
-                            for (int m = 0; m < n_pw; m++) {
-                                if (!eq(peer_to_peer_w[m], b.a)) continue;
-                                Strand mapped = b;
-                                mapped.a = peer_to_src_w[m];
-                                lp_push(&e->senses, mapped);
-                                lp_idmap_put(senses, &mapped.b, NULL);
-                            }
-                        }
-                        lp_vec_free(&bridged);
-                    }
-                    lp_idmap_free(peer_words);
-                    lp_vec_free(&peers);
-                }
-                lp_idmap_free(ilis);
-            }
-            lp_idmap_free(lex_tuples);
-            lp_vec_free(&lex_src);
-        }
-        lp_idmap_free(unmapped);
-    }
+    index_peer_senses(e,pb,words,senses);
     collect(e, senses, &e->schema[FB_SLOT], &e->slots);
     for (size_t i = 0; i < e->slots.n; i++) {
         Strand *x = &e->slots.v[i];
@@ -490,28 +510,7 @@ static void templates(Evidence *e, Frames *out){
 static int clause_tests(Evidence *e, Clause *c, lp_id *ids){
     State *st=e->st;
     const lp_id *v=e->schema;
-    int pred = -1, pred_pos = -1;
-    for (int i=0; i<c->n; i++) {
-        int o=c->word[i];
-        if (st->polarity[o] < 0) return 0;
-        if (tag(e,o,LP_UPOS_SLOT_VERB)) { pred=o; pred_pos=i; }
-    }
-    int adj_contiguous = (pred >= 0 &&
-        ((pred_pos + 1 < c->n && c->word[pred_pos + 1] == c->word[pred_pos] + 1) ||
-         (pred_pos > 0 && c->word[pred_pos - 1] == c->word[pred_pos] - 1)));
-    if (pred < 0 || adj_contiguous) {
-        if (resolve_agglutinative_predicate(e, c)) {
-            pred = c->predicate;
-        } else if (pred < 0) {
-            return 0;
-        } else {
-            c->predicate = pred;
-            c->predicate_id = st->occ[pred];
-        }
-    } else {
-        c->predicate = pred;
-        c->predicate_id = st->occ[pred];
-    }
+    if (c->predicate<0) return 0;
     lp_id pid = clause_pred_id(st, c);
     ids[0]=pair_id(pid,pair_id(v[FB_VOICE],v[FB_PASSIVE]));
     for (int i=0;i<c->n;i++) {
@@ -525,7 +524,6 @@ static int clause_tests(Evidence *e, Clause *c, lp_id *ids){
 
 static int analyze(Evidence *e, Clause *c, int question, const lp_id *ids, const uint8_t *ok){
     if (c->predicate<0) return 0;
-    State *st=e->st;
     const lp_id *v=e->schema;
     int pred=c->predicate;
     int keep=0;
@@ -555,37 +553,63 @@ static int analyze(Evidence *e, Clause *c, int question, const lp_id *ids, const
         memmove(c->word,c->word+1,(size_t)(c->n-1)*sizeof(int));
         c->word[c->n-1]=c->focus;
     }
-    if (c->passive) {
-        if (c->n<4 || c->word[1]!=pred) return 0;
-        lp_id prep=st->occ[c->word[c->n-2]];
-        lp_idmap *keys=lp_idmap_new();
-        lp_idmap_put(keys,&st->occ[pred],NULL);
-        Strands agents={0};
-        collect(e,keys,&v[FB_AGENT],&agents);
-        lp_idmap_free(keys);
-        if (agents.n && allowed(e,v[FB_CASE])) {
-            lp_id *cases=malloc(agents.n*sizeof *cases);
-            uint8_t *seen=malloc(agents.n);
-            for (size_t k=0;k<agents.n;k++) cases[k]=triple_id(prep,v[FB_CASE],agents.v[k].a);
-            probe(e,cases,(int)agents.n,seen);
-            for (size_t k=0;k<agents.n;k++) if (seen[k] && eq(agents.v[k].b,st->occ[pred])) {
-                c->case_claim=cases[k]; c->agent_claim=agents.v[k].id;
-                lp_push(&e->annotations,agents.v[k]);
-                break;
-            }
-            free(cases); free(seen);
+    return !c->passive || (c->n >= 4 && c->word[1] == pred);
+}
+
+/* Restrict to the set of passive predicates first. Join the returned
+ * agents to the matching clauses, then check all case claims together. */
+static void bind_passives(Evidence *e, Clause *cs, int nc){
+    const lp_id *v = e->schema;
+    State *st = e->st;
+    lp_idmap *predicates = lp_idmap_new();
+    for (int i=0; i<nc; i++)
+        if (cs[i].predicate >= 0 && cs[i].passive)
+            lp_idmap_put(predicates, &st->occ[cs[i].predicate], NULL);
+    Strands agents = {0};
+    if (lp_idmap_count(predicates) && allowed(e,v[FB_CASE]))
+        collect(e, predicates, &v[FB_AGENT], &agents);
+    lp_idmap_free(predicates);
+    typedef struct { int clause; size_t agent; } CaseLink;
+    lp_vec(CaseLink) links = {0};
+    Ids cases = {0};
+    for (int i=0; i<nc; i++) {
+        Clause *c = cs+i;
+        if (c->predicate<0 || !c->passive) continue;
+        lp_id prep = st->occ[c->word[c->n-2]];
+        for (size_t k=0;k<agents.n;k++) {
+            if (!eq(agents.v[k].b,st->occ[c->predicate])) continue;
+            lp_push(&links, ((CaseLink){i,k}));
+            lp_push(&cases, triple_id(prep,v[FB_CASE],agents.v[k].a));
         }
-        lp_vec_free(&agents);
-        if (missing(c->agent_claim)) return 0;
-        /* Normalize a witnessed passive alternation without changing
-         * occurrence identity. The promoted participant stays in the event. */
+    }
+    if (cases.n) {
+        uint8_t *seen = lp_alloc(cases.n);
+        for (size_t start=0; start<cases.n; ) {
+            size_t len = cases.n-start;
+            if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
+            probe(e, cases.v+start, (int)len, seen+start);
+            start+=len;
+        }
+        for (size_t i=0; i<cases.n; i++) {
+            Clause *c = cs + links.v[i].clause;
+            if (!seen[i] || !missing(c->agent_claim)) continue;
+            const Strand *agent = agents.v + links.v[i].agent;
+            c->case_claim=cases.v[i]; c->agent_claim=agent->id;
+            lp_push(&e->annotations,*agent);
+        }
+        lp_free(seen);
+    }
+    lp_vec_free(&cases); lp_vec_free(&links); lp_vec_free(&agents);
+    for (int i=0; i<nc; i++) {
+        Clause *c=cs+i;
+        if (c->predicate<0 || !c->passive) continue;
+        if (missing(c->agent_claim)) { c->predicate=-1; continue; }
         int promoted=c->word[0];
         c->word[0]=c->word[c->n-1];
         memmove(c->word+3,c->word+2,(size_t)(c->n-4)*sizeof(int));
         c->word[2]=promoted;
         c->n--;
     }
-    return 1;
 }
 
 static int bind_frame(Evidence *e, const Clause *c, const Frame *pattern, Frame *bound){
@@ -593,8 +617,9 @@ static int bind_frame(Evidence *e, const Clause *c, const Frame *pattern, Frame 
     State *st=e->st;
     f.verb=c->predicate; f.passive=c->passive;
     lp_id pred_id = clause_pred_id(st, c);
-    if (!eq(pred_id,f.sense_link->a)) {
-        f.lemma=edge(&e->lemmas,pred_id,e->schema[FB_LEMMA],f.sense_link->a);
+    lp_id form=f.sense_link->bridge ? e->bridges.v[f.sense_link->bridge-1].source.a : f.sense_link->a;
+    if (!eq(pred_id,form)) {
+        f.lemma=edge(&e->lemmas,pred_id,e->schema[FB_LEMMA],form);
         if (!f.lemma) return 0;
     }
     /* A directly annotated inflection anchors a sense. Keep alternations
@@ -717,6 +742,10 @@ static void rely_annotation(const Evidence *e,Solution *m,lp_id id){
 }
 static void use_frame(Evidence *e,Solution *m,const Frame *f){
     rely(m,f->predicate); rely(m,f->lemma); rely(m,f->sense_link);
+    if (f->sense_link->bridge) {
+        const LexicalBridge *b=e->bridges.v+f->sense_link->bridge-1;
+        rely(m,&b->source); rely(m,&b->peer);
+    }
     for (int i=0;i<f->n;i++) {
         const Argument *a=&f->args[i];
         rely(m,slot_of(e,f->sense,a->arg->rel));
@@ -767,7 +796,7 @@ static void use_analysis(const Evidence *e,Solution *m,const Clause *c){
     rely_annotation(e,m,c->voice_claim);
     rely_annotation(e,m,c->agent_claim);
     rely_annotation(e,m,c->case_claim);
-    rely_annotation(e,m,e->st->role_claim[c->predicate]);
+    rely_annotation(e,m,missing(c->stem_claim) ? e->st->role_claim[c->predicate] : c->stem_claim);
     for (int i=0;i<c->ndet;i++) rely_annotation(e,m,c->det_claims[i]);
 }
 static void unify(Evidence *e, const Frame *p, const Frame *q, int focus, const Clause *cs,int nc,Solution *out){
@@ -820,6 +849,11 @@ static void write_frame(FILE *r,const Evidence *e,const char *name,const Frame *
     fprintf(r,",\"%s\":{\"predicate_index\":%d",name,f->verb);
     write_id(r,"sense",f->sense);
     write_id(r,"sense_claim",f->sense_link->id);
+    if (f->sense_link->bridge) {
+        const LexicalBridge *b=e->bridges.v+f->sense_link->bridge-1;
+        write_id(r,"source_lexical_claim",b->source.id);
+        write_id(r,"peer_lexical_claim",b->peer.id);
+    }
     if (f->lemma) write_id(r,"lemma_claim",f->lemma->id);
     write_id(r,"example",f->example);
     write_id(r,"predicate_claim",f->predicate->id);
@@ -842,10 +876,8 @@ static void write_frame(FILE *r,const Evidence *e,const char *name,const Frame *
     fputs("]}",r);
 }
 
-/* Resolve a bound PRON occurrence to a compatible nominal/proper-name antecedent
- * in prior clauses using attested UD Gender/Number compatibility and grammatical
- * subject continuity (subject of immediately preceding clause > non-subject > older).
- * Records all plausible competing antecedents in `alts` for trace/receipt reporting. */
+/* A single compatible nominal may resolve a pronoun. Record every
+ * alternative and leave competing bindings unresolved. */
 static int resolve_pronoun_antecedent(Evidence *e, const Clause *cs, int nc,
                                       int pron_occ, int pred_occ,
                                       DiscourseAlt *alts, int *nalts, int max_alts){
@@ -897,10 +929,10 @@ static int resolve_pronoun_antecedent(Evidence *e, const Clause *cs, int nc,
     lp_id f_plur = pair_id(id_num, id_plur);
 
     int total_items = 1 + ncand;
-    if (total_items > 64) total_items = 64;
-    lp_id tests[64 * 4];
-    lp_rating rs[64 * 4];
-    uint8_t ok[64 * 4];
+    /* A candidate is a prior prompt occurrence, plus the pronoun itself. */
+    lp_id tests[(MAXOCC+1) * 4];
+    lp_rating rs[(MAXOCC+1) * 4];
+    uint8_t ok[(MAXOCC+1) * 4];
     tests[0] = pair_id(st->occ[pron_occ], f_masc);
     tests[1] = pair_id(st->occ[pron_occ], f_fem);
     tests[2] = pair_id(st->occ[pron_occ], f_sing);
@@ -918,7 +950,8 @@ static int resolve_pronoun_antecedent(Evidence *e, const Clause *cs, int nc,
     for (int t = 0; t < total_items * 4; t++) {
         if (ok[t]) st->work.rows_scanned++;
         if (!ok[t] || !(rs[t].rating > LP_GLICKO_RATING)) ok[t] = 0;
-        else remember_annotation(e, tests[t], &rs[t]);
+        /* Solution already holds pointers into annotations. Do not grow
+         * that vector here while checking competing candidates. */
     }
     int p_gender = (ok[0] && (!ok[1] || rs[0].rating > rs[1].rating + 25.0)) ? 1
                  : (ok[1] && (!ok[0] || rs[1].rating > rs[0].rating + 25.0)) ? -1 : 0;
@@ -988,8 +1021,11 @@ FrameProjection lp_program_frames(State *st, FILE *r){
         c->focus=-1;
         int end=k+1<n?offsets[k+1]:st->nocc;
         for (int i=offsets[k];i<end;i++) if (st->composed[i] && !is_boundary[i]) c->word[c->n++]=i;
+    }
+    resolve_predicates(&e,cs,n);
+    for (int k=0;k<n;k++) {
         at[k]=count;
-        count+=clause_tests(&e,c,tests+count);
+        count+=clause_tests(&e,&cs[k],tests+count);
     }
     if (count > 0 && room(&e)) {
         standings_of_ids(st->pg, tests, count, st->witness_scope, st->nwitness_scope, st->witness_scoped, test_rs, NULL, seen);
@@ -1032,7 +1068,7 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     out.reason="abstained: no attested construction binds the requested role";
     Frames patterns={0}, premises={0}, questions={0};
     Solution ans={.answer=-1};
-    DiscourseAlt disc_alts[16];
+    DiscourseAlt disc_alts[MAXOCC];
     int ndisc_alts=0;
     int parsed=0;
     if (many) {
@@ -1042,14 +1078,16 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     for (int k=0;k<n;k++) {
         Clause *c=&cs[k];
         c->focus=k==n-1 ? focus : -1;
-        if (!analyze(&e,c,k==n-1,tests+at[k],seen+at[k])) {
-            if (k==n-1) {
-                out.reason="abstained: clause lacks a supported predicate or polarity analysis";
-                goto done;
-            }
-            c->predicate=-1;
-            continue;
-        }
+        if (!analyze(&e,c,k==n-1,tests+at[k],seen+at[k])) c->predicate=-1;
+    }
+    bind_passives(&e,cs,n);
+    if (cs[n-1].predicate<0) {
+        out.reason="abstained: clause lacks a supported predicate or polarity analysis";
+        goto done;
+    }
+    for (int k=0;k<n;k++) {
+        Clause *c=&cs[k];
+        if (c->predicate<0) continue;
         int verb=c->predicate;
         if (!missing(st->role_claim[verb])) {
             Strand role={.id=st->role_claim[verb],.confidence=st->role_confidence[verb],.policy_weight=1};
@@ -1080,10 +1118,10 @@ FrameProjection lp_program_frames(State *st, FILE *r){
     if (ans.ambiguous) out.reason="abstained: conflicting participant bindings";
     else {
         if (ans.answer>=0 && tag(&e,ans.answer,LP_UPOS_SLOT_PRON)) {
-            int resolved = resolve_pronoun_antecedent(&e, cs, n, ans.answer, ans.premise.verb, disc_alts, &ndisc_alts, 16);
-            if (resolved >= 0) ans.answer = resolved;
+            int resolved = resolve_pronoun_antecedent(&e, cs, n, ans.answer, ans.premise.verb, disc_alts, &ndisc_alts, MAXOCC);
+            if (resolved >= 0 && !ndisc_alts) ans.answer = resolved;
             else {
-                out.reason="abstained: pronoun has no verified antecedent";
+                out.reason=ndisc_alts ? "abstained: competing pronoun antecedents" : "abstained: pronoun has no verified antecedent";
                 ans.answer = -1;
             }
         }
@@ -1140,7 +1178,7 @@ done:
         }
         fputs("],\"alternatives\":[",r);
         size_t shown=0;
-        for (size_t t=0;t<premises.n+questions.n && shown<MAXOCC;t++) {
+        for (size_t t=0;t<premises.n+questions.n;t++) {
             const Frame *f=t<premises.n?&premises.v[t]:&questions.v[t-premises.n];
             fprintf(r,"%s{\"verb\":%d",shown++?",":"",f->verb);
             write_id(r,"sense",f->sense);
@@ -1154,7 +1192,7 @@ done:
         }
         fputs("],\"aliases\":[",r);
         shown=0;
-        for (size_t t=0;t<e.links.n && shown<MAXOCC;t++) {
+        for (size_t t=0;t<e.links.n;t++) {
             const Strand *a=&e.links.v[t];
             if (!eq(a->rel,e.schema[FB_ALIAS])) continue;
             fprintf(r,"%s{\"index\":%zu",shown++?",":"",t);
@@ -1202,5 +1240,6 @@ done:
     lp_vec_free(&patterns); lp_vec_free(&premises); lp_vec_free(&questions);
     lp_vec_free(&e.lemmas); lp_vec_free(&e.senses); lp_vec_free(&e.slots);
     lp_vec_free(&e.links); lp_vec_free(&e.predicates);
+    lp_vec_free(&e.bridges);
     return out;
 }

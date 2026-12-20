@@ -288,14 +288,12 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
 
     /* Extract prompt and multi-turn discourse from OpenAI messages[] when present */
     const char *raw_prompt = req->prompt;
-    const char *sys_prefix = req->system_prompt;
     int is_ooda = (req->verify_cmd != NULL || req->code_path != NULL || req->code_text != NULL || req->ooda_rounds > 0);
     int last_user_idx = -1;
     if (req->messages && req->nmessages > 0) {
         for (uint32_t i = 0; i < req->nmessages; i++) {
             const LpEngineChatMessage *m = &req->messages[i];
             if (!m->role || !m->content || !*m->content) continue;
-            if (!strcmp(m->role, "system") && !sys_prefix) { sys_prefix = m->content; continue; }
             if (!strcmp(m->role, "user")) { raw_prompt = m->content; last_user_idx = (int)i; }
         }
     }
@@ -308,42 +306,37 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     }
 
     const char *eff_prompt = (raw_prompt && *raw_prompt) ? raw_prompt : (req->code_path ? req->code_path : "");
-    char *combined_prompt = NULL;
 
-    lp_envelope env = req->envelope ? *req->envelope : lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    lp_envelope env = req->envelope ? *req->envelope : lp_default_turn_envelope();
     if (!req->envelope && env.max_wall_us > 0 && env.max_wall_us < 8000000ull)
         env.max_wall_us = 8000000ull;
     if (req->max_tokens > 0 && (env.max_tokens_out == 0 || (uint32_t)req->max_tokens < env.max_tokens_out))
         env.max_tokens_out = (uint32_t)req->max_tokens;
 
     pthread_mutex_lock(&h->mu);
-    lp_id disc[MAXOCC]; int ndisc = 0;
-    if (req->messages && req->nmessages > 0) {
-        for (uint32_t i = 0; i < req->nmessages && ndisc < MAXOCC; i++) {
+    Ids disc = {0};
+    /* Each segment consumes at least one byte. Reserve enough for a full
+     * message, keeping order and duplicates until the indexed lookup. */
+    size_t messages = req->messages ? req->nmessages : 0;
+    for (size_t i = 0; i <= messages; i++) {
+        const char *text = req->system_prompt;
+        if (i < messages) {
+            if (last_user_idx >= 0 && i == (size_t)last_user_idx) continue;
             const LpEngineChatMessage *m = &req->messages[i];
-            if (!m->role || !m->content || !*m->content) continue;
-            if (!strcmp(m->role, "system") || (last_user_idx >= 0 && i == (uint32_t)last_user_idx)) continue;
-            size_t got = 0;
-            lp_id tmp[64];
-            text_occurrences(CTX[0], (const uint8_t *)m->content, strlen(m->content), tmp, 64, &got);
-            for (size_t k = 0; k < got && k < 64 && ndisc < MAXOCC; k++) {
-                if (lp_tier0_codepoint(T0, &tmp[k]) < 0) disc[ndisc++] = tmp[k];
-            }
+            if (!m->role) continue;
+            text = m->content;
         }
-    }
-    if (sys_prefix && *sys_prefix && ndisc < MAXOCC) {
-        size_t got = 0;
-        lp_id tmp[64];
-        text_occurrences(CTX[0], (const uint8_t *)sys_prefix, strlen(sys_prefix), tmp, 64, &got);
-        for (size_t k = 0; k < got && k < 64 && ndisc < MAXOCC; k++) {
-            if (lp_tier0_codepoint(T0, &tmp[k]) < 0) disc[ndisc++] = tmp[k];
-        }
+        if (!text || !*text) continue;
+        size_t bytes = strlen(text), got = 0;
+        lp_vec_reserve(&disc, disc.n + bytes);
+        text_occurrences(CTX[0], (const uint8_t *)text, bytes, disc.v + disc.n, bytes, &got);
+        disc.n += got;
     }
     PGconn *pg = ensure_pg_locked(h);
     if (!pg && !is_ooda) {
         pthread_mutex_unlock(&h->mu);
         free(fw);
-        free(combined_prompt);
+        lp_vec_free(&disc);
         out->status_code = 1;
         snprintf(out->error, sizeof out->error, "no database connection");
         snprintf(out->disposition, sizeof out->disposition, "error: offline");
@@ -370,8 +363,8 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .nwitness_scope = req->authority ? (int)req->authority->nwitnesses : 0,
         .witness_scoped = req->authority ? req->authority->scoped : 0,
         .envelope = &env,
-        .discourse = ndisc > 0 ? disc : NULL,
-        .ndiscourse = ndisc,
+        .discourse = disc.v,
+        .ndiscourse = disc.n,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
         .trace_out = (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
@@ -399,11 +392,11 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         Attested *att = nattr ? attested(pg, lp_idmap_keys(claims), nattr, &natt, NULL) : NULL;
         lp_idmap_free(claims);
         if (att && natt > 0) {
-            LpWitnessShare wsh[64];
+            LpWitnessShare *wsh = lp_zalloc((size_t)natt * sizeof *wsh);
             int nw = witness_attribution_bp(att, natt,
                 req->authority ? req->authority->witnesses : NULL,
                 req->authority ? (int)req->authority->nwitnesses : 0,
-                req->authority ? req->authority->scoped : 0, wsh, 64);
+                req->authority ? req->authority->scoped : 0, wsh, natt);
             if (nw > 0) {
                 out->shares = calloc((size_t)nw, sizeof(LpEngineWitnessShare));
                 out->nshares = (uint32_t)nw;
@@ -415,12 +408,13 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
                     out->shares[i].share_bp = wsh[i].share_bp;
                 }
             }
+            lp_free(wsh);
         }
         free(att);
     }
     pthread_mutex_unlock(&h->mu);
     free(fw);
-    free(combined_prompt);
+    lp_vec_free(&disc);
     out->status_code = rc;
     out->firmware_id = fres.firmware_id;
     out->program_id = fres.program_id;

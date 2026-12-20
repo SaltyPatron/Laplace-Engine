@@ -124,7 +124,7 @@ typedef struct LpForwardRequest {
     int                witness_scoped;
     const lp_envelope *envelope;
     const lp_id       *discourse;
-    int                ndiscourse;
+    size_t             ndiscourse;
     FILE              *trace_out;
     FILE              *receipt_out;
     void             (*on_step)(void *ctx, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence);
