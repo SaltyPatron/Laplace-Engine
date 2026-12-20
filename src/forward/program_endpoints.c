@@ -53,7 +53,9 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
         release_endpoint_rows(&result);
         return result;
     }
-    if (result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
+    /* The named final hop counts cheaper competitors per source. Its
+     * reduction is order independent and needs no intermediate sort. */
+    if (!goal && result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
     return result;
 }
 

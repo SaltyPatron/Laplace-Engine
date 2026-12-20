@@ -24,6 +24,21 @@ function Read-DegreeRows([int]$Width, [int]$Depth, [string]$Destination, [bool]$
     } elseif ($status -ne 1 -or $rows.Count -or !($reply -match '^no chain within')) {
         throw "Unexpected answer or failed probe for $Destination at depth $Depth"
     }
+    if ($CompetingGoal -and $Destination -ceq $CompetingGoal -and $Depth -eq 1 -and !$Expected) {
+        $rankLine = @($reply | Where-Object { $_ -match '^best rejected final-hop rank ' })
+        if ($rankLine.Count -ne 1 -or $rankLine[0] -notmatch '^best rejected final-hop rank (\d+) ') {
+            throw 'Missing rank of the qualified direct strand'
+        }
+        $rank = [int]$Matches[1]
+        if ($rank -le $WidthOfFan -or $rank -gt $Fan) { throw 'Rejected rank is outside the measured range' }
+        if ($WidthOfFan -eq 1) {
+            if ($rank -gt 2) { Read-DegreeRows 1 1 $Destination $false ($rank-1) }
+            $admitted = @(Read-DegreeRows 1 1 $Destination $true $rank)
+            if ($admitted.Count -ne 1 -or !$admitted[0].TrimEnd().EndsWith($Destination,[StringComparison]::Ordinal)) {
+                throw 'The reported rank did not admit the direct goal'
+            }
+        }
+    }
     return $rows
 }
 $baseline = @(Read-DegreeRows 1 $Hops '' $true)

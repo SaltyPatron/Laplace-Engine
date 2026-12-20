@@ -15,11 +15,19 @@ typedef lp_vec(DegreePath) DegreePaths;
 typedef struct { int src; DegreePath path; } DegreeEdge;
 typedef lp_vec(DegreeEdge) DegreeEdges;
 
+/* The final hop to a named goal has one possible destination. Rank its
+ * cheapest eligible strand by counting strictly preceding competitors,
+ * including equal costs ordered by claim ID. No path to any other target
+ * can continue at that depth. Keep only one scalar per input row. */
+typedef struct { DegreeEdge best; size_t count,rank; } GoalRank;
+static int strand_order(double a,const lp_id *left,double b,const lp_id *right){
+    if (a!=b) return a<b?-1:1;
+    return lp_id_cmp(left,right);
+}
 static int degree_edge_order(const void *a,const void *b){
     const DegreeEdge *x=a,*y=b;
     if (x->src!=y->src) return x->src<y->src?-1:1;
-    if (x->path.cost!=y->path.cost) return x->path.cost<y->path.cost?-1:1;
-    return lp_id_cmp(&x->path.claim,&y->path.claim);
+    return strand_order(x->path.cost,&x->path.claim,y->path.cost,&y->path.claim);
 }
 static int degree_path_order(const void *a,const void *b){
     const DegreePath *x=a,*y=b;
@@ -29,7 +37,7 @@ static int degree_path_order(const void *a,const void *b){
 }
 
 static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
-                          double bound,const lp_id *goal,uint64_t *crossed,uint64_t *overflow){
+                          double bound,const lp_id *goal,uint64_t *crossed,uint64_t *overflow,size_t *excluded_rank){
     lp_id *keys=lp_alloc(sizeof(lp_id)*(size_t)n);
     for (int i=0;i<n;i++) keys[i]=wave[i].id;
     /* Every batch belongs to one hop. Earlier hops may still reach the
@@ -42,7 +50,10 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
     const lp_highway *hw=lp_highway_map(NULL);
     if (!hw) { fprintf(stderr,"degrees requires the highway ROM for bank membership\n"); exit(1); }
     DegreeEdges edges={0};
+    GoalRank *targets=terminal ? lp_zalloc((size_t)n*sizeof *targets) : NULL;
+    double *costs=terminal && input.n ? lp_alloc((size_t)input.n*sizeof *costs) : NULL;
     for (int i=0;i<input.n;i++) {
+        if (terminal) costs[i]=-1.0;
         const Endpoint *e=batch.rows+i;
         if (!e->n || e->weight<=0) continue;
         /* Web 15.5. An active intrinsic mask slot cannot act as a
@@ -57,12 +68,39 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
         DegreeEdge edge={.src=h->src,.path={.id=e->to,.claim=h->entity,
             .cost=cost,.reverse=e->other==0,.triple=e->n==3}};
         if (edge.path.triple) edge.path.predicate=e->relation;
-        lp_push(&edges,edge);
+        if (!terminal) { lp_push(&edges,edge); continue; }
+        GoalRank *g=targets+h->src;
+        costs[i]=cost;
+        g->count++;
+        if (lp_id_eq(other,goal) && (!g->rank || degree_edge_order(&edge,&g->best)<0)) {
+            g->best=edge;
+            g->rank=1;
+        }
+    }
+    if (terminal) {
+        for (int i=0;i<input.n;i++) {
+            if (costs[i]<0) continue;
+            const Hold *h=input.rows+i;
+            GoalRank *g=targets+h->src;
+            if (g->rank && strand_order(costs[i],&h->entity,g->best.path.cost,&g->best.path.claim)<0)
+                g->rank++;
+        }
+        for (int i=0;i<n;i++) {
+            const GoalRank *g=targets+i;
+            if (g->count>(size_t)st->fw->fan) (*overflow)++;
+            if (!g->rank) continue;
+            if (g->rank>(size_t)st->fw->fan) {
+                if (!*excluded_rank || g->rank<*excluded_rank) *excluded_rank=g->rank;
+                continue;
+            }
+            lp_push(&edges,g->best);
+        }
+        lp_free(costs); lp_free(targets);
     }
     release_endpoints(&batch);
     release_endpoint_rows(&input);
     lp_free(keys);
-    if (edges.n>1) lp_sort(edges.v,edges.n,sizeof *edges.v,degree_edge_order);
+    if (!terminal && edges.n>1) lp_sort(edges.v,edges.n,sizeof *edges.v,degree_edge_order);
     size_t first=0;
     for (size_t i=0;i<edges.n;i++){
         DegreeEdge *e=edges.v+i;
@@ -71,7 +109,6 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
             if (i-first==(size_t)st->fw->fan) (*overflow)++;
             continue;
         }
-        if (terminal && !lp_id_eq(&e->path.id,goal)) continue;
         (*crossed)++;
         const DegreePath *from=wave+e->src;
         DegreePath p=e->path;
@@ -183,7 +220,7 @@ int cmd_degrees(int argc,char **argv){
     *(size_t *)lp_idmap_get(best,&from.id,NULL)=0;
     lp_push(&paths,((DegreePath){.id=from.id}));
     uint64_t expanded=0,crossed=0,overflow=0;
-    size_t begin=0;
+    size_t begin=0,excluded_rank=0;
     /* The fan-capped graph is directed even for symmetric claim storage.
      * A reverse expansion need not admit the same edge. Advance from the
      * source, finishing each hop before dominance tests. At a given hop,
@@ -209,7 +246,7 @@ int cmd_degrees(int argc,char **argv){
             if (paths.v[pos].cost+fw.lambda>bound) break;
             size_t n=0;
             while (n<(size_t)batch && pos+n<end && paths.v[pos+n].cost+fw.lambda<=bound) n++;
-            degree_expand(st,paths.v+pos,(int)n,next,bound,goal?&to.id:NULL,&crossed,&overflow);
+            degree_expand(st,paths.v+pos,(int)n,next,bound,goal?&to.id:NULL,&crossed,&overflow,&excluded_rank);
             pos+=n;
             expanded+=n;
         }
@@ -231,7 +268,11 @@ int cmd_degrees(int argc,char **argv){
     if (goal) {
         const size_t *hit=lp_idmap_lookup(best,&to.id);
         if (hit) lp_push(&results,paths.v[*hit]);
-        else printf("\nno chain within the admitted fan and hop scope\n");
+        else {
+            printf("\nno chain within the admitted fan and hop scope\n");
+            if (excluded_rank)
+                printf("best rejected final-hop rank %zu among examined origins, fan %d\n",excluded_rank,fw.fan);
+        }
     } else {
         for (size_t i=1;i<lp_idmap_count(best);i++)
             lp_push(&results,paths.v[*(size_t *)lp_idmap_at(best,i)]);
