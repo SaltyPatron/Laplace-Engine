@@ -759,7 +759,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int nn = 0;
         const int joint = shared_clause || !nemit;
         if (!projection.active && !step_in_memory_frontier && !envelope_hit(st)) {
-            int first = joint ? lp_program_joint_first(st,content_mask,NULL,NULL,NULL) : -1;
+            int first = joint ? lp_program_suffix_first(st,content_mask) : -1;
             if (step==0 && early_first>=0 && first==early_first) {
                 nn=early_count; nx=early_next; early_next=NULL;
             } else nn = follows(st,&nx,first);

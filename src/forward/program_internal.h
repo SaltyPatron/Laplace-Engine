@@ -781,6 +781,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
 int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
+int lp_program_suffix_first(const State *, Bits);
 uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);
 int lp_program_suffix_counts(lp_idmap *,lp_path,int,const lp_id *,const uint8_t *,int,int,Ids *);
 int follows(State *st, Next **result, int first);

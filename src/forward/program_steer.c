@@ -333,7 +333,7 @@ static int covers_open_sentences(const State *st, const Bits *eff_sup){
  * overlapping subtrees of the same observation, do not prove a relation. */
 /* The necessary extent of a continuation is known before reading paths.
  * Use the same signed, sentence-aware obligation set in planning and proof. */
-int lp_program_joint_first(const State *st, Bits anchors, Bits *positive, Bits *negative, int *spans){
+static int required_suffix(const State *st, Bits anchors, Bits *positive, Bits *negative, int *spans){
     int first = -1, first_open = -1, multiple = 0;
     Bits negated = {0};
     double mean = lp_mean_composed_role(st);
@@ -359,13 +359,28 @@ int lp_program_joint_first(const State *st, Bits anchors, Bits *positive, Bits *
     if (positive) *positive=anchors;
     if (negative) *negative=negated;
     if (spans) *spans=multiple;
+    return first;
+}
+
+/* Joint SCAN planning requires several anchors. An ordered continuation
+ * must reach even a single required anchor. Shorter suffixes cannot
+ * discharge it and must not compete with an attested terminal claim. */
+int lp_program_joint_first(const State *st, Bits anchors, Bits *positive, Bits *negative, int *spans){
+    int multiple;
+    int first=required_suffix(st,anchors,&anchors,negative,&multiple);
+    if (positive) *positive=anchors;
+    if (spans) *spans=multiple;
     return multiple || bit_count_and(&anchors,&anchors)>=2 ? first : -1;
+}
+
+int lp_program_suffix_first(const State *st, Bits anchors){
+    return required_suffix(st,anchors,NULL,NULL,NULL);
 }
 
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
     Bits negated;
     int multiple;
-    int first=lp_program_joint_first(st,anchors,&anchors,&negated,&multiple);
+    int first=required_suffix(st,anchors,&anchors,&negated,&multiple);
     int required = bit_count_and(&negated,&negated);
     if (required) {
         /* Only a signed strand that flipped polarity can support the
@@ -387,6 +402,7 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         int kept = 0;
         for (int z = 0; z < np; z++) {
             const Prop *p = &pp[z];
+            if (p->kind == P_FOLLOW && first>=0 && p->cont<st->ntraj-first) continue;
             if (p->kind == P_CHAIN && lp_id_eq(&p->chain_claim, &(lp_id){{0}})) {
                 const Cell *x = fd->m ? cell_find(fd, &p->id) : NULL;
                 if (!x || !(x->evidence_conf > 0.0) || lp_id_eq(&x->evidence, &(lp_id){{0}}) ||

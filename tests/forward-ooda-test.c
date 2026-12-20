@@ -732,8 +732,10 @@ static void test_predicate_policy(void){
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     proposal = (Prop){ .kind=P_FOLLOW, .id=v[0], .occ=-1, .grounds=1, .cont=4 };
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    assert(!lp_program_joint_proposals(state, &field, &proposal, 1, single));
     proposal.cont++;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
     assert(lp_program_continue_proposals(state,&field,&proposal,1,anchors));
     /* Repeated heads beyond the old inline prefix must be visible exactly
      * once, even if the field moved while other candidates were admitted. */
@@ -761,6 +763,8 @@ static void test_predicate_policy(void){
     lp_program_index_occurrences(state);
     assert(lp_program_joint_first(state,anchors,NULL,NULL,NULL)==0);
     assert(lp_program_joint_first(state,single,NULL,NULL,NULL)==-1);
+    assert(lp_program_suffix_first(state,single)==0);
+    assert(lp_program_suffix_first(state,anchors)==0);
     {
         lp_id ids[]={v[0],v[1],v[2]};
         uint8_t tiers[]={0,0,0};
