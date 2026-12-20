@@ -1,6 +1,7 @@
 /* Session turn witnessing, deterministic NDJSON receipts, and CLI commands (`laplace said`, `laplace turn`). */
 #include "program_internal.h"
 #include <unistd.h>
+#include <inttypes.h>
 
 Ref lp_program_session_handle(const char *user, const char *session, Ref *who){
     *who = text_ref(CTX[0], (const uint8_t *)user, strlen(user));
@@ -106,7 +107,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
                 fprintf(R, ",\"span_lift\":%.17g,\"loss_contrast\":%.17g", row->span_lift, row->loss_contrast);
             }
             if (st->key_probed[i]) fprintf(R, ",\"claim_saturated\":%s", st->key_saturated[i] ? "true" : "false");
-            if (st->df_ready) fprintf(R, ",\"exact_df\":%ld", st->df_exact[i]);
+            if (st->df_ready) fprintf(R, ",\"exact_df\":%" PRId64, st->df_exact[i]);
             if (st->has_occ_lower[i]) receipt_id(R, "alternative_id", &st->occ_lower[i]);
             if (st->has_occ_mask[i]) {
                 fprintf(R, ",\"mask\":\"%016llx\"", (unsigned long long)st->occ_mask[i]);

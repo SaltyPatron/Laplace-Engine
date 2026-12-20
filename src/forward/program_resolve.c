@@ -162,7 +162,7 @@ int resolve_salience(State *st){
             st->has_occ_mask[i] = 1;
         }
         const LpSalienceRow *row = &rows[i];
-        st->df_exact[i] = st->df[i] = row->df > LONG_MAX ? LONG_MAX : (long)row->df;
+        st->df_exact[i] = st->df[i] = row->df;
         st->salience[i] = row->salience;
         st->info_bits[i] = row->info_bits;
         /* A case variant can supply a route for the original position.
@@ -171,7 +171,7 @@ int resolve_salience(State *st){
             (row->df == 0 || (i == 0 && frequencies[alt] > row->df))) {
             st->occ_lower[i] = keys[alt];
             st->has_occ_lower[i] = 1;
-            st->df[i] = frequencies[alt] > LONG_MAX ? LONG_MAX : (long)frequencies[alt];
+            st->df[i] = frequencies[alt];
         }
         if (st->df[i] <= 0) {
             if (!st->witness_scoped || !st->has_occ_mask[i]) {

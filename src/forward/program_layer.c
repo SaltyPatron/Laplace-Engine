@@ -730,21 +730,16 @@ static int fork_choice(void *vc, const Claim *cl, int n){
     }
     free(done);
 
-    if (!st->df_ready) {
-        st->df_max = 0;
-        for (int j = 0; j < st->npos; j++) {
-            st->df[j] = !st->composed[j] ? 0 : st->ctx_hub[j] ? st->fw->fan + 1 : st->ctx_n[j];
-            if (st->df[j] > st->df_max) st->df_max = st->df[j];
-        }
-        st->df_ready = st->npos;
-    }
+    /* RESOLVE supplies full frequencies or fails the turn. No composed keys
+     * means no frequency evidence. A saturated context only proves a lower
+     * bound, so it cannot supply a synthetic fan + 1 denominator. */
     double *hold = calloc((size_t)n, sizeof(double)), *walks = calloc((size_t)n, sizeof(double)), *score = calloc((size_t)n, sizeof(double));
     for (int k = 0; k < n; k++) {
         size_t cnt = lp_idmap_count(rec[k]); double norm = sqrt((double)(cnt ? cnt : 1));
         for (int j = 0; j < st->npos; j++) {
             if (!st->composed[j] || st->ctx_hub[j] || st->role[j] <= 0.0 || lp_id_eq(&st->occ[j], fc->word)) continue;
             int seen = 0; for (int i = 0; i < j && !seen; i++) seen = lp_id_eq(&st->occ[i], &st->occ[j]); if (seen) continue;
-            double info = log((1.0 + st->df_max) / (1.0 + st->df[j]));
+            double info = st->df_ready ? log((1.0 + st->df_max) / (1.0 + st->df[j])) : 0.0;
             if (info > 0.0 && lp_idmap_find(rec[k], &st->occ[j]) >= 0) hold[k] += st->role[j] * info;
             for (size_t i = 0; i < cnt; i++) walks[k] += st->role[j] * visits(st, lp_idmap_key(rec[k], i), j);
         }

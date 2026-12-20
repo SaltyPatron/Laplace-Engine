@@ -141,9 +141,8 @@ for pull
   sense_predicate reference "words in the synset" lemma synonym
   language language language
   equivalent iso-639-3 Part1 Part2b Part2t
-  # a word more than the fan's strands hold is reached, not crossed: it is read by bubbling up, the word together with
-  # each of these relations (a two-key probe, selective however many strands the word has), and the pass goes on
-  # from what that reaches (its senses), which are not hubs
+  # When the initial claim set saturates the fan, intersect the word with each
+  # declared relation. A large posting count alone cannot rule out a sense.
   up @wn-lmf/Sense
   # A fork's prior uses observed counts of the lexicalization, then the witness's order.
   usages wordnet-cntlist tag_cnt

@@ -317,29 +317,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_idmap *uniq = lp_idmap_new();
         int *bocc = lp_alloc((prompt_keys + st->disc.n) * sizeof *bocc);
         int nb = 0;
-        /* The same occurrence salience governs both passes, including
-         * when the caller selects unlimited work for a scoped read. */
-        double sal_floor = fw.salience_floor * st->max_salience;
-        double mean_r0 = lp_mean_composed_role(st);
-        int n_anchor = 0;
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i]) continue;
-            if (!st->witness_scoped && st->df_ready && st->df[i] == 0) continue;
-            if (st->df_ready && st->df[i] > fw.fan && st->max_salience > 0.0 &&
-                st->salience[i] < sal_floor) continue;
-            n_anchor++;
-        }
+        /* Posting frequency measures specificity, not admissibility. Probe
+         * every composed key with possible support. A saturated claim set
+         * can still supply selective (key, firmware relation) intersections
+         * in couple_ingest_holds. Skipping it here also lost those probes. */
         for (int i = 0; i < st->nocc; i++) {
             if (!st->composed[i]) continue;
             if (!st->witness_scoped && st->df_ready && st->df[i] == 0) {
-                st->ctx_hub[i] = 1;
-                continue;
-            }
-            int is_salient_anchor = (elect_horizon > 0.0 && st->info_bits[i] >= elect_horizon) ||
-                                    (st->df_ready && st->df[i] > 0 && st->df[i] <= fw.fan) ||
-                                    lp_is_anchor_occ(st, i, mean_r0);
-            if (n_anchor > 0 && !is_salient_anchor && st->df_ready && st->df[i] > fw.fan &&
-                (!st->witness_scoped || (st->max_salience > 0.0 && st->salience[i] < sal_floor))) {
                 st->ctx_hub[i] = 1;
                 continue;
             }

@@ -158,7 +158,8 @@ typedef struct {
     int npos;
     Ids pass, emitted, emitted_claims, emitted_parts;
     lp_id *lang; size_t lang_cap; int nlang;
-    long df[MAXOCC], df_max; int df_ready;
+    /* SQL bigint stays 64-bit on LLP64 hosts, including in receipts. */
+    int64_t df[MAXOCC], df_max; int df_ready;
     lp_idmap *walk_at; int *walk_visits; size_t walk_cap; uint64_t walk_steps, walk_homes; int walk_read;
     lp_idmap *walk_am; struct Adj_ *walk_adj; size_t walk_acap; int walk_nadj;
     lp_idmap *ctx[MAXOCC]; int ctx_n[MAXOCC], ctx_hub[MAXOCC]; lp_idmap *ctx_all; int ctx_total;
@@ -173,7 +174,7 @@ typedef struct {
     size_t occ_off[MAXOCC], occ_len[MAXOCC];
     unsigned sentence[MAXOCC];
     uint8_t occ_tier[MAXOCC], prompt_tier, key_probed[MAXOCC], key_saturated[MAXOCC];
-    long df_exact[MAXOCC];
+    int64_t df_exact[MAXOCC];
     lp_id occ_lower[MAXOCC]; int has_occ_lower[MAXOCC];
     uint64_t occ_mask[MAXOCC]; uint8_t has_occ_mask[MAXOCC];
     uint8_t oov_occ[MAXOCC];
