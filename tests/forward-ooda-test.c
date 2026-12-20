@@ -1977,7 +1977,45 @@ static void test_standardization_offline(void){
     puts("[PASS] Standardization offline suite (LpTrajField, proof_search fail-closed, lineage attribution, firmware include/cycle)");
 }
 
+/* Caller supplies a multilingual word, two independently verified
+ * languages and one absent language. One ranked sense cannot establish
+ * both memberships. An empty authorization scope must establish neither. */
+static int live_languages(const char *db,const char *word,char **langs){
+    State *st=calloc(1,sizeof *st);
+    Firmware *fw=calloc(1,sizeof *fw);
+    char err[512]={0};
+    assert(st && fw && firmware_load_checked("program",FW_PULL,fw,err,sizeof err)==0);
+    st->pg=db_read(db);
+    st->rd=reader_new(st->pg);
+    st->c=lp_text_new(T0);
+    st->fw=fw;
+    lp_id id,lang;
+    assert(lp_text_id(st->c,word,strlen(word),&id));
+    st->lang=&lang;
+    st->nlang=1;
+    int widths[]={1,fw->fan};
+    for (int i=0;i<2;i++){
+        fw->fan=widths[i];
+        for (int j=0;j<3;j++){
+            assert(lp_text_id(st->c,langs[j],strlen(langs[j]),&lang));
+            WordLanguage result[2]={0};
+            lp_id keys[]={id,id};
+            word_languages(st,keys,2,result);
+            assert(!st->path_error && !st->work.truncated);
+            for (int k=0;k<2;k++) assert(result[k].known && result[k].matches==(j<2));
+            printf("%s %s fan=%d known=%d matches=%d\n",word,langs[j],fw->fan,result[0].known,result[0].matches);
+        }
+    }
+    WordLanguage denied={0};
+    st->witness_scoped=1;
+    word_languages(st,&id,1,&denied);
+    assert(!denied.known && !denied.matches);
+    reader_free(st->rd); PQfinish(st->pg); lp_text_free(st->c); free(st); free(fw);
+    return 0;
+}
+
 int main(int argc, char **argv){
+    int languages=argc==7 && !strcmp(argv[1],"--read-languages");
     int export_scope = argc == 2 && !strcmp(argv[1], "--export-scope");
     int offline = argc == 2 && !strcmp(argv[1], "--offline");
     int chess_only = argc == 2 && !strcmp(argv[1], "--chess-only");
@@ -1987,8 +2025,8 @@ int main(int argc, char **argv){
     int long_history = argc == 6 && !strcmp(argv[1], "--abi-read-history-unlimited");
     int read_history = long_history || (argc == 6 && !strcmp(argv[1], "--abi-read-history"));
     /* A malformed read command must never fall through into fixture writes. */
-    if (argc > 1 && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
-        fputs("Expected --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history[-unlimited] library session prompt history\n", stderr);
+    if (argc > 1 && !languages && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
+        fputs("Expected --read-languages db word present present absent, --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1997,6 +2035,7 @@ int main(int argc, char **argv){
     table_init();
     ctx_open(1);
 
+    if (languages) return live_languages(argv[2],argv[3],argv+4);
     if (read_standard || read_unlimited || read_history)
         return abi_read(argv[2], argv[3], argv[4], (read_unlimited || long_history) ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD,
                         !read_history && argc == 6 ? argv[5] : NULL, read_history ? argv[5] : NULL);

@@ -526,26 +526,47 @@ void word_languages(State *st, const lp_id *w, int n, WordLanguage *out){
     if (!n || !fw->lexical[0][0]) return;
     if (!st->lexical.np && !lexicalization_of(st->c, fw, &st->lexical)) return;
     const Lexicalization *lx = &st->lexical;
-    int nc = 0, *src = NULL;
-    Claim *cl = claims_each(st->pg, w, n, &lx->sense, CLAIM_FIRST, fw->fan, fw->k, &nc, &src);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nc;
-    lp_id *sense = malloc(sizeof(lp_id) * (size_t)(nc ? nc : 1));
-    for (int entry = 0; entry < nc; entry++) sense[entry] = cl[entry].part[cl[entry].np - 1];
-    int nh = 0; Hold *h = nc ? paths_of(st->pg, sense, nc, &nh) : NULL;
-    if (nc > 0) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
-    Ids parts = { 0 };
-    for (int row = 0; row < nh; row++) {
-        int entry = h[row].src; if (entry < 0 || entry >= nc) continue;
-        int word = src[entry]; if (word < 0 || word >= n) continue;
-        path_into(&parts, lp_path_of(h[row].path, (size_t)h[row].path_len));
-        if (parts.n != (size_t)lx->np) continue;
-        /* A word contributes once. Test every witnessed language, including
-         * matches that arrive after many alternative readings. */
-        out[word].known=true;
-        for (int y=0;y<st->nlang && !out[word].matches;y++)
-            out[word].matches=lp_id_eq(&parts.v[lx->lang],&st->lang[y]);
+    if (lx->np<=0 || lx->lang<0 || lx->lang>=lx->np ||
+        (st->witness_scoped && !st->nwitness_scope) || !require_probes(st,1)) return;
+    /* A word is known if any authorized sense has the recipe's arity.
+     * Constrain direction and predicate in the index. A ranked prefix
+     * cannot decide whether a different language occurs later. */
+    Args args={0};
+    int16_t claim=LP_KIND_CLAIM;
+    arg_ids(&args,w,(size_t)n);
+    arg_null(&args);
+    arg_i16_array(&args,&claim,1);
+    arg_ids(&args,NULL,0);
+    arg_i16(&args,1);
+    arg_ids(&args,&lx->sense,1);
+    arg_i64(&args,0);
+    arg_null(&args);
+    if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
+    PGresult *rows=call_st(st,st->witness_scoped?LP_SQL_CLAIMS_EACH_SCOPED:LP_SQL_CLAIMS_EACH_FULL,&args);
+    args_free(&args);
+    if (!rows) return;
+    int count=PQntuples(rows);
+    lp_id *senses=lp_alloc((size_t)count*sizeof *senses);
+    int *origins=lp_alloc((size_t)count*sizeof *origins);
+    int used=0;
+    for (int i=0;i<count;i++){
+        int64_t ordinal=col_i64(rows,i,0);
+        lp_path path=col_path(rows,i,2);
+        if (ordinal<1 || ordinal>n || !path.n) { st->path_error=1; break; }
+        origins[used]=(int)ordinal-1;
+        senses[used++]=lp_path_id(path,path.n-1);
     }
-    lp_vec_free(&parts); holds_free(h, nh); free(sense); free(src); free(cl);
+    PQclear(rows);
+    reader_prefetch_direct(st->rd,senses,(size_t)used);
+    for (int i=0;i<used;i++){
+        WordLanguage *result=out+origins[i];
+        lp_id language;
+        if (result->matches || !reader_field(st->rd,&senses[i],(size_t)lx->np,(size_t)lx->lang,&language)) continue;
+        result->known=true;
+        for (int y=0;y<st->nlang && !result->matches;y++)
+            result->matches=lp_id_eq(&language,&st->lang[y]);
+    }
+    lp_free(origins); lp_free(senses);
 }
 
 void resolve_prompt_langs(State *st, Field *fd){
