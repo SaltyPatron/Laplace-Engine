@@ -84,6 +84,7 @@ Ref    atom(uint32_t cp);
 Ref    compose(const Ref *ch, uint32_t n, uint8_t tier);             /* one child is that child */
 uint8_t ref_above(const Ref *r, size_t n);                            /* the tier above the highest of them (255 stays 255) */
 Node  *table_find(const lp_id *id);                                   /* NULL for atoms and unknown IDs */
+int    table_masks_valid(void);                                    /* reject contradictory carrier values before COPY */
 void   table_mark_bank(const lp_id *id, const lp_bank *bank, uint32_t slot);   /* atomically record a typed highway bank flag/slot on a node */
 void   table_mark_mask256(const lp_id *id, const lp_mask256 *m);              /* atomically merge a precomputed 256-bit mask onto a node */
 Ref    ref_of_id(const lp_id *id, int *ok);                         /* node, Tier-0 or Highway geometry; ok = 0 when absent */

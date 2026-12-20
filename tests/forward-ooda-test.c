@@ -1,4 +1,5 @@
 #include "forward/query.h"
+#include "db/publication_masks.h"
 #include "forward/program_internal.h"
 #include "forward/program_evidence.h"
 #include "forward/ooda.h"
@@ -111,6 +112,55 @@ static void test_session_projection(lp_text *text){
     lp_idmap_free(st->witness_positions);
     free(st);
     puts("[PASS] Stored roots exclude framing and preserve repeated occurrences, boundaries and polarity");
+}
+
+static void test_publication_masks(void){
+    const lp_highway *hw=lp_highway_map(NULL);
+    assert(hw && hw->nbanks);
+    const PublicationMasks p=publication_masks(hw);
+    lp_mask256 zero={0};
+    size_t comparisons=0;
+    for(size_t i=0;i<hw->nbanks;i++){
+        const lp_bank *b=hw->bank+i;
+        const uint32_t w=lp_bank_word(b);
+        assert(w<LP_MASK256_WORDS && b->list);
+        const uint64_t field=lp_bank_word_field(b);
+        assert(field && ((p.enums.w[w]&field)!=0)==!b->flags);
+        const bool lexical=!strcmp(b->carrier,"entity");
+        assert(((p.entity.w[w]&field)!=0)==lexical);
+        assert(((p.path.w[w]&field)!=0)==(!strcmp(b->carrier,"physicality") || !strcmp(b->carrier,"occurrence")));
+        for(uint32_t x=0;x<b->list->count;x++){
+            lp_mask256 have={0};
+            assert(lp_mask256_put(&have,b,x));
+            for(uint32_t y=0;y<b->list->count;y++){
+                lp_mask256 need={0};
+                assert(lp_mask256_put(&need,b,y));
+                if(b->flags) assert(lp_mask256_put(&have,b,y));
+                const bool expected=b->flags || x==y;
+                assert(publication_covers(&p,0,&have,0,&need)==expected);
+                if(lexical && w==0)
+                    assert(publication_covers(&p,have.w[0],&zero,need.w[0],&zero)==expected);
+                assert(!publication_covers(&p,0,&zero,0,&need));
+                comparisons++;
+            }
+        }
+    }
+    const lp_bank *roles=lp_highway_bank(hw,"deprel");
+    assert(roles && roles->list->count>=3 && !roles->flags);
+    for (unsigned reverse=0;reverse<2;reverse++){
+        Ref leaves[]={atom('a'),atom('b')};
+        Ref pair=compose(leaves,2,1);
+        lp_mask256 other={0};
+        assert(lp_mask256_put(&other,roles,reverse ? 0 : 2));
+        table_mark_bank(&pair.id,roles,reverse ? 2 : 0);
+        assert(table_masks_valid());
+        table_mark_mask256(&pair.id,&other);
+        table_mark_bank(&pair.id,roles,reverse ? 2 : 0);
+        assert(!table_masks_valid());
+        table_reset();
+        assert(table_masks_valid());
+    }
+    printf("[PASS] %zu highway banks and %zu publication slot comparisons\n",hw->nbanks,comparisons);
 }
 
 static void test_predicate_policy(void){
@@ -1662,6 +1712,7 @@ int main(int argc, char **argv){
     }
     if (policy_only) {
         test_predicate_policy();
+        test_publication_masks();
         return 0;
     }
     test_firmware_suite();

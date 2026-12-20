@@ -350,52 +350,64 @@ Node *table_find(const lp_id *id){
 void table_pin(const lp_id *id){
     Node *node = table_find(id); if (node) __atomic_store_n(&node->pin, 1, __ATOMIC_RELEASE);
 }
-void table_mark_bank(const lp_id *id, const lp_bank *bank, uint32_t slot){
-    if (!id || !bank || !bank->list || slot >= bank->list->count) return;
-    Node *node = table_find(id); if (!node) return;
-    uint32_t word = lp_bank_word(bank);
-    if (word >= LP_MASK256_WORDS) return;
-    uint64_t field = lp_bank_word_field(bank); if (!field) return;
-    uint32_t shift = bank->offset & 63u;
-    uint64_t encoded = bank->flags ? (slot < bank->width ? (UINT64_C(1) << (shift + slot)) : 0)
-                                   : ((uint64_t)(slot + 1) <= (field >> shift) ? ((uint64_t)(slot + 1) << shift) : 0);
-    if (!encoded) return;
-    if (bank->flags) { __atomic_fetch_or(&node->mask.w[word], encoded, __ATOMIC_RELAXED); return; }
-    uint64_t cur = __atomic_load_n(&node->mask.w[word], __ATOMIC_RELAXED);
-    for (;;) {
-        uint64_t have = cur & field;
-        if (have == encoded) return;
-        uint64_t next = have ? (cur & ~field) : (cur | encoded);
-        if (__atomic_compare_exchange_n(&node->mask.w[word], &cur, next, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
-    }
+static int mask_error;
+int table_masks_valid(void){return !__atomic_load_n(&mask_error,__ATOMIC_ACQUIRE);}
+static void reject_mask(const Node *node,const lp_bank *bank,const char *reason){
+    table_reading_invalid();
+    if(__atomic_exchange_n(&mask_error,1,__ATOMIC_ACQ_REL))return;
+    __atomic_fetch_add(&said_differently,1,__ATOMIC_RELAXED);
+    char id[33];lp_id_hex(&node->id,id);
+    input_error_prefix();
+    fprintf(stderr,"highway mask rejected for %s (%s): %s\n",id,bank?bank->name:"registry",reason);
 }
-void table_mark_mask256(const lp_id *id, const lp_mask256 *m){
-    if (!id || !m) return;
-    Node *node = table_find(id); if (!node) return;
-    if (!HW) {
-        for (int w = 0; w < LP_MASK256_WORDS; w++)
-            if (m->w[w]) __atomic_fetch_or(&node->mask.w[w], m->w[w], __ATOMIC_RELAXED);
+
+/* The same field merge applies to a typed recipe value and a precomputed
+ * form. An incompatible enum rejects the window, even on A,B,A replay.
+ * Clearing the field on B allowed the last worker to install any value. */
+static void mark_field(Node *node,const lp_bank *bank,uint32_t word,uint64_t encoded){
+    if(word && !strcmp(bank->carrier,"entity")){
+        reject_mask(node,bank,"field exceeds the bigint entity carrier");return;
+    }
+    if(bank->flags){
+        __atomic_fetch_or(&node->mask.w[word],encoded,__ATOMIC_RELAXED);
         return;
     }
-    for (size_t i = 0; i < HW->nbanks; i++) {
-        const lp_bank *b = &HW->bank[i];
-        uint32_t word = lp_bank_word(b);
-        if (word >= LP_MASK256_WORDS) continue;
-        uint64_t field = lp_bank_word_field(b);
-        uint64_t bits = m->w[word] & field;
-        if (!bits) continue;
-        if (b->flags) {
-            __atomic_fetch_or(&node->mask.w[word], bits, __ATOMIC_RELAXED);
-        } else {
-            uint64_t cur = __atomic_load_n(&node->mask.w[word], __ATOMIC_RELAXED);
-            for (;;) {
-                uint64_t have = cur & field;
-                if (have == bits) break;
-                uint64_t next = have ? (cur & ~field) : (cur | bits);
-                if (__atomic_compare_exchange_n(&node->mask.w[word], &cur, next, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
-            }
-        }
+    uint64_t field=lp_bank_word_field(bank);
+    uint64_t cur=__atomic_load_n(&node->mask.w[word],__ATOMIC_RELAXED);
+    for(;;){
+        uint64_t have=cur&field;
+        if(have==encoded)return;
+        if(have){reject_mask(node,bank,"conflicting enum values");return;}
+        if(__atomic_compare_exchange_n(&node->mask.w[word],&cur,cur|encoded,1,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return;
     }
+}
+void table_mark_bank(const lp_id *id,const lp_bank *bank,uint32_t slot){
+    Node *node=id?table_find(id):NULL;
+    if(!node)return;
+    lp_mask256 encoded={0};
+    if(!bank || !lp_mask256_put(&encoded,bank,slot)){
+        reject_mask(node,bank,"invalid slot");return;
+    }
+    uint32_t w=lp_bank_word(bank);
+    mark_field(node,bank,w,encoded.w[w]);
+}
+void table_mark_mask256(const lp_id *id,const lp_mask256 *m){
+    if(!id || !m)return;
+    Node *node=table_find(id);if(!node)return;
+    if(!HW){reject_mask(node,NULL,"unavailable while assigning structural form");return;}
+    lp_mask256 remaining=*m;
+    for(size_t i=0;i<HW->nbanks;i++){
+        const lp_bank *bank=HW->bank+i;
+        uint32_t w=lp_bank_word(bank);
+        if(w>=LP_MASK256_WORDS)continue;
+        uint64_t bits=remaining.w[w]&lp_bank_word_field(bank);
+        if(!bits)continue;
+        if(lp_mask256_get(m,bank)==-1){reject_mask(node,bank,"invalid field");return;}
+        mark_field(node,bank,w,bits);
+        remaining.w[w]&=~bits;
+    }
+    for(unsigned w=0;w<LP_MASK256_WORDS;w++)
+        if(remaining.w[w]){reject_mask(node,NULL,"unassigned bits");return;}
 }
 size_t table_parts(const lp_id *id, lp_id *out, size_t cap){
     Node *x = table_find(id); if (!x) return 0; size_t n = 0;
@@ -484,6 +496,7 @@ void strings_forget(void);
 /* Emptied between batches: the pages handed back are zero when touched again, so the slots are empty and the nodes'
  * live marks clear without a pass over them. */
 void table_reset(void){
+    __atomic_store_n(&mask_error,0,__ATOMIC_RELEASE);
     strings_forget();
     nodes_before += seen_sum(2); seen_sum(3); hits_before += seen_sum(0); seen_sum(1);
     uint64_t ne = table_end(), nv = __atomic_load_n(&vtx_top, __ATOMIC_ACQUIRE);

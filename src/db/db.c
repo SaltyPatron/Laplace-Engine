@@ -3,6 +3,7 @@
  * canonical witness registration and authoritative standings share the final
  * publication transaction; parsing never retains consensus bucket locks. */
 #include "db_internal.h"
+#include "publication_masks.h"
 #include "chess_cache.h"
 #include <blake3.h>
 typedef struct { Node **item; size_t n,cap; } Nodes;
@@ -28,10 +29,6 @@ static void queue_root(Nodes *frontier,const lp_id *id){
     queue_node(frontier,table_find(id));
 }
 static inline int pmask_any(const lp_mask256 *m){ return (m->w[0] | m->w[1] | m->w[2] | m->w[3]) != 0; }
-static inline int pmask_has(const lp_mask256 *have, const lp_mask256 *want){
-    return ((have->w[0] & want->w[0]) == want->w[0]) && ((have->w[1] & want->w[1]) == want->w[1]) &&
-           ((have->w[2] & want->w[2]) == want->w[2]) && ((have->w[3] & want->w[3]) == want->w[3]);
-}
 static inline void pmask_or(lp_mask256 *dst, const lp_mask256 *src){
     for (int i = 0; i < LP_MASK256_WORDS; i++) dst->w[i] |= src->w[i];
 }
@@ -141,38 +138,14 @@ static int path_annotation_digest(const Node *node,uint64_t *lo,uint64_t *hi){
 /* Typed highway bank flags stamped on a node by say.c from explicit recipe
  * value/relate declarations. Never sniff arbitrary tuple children (which
  * falsely stamped wnframe on bare digits and upos=X on the letter X). */
-static lp_mask carrier_field_mask(const char *carrier){
-    if (!HW) return 0;
-    lp_mask out = 0;
-    for (size_t i = 0; i < HW->nbanks; i++)
-        if (!strcmp(HW->bank[i].carrier, carrier) && lp_bank_word(&HW->bank[i]) == 0) out |= lp_mask_field(&HW->bank[i]);
-    return out;
-}
-static lp_mask256 carrier_field_mask256(const char *carrier){
-    lp_mask256 out; lp_mask256_zero(&out);
-    if (!HW) return out;
-    for (size_t i = 0; i < HW->nbanks; i++) {
-        if (!strcmp(HW->bank[i].carrier, carrier)) {
-            uint32_t w = lp_bank_word(&HW->bank[i]);
-            if (w < LP_MASK256_WORDS) out.w[w] |= lp_bank_word_field(&HW->bank[i]);
-        }
+static lp_mask256 projected_mask(const PublicationMasks *p,const Node *node,lp_mask *lexical){
+    lp_mask256 out;
+    *lexical=node->mask.w[0]&p->entity.w[0];
+    for (unsigned w=0;w<LP_MASK256_WORDS;w++){
+        out.w[w]=node->mask.w[w]&p->path.w[w];
     }
-    return out;
-}
-static lp_mask entity_bank_mask(const Node *node){
-    return node->mask.w[0] & carrier_field_mask("entity");
-}
-static lp_mask256 phys_bank_mask(const Node *node){
-    lp_mask256 out; lp_mask256_zero(&out);
-    lp_mask256 occ = carrier_field_mask256("occurrence");
-    lp_mask256 phys = carrier_field_mask256("physicality");
-    for (int w = 0; w < LP_MASK256_WORDS; w++)
-        out.w[w] = node->mask.w[w] & (occ.w[w] | phys.w[w]);
-    out.w[0] |= (lp_mask)node->kind;
-    if (HW && (node->kind & (1u << LP_KIND_CLAIM))) {
-        const lp_bank *upos = lp_highway_bank(HW, "upos");
-        if (upos && upos->flags && lp_bank_word(upos) == 0) out.w[0] |= node->mask.w[0] & lp_mask_field(upos);
-    }
+    out.w[0]|=(lp_mask)node->kind;
+    if (node->kind & (1u<<LP_KIND_CLAIM)) out.w[0]|=node->mask.w[0]&p->claim_flags;
     return out;
 }
 static int publish_order(const void *a,const void *b){
@@ -360,6 +333,7 @@ static void flush_touched_partitions(LoadStats *stats){
     if(stats){double elapsed=now()-phase;stats->t_index+=elapsed;stats->t_publish+=elapsed;}
 }
 int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
+    if(!table_masks_valid())return 1;
     start_loader(conninfo,npg);table_kinds();
     DbTraffic before=db_traffic();uint64_t tier_rounds=st->rounds;
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
@@ -368,16 +342,24 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
     double begin=now();prune(files,nfiles,st);st->t_dedup+=now()-begin;begin=now();
+    const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        lp_mask lexical=entity_bank_mask(x);lp_mask256 pmask=phys_bank_mask(x);
+        lp_mask lexical;lp_mask256 pmask=projected_mask(&masks,x,&lexical);
         uint64_t ann_lo=0,ann_hi=0;
         uint8_t annotations=(uint8_t)path_annotation_digest(x,&ann_lo,&ann_hi);
         if(x->keep==2){
-            if(!pmask_any(&pmask) && !lexical && !annotations)continue;
+            if(!pmask_any(&pmask) && !lexical && !annotations){
+                /* The pruning pass proved this ID present. Remember the
+                 * hit now, without a second traversal after publication. */
+                Published *known=lp_idmap_get(writer.known,&x->id,NULL);
+                if(!known->metadata || x->tier<known->tier)known->tier=x->tier;
+                known->metadata=1;
+                continue;
+            }
             const Published *seen=lp_idmap_lookup(writer.known,&x->id);
             if(seen && seen->metadata && seen->tier<=x->tier
-                && pmask_has(&seen->pmask,&pmask) && (seen->lexical & lexical)==lexical
+                && publication_covers(&masks,seen->lexical,&seen->pmask,lexical,&pmask)
                 && (!annotations || (seen->ann_valid && seen->ann_lo==ann_lo && seen->ann_hi==ann_hi)))continue;
         }
         uint64_t hilbert=0;
@@ -512,14 +494,6 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         if(pmask_any(&row->pmask))pmask_or(&seen->pmask,&row->pmask);
         if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
         seen->kind|=row->node->kind;seen->metadata=1;
-    }
-    TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        Published *seen=lp_idmap_get(writer.known,&x->id,NULL);
-        if(!seen->metadata || x->tier<seen->tier)seen->tier=x->tier;
-        lp_mask lexical=entity_bank_mask(x);lp_mask256 pmask=phys_bank_mask(x);
-        if(lexical)seen->lexical|=lexical;
-        if(pmask_any(&pmask))pmask_or(&seen->pmask,&pmask);
-        seen->kind|=x->kind;seen->metadata=1;
     }
     lp_vec_free(&selected);
     st->t_copy+=now()-persistence_begin;begin=now();flush_series(active_fold);st->t_sem+=now()-begin;
@@ -668,7 +642,7 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
 }
 /* Single-connection interactive turn publisher: reuses an idle/read-ended PGconn without spawning extra worker connections. */
 int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nroots,File *files,int nfiles,LoadStats *st){
-    if(!pg)return 1;
+    if(!pg || !table_masks_valid())return 1;
     if(!db_read_end(pg))return 1;
     if(PQtransactionStatus(pg)!=PQTRANS_IDLE){
         db_tx_try(pg,LP_SQL_TX_ROLLBACK,NULL,0);
@@ -713,9 +687,10 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
     LoadStats local={0};if(!st)st=&local;
     prune(files,nfiles,st);
+    const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        lp_mask lexical=entity_bank_mask(x);lp_mask256 pmask=phys_bank_mask(x);uint8_t annotations=x->keep==2?path_annotations(x):0;
+        lp_mask lexical;lp_mask256 pmask=projected_mask(&masks,x,&lexical);uint8_t annotations=x->keep==2?path_annotations(x):0;
         if(x->keep==2 && !pmask_any(&pmask) && !lexical && !annotations)continue;
         uint64_t hilbert=0;
         if(x->keep==1){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
