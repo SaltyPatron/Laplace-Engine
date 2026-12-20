@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include <limits.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,8 +78,9 @@ static int parse_number(const char *path, int line, const char *tok, double *out
     char *v = strtok(NULL, " \t\r\n");
     if (!v) return fw_fail(err, err_cap, 2, "%s:%d: %s N\n", path, line, tok);
     char *e_ = NULL;
+    errno=0;
     double d_ = strtod(v, &e_);
-    if (*e_ || !isfinite(d_)) return fw_fail(err, err_cap, 2, "%s:%d: %s is not a number\n", path, line, v);
+    if (errno || *e_ || !isfinite(d_)) return fw_fail(err, err_cap, 2, "%s:%d: %s is not a number\n", path, line, v);
     *out = d_;
     return 0;
 }
@@ -91,15 +93,60 @@ static int parse_toggle(const char *path, int line, const char *tok, int *out, c
     return fw_fail(err, err_cap, 2, "%s:%d: %s on | off\n", path, line, tok);
 }
 
-static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap, int depth, char *err, size_t err_cap){
-    #define fw (*fw_heap)
-    if (depth > 8) return fw_fail(err, err_cap, 2, "%s: firmware include depth exceeded (cycle?)\n", file_path);
-    FILE *f = fopen(file_path, "r");
-    if (!f) return fw_fail(err, err_cap, 1, "%s: cannot open firmware (LAPLACE_FIRMWARE names the firmware a pull runs under)\n", file_path);
+/* Each active include owns its stream and operation selection. Re-entering
+ * an active file is a cycle. Including it again after it returns is valid.
+ * Heap frames avoid making the C call stack a limit on program structure. */
+typedef struct {
+    FILE *stream;
+    char *path;
+    int line, op;
+} FirmwareInput;
 
-    char buf[1024]; int line = 0, in = -1, rc = 0;
-    while (!rc && fgets(buf, sizeof buf, f)) {
-        line++; char *c = buf; while (*c == ' ' || *c == '\t') c++;
+static void firmware_close_input(FirmwareInput *input){
+    fclose(input->stream);
+    lp_free(input->path);
+}
+
+static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char *err, size_t err_cap){
+    #define fw (*fw_heap)
+    lp_vec(FirmwareInput) sources={0};
+    char *pending=lp_alloc(strlen(root)+1), *buf=NULL;
+    memcpy(pending,root,strlen(root)+1);
+    size_t capacity=0;
+    int rc=0;
+    while (!rc && (pending || sources.n)) {
+        if (pending) {
+            for (size_t i=0;i<sources.n;i++) if (!strcmp(sources.v[i].path,pending)) {
+                rc=fw_fail(err,err_cap,2,"%s: firmware include cycle\n",pending);
+                break;
+            }
+            if (rc) break;
+            FILE *file=fopen(pending,"r");
+            if (!file) {
+                rc=fw_fail(err,err_cap,1,"%s: cannot open firmware (LAPLACE_FIRMWARE names the firmware a pull runs under)\n",pending);
+                break;
+            }
+            lp_push(&sources,((FirmwareInput){file,pending,0,-1}));
+            pending=NULL;
+        }
+        FirmwareInput *source=sources.v+sources.n-1;
+        const char *file_path=source->path;
+        /* A record may contain many names. Splitting a line into fixed
+         * buffers can turn the tail of a comment into a live directive. */
+        ssize_t got=getline(&buf,&capacity,source->stream);
+        if (got<0) {
+            if (ferror(source->stream) || !feof(source->stream))
+                rc=fw_fail(err,err_cap,1,"%s: firmware read failed\n",file_path);
+            firmware_close_input(source);
+            sources.n--;
+            continue;
+        }
+        if (source->line==INT_MAX || memchr(buf,0,(size_t)got)) {
+            rc=fw_fail(err,err_cap,2,"%s: invalid firmware record or line number out of range\n",file_path);
+            break;
+        }
+        int line=++source->line, in=source->op;
+        char *c = buf; while (*c == ' ' || *c == '\t') c++;
         if (*c == '#' || *c == '\n' || *c == '\r' || !*c) continue;
         char *tok = strtok(c, " \t\r\n"); if (!tok) continue;
         if (!strcmp(tok, "include")) {
@@ -108,272 +155,305 @@ static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap,
                 rc = fw_fail(err, err_cap, 2, "%s:%d: include FILE\n", file_path, line);
                 break;
             }
-            char inc_path[4200];
-            if (strchr(inc, '/') || strchr(inc, '\\')) {
-                snprintf(inc_path, sizeof inc_path, "%s", inc);
-            } else {
-                const char *sl = strrchr(file_path, '/'), *bs = strrchr(file_path, '\\');
-                if (bs && (!sl || bs > sl)) sl = bs;
-                size_t pfx = sl ? (size_t)(sl + 1 - file_path) : 0;
-                snprintf(inc_path, sizeof inc_path, "%.*s%s", (int)pfx, file_path, inc);
+            size_t prefix=0;
+            if (!strchr(inc,'/') && !strchr(inc,'\\')) {
+                const char *sl=strrchr(file_path,'/'), *bs=strrchr(file_path,'\\');
+                if (bs && (!sl || bs>sl)) sl=bs;
+                if (sl) prefix=(size_t)(sl+1-file_path);
             }
-            rc = firmware_parse_file(inc_path, op, fw_heap, depth + 1, err, err_cap);
+            size_t len=strlen(inc);
+            if (len>=SIZE_MAX-prefix) {
+                rc=fw_fail(err,err_cap,1,"%s:%d: include path length overflow\n",file_path,line);
+                break;
+            }
+            pending=lp_alloc(prefix+len+1);
+            memcpy(pending,file_path,prefix);
+            memcpy(pending+prefix,inc,len+1);
             continue;
         }
         if (!strcmp(tok, "for")) {
             tok = strtok(NULL, " \t\r\n"); in = -2;
             for (int i = 0; tok && i < FW_OPS; i++) if (!strcmp(tok, OPS[i])) in = i;
+            source->op=in;
             if (in == -2) rc = fw_fail(err, err_cap, 2, "%s:%d: %s is not an operation of the forward pass (hop, search, translate, follows, pull)\n", file_path, line, tok ? tok : "");
             continue;
         }
         if (in >= 0 && in != op) continue;
         char *v = NULL; double nv = 0.0;
         #define NUM(dst) do { rc = parse_number(file_path, line, tok, &nv, err, err_cap); if (rc) goto done; (dst) = nv; } while (0)
+        /* The fixed fields are copied by value with Firmware. A prefix
+         * could name a different relation, so reject before storing it. */
+        #define FIELD(dst,src) do { \
+            size_t size_ = strlen(src); \
+            if (size_ >= sizeof(dst)) { \
+                rc=fw_fail(err,err_cap,2,"%s:%d: %s exceeds firmware field width\n",file_path,line,tok); \
+                goto done; \
+            } \
+            memcpy((dst),(src),size_+1); \
+        } while (0)
+        /* Counts address elements through int in the native reader. Reject
+         * fractions and overflow before conversion, never round the policy. */
+        #define COUNT(dst,minimum) do { \
+            NUM(nv); \
+            if (nv<(minimum) || nv>INT_MAX || nv!=(int)nv) { \
+                rc=fw_fail(err,err_cap,2,"%s:%d: %s requires an integer in [%d,%d]\n",file_path,line,tok,minimum,INT_MAX); \
+                goto done; \
+            } \
+            (dst)=(int)nv; \
+        } while (0)
         if (!strcmp(tok, "k")) NUM(fw.k);
         else if (!strcmp(tok, "lambda")) NUM(fw.lambda);
-        else if (!strcmp(tok, "fan")) {
-            NUM(nv);
-            if (nv < 1 || nv > INT_MAX || nv != (int)nv) rc = fw_fail(err, err_cap, 2, "%s:%d: fan requires a positive integer within the reader range\n", fw.path, line);
-            else fw.fan = (int)nv;
-        }
-        else if (!strcmp(tok, "hops")) {
-            NUM(nv);
-            if (nv < 0 || nv > INT_MAX || nv != (int)nv) rc = fw_fail(err, err_cap, 2, "%s:%d: hops requires a nonnegative integer within the reader range\n", fw.path, line);
-            else fw.hops = (int)nv;
-        }
+        else if (!strcmp(tok, "fan")) COUNT(fw.fan,1);
+        else if (!strcmp(tok, "hops")) COUNT(fw.hops,0);
         else if (!strcmp(tok, "fact")) NUM(fw.fact);
-        else if (!strcmp(tok, "emit")) {
-            NUM(nv);
-            if (nv < 1 || nv > INT_MAX || nv != (int)nv) rc = fw_fail(err, err_cap, 2, "%s:%d: emit requires a positive integer within the reader range\n", fw.path, line);
-            else fw.emit = (int)nv;
-        }
-        else if (!strcmp(tok, "enough")) { NUM(fw.enough); if (fw.enough < 0 || fw.enough > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: enough is between 0 and 1\n", fw.path, line); }
-        else if (!strcmp(tok, "ooda")) { NUM(nv); if (nv < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: ooda N (0 or positive)\n", fw.path, line); else fw.ooda_rounds = (int)nv; }
-        else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", fw.path, line); }
-        else if (!strcmp(tok, "multitier")) rc = parse_toggle(fw.path, line, tok, &fw.multi_tier, err, err_cap);
-        else if (!strcmp(tok, "combine")) rc = parse_toggle(fw.path, line, tok, &fw.combine_clauses, err, err_cap);
+        else if (!strcmp(tok, "emit")) COUNT(fw.emit,1);
+        else if (!strcmp(tok, "enough")) { NUM(fw.enough); if (fw.enough < 0 || fw.enough > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: enough is between 0 and 1\n", file_path, line); }
+        else if (!strcmp(tok, "ooda")) COUNT(fw.ooda_rounds,0);
+        else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", file_path, line); }
+        else if (!strcmp(tok, "multitier")) rc = parse_toggle(file_path, line, tok, &fw.multi_tier, err, err_cap);
+        else if (!strcmp(tok, "combine")) rc = parse_toggle(file_path, line, tok, &fw.combine_clauses, err, err_cap);
         else if (!strcmp(tok, "top")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "always")) fw.top_within = 0;
             else if (v && !strcmp(v, "within")) NUM(fw.top_within);
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: top always | within N\n", fw.path, line);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: top always | within N\n", file_path, line);
         } else if (!strcmp(tok, "order")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "witness")) fw.order_witness = 1;
             else if (v && !strcmp(v, "standing")) fw.order_witness = 0;
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: order witness | standing\n", fw.path, line);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: order witness | standing\n", file_path, line);
         } else if (!strcmp(tok, "prevalence")) {
             char *rest = strtok(NULL, "\r\n"); while (rest && (*rest == ' ' || *rest == '\t')) rest++;
-            if (!rest || !*rest) rc = fw_fail(err, err_cap, 2, "%s:%d: prevalence RELATION\n", fw.path, line);
+            if (!rest || !*rest) rc = fw_fail(err, err_cap, 2, "%s:%d: prevalence RELATION\n", file_path, line);
             else {
-                snprintf(fw.prevalence, sizeof fw.prevalence, "%s", rest);
+                FIELD(fw.prevalence,rest);
                 fw.prevalence_pair = !strcmp(rest, "pair");
                 size_t L = strlen(fw.prevalence);
                 while (L && (fw.prevalence[L - 1] == ' ' || fw.prevalence[L - 1] == '\t')) fw.prevalence[--L] = 0;
             }
         } else if (!strcmp(tok, "frames")) {
             if (in != FW_PULL || fw.nframe)
-                rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires one declaration under for pull\n", fw.path, line);
+                rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires one declaration under for pull\n", file_path, line);
             else {
-                rc = names_chk(fw.frame, &fw.nframe, FB_COUNT, fw.path, line, err, err_cap);
+                rc = names_chk(fw.frame, &fw.nframe, FB_COUNT, file_path, line, err, err_cap);
                 if (!rc && fw.nframe != FB_COUNT)
-                    rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires %d vocabulary operands\n", fw.path, line, FB_COUNT);
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires %d vocabulary operands\n", file_path, line, FB_COUNT);
             }
         } else if (!strcmp(tok, "agreement")) {
             if (in != FW_PULL || !fw.nframe || fw.nagreement)
-                rc = fw_fail(err, err_cap, 2, "%s:%d: declare agreement once after frames under for pull\n", fw.path, line);
+                rc = fw_fail(err, err_cap, 2, "%s:%d: declare agreement once after frames under for pull\n", file_path, line);
             else {
-                rc = names_chk(fw.agreement, &fw.nagreement, FW_NAMES, fw.path, line, err, err_cap);
+                rc = names_chk(fw.agreement, &fw.nagreement, FW_NAMES, file_path, line, err, err_cap);
                 if (!rc && (!fw.nagreement || fw.nagreement%2))
-                    rc = fw_fail(err, err_cap, 2, "%s:%d: agreement requires attribute and value pairs\n", fw.path, line);
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: agreement requires attribute and value pairs\n", file_path, line);
             }
         } else if (!strcmp(tok, "property")) {
-            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: property requires for pull\n",fw.path,line);
+            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: property requires for pull\n",file_path,line);
             else {
-                rc=names_chk(fw.property,&fw.nproperty,FW_NAMES,fw.path,line,err,err_cap);
+                rc=names_chk(fw.property,&fw.nproperty,FW_NAMES,file_path,line,err,err_cap);
                 if (!rc && fw.nproperty%2)
-                    rc=fw_fail(err,err_cap,2,"%s:%d: property requires highway list and predicate pairs\n",fw.path,line);
+                    rc=fw_fail(err,err_cap,2,"%s:%d: property requires highway list and predicate pairs\n",file_path,line);
             }
         } else if (!strcmp(tok, "internal")) {
             v = strtok(NULL, " \t\r\n");
             if (in != FW_PULL || !v || strcmp(v, "bank"))
-                rc = fw_fail(err, err_cap, 2, "%s:%d: expected internal bank NAME... under for pull\n", fw.path, line);
-            else rc = names_chk(fw.internal_bank, &fw.ninternal_bank, FW_NAMES, fw.path, line, err, err_cap);
+                rc = fw_fail(err, err_cap, 2, "%s:%d: expected internal bank NAME... under for pull\n", file_path, line);
+            else rc = names_chk(fw.internal_bank, &fw.ninternal_bank, FW_NAMES, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "only")) {
             v = strtok(NULL, " \t\r\n");
-            if (v && !strcmp(v, "predicate")) rc = names_chk(fw.only_predicate, &fw.nonly_predicate, FW_NAMES, fw.path, line, err, err_cap);
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: only predicate NAME...\n", fw.path, line);
+            if (v && !strcmp(v, "predicate")) rc = names_chk(fw.only_predicate, &fw.nonly_predicate, FW_NAMES, file_path, line, err, err_cap);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: only predicate NAME...\n", file_path, line);
         } else if (!strcmp(tok, "refuse")) {
             v = strtok(NULL, " \t\r\n");
-            if (v && !strcmp(v, "predicate")) rc = names_chk(fw.refuse_predicate, &fw.nrefuse_predicate, FW_NAMES, fw.path, line, err, err_cap);
-            else if (v && !strcmp(v, "witness")) rc = names_chk(fw.refuse_witness, &fw.nrefuse_witness, FW_NAMES, fw.path, line, err, err_cap);
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: refuse predicate NAME... | witness NAME...\n", fw.path, line);
-        } else if (!strcmp(tok, "lateral")) rc = names_chk(fw.lateral_relation, &fw.nlateral_relation, FW_NAMES, fw.path, line, err, err_cap);
-        else if (!strcmp(tok, "negate")) rc = names_chk(fw.negate, &fw.nnegate, FW_NAMES, fw.path, line, err, err_cap);
-        else if (!strcmp(tok, "negate_relation")) rc = names_chk(fw.negate_relation, &fw.nnegate_relation, FW_NAMES, fw.path, line, err, err_cap);
-        else if (!strcmp(tok, "scope_stop")) rc = names_chk(fw.scope_stop, &fw.nscope_stop, FW_NAMES, fw.path, line, err, err_cap);
+            if (v && !strcmp(v, "predicate")) rc = names_chk(fw.refuse_predicate, &fw.nrefuse_predicate, FW_NAMES, file_path, line, err, err_cap);
+            else if (v && !strcmp(v, "witness")) rc = names_chk(fw.refuse_witness, &fw.nrefuse_witness, FW_NAMES, file_path, line, err, err_cap);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: refuse predicate NAME... | witness NAME...\n", file_path, line);
+        } else if (!strcmp(tok, "lateral")) rc = names_chk(fw.lateral_relation, &fw.nlateral_relation, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "negate")) rc = names_chk(fw.negate, &fw.nnegate, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "negate_relation")) rc = names_chk(fw.negate_relation, &fw.nnegate_relation, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "scope_stop")) rc = names_chk(fw.scope_stop, &fw.nscope_stop, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "weigh")) {
             double w; NUM(w); char *nm; int any = 0;
-            if (w < 0 || w > 1) { rc = fw_fail(err, err_cap, 2, "%s:%d: a weight is between 0 and 1\n", fw.path, line); goto done; }
+            if (w < 0 || w > 1) { rc = fw_fail(err, err_cap, 2, "%s:%d: a weight is between 0 and 1\n", file_path, line); goto done; }
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
-                if (fw.nweigh >= FW_WEIGHS) { rc = fw_fail(err, err_cap, 2, "%s:%d: more weights than a firmware holds (%d)\n", fw.path, line, FW_WEIGHS); goto done; }
-                snprintf(fw.weigh_name[fw.nweigh], 96, "%s", nm); fw.weigh[fw.nweigh++] = w; any = 1;
+                if (fw.nweigh >= FW_WEIGHS) { rc = fw_fail(err, err_cap, 2, "%s:%d: more weights than a firmware holds (%d)\n", file_path, line, FW_WEIGHS); goto done; }
+                FIELD(fw.weigh_name[fw.nweigh],nm); fw.weigh[fw.nweigh++] = w; any = 1;
             }
-            if (!any) rc = fw_fail(err, err_cap, 2, "%s:%d: weigh N KIND...\n", fw.path, line);
+            if (!any) rc = fw_fail(err, err_cap, 2, "%s:%d: weigh N KIND...\n", file_path, line);
         } else if (!strcmp(tok, "role")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "by")) {
                 v = strtok(NULL, " \t\r\n");
-                if (!v) rc = fw_fail(err, err_cap, 2, "%s:%d: role by KIND\n", fw.path, line);
-                else snprintf(fw.role_by, sizeof fw.role_by, "%s", v);
+                if (!v) rc = fw_fail(err, err_cap, 2, "%s:%d: role by KIND\n", file_path, line);
+                else FIELD(fw.role_by,v);
             } else {
+                errno=0;
                 char *e_ = NULL; double w = v ? strtod(v, &e_) : -1; char *nm;
-                if (!v || *e_ || w < 0 || w > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: role by KIND | role N VALUE... (N between 0 and 1)\n", fw.path, line);
+                if (!v || errno || *e_ || !isfinite(w) || w < 0 || w > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: role by KIND | role N VALUE... (N between 0 and 1)\n", file_path, line);
                 else while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
-                    if (fw.nrole >= FW_WEIGHS) { rc = fw_fail(err, err_cap, 2, "%s:%d: more roles than a firmware holds\n", fw.path, line); goto done; }
-                    snprintf(fw.role_name[fw.nrole], 96, "%s", nm); fw.role[fw.nrole++] = w;
+                    if (fw.nrole >= FW_WEIGHS) { rc = fw_fail(err, err_cap, 2, "%s:%d: more roles than a firmware holds\n", file_path, line); goto done; }
+                    FIELD(fw.role_name[fw.nrole],nm); fw.role[fw.nrole++] = w;
                 }
             }
-        } else if (!strcmp(tok, "walks")) { NUM(nv); if (nv < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: walks N (0: none)\n", fw.path, line); else fw.walks = (int)nv; }
-        else if (!strcmp(tok, "rounds")) { NUM(nv); if (nv < 1) rc = fw_fail(err, err_cap, 2, "%s:%d: rounds N (at least 1)\n", fw.path, line); else fw.rounds = (int)nv; }
-        else if (!strcmp(tok, "breadth")) { NUM(nv); if (nv < 1) rc = fw_fail(err, err_cap, 2, "%s:%d: breadth N\n", fw.path, line); else fw.breadth = (int)nv; }
-        else if (!strcmp(tok, "nearest")) { NUM(nv); if (nv < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: nearest N\n", fw.path, line); else fw.nearest = (int)nv; }
-        else if (!strcmp(tok, "walkfan")) { NUM(nv); if (nv < 1) rc = fw_fail(err, err_cap, 2, "%s:%d: walkfan N\n", fw.path, line); else fw.walk_fan = (int)nv; }
-        else if (!strcmp(tok, "steps")) { NUM(nv); if (nv < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: steps N\n", fw.path, line); else fw.steps = (int)nv; }
-        else if (!strcmp(tok, "restart")) { NUM(fw.restart); if (fw.restart < 0 || fw.restart > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: restart is between 0 and 1\n", fw.path, line); }
-        else if (!strcmp(tok, "sure")) { NUM(fw.sure); if (fw.sure < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: sure N (standard errors)\n", fw.path, line); }
-        else if (!strcmp(tok, "lift")) { NUM(fw.lift); if (fw.lift < 1) rc = fw_fail(err, err_cap, 2, "%s:%d: lift is at least 1\n", fw.path, line); }
+        } else if (!strcmp(tok, "walks")) COUNT(fw.walks,0);
+        else if (!strcmp(tok, "rounds")) COUNT(fw.rounds,1);
+        else if (!strcmp(tok, "breadth")) COUNT(fw.breadth,1);
+        else if (!strcmp(tok, "nearest")) COUNT(fw.nearest,0);
+        else if (!strcmp(tok, "walkfan")) COUNT(fw.walk_fan,1);
+        else if (!strcmp(tok, "steps")) COUNT(fw.steps,0);
+        else if (!strcmp(tok, "restart")) { NUM(fw.restart); if (fw.restart < 0 || fw.restart > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: restart is between 0 and 1\n", file_path, line); }
+        else if (!strcmp(tok, "sure")) { NUM(fw.sure); if (fw.sure < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: sure N (standard errors)\n", file_path, line); }
+        else if (!strcmp(tok, "lift")) { NUM(fw.lift); if (fw.lift < 1) rc = fw_fail(err, err_cap, 2, "%s:%d: lift is at least 1\n", file_path, line); }
         else if (!strcmp(tok, "tie")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "first")) fw.tie = FW_TIE_FIRST;
             else if (v && !strcmp(v, "draw")) fw.tie = FW_TIE_DRAW;
             else if (v && !strcmp(v, "ask")) fw.tie = FW_TIE_ASK;
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: tie first | draw | ask\n", fw.path, line);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: tie first | draw | ask\n", file_path, line);
         } else if (!strcmp(tok, "seed")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "observation")) fw.seed_session = 0;
             else if (v && !strcmp(v, "session")) fw.seed_session = 1;
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: seed observation | session\n", fw.path, line);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: seed observation | session\n", file_path, line);
         } else if (!strcmp(tok, "elect")) {
             char *nm; fw.nelect = 0;
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
                 int k = -1; for (int i = 0; i < FW_E_KEYS; i++) if (!strcmp(nm, lp_election_key[i])) k = i;
-                if (k < 0 || fw.nelect >= FW_E_KEYS) { rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY... (grounds continuity agree heads cooccur walks shape confidence shared lexical)\n", fw.path, line); goto done; }
+                if (k < 0 || fw.nelect >= FW_E_KEYS) { rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY... (grounds continuity agree heads cooccur walks shape confidence shared lexical)\n", file_path, line); goto done; }
                 fw.elect[fw.nelect++] = k;
             }
-            if (!fw.nelect) rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY...\n", fw.path, line);
+            if (!fw.nelect) rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY...\n", file_path, line);
         } else if (!strcmp(tok, "shape")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "frechet")) fw.shape = FW_FRECHET;
             else if (v && !strcmp(v, "dtw")) fw.shape = FW_DTW;
             else if (v && !strcmp(v, "outliers")) { fw.shape = FW_OUTLIERS; NUM(fw.shape_n); }
             else if (v && !strcmp(v, "edr")) { fw.shape = FW_EDR; NUM(fw.shape_n); }
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: shape frechet | outliers N | dtw | edr N\n", fw.path, line);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: shape frechet | outliers N | dtw | edr N\n", file_path, line);
         } else if (!strcmp(tok, "take") && in == FW_PULL) {
             v = strtok(NULL, " \t\r\n");
-            if (fw.ntake >= FW_TAKES) { rc = fw_fail(err, err_cap, 2, "%s:%d: more steps than a pull takes (%d)\n", fw.path, line, FW_TAKES); goto done; }
+            if (fw.ntake >= FW_TAKES) { rc = fw_fail(err, err_cap, 2, "%s:%d: more steps than a pull takes (%d)\n", file_path, line, FW_TAKES); goto done; }
             int what = v && !strcmp(v, "chain") ? FW_TAKE_CHAIN : v && !strcmp(v, "fact") ? FW_TAKE_FACT : v && !strcmp(v, "segment") ? FW_TAKE_SEGMENT : v && !strcmp(v, "attestations") ? FW_TAKE_ATTESTATIONS : v && !strcmp(v, "constituents") ? FW_TAKE_CONSTITUENTS : -1;
-            if (what < 0) { rc = fw_fail(err, err_cap, 2, "%s:%d: take fact | segment | attestations N | constituents N | chain N RELATION...\n", fw.path, line); goto done; }
+            if (what < 0) { rc = fw_fail(err, err_cap, 2, "%s:%d: take fact | segment | attestations N | constituents N | chain N RELATION...\n", file_path, line); goto done; }
             fw.take[fw.ntake].what = what;
-            if (what == FW_TAKE_ATTESTATIONS || what == FW_TAKE_CONSTITUENTS || what == FW_TAKE_CHAIN) { NUM(nv); fw.take[fw.ntake].n = (int)nv; }
+            if (what == FW_TAKE_ATTESTATIONS || what == FW_TAKE_CONSTITUENTS || what == FW_TAKE_CHAIN) COUNT(fw.take[fw.ntake].n,0);
             else fw.take[fw.ntake].n = 1;
             fw.ntake++;
             if (what == FW_TAKE_CHAIN) {
                 char *nm; fw.nalt = 1; memset(fw.nchain, 0, sizeof fw.nchain);
                 while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
-                    if (!strcmp(nm, "|")) { if (fw.nalt < FW_ALTS) fw.nalt++; continue; }
+                    if (!strcmp(nm, "|")) {
+                        if (!fw.nchain[fw.nalt-1] || fw.nalt>=FW_ALTS) {
+                            rc=fw_fail(err,err_cap,2,"%s:%d: empty or excess chain alternative\n",file_path,line);
+                            goto done;
+                        }
+                        fw.nalt++;
+                        continue;
+                    }
                     int a_ = fw.nalt - 1;
-                    if (fw.nchain[a_] < FW_CHAIN) snprintf(fw.chain[a_][fw.nchain[a_]++], 96, "%s", nm);
+                    if (fw.nchain[a_]>=FW_CHAIN) {
+                        rc=fw_fail(err,err_cap,2,"%s:%d: chain exceeds firmware representation\n",file_path,line);
+                        goto done;
+                    }
+                    FIELD(fw.chain[a_][fw.nchain[a_]++],nm);
                 }
-                if (!fw.nchain[0]) rc = fw_fail(err, err_cap, 2, "%s:%d: take chain N RELATION...\n", fw.path, line);
+                if (!fw.nchain[fw.nalt-1]) rc = fw_fail(err, err_cap, 2, "%s:%d: take chain N RELATION...\n", file_path, line);
             }
         } else if (!strcmp(tok, "lexicalization") && (in == FW_TRANSLATE || in == FW_PULL)) {
             int k_ = 0; char *nm;
-            while (k_ < 4 && (nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') snprintf(fw.lexical[k_++], 96, "%s", nm);
-            if (k_ != 4) rc = fw_fail(err, err_cap, 2, "%s:%d: lexicalization RECIPE THING LANGUAGE CONCEPT\n", fw.path, line);
+            while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
+                if (k_==4) { rc=fw_fail(err,err_cap,2,"%s:%d: excess lexicalization field\n",file_path,line); goto done; }
+                FIELD(fw.lexical[k_++],nm);
+            }
+            if (k_ != 4) rc = fw_fail(err, err_cap, 2, "%s:%d: lexicalization RECIPE THING LANGUAGE CONCEPT\n", file_path, line);
         } else if (!strcmp(tok, "gloss") && (in == FW_TRANSLATE || in == FW_PULL)) {
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
-            if (!a_ || !b_ || a_[0] == '#' || b_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: gloss RECIPE NAME\n", fw.path, line);
-            else { snprintf(fw.gloss[0], 96, "%s", a_); snprintf(fw.gloss[1], 96, "%s", b_); }
+            if (!a_ || !b_ || a_[0] == '#' || b_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: gloss RECIPE NAME\n", file_path, line);
+            else { FIELD(fw.gloss[0],a_); FIELD(fw.gloss[1],b_); }
         } else if (!strcmp(tok, "usages") && (in == FW_TRANSLATE || in == FW_PULL)) {
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
-            if (!a_ || !b_ || a_[0] == '#' || b_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: usages RECIPE NAME\n", fw.path, line);
-            else { snprintf(fw.usages[0], 96, "%s", a_); snprintf(fw.usages[1], 96, "%s", b_); }
+            if (!a_ || !b_ || a_[0] == '#' || b_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: usages RECIPE NAME\n", file_path, line);
+            else { FIELD(fw.usages[0],a_); FIELD(fw.usages[1],b_); }
         } else if (!strcmp(tok, "equivalent") && (in == FW_TRANSLATE || in == FW_PULL)) {
             char *nm; int k_ = 0;
             /* Reject declarations outside the firmware representation. A prefix
              * would change which languages resolve without an error. */
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
                 if (k_ >= FW_NAMES + 1 || strlen(nm) >= sizeof fw.equiv[0]) {
-                    rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent exceeds firmware name count or width\n", fw.path, line);
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent exceeds firmware name count or width\n", file_path, line);
                     goto done;
                 }
                 strcpy(fw.equiv[k_++], nm);
             }
-            if (k_ < 2) rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent RECIPE NAME...\n", fw.path, line);
+            if (k_ < 2) rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent RECIPE NAME...\n", file_path, line);
             else fw.nequiv = k_ - 1;
         } else if ((!strcmp(tok, "up") || !strcmp(tok, "language")) && in == FW_TRANSLATE) {
-            rc = fw_fail(err, err_cap, 2, "%s:%d: %s: translate reads its way from the recipe's own declarations: lexicalization RECIPE THING LANGUAGE CONCEPT\n", fw.path, line, tok);
+            rc = fw_fail(err, err_cap, 2, "%s:%d: %s: translate reads its way from the recipe's own declarations: lexicalization RECIPE THING LANGUAGE CONCEPT\n", file_path, line, tok);
         } else if (!strcmp(tok, "activity") && in == FW_PULL) {
-            rc = names_chk(fw.activity, &fw.nactivity, FW_CHAIN, fw.path, line, err, err_cap);
+            rc = names_chk(fw.activity, &fw.nactivity, FW_CHAIN, file_path, line, err, err_cap);
             if (!rc && fw.nactivity < 4)
-                rc = fw_fail(err, err_cap, 2, "%s:%d: activity FORM SUPERCLASS MEMBERSHIP RELATION...\n", fw.path, line);
+                rc = fw_fail(err, err_cap, 2, "%s:%d: activity FORM SUPERCLASS MEMBERSHIP RELATION...\n", file_path, line);
         } else if (!strcmp(tok, "up") && in == FW_PULL) {
             char *nm; fw.nup = 0;
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
-                if (fw.nup >= FW_CHAIN) { rc = fw_fail(err, err_cap, 2, "%s:%d: more steps than a chain holds (%d)\n", fw.path, line, FW_CHAIN); goto done; }
-                snprintf(fw.up[fw.nup++], 96, "%s", nm);
+                if (fw.nup >= FW_CHAIN) { rc = fw_fail(err, err_cap, 2, "%s:%d: more steps than a chain holds (%d)\n", file_path, line, FW_CHAIN); goto done; }
+                FIELD(fw.up[fw.nup++],nm);
             }
-            if (!fw.nup) rc = fw_fail(err, err_cap, 2, "%s:%d: up RELATION...\n", fw.path, line);
+            if (!fw.nup) rc = fw_fail(err, err_cap, 2, "%s:%d: up RELATION...\n", file_path, line);
         } else if (!strcmp(tok, "gloss_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
-            rc = names_chk(fw.gloss_predicate, &fw.ngloss_predicate, FW_CHAIN * 2, fw.path, line, err, err_cap);
+            rc = names_chk(fw.gloss_predicate, &fw.ngloss_predicate, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "sense_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
-            rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, fw.path, line, err, err_cap);
+            rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "language") && in == FW_PULL) {
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
-            if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: language HELD-BY SAYS\n", fw.path, line);
-            else { snprintf(fw.language[0], 96, "%s", a_); snprintf(fw.language[1], 96, "%s", b_); }
+            if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: language HELD-BY SAYS\n", file_path, line);
+            else { FIELD(fw.language[0],a_); FIELD(fw.language[1],b_); }
         } else if (!strcmp(tok, "tier")) {
             char *a_ = strtok(NULL, " \t\r\n");
-            if (!a_) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MIN [MAX]\n", fw.path, line);
+            if (!a_) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MIN [MAX]\n", file_path, line);
             else {
                 char *e1 = NULL; long lo = strtol(a_, &e1, 10);
-                if (*e1 || lo < 0 || lo > 32767) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MIN must be 0..32767\n", fw.path, line);
+                if (*e1 || lo < 0 || lo > 32767) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MIN must be 0..32767\n", file_path, line);
                 else {
                     fw.min_tier = (int)lo;
                     char *b_ = strtok(NULL, " \t\r\n");
                     if (b_ && b_[0] != '#') {
                         char *e2 = NULL; long hi = strtol(b_, &e2, 10);
-                        if (*e2 || hi < lo || hi > 32767) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MAX must be >= MIN\n", fw.path, line);
+                        if (*e2 || hi < lo || hi > 32767) rc = fw_fail(err, err_cap, 2, "%s:%d: tier MAX must be >= MIN\n", file_path, line);
                         else fw.max_tier = (int)hi;
                     }
                 }
             }
         } else if (!strcmp(tok, "verifier")) {
             char *a_ = strtok(NULL, " \t\r\n");
-            if (!a_ || a_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: verifier NAME\n", fw.path, line);
-            else snprintf(fw.verifier, sizeof fw.verifier, "%s", a_);
+            if (!a_ || a_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: verifier NAME\n", file_path, line);
+            else FIELD(fw.verifier,a_);
         } else if (!strcmp(tok, "require") || !strcmp(tok, "forbid")) {
             int is_req = !strcmp(tok, "require");
             char *what = strtok(NULL, " \t\r\n"), *bk = strtok(NULL, " \t\r\n"), *val = strtok(NULL, " \t\r\n");
             if (!what || strcmp(what, "mask") || !bk || !val || val[0] == '#') {
-                rc = fw_fail(err, err_cap, 2, "%s:%d: %s mask BANK VALUE\n", fw.path, line, tok);
+                rc = fw_fail(err, err_cap, 2, "%s:%d: %s mask BANK VALUE\n", file_path, line, tok);
             } else if (is_req) {
-                if (fw.nrequire_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many require mask directives\n", fw.path, line);
-                else { snprintf(fw.require_mask_bank[fw.nrequire_mask], 32, "%s", bk); snprintf(fw.require_mask_val[fw.nrequire_mask], 64, "%s", val); fw.nrequire_mask++; }
+                if (fw.nrequire_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many require mask directives\n", file_path, line);
+                else { FIELD(fw.require_mask_bank[fw.nrequire_mask],bk); FIELD(fw.require_mask_val[fw.nrequire_mask],val); fw.nrequire_mask++; }
             } else {
-                if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", fw.path, line);
-                else { snprintf(fw.forbid_mask_bank[fw.nforbid_mask], 32, "%s", bk); snprintf(fw.forbid_mask_val[fw.nforbid_mask], 64, "%s", val); fw.nforbid_mask++; }
+                if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", file_path, line);
+                else { FIELD(fw.forbid_mask_bank[fw.nforbid_mask],bk); FIELD(fw.forbid_mask_val[fw.nforbid_mask],val); fw.nforbid_mask++; }
             }
         } else if (!strcmp(tok, "default") || !strcmp(tok, "search") || !strcmp(tok, "variant") || !strcmp(tok, "eval")) {
             /* Modality law/search policy lines (e.g. unified chess.firmware) are parsed by their modality loader. */
         } else {
             rc = fw_fail(err, err_cap, 2, "%s:%d: %s is not a decision a firmware makes\n", file_path, line, tok);
         }
+        #undef FIELD
+        #undef COUNT
         #undef NUM
     }
 done:
-    fclose(f);
+    while (sources.n) firmware_close_input(&sources.v[--sources.n]);
+    lp_vec_free(&sources);
+    lp_free(pending);
+    free(buf);
     #undef fw
     return rc;
 }
@@ -409,7 +489,7 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
         }
         snprintf(fw_heap->path, sizeof fw_heap->path, "%.*s%s%s", (int)prefix, base, path, ext);
     }
-    int rc = firmware_parse_file(fw_heap->path, op, fw_heap, 0, err, err_cap);
+    int rc = firmware_parse_file(fw_heap->path, op, fw_heap, err, err_cap);
     if (rc) {
         free(fw_heap);
         return rc;

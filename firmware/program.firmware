@@ -8,6 +8,9 @@
 # with no answer, attribution or admission. A diagnostic step can precede the truncation event.
 # Every line is one decision. The decisions a line can make:
 #
+#   Includes may nest until a file on the active stack is encountered. Each line is one record.
+#   Counts must be whole numbers in the reader integer range. A declaration that cannot fit the
+#   compiled Firmware fields (query.h) fails to load. No prefix is executed as a shorter policy.
 #   k N                        how far below its rating a standing must still hold, in deviations
 #   lambda N                   the tax on another hop
 #   fan N                      positive integer. In hop, return up to N claims after refusals and ranking.

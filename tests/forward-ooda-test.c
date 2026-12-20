@@ -2103,6 +2103,50 @@ static void test_standardization_offline(void){
     assert(firmware_load_checked(child_f, FW_PULL, &fw, ferr, sizeof ferr) == 0);
     assert(fabs(fw.k - 2.5) < 1e-9 && fw.rounds == 4 && fw.breadth == 32);
     assert(firmware_load_checked(cyc_f, FW_PULL, &fw, ferr, sizeof ferr) != 0);
+    /* Include scope is stack-local. A long comment remains one record,
+     * even when a valid directive starts at the old buffer boundary. */
+    char name[64];
+    for (int i=0;i<=12;i++) {
+        snprintf(name,sizeof name,"lp_test_nested_%d.firmware",i);
+        f=fopen(name,"wb"); assert(f);
+        if (i<12) fprintf(f,"include lp_test_nested_%d.firmware\n",i+1);
+        else {
+            fputs("hops 27\n#",f);
+            for (int j=1;j<1023;j++) fputc(' ',f);
+            fputs("hops 1\nfor search\n",f);
+        }
+        fclose(f);
+    }
+    f=fopen(child_f,"wb"); assert(f);
+    fputs("for pull\ninclude lp_test_nested_0.firmware\ninclude lp_test_nested_0.firmware\nbreadth 41\n",f);
+    fclose(f);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)==0);
+    assert(fw.hops==27 && fw.breadth==41);
+    for (int i=0;i<=12;i++) {
+        snprintf(name,sizeof name,"lp_test_nested_%d.firmware",i);
+        remove(name);
+    }
+    const char *invalid[]={"breadth 1.5","nearest 1e100","rounds 1.01","steps -0.1",
+        "walks 4.2","walkfan 2147483648","hops 1e-9999","take chain 1 x |",
+        "take chain 1 x | | y","property ili","property ili value:",
+        "property ili axis:1:upos","property missing_list x","property ili \"unterminated",
+        "lexicalization a b c d e","role nan a"};
+    for (size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
+        f=fopen(child_f,"wb"); assert(f);
+        fprintf(f,"for pull\n%s\n",invalid[i]);
+        fclose(f);
+        assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    }
+    f=fopen(child_f,"wb"); assert(f);
+    fputs("for pull\ntake chain 1",f);
+    for (int i=0;i<=FW_CHAIN;i++) fputs(" x",f);
+    fclose(f);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    f=fopen(child_f,"wb"); assert(f);
+    fputs("for pull\nrole by ",f);
+    for (size_t i=0;i<sizeof fw.role_by;i++) fputc('z',f);
+    fclose(f);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
     remove(base_f); remove(child_f); remove(cyc_f);
 
     /* 4. Formal proof-state search fail-closed contract & JSON serialization offline */
