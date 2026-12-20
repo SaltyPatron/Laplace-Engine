@@ -26,8 +26,8 @@ LP_SQL(PRESENT_TRUNKS, 1,
     "SELECT ordinal, id FROM @extschema@.laplace_present_trunks($1::@extschema@.blake3[])")
 LP_SQL(ENTITIES_TIER, 1,
     "SELECT ordinal, tier FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
-LP_SQL(ENTITY_COORDS, 1,
-    "SELECT ordinal, id, tier, x, y, z, m, hilbert FROM @extschema@.laplace_entity_coords($1::@extschema@.blake3[])")
+LP_SQL(ENTITY_POINTS, 1,
+    "SELECT ordinal, id, x, y, z, m FROM @extschema@.laplace_entity_points($1::@extschema@.blake3[])")
 LP_SQL(PHYSICALITIES, 1,
     "SELECT ordinal, entity, tier, path, mask FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
 LP_SQL(PHYSICALITY_BATCH, 1,

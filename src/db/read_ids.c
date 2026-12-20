@@ -102,11 +102,11 @@ int coords_bounded(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has,ui
     for(size_t at=0;at<count;){
         size_t amount=count-at;if(amount>DB_ID_WINDOW)amount=DB_ID_WINDOW;
         args_reset(&args);arg_ids(&args,lp_idmap_keys(wanted)+at,amount);
-        PGresult *rows=db_call(pg,LP_SQL_ENTITY_COORDS,&args);
+        PGresult *rows=db_call(pg,LP_SQL_ENTITY_POINTS,&args);
         if(returned)*returned+=(uint64_t)PQntuples(rows);
         for(int row=0;row<PQntuples(rows);row++){
             size_t index=at+(size_t)col_i64(rows,row,0)-1;
-            for(int d=0;d<4;d++)coords[index*4+(size_t)d]=col_f64(rows,row,d+3);
+            for(int d=0;d<4;d++)coords[index*4+(size_t)d]=col_f64(rows,row,d+2);
             found[index]=1;
         }
         PQclear(rows);at+=amount;

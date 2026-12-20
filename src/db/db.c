@@ -202,15 +202,15 @@ static void coordinate_failure_chain(PGconn *pg,const Node *node,unsigned depth)
                 if(ids){
                     for(uint32_t i=0;i<node->nv;i++)ids[i]=VTX[node->voff+i].id;
                     Args input={0};arg_ids(&input,ids,node->nv);free(ids);
-                    PGresult *children=db_call(pg,LP_SQL_ENTITY_COORDS,&input);
+                    PGresult *children=db_call(pg,LP_SQL_ENTITY_POINTS,&input);
                     const Node *next=NULL;unsigned changed=0;lp_coord_sum local_sum={{0},0},recorded_sum={{0},0};
                     for(int i=0;i<PQntuples(children);i++){
                         uint64_t ordinal=(uint64_t)col_i64(children,i,0);if(!ordinal || ordinal>node->nv)continue;
                         int known=0;Ref local=ref_of_id(col_id(children,i,1),&known);lp_coord recorded;
-                        if(!known || PQgetisnull(children,i,3) || PQgetisnull(children,i,4) || PQgetisnull(children,i,5) || PQgetisnull(children,i,6))continue;
+                        if(!known || PQgetisnull(children,i,2) || PQgetisnull(children,i,3) || PQgetisnull(children,i,4) || PQgetisnull(children,i,5))continue;
                         int valid_pt=1;
                         for(int d=0;d<4;d++){
-                            double v=col_f64(children,i,3+d);
+                            double v=col_f64(children,i,2+d);
                             if(!isfinite(v) || fabs(v)>1.0){valid_pt=0;break;}
                             recorded.m[d]=(int64_t)llround(v*LP_FIXED_ONE);
                         }
