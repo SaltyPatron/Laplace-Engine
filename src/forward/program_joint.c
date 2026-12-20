@@ -57,7 +57,7 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
         if (n<2 || (st->witness_scoped && !st->nwitness_scope)) continue;
         if (!require_probes(st,1)) break;
         out->extra[kind]=joint_holders(st->pg,missing,n,1<<kind,st->witness_scope,
-                                       st->nwitness_scope,st->witness_scoped,out->counts+kind);
+                                       st->nwitness_scope,st->witness_scoped,out->counts+kind,out->owner+kind);
         st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)out->counts[kind];
         lp_index_internal_heads(st,out->extra[kind],out->counts[kind]);
         index_paths(out,anchors,seen,out->extra[kind],out->counts[kind]);
@@ -71,7 +71,10 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
                 na,nrows,out->counts[0],out->counts[1],out->slices.n);
 }
 void lp_joint_free(JointPaths *out){
-    for (int kind=0;kind<2;kind++) holds_free(out->extra[kind],out->counts[kind]);
+    for (int kind=0;kind<2;kind++){
+        lp_free(out->extra[kind]);
+        PQclear(out->owner[kind]);
+    }
     lp_vec_free(&out->ranks);
     lp_vec_free(&out->slices);
 }

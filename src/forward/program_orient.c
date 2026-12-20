@@ -425,11 +425,14 @@ void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
         int list;uint32_t slot;
         if((!x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
            !bit_count_and(&x->support,&active) || !lp_reading_of(R->h,&x->id,&list,&slot))continue;
-        for(int i=0;i<st->nocc;i++){
-            if(!((bit_word(&active, i>>6) & bit_word(&x->support, i>>6)) & (UINT64_C(1)<<(i&63))))continue;
-            Cand c={z,i,list,slot};
-            lp_push(&by_occ[i],c);
-            R->nc++;
+        for(int w=0;w<position_words(st);w++){
+            uint64_t live=bit_word(&active,w) & bit_word(&x->support,w);
+            for(;live;live&=live-1){
+                int i=64*w+__builtin_ctzll(live);
+                Cand c={z,i,list,slot};
+                lp_push(&by_occ[i],c);
+                R->nc++;
+            }
         }
     }
     R->cand=malloc(sizeof(Cand)*(size_t)R->nc);

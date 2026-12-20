@@ -338,14 +338,11 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
     double *best_score=lp_alloc((size_t)st->nocc * sizeof *best_score);
-    int *claim_cnt=lp_zalloc((size_t)st->nocc * sizeof *claim_cnt), any_claimed = 0;
     for (int r = 0; h && r < nh; r++) {
         int s = h[r].src;
         if (!h[r].claim || !h[r].stood || s < 0 || s >= nk) continue;
         int occ = key_to_occ[s];
         if (occ < 0 || occ >= st->nocc || !st->composed[occ]) continue;
-        claim_cnt[occ]++;
-        any_claimed = 1;
         if (!upos_bank || !h[r].path || h[r].path_len <= 0) continue;
         if (!lp_id_eq(&keys[s], &st->occ[occ]) &&
             !(st->has_occ_lower[occ] && lp_id_eq(&keys[s], &st->occ_lower[occ]))) continue;
@@ -355,22 +352,23 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
         if (!lp_id_eq(&word, &keys[s]) || lp_highway_slot(hw, upos_bank->list, &tag) < 0) continue;
         for (int z = 0; z < fw->nrole; z++) {
             if (!lp_id_eq(&fw->id.role[z], &tag)) continue;
-            consider_role(st, occ, z, h[r].entity, &h[r].r);
+            /* The probe was deduplicated by handle. Restore every matching
+             * position, preserving independent polarity and sentence scope. */
+            const Bits *positions=lp_idmap_lookup(st->occurrence_keys,&word);
+            if (!positions) consider_role(st,occ,z,h[r].entity,&h[r].r);
+            else for (int w=0;w<position_words(st);w++){
+                for (uint64_t live=bit_word(positions,w);live;live&=live-1){
+                    int j=64*w+__builtin_ctzll(live);
+                    consider_role(st,j,z,h[r].entity,&h[r].r);
+                }
+            }
             break;
         }
     }
     weight_roles(st, best_score);
     apply_salience_roles(st, best_score);
-    /* A missing tag cannot erase measured salience. */
-    if (any_claimed && !st->witness_scoped && st->df_ready) {
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i] || st->oov_occ[i] || claim_cnt[i] > 0 || best_score[i] > 0.0 ||
-                st->df[i] > fw->fan || st->has_occ_mask[i]) continue;
-            st->oov_occ[i] = 1;
-            st->role[i] = 1.0;
-            bit_set(st->pool, &st->open, i);
-        }
-    }
+    /* Posting evidence is determined by RESOLVE. Neither an absent UPOS
+     * nor a saturated neighbourhood invalidates a positive posting count. */
     double op_tax = fw->lambda > 0.0 ? fw->lambda : fw->salience_floor;
     double mean_r = lp_mean_composed_role(st);
     for (int i = 0; i < st->nocc; i++) {
@@ -387,7 +385,7 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
     for (int i = 0; i < st->nocc; i++) {
         if (st->composed[i] && st->role[i] > 0.0) bit_set(st->pool, &st->open, i);
     }
-    lp_free(best_score); lp_free(claim_cnt);
+    lp_free(best_score);
 }
 
 void resolve_roles(State *st){
@@ -497,6 +495,14 @@ void contextual_salience_lift(State *st, const Field *fd){
     double max_s = st->max_salience > 0.0 ? st->max_salience : 1.0;
     double mean_r = lp_mean_composed_role(st);
     double lift_floor = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : st->fw->lambda;
+    /* A segment contributes its supported positions together. Avoid a
+     * separate field scan for every occurrence with no matching segment. */
+    Bits multi={0};
+    for (int z=0;z<fd->n;z++){
+        const Cell *x=fd->c+z;
+        if (x->segment && x->tier>=2 && bit_count_and(&x->support,&x->support)>=2)
+            bit_union(st->pool,&multi,&x->support);
+    }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->role[i] <= 0.0) continue;
         if (!st->has_occ_mask[i] && lp_id_eq(&st->role_read[i], &(lp_id){{0}}) &&
@@ -505,16 +511,9 @@ void contextual_salience_lift(State *st, const Field *fd){
         double sn = (st->nsalience > 0 && st->max_salience > 0.0) ? lp_clamp01(st->salience[i] / max_s) : 0.0;
         if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}}) && st->role[i] < lift_floor) continue;
         if (st->nsalience > 0 && st->max_salience > 0.0 && sn < lift_floor) continue;
-        int multi = 0;
-        for (int z = 0; z < fd->n && !multi; z++) {
-            const Cell *x = &fd->c[z];
-            if (x->segment && x->tier >= 2 && bit_test(&x->support, i) &&
-                bit_count_and(&x->support, &x->support) >= 2)
-                multi = 1;
-        }
         int disc = st->ctx_n[i] > 0 && !st->ctx_hub[i] && st->ctx_total > 0 &&
                    ((double)st->ctx_total / (double)st->ctx_n[i]) >= st->fw->lift;
-        if (multi || disc || (st->polarity[i] < 0 && st->role[i] >= mean_r)) {
+        if (bit_test(&multi,i) || disc || (st->polarity[i] < 0 && st->role[i] >= mean_r)) {
             double lifted = lp_cond_parallel(st->role[i], sn > 0.0 ? sn : st->fw->lambda);
             if (lifted > st->role[i]) { st->role[i] = lifted; bit_set(st->pool, &st->open, i); }
         }

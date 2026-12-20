@@ -591,6 +591,30 @@ static void test_predicate_policy(void){
         assert(lp_id_eq(&state->role_read[0], k == 2 ? &(lp_id){{0}} : &verb));
         Hold swap = tags[0]; tags[0] = tags[1]; tags[1] = swap;
     }
+    {
+        State *repeated=calloc(1,sizeof *repeated);
+        lp_program_positions(repeated,514);
+        repeated->fw=fw;
+        repeated->df_ready=1;
+        const int at[]={0,256,513};
+        for (int i=0;i<3;i++){
+            repeated->occ[at[i]]=word;
+            repeated->composed[at[i]]=1;
+            repeated->df[at[i]]=1;
+        }
+        repeated->composed[257]=1;
+        repeated->occ[257]=rel;
+        repeated->df[257]=1;
+        repeated->polarity[256]=-1;
+        lp_program_index_occurrences(repeated);
+        lp_program_roles_fallback(repeated,tags,1,&word,&first,1);
+        for (int i=0;i<3;i++){
+            assert(eq(repeated->role_claim[at[i]],tags[0].entity));
+            assert(!repeated->oov_occ[at[i]]);
+        }
+        assert(repeated->polarity[256]==-1 && !repeated->oov_occ[257]);
+        state_free(repeated);
+    }
     state_free(state);
     free(fw);
     lp_text_free(text);

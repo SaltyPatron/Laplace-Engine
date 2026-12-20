@@ -23,6 +23,9 @@ int occ_same(const OccNode *a, const OccNode *b);
 static inline uint64_t bit_word(const Bits *b, unsigned word){
     return word < 2 ? b->w[word] : (b->more ? occ_lookup(b->more, word) : 0);
 }
+static inline int bit_any(const Bits *b){
+    return b->w[0] || b->w[1] || b->more;
+}
 static inline int bit_test(const Bits *b, int i){
     return i >= 0 && (bit_word(b, (unsigned)i >> 6) & (UINT64_C(1) << (i & 63))) != 0;
 }

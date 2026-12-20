@@ -431,18 +431,27 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             for (int k = 0; k < R_KINDS; k++) if (routes[k]) fprintf(st->trace_out, " %d by %s", routes[k], RK[k]);
             fprintf(st->trace_out, "   (%.1f ms)\n", couple_ms);
         }
-        for (int i = 0; i < st->nocc && !ungrounded_oov; i++) {
-            if (!st->composed[i] || !st->oov_occ[i] || st->polarity[i] < 0) continue;
-            if (!bit_test(&st->open, i)) continue;
-            int grounded_i = 0;
-            for (int z = 0; z < fd.n && !grounded_i; z++) {
-                if (bit_test(&fd.c[z].support, i) &&
-                    (fd.c[z].has_r || fd.c[z].routes[R_CLAIM] > 0))
-                    grounded_i = 1;
-            }
-            if (!grounded_i) ungrounded_oov = 1;
-        }
         projection = lp_program_frames(st,req,st->stored_count!=0,req->receipt_out);
+        Bits unknown={0};
+        for (int i=0;i<st->nocc;i++){
+            if (st->composed[i] && st->oov_occ[i] && st->polarity[i]>=0 && bit_test(&st->open,i))
+                bit_set(st->pool,&unknown,i);
+        }
+        /* A scoped construction can identify a participant supplied by
+         * the conversation itself. Otherwise subtract actual support from
+         * all open unknowns in one pass, preserving the unresolved positions. */
+        for (int z=0;!projection.active && z<fd.n && bit_any(&unknown);z++){
+            const Cell *x=fd.c+z;
+            if (x->has_r || x->routes[R_CLAIM]>0) bit_clear(st->pool,&unknown,&x->support);
+        }
+        ungrounded_oov=!projection.active && bit_any(&unknown);
+        if (req->receipt_out && ungrounded_oov){
+            fputs("{\"event\":\"unresolved_occurrences\",\"indices\":[",req->receipt_out);
+            int comma=0;
+            for (int i=0;i<st->nocc;i++) if (bit_test(&unknown,i))
+                fprintf(req->receipt_out,"%s%d",comma++?",":"",i);
+            fputs("]}\n",req->receipt_out);
+        }
         double t_lay0 = now();
         for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && !envelope_hit(st); round++) {
             lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
@@ -472,7 +481,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     Readings R = { 0 };
     /* Resolving the field is local. A denied DB probe must never change
      * binding order or turn it into an all-pairs comparison. */
-    if (projection.active || envelope_hit(st)) {
+    if (projection.active || ungrounded_oov || envelope_hit(st)) {
         for (int i = 0; i < st->nocc; i++) bind[i].choice = -1;
     } else {
         lp_program_readings_build(st, &fd, bind, &R);
@@ -646,7 +655,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         /* One slot per successor, field cell and possible prompt chain.
          * Additional form nominations are reserved once their count is known. */
-        size_t pcap = (size_t)fd.n + (size_t)nn + (size_t)st->nocc + 1;
+        size_t pcap = projection.active ? 1 : (size_t)fd.n + (size_t)nn + (size_t)st->nocc + 1;
         Prop *pp = NULL;
         size_t allocated = 0;
         lp_reserve((void **)&pp, &allocated, pcap, sizeof *pp);

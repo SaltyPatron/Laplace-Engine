@@ -13,6 +13,7 @@ typedef struct {
     lp_vec(int) ranks;
     lp_vec(JointSlice) slices;
     Hold *extra[2];
+    PGresult *owner[2];
     int counts[2];
 } JointPaths;
 

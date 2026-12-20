@@ -42,9 +42,10 @@ static void standings_of(PGconn *pg,Hold *holds,int count){
     }
     args_free(&args);free(links);lp_idmap_free(wanted);
 }
-static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout);
+static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout,PGresult **owner);
 Hold *joint_holders(PGconn *pg,const lp_id *keys,int nkeys,int kinds,
-                    const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
+                    const lp_id *witnesses,int nwitnesses,int scoped,int *nout,PGresult **owner){
+    *owner=NULL;
     *nout=0;
     if(nkeys<2 || (scoped && nwitnesses<=0))return NULL;
     Args args={0};
@@ -54,7 +55,7 @@ Hold *joint_holders(PGconn *pg,const lp_id *keys,int nkeys,int kinds,
     else arg_null(&args);
     PGresult *rows=db_call(pg,LP_SQL_JOINT_HOLDERS,&args);
     args_free(&args);
-    return unpack_holders(pg,rows,nkeys,2,1,NULL,nout);
+    return unpack_holders(pg,rows,nkeys,2,1,NULL,nout,owner);
 }
 static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int each,int standing,
                             const lp_id *required,int cap,int kinds,int endpoint,
@@ -81,9 +82,9 @@ static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int
         }
     }
     args_free(&args);
-    return unpack_holders(pg,rows,nkeys,each,standing,hub,nout);
+    return unpack_holders(pg,rows,nkeys,each,standing,hub,nout,NULL);
 }
-static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout){
+static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout,PGresult **owner){
     lp_vec(Hold) out={0};
     for(int row=0;row<PQntuples(rows);row++){
         int ordinal=each?(int)col_i64(rows,row,0):0;
@@ -95,14 +96,18 @@ static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int sta
         }
         Hold hold={.src=each==1?ordinal-1:each==2?-1:0,.entity=*col_id(rows,row,col_base),
             .tier=col_i16(rows,row,col_base+2),.claim=(uint8_t)claim,.path_len=PQgetlength(rows,row,col_base+1)};
-        hold.path=malloc((size_t)(hold.path_len?hold.path_len:1));
-        memcpy(hold.path,PQgetvalue(rows,row,col_base+1),(size_t)hold.path_len);
+        if(owner) hold.path=(uint8_t *)PQgetvalue(rows,row,col_base+1);
+        else{
+            hold.path=malloc((size_t)(hold.path_len?hold.path_len:1));
+            memcpy(hold.path,PQgetvalue(rows,row,col_base+1),(size_t)hold.path_len);
+        }
         if(each && standing && !PQgetisnull(rows,row,7)){
             hold.r=col_rating(rows,row,7);hold.matches=col_i64(rows,row,10);hold.stood=1;
         }
         lp_push(&out,hold);
     }
-    PQclear(rows);
+    if(owner)*owner=rows;
+    else PQclear(rows);
     if(out.n>1)lp_sort(out.v,out.n,sizeof(Hold),hold_order);
     if(!each && standing && out.n)standings_of(pg,out.v,(int)out.n);
     *nout=(int)out.n;return out.v;
