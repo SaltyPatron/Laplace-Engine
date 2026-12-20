@@ -20,13 +20,12 @@ static int cell_matches_prompt_lang(const State *st, const Field *fd, const Cell
     if (lx->lang < 0 || lx->lang >= lx->np) return 0;
     const Cell *via_c = (fd && !lp_id_eq(&x->via, &(lp_id){{0}})) ? cell_find(fd, &x->via) : NULL;
     const lp_id *probe[2] = { x->bridge ? &x->id : NULL, (via_c && via_c->bridge) ? &x->via : NULL };
-    lp_id parts[16];
     for (int p = 0; p < 2; p++) {
         if (!probe[p]) continue;
-        size_t np = reader_parts(st->rd, probe[p], parts, 16);
-        if ((int)np == lx->np) {
+        lp_id language;
+        if (reader_field(st->rd,probe[p],(size_t)lx->np,(size_t)lx->lang,&language)) {
             for (int y = 0; y < st->nlang; y++) {
-                if (lp_id_eq(&parts[lx->lang], &st->lang[y])) return 1;
+                if (lp_id_eq(&language, &st->lang[y])) return 1;
             }
         }
     }
@@ -504,16 +503,20 @@ int lp_program_is_realizable_answer_cell(const State *st, const lp_highway *hw, 
 int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const lp_id *id){
     if (!st || !st->rd || !id) return 0;
     if (reader_is_tuple(st->rd, id)) return 1;
-    lp_id parts[16];
-    size_t np = reader_parts(st->rd, id, parts, 16);
-    if (np < 2) return 0;
+    size_t np=reader_parts(st->rd,id,NULL,0);
+    if (np<2) return 0;
+    /* The remaining binary and ternary structural tests consume complete
+     * pairs and triples. Recipe fields can be at any ordinal. */
+    lp_id parts[3];
+    if (np<=3) reader_parts(st->rd,id,parts,np);
     if (np == 2 && (lp_id_eq(&parts[0], &st->prompt) || lp_id_eq(&parts[1], &st->prompt) ||
                     lp_id_eq(&parts[0], &st->handle) || lp_id_eq(&parts[1], &st->handle))) return 1;
     if (st->lexical.np > 0 && np == (size_t)st->lexical.np) {
         if (!hw) return 1;
         int list; uint32_t slot;
-        if (st->lexical.concept >= 0 && (size_t)st->lexical.concept < np && lp_reading_of(hw, &parts[st->lexical.concept], &list, &slot)) return 1;
-        if (st->lexical.lang >= 0 && (size_t)st->lexical.lang < np && lp_highway_bank_of(hw, &parts[st->lexical.lang], NULL)) return 1;
+        lp_id part;
+        if (reader_field(st->rd,id,np,(size_t)st->lexical.concept,&part) && lp_reading_of(hw,&part,&list,&slot)) return 1;
+        if (reader_field(st->rd,id,np,(size_t)st->lexical.lang,&part) && lp_highway_bank_of(hw,&part,NULL)) return 1;
     }
     if (hw && np <= 3) {
         for (size_t k = 0; k < np; k++) {
@@ -550,18 +553,17 @@ int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Pr
 
     fold_id_feature(out, 24, 24, &p->id, 1.0);
     if (st->rd) {
-        lp_id parts[64];
-        size_t np = reader_parts(st->rd, &p->id, parts, 64);
-        int lex_parts = 0;
-        for (size_t k = 0; k < np; k++) {
-            if (lp_tier0_codepoint(T0, &parts[k]) < 0 && lp_is_uax29_word_atom_id(&parts[k])) lex_parts++;
-        }
-        if (lex_parts > 0) {
-            double pw = 1.0 / sqrt((double)lex_parts);
-            for (size_t k = 0; k < np; k++) {
-                if (lp_tier0_codepoint(T0, &parts[k]) < 0 && lp_is_uax29_word_atom_id(&parts[k]))
-                    fold_id_feature(out, 24, 24, &parts[k], pw);
-            }
+        size_t nv=0,lex_parts=0;
+        const lp_realize_child *v=reader_children(st->rd,&p->id,&nv,NULL);
+        for (size_t k=0;k<nv;k++)
+            if (reader_part_visible(v+k) && lp_tier0_codepoint(T0,&v[k].id)<0 && lp_is_uax29_word_atom_id(&v[k].id))
+                lex_parts+=v[k].run;
+        if (lex_parts) {
+            double pw=1.0/sqrt((double)lex_parts);
+            /* Preserve the per-occurrence floating-point addition order. */
+            for (size_t k=0;k<nv;k++)
+                if (reader_part_visible(v+k) && lp_tier0_codepoint(T0,&v[k].id)<0 && lp_is_uax29_word_atom_id(&v[k].id))
+                    for (size_t j=0;j<v[k].run;j++) fold_id_feature(out,24,24,&v[k].id,pw);
         }
     }
 

@@ -919,15 +919,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 for (size_t z = 0; z < npre; z++) {
                     if (pp[z].grounds <= 0) continue;
                     if (lp_highway_slot(hw, lang_list, &pp[z].id) >= 0) { pp[z].grounds = 0; continue; }
-                    lp_id lparts[16];
-                    size_t lnp = reader_parts(st->rd, &pp[z].id, lparts, 16);
-                    if (lnp >= 2 && lnp <= 8 &&
-                        lp_tier0_codepoint(T0, &lparts[0]) == '(' &&
-                        lp_tier0_codepoint(T0, &lparts[lnp - 1]) == ')') {
-                        pp[z].grounds = 0;
-                        continue;
-                    }
-                    if (lnp == 2 && lp_highway_slot(hw, lang_list, &lparts[1]) >= 0) {
+                    /* A language pair has exactly two parts. Parentheses and
+                     * rendered length say nothing about attestation. */
+                    lp_id lparts[2];
+                    if (reader_field(st->rd,&pp[z].id,2,1,&lparts[1]) &&
+                        lp_highway_slot(hw,lang_list,&lparts[1])>=0 &&
+                        reader_field(st->rd,&pp[z].id,2,0,&lparts[0])) {
                         int matched_l = (st->nlang == 0);
                         for (int y = 0; y < st->nlang && !matched_l; y++)
                             matched_l = lp_id_eq(&lparts[1], &st->lang[y]);
@@ -975,25 +972,21 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             reader_prefetch_direct(st->rd,top_ids,npre);
 
             if (fw.multi_tier) {
-                Ids parts={0};
-                for (size_t z = 0; z < npre; z++) {
-                    if (pp[z].tier >= 2 || pp[z].grounds <= 0) continue;
-                    size_t count=reader_parts(st->rd,&pp[z].id,NULL,0);
-                    if (count<2) continue;
-                    lp_vec_reserve(&parts,count);
-                    size_t n=reader_parts(st->rd,&pp[z].id,parts.v,count);
-                    int non_cp = 0;
-                    for (size_t ti=0;ti<n && non_cp<2;ti++)
-                        if (lp_tier0_codepoint(T0,&parts.v[ti])<0) non_cp++;
-                    if (non_cp >= 2) pp[z].tier = 2;
+                for (size_t z=0;z<npre;z++) {
+                    if (pp[z].tier>=2 || pp[z].grounds<=0) continue;
+                    size_t nv=0,non_cp=0;
+                    const lp_realize_child *v=reader_children(st->rd,&pp[z].id,&nv,NULL);
+                    /* Two composed children suffice to establish this lower
+                     * bound on structural tier. A repeated run counts too. */
+                    for (size_t i=0;i<nv && non_cp<2;i++)
+                        if (reader_part_visible(v+i) && lp_tier0_codepoint(T0,&v[i].id)<0) non_cp+=v[i].run;
+                    if (non_cp>=2) pp[z].tier=2;
                 }
-                lp_vec_free(&parts);
             }
             uint64_t reads=reader_trips(st->rd)-reader_before;
             st->trips+=reads;
             st->work.db_probes+=reads;
 
-            double global_hub_h = 0.0;
             if (st->pg && npre >= 1) {
                 if (!require_probes(st, 1)) {
                     lp_free(top_ids); lp_free(pp);
@@ -1026,18 +1019,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     elect_horizon = lp_fan_info_horizon(c_tot, fw.fan);
                     lp_program_set_elect_ctx(&fw, elect_horizon);
                 }
-                int bmul = fw.breadth > 0 ? fw.breadth : 16;
-                int hub_fan = (fw.fan > 0 && fw.fan <= INT_MAX / bmul) ? (fw.fan * bmul) : fw.fan;
-                global_hub_h = lp_fan_info_horizon(c_tot, hub_fan);
+                /* breadth is OpenMP scheduling granularity. Changing it must
+                 * neither reject a grounded endpoint nor change its weight.
+                 * Frequency still participates in firmware election and the
+                 * existing confidence adjustment against a grounded rival. */
                 double stock_conf = 1.0 / (1.0 + fw.k * fw.k);
-                int any_specific = 0, any_high_info = 0;
+                int any_high_info = 0;
                 for (size_t z=0;z<npre;z++) {
                     size_t row=(size_t)lp_idmap_find(concepts,top_ids+z);
                     pp[z].hub=(double)csal[row].df;
                     pp[z].info_bits=csal[row].info_bits;
-                    const Cell *cxz=cell_find(&fd,&pp[z].id);
-                    int has_jtraj=cxz && cxz->traj_votes>=2;
-                    if ((global_hub_h>0.0 && pp[z].info_bits>=global_hub_h) || has_jtraj) any_specific=1;
                     if (pp[z].grounds>0 && ((elect_horizon>0.0 && pp[z].info_bits>=elect_horizon) || pp[z].cont>0))
                         any_high_info=1;
                 }
@@ -1046,10 +1037,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     const Cell *cxz = cell_find(&fd, &pp[z].id);
                     if (cxz && cxz->evidence_conf > 0.0 &&
                         bit_count_and(&cxz->evidence_support, &anchor_mask) >= 2) continue;
-                    int has_jtraj = cxz && cxz->traj_votes >= 2;
-                    if (global_hub_h > 0.0 && pp[z].info_bits > 0.0 && pp[z].info_bits < global_hub_h && !has_jtraj && pp[z].cont == 0) {
-                        pp[z].grounds = 0;
-                    } else if (any_specific && any_high_info && elect_horizon > 0.0 && pp[z].tier <= 1 && pp[z].cont == 0 &&
+                    if (any_high_info && elect_horizon > 0.0 && pp[z].tier <= 1 && pp[z].cont == 0 &&
                                pp[z].info_bits > 0.0 && pp[z].info_bits < elect_horizon && pp[z].conf < stock_conf) {
                         double ratio = lp_clamp01(pp[z].info_bits / elect_horizon);
                         pp[z].grounds = (int)((double)pp[z].grounds * (ratio * ratio) + 0.5);
@@ -1076,10 +1064,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             int keep_n = 0;
             for (int z = 0; z < np; z++) {
                 if (lp_program_is_lexical_tuple_id(st, hw, &pp[z].id)) {
-                    lp_idmap_put(skipped,&pp[z].id,NULL);
-                    continue;
-                }
-                if (pp[z].grounds == 0 && global_hub_h > 0.0 && pp[z].info_bits > 0.0 && pp[z].info_bits < global_hub_h) {
                     lp_idmap_put(skipped,&pp[z].id,NULL);
                     continue;
                 }
@@ -1157,8 +1141,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         lp_id realize_id = sel.id;
         if (sel.kind != P_BOUND) {
-            lp_id rparts[4];
-            size_t rnp = reader_parts(st->rd, &sel.id, rparts, 4);
+            lp_id rparts[2];
+            size_t rnp=reader_parts(st->rd,&sel.id,NULL,0);
+            if (rnp==2) reader_parts(st->rd,&sel.id,rparts,2);
             int rl0 = 0, rl1 = 0; uint32_t rs0 = 0, rs1 = 0;
             int tail_is_tag = hw && rnp == 2 && (lp_highway_bank_of(hw, &rparts[1], NULL) || lp_reading_of(hw, &rparts[1], &rl1, &rs1));
             int head_is_tag = hw && rnp == 2 && (lp_highway_bank_of(hw, &rparts[0], NULL) || lp_reading_of(hw, &rparts[0], &rl0, &rs0));

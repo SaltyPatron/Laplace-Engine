@@ -290,6 +290,22 @@ int reader_file_meta(Reader *r,const lp_id *id,ReaderFileMeta *out){
     return out->is_file || has_p || has_f || has_s;
 }
 
+int reader_field(Reader *r,const lp_id *id,size_t arity,size_t ordinal,lp_id *out){
+    if (!out || ordinal>=arity) return 0;
+    size_t nv=0,n=0;
+    const lp_realize_child *v=reader_children(r,id,&nv,NULL);
+    lp_id value={0};
+    for (size_t i=0;i<nv;i++){
+        if (!reader_part_visible(v+i)) continue;
+        if (v[i].run>arity-n) return 0;
+        if (n<=ordinal && ordinal-n<v[i].run) value=v[i].id;
+        n+=v[i].run;
+    }
+    if (n!=arity) return 0;
+    *out=value;
+    return 1;
+}
+
 /* Exclude claims and voices as lp_realize does for text. */
 size_t reader_parts(Reader *r,const lp_id *id,lp_id *out,size_t cap){
     if(!out && cap)return 0;
@@ -297,7 +313,7 @@ size_t reader_parts(Reader *r,const lp_id *id,lp_id *out,size_t cap){
     size_t n=0;
     for(size_t i=0;i<x->nv && (!out || n<cap);i++){
         lp_realize_child *child=r->children.v+x->first+i;
-        if(child->said==LP_SAID_CLAIM || child->said==LP_SAID_VOICE)continue;
+        if(!reader_part_visible(child))continue;
         size_t amount=child->run;
         if(!out){n+=amount;continue;}
         if(amount>cap-n)amount=cap-n;

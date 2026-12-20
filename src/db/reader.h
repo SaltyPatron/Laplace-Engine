@@ -179,6 +179,12 @@ char   *reader_text_masked(Reader *, const lp_id *id, size_t limit, uint32_t sai
 uint64_t reader_trips(const Reader *);                                /* round trips made */
 int     reader_is_tuple(Reader *, const lp_id *id);
 const lp_realize_child *reader_children(Reader *, const lp_id *id, size_t *out_n, uint64_t *out_mask); /* full raw (id, run, said) children & w0 mask */
+/* The direct reader stores physical runs. Field indices refer to logical
+ * children in the same projection as reader_parts, without expanding runs. */
+static inline int reader_part_visible(const lp_realize_child *c){
+    return c->said!=LP_SAID_CLAIM && c->said!=LP_SAID_VOICE;
+}
+int reader_field(Reader *,const lp_id *,size_t arity,size_t ordinal,lp_id *out);
 size_t  reader_parts(Reader *, const lp_id *id, lp_id *out, size_t cap); /* an entity's constituents, runs written out; 0 for an atom or nothing recorded */
 int     reader_file_meta(Reader *, const lp_id *id, ReaderFileMeta *out); /* unwrap file -> metadata -> packaging -> pathname/filename/syntax */
 
