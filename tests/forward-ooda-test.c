@@ -2042,6 +2042,10 @@ static void test_forward_unicode_and_multiclause(void){
     assert(lp_program_should_stop_enough(0, 1, 1000, 2000, 0.5, 0) == 1);
     assert(lp_program_should_stop_enough(0, 0, 1000, 2000, 0.5, 1) == 1);
     assert(lp_program_should_stop_enough(1, 1, 0, 2000, 0.5, 0) == 0);
+    assert(!lp_program_should_stop_enough(0, 1, 53, 105, 0.5, 0));
+    assert(!lp_program_should_stop_enough(0, 1, 0.0001, 1, 0.0, 0));
+    assert(lp_program_should_stop_enough(0, 1, 0.25, 1, 0.25, 0));
+    assert(lp_program_should_stop_enough(0, 1, 0, 0, 0, 0));
 
     /* 5. Multi-clause structured claim realization preserves [via, rel, target] without wrapping full sentences */
     char lengthy[1501], altered[1501], joined[sizeof lengthy+sizeof altered+32];

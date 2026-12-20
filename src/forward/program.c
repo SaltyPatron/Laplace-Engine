@@ -698,7 +698,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (projection.reason) { budget = 0; disposition = projection.reason; }
         else budget = max_emit_eff;
     }
-    int owed0 = lp_owed(st, &st->open, &st->open);
+    double owed0 = lp_obligation_mass(st, &st->open, &st->open);
     double conf_sum = 0.0;
     double *basis_raw = calloc(LP_NOVELTY_DIM * LP_NOVELTY_DIM, sizeof(double));
     double *basis_Q = calloc(LP_NOVELTY_DIM * LP_NOVELTY_DIM, sizeof(double));
@@ -1314,7 +1314,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (coord_single_clause) bit_intersect(st->pool,&discharged,&clause_operands);
         bit_clear(st->pool,&st->open,&discharged);
 
-        int rem = lp_owed(st, &st->open, &st->open);
+        double rem = lp_obligation_mass(st, &st->open, &st->open);
         Bits rem_operand_anchors = st->open;
         bit_intersect(st->pool, &rem_operand_anchors, prompt_was_coordinated ? &init_operand_mask : &anchor_mask);
         int open_anchors = bit_count_and(&rem_operand_anchors, &rem_operand_anchors);
@@ -1325,11 +1325,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         /* Coverage is a property of the selected steps, independent of
          * why selection ends. FOLLOW may continue past sufficient coverage.
          * A trust threshold cannot answer a missing operand. */
-        answer_ready = sel.kind == P_BOUND ||
-            lp_program_should_stop_enough(0, bit_any(&anchor_mask), rem, owed0, fw.enough, open_anchors);
+        answer_ready = lp_program_should_stop_enough(0, bit_any(&anchor_mask), rem, owed0, fw.enough, open_anchors);
         if (stopped) { disposition = "stopped: stop sequence reached"; break; }
         if (sel.kind == P_BOUND) {
-            disposition = "complete: projected the requested participant from an attested construction";
+            /* A projected participant is the only proposal in this branch.
+             * Re-emitting it cannot discharge an independent clause. */
+            disposition = answer_ready
+                ? "complete: projected the requested participant from an attested construction"
+                : "abstained: participant binding left required obligations open";
             break;
         }
         if (answer_ready && curated_hit) {

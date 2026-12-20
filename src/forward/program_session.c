@@ -216,10 +216,12 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
 
 void lp_program_receipt_obligations(FILE *R, int step, const State *st, const Bits *before,
                                     const Bits *anchors, const Bits *focus, const Cell *x,
-                                    const Prop *sel, int coordinated, int curated, int rem, int owed0){
+                                    const Prop *sel, int coordinated, int curated, double rem, double owed0){
     fprintf(R, "{\"event\":\"obligations\",\"step\":%d,\"single_clause\":%d,"
-               "\"curated\":%d,\"remaining\":%d,\"initial\":%d,\"occurrences\":[",
-            step, coordinated, curated, rem, owed0);
+               "\"curated\":%d,\"remaining\":%d,\"initial\":%d,"
+               "\"remaining_mass\":%.17g,\"initial_mass\":%.17g,\"enough\":%.17g,\"occurrences\":[",
+            step, coordinated, curated, (int)(rem*1000+0.5), (int)(owed0*1000+0.5),
+            rem, owed0, st->fw->enough);
     int comma = 0;
     for (int i = 0; i < st->nocc; i++) {
         if (!receipt_bit(before, i)) continue;

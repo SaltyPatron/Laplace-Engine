@@ -341,7 +341,7 @@ static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id vi
     note_tuple_evidence(st, x, claim, via, rel, lateral, predicate, confidence, path, 2);
 }
 
-static inline int lp_owed(const State *st, const Bits *support, const Bits *open){
+static inline double lp_obligation_mass(const State *st, const Bits *support, const Bits *open){
     double s = 0;
     for (int w=0; w<position_words(st); w++) {
         uint64_t m = bit_word(support, w) & bit_word(open, w);
@@ -351,7 +351,11 @@ static inline int lp_owed(const State *st, const Bits *support, const Bits *open
             m &= m - 1;
         }
     }
-    return (int)(s * 1000 + 0.5);
+    return s;
+}
+
+static inline int lp_owed(const State *st, const Bits *support, const Bits *open){
+    return (int)(lp_obligation_mass(st, support, open) * 1000 + 0.5);
 }
 
 static inline int lp_reading_of(const lp_highway *h, const lp_id *id, int *list, uint32_t *slot){
@@ -791,7 +795,7 @@ Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *han
 int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id);
 void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st);
 void lp_program_receipt_obligations(FILE *, int, const State *, const Bits *, const Bits *,
-                                    const Bits *, const Cell *, const Prop *, int, int, int, int);
+                                    const Bits *, const Cell *, const Prop *, int, int, double, double);
 void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text, double grounds, int continuity, double confidence);
 void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *decision_id, const char *text, const char *disposition);
 void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *response, int ordinal, unsigned long long entities);
@@ -827,7 +831,7 @@ int lp_program_elect(const void *a, const void *b);
 int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);
-int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, int rem, int owed0, double enough, int open_anchors);
+int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, double rem, double owed0, double enough, int open_anchors);
 int lp_program_continue_proposals(const State *, const Field *, Prop *, int, Bits);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors);

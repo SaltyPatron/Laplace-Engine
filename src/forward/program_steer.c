@@ -265,10 +265,12 @@ int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, con
     return echo;
 }
 
-int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, int rem, int owed0, double enough, int open_anchors){
+int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, double rem, double owed0, double enough, int open_anchors){
     if (sel_is_follow) return 0;
     if (require_anchors && open_anchors > 0) return 0;
-    return rem <= (int)(enough * owed0 + 0.5);
+    /* Completion compares the fraction itself. Rounding the allowance
+     * up would accept 53/105 for a policy allowing at most half. */
+    return rem == 0.0 || (owed0 > 0.0 && rem / owed0 <= enough);
 }
 
 /* Preserve firmware election order among grounded continuations. A walk
