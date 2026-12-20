@@ -459,6 +459,40 @@ static inline void lp_program_index_occurrences(State *st){
         }
     }
 }
+
+static inline Bits lp_open_unknowns(const State *st){
+    Bits unknown={0};
+    for (int i=0;i<st->nocc;i++)
+        if (st->composed[i] && st->oov_occ[i] && st->polarity[i]>=0 && bit_test(&st->open,i))
+            bit_set(st->pool,&unknown,i);
+    return unknown;
+}
+
+/* A new joint path can add support only for its actual vertices and the
+ * attested forms they index. Preserve all direct, span and discourse hits
+ * even if their cells have not acquired a standing yet. A missing count
+ * or a scoped reading cannot prove absence from the whole substrate. */
+static inline Bits lp_unreachable_by_joint(const State *st,const Field *fd){
+    Bits pending={0};
+    if (!st->df_ready || st->witness_scoped) return pending;
+    pending=lp_open_unknowns(st);
+    if (!bit_any(&pending)) return pending;
+    for (int i=0;i<st->nocc;i++){
+        if (!bit_test(&pending,i)) continue;
+        if (st->df_exact[i]!=0 || st->df[i]!=0 || st->has_occ_lower[i] || st->has_occ_mask[i]) {
+            int w=i>>6;
+            bit_write(st->pool,&pending,w,bit_word(&pending,w)&~(UINT64_C(1)<<(i&63)));
+        }
+    }
+    if (st->forms)
+        for (size_t i=0;bit_any(&pending) && i<lp_idmap_count(st->forms);i++)
+            bit_clear(st->pool,&pending,lp_idmap_at(st->forms,i));
+    for (int z=0;bit_any(&pending) && z<fd->n;z++){
+        bit_clear(st->pool,&pending,&fd->c[z].support);
+        bit_clear(st->pool,&pending,&fd->c[z].neg_support);
+    }
+    return pending;
+}
 static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *tuple, size_t n){
     const Firmware *fw = st->fw;
     if (n != 3 || fw->nsense_predicate <= 2 || !h->claim || !h->stood ||

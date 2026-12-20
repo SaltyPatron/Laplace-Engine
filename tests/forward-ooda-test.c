@@ -613,6 +613,39 @@ static void test_predicate_policy(void){
             assert(!repeated->oov_occ[at[i]]);
         }
         assert(repeated->polarity[256]==-1 && !repeated->oov_occ[257]);
+        /* No document frequency by itself proves nothing about a local
+         * participant, scoped input, variant, span or negative evidence. */
+        Field field={0};
+        repeated->oov_occ[513]=1;
+        bit_set(repeated->pool,&repeated->open,513);
+        Bits blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(!bit_any(&blocked));
+        repeated->df[513]=0;
+        repeated->has_occ_lower[513]=1;
+        blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(!bit_any(&blocked));
+        repeated->has_occ_lower[513]=0;
+        repeated->witness_scoped=1;
+        blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(!bit_any(&blocked));
+        repeated->witness_scoped=0;
+        blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(bit_test(&blocked,513));
+        Cell supplied={0};
+        field.c=&supplied;
+        field.n=1;
+        supplied.support=blocked;
+        blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(!bit_any(&blocked));
+        supplied.neg_support=supplied.support;
+        supplied.support=(Bits){0};
+        blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(!bit_any(&blocked));
+        repeated->forms=lp_idmap_sized(sizeof(Bits));
+        *(Bits *)lp_idmap_get(repeated->forms,&rel,NULL)=supplied.neg_support;
+        field.n=0;
+        blocked=lp_unreachable_by_joint(repeated,&field);
+        assert(!bit_any(&blocked));
         state_free(repeated);
     }
     state_free(state);

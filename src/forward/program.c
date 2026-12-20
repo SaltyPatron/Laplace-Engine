@@ -386,13 +386,19 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         for (int i = 0; i < nb; i++) seq_of[i] = i;
         couple_ingest_holds(st, &fd, hh, nh, hub, bkeys, seq_of, nb, bocc, R_CLAIM);
 
+        /* First resolve local participants against witnessed constructions.
+         * Only the general proposal path consumes joint votes and curves.
+         * Eligibility and realization still run through the common stages. */
+        projection=lp_program_frames(st,req,st->stored_count!=0,req->receipt_out);
+        Bits unreachable=lp_unreachable_by_joint(st,&fd);
+        int need_field=!projection.active && !bit_any(&unreachable);
         /* The number of SQL calls depends on missing keys. Check required
          * reads where the keys are known. A cache hit costs no probe. */
         double t_joint=now();
-        if (!envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon, uniq, hub, hh, nh);
+        if (need_field && !envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon, uniq, hub, hh, nh);
         if (lp_program_cli_times && st->trace_out)
             fprintf(st->trace_out,"[TIME] joint coupling=%0.1fms\n",(now()-t_joint)*1000.0);
-        if (st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
+        if (need_field && st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
             int *p_occ = lp_alloc((size_t)st->nocc * sizeof *p_occ); for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
             nnear = shape_near(st, st->occ, st->nocc, p_occ, hh, nh, &near);
             lp_free(p_occ);
@@ -405,6 +411,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             resolve_prompt_langs(st, &fd);
 
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st);
+        if (req->receipt_out) {
+            fprintf(req->receipt_out,"{\"event\":\"coupling_plan\",\"joint\":%s,\"construction\":%s,\"unreachable_by_joint\":[",
+                    need_field?"true":"false",projection.active?"true":"false");
+            int comma=0;
+            for (int i=0;i<st->nocc;i++) if (bit_test(&unreachable,i))
+                fprintf(req->receipt_out,"%s%d",comma++?",":"",i);
+            fputs("]}\n",req->receipt_out);
+        }
         lp_program_receipt_watch(req, st, &fd, "resolve", 0, NULL, 0, NULL, 0);
         if (st->trace_out) {
             double couple_ms = (now() - tc) * 1000.0;
@@ -438,12 +452,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             for (int k = 0; k < R_KINDS; k++) if (routes[k]) fprintf(st->trace_out, " %d by %s", routes[k], RK[k]);
             fprintf(st->trace_out, "   (%.1f ms)\n", couple_ms);
         }
-        projection = lp_program_frames(st,req,st->stored_count!=0,req->receipt_out);
-        Bits unknown={0};
-        for (int i=0;i<st->nocc;i++){
-            if (st->composed[i] && st->oov_occ[i] && st->polarity[i]>=0 && bit_test(&st->open,i))
-                bit_set(st->pool,&unknown,i);
-        }
+        if (projection.active && !projection.reason)
+            projection.proposal.grounds=lp_owed(st,&projection.proposal.by[CH_STRAND],&st->open);
+        Bits unknown=lp_open_unknowns(st);
         /* A scoped construction can identify a participant supplied by
          * the conversation itself. Otherwise subtract actual support from
          * all open unknowns in one pass, preserving the unresolved positions. */
