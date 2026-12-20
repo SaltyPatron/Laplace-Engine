@@ -11,26 +11,50 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The DAG above the phrase, by ID: each node its parents and how many times each holds it, and its occurrences once
- * they are counted. */
-typedef struct { int parent; uint32_t times; } Up;
-typedef struct { lp_vec(Up) up; double occ; int8_t state; } DNode;
-static double occ_of(lp_idmap *d, int i){
-    DNode *x = lp_idmap_at(d, (size_t)i);
-    if (x->state == 2) return x->occ;
-    x->state = 1; double o = x->up.n ? 0 : 1;                                   /* no parent: a trunk */
-    for (size_t k = 0; k < x->up.n; k++) o += occ_of(d, x->up.v[k].parent) * x->up.v[k].times;
-    x = lp_idmap_at(d, (size_t)i); x->occ = o; x->state = 2; return o;
+/* Once all parent edges are known, propagate multiplicities from the
+ * complete set of trunks. Every edge is consumed once, including shared
+ * children reached at different heights. */
+typedef struct { size_t child; uint64_t times; } Down;
+typedef struct { lp_vec(Down) down; size_t pending; uint64_t occ; } DNode;
+static int count_occurrences(lp_idmap *d){
+    lp_vec(size_t) ready={0};
+    size_t n=lp_idmap_count(d);
+    for (size_t i=0;i<n;i++) {
+        DNode *node=lp_idmap_at(d,i);
+        if (!node->pending) { node->occ=1; lp_push(&ready,i); }
+    }
+    for (size_t i=0;i<ready.n;i++) {
+        const DNode *parent=lp_idmap_at(d,ready.v[i]);
+        for (size_t j=0;j<parent->down.n;j++) {
+            const Down *edge=parent->down.v+j;
+            DNode *child=lp_idmap_at(d,edge->child);
+            if (edge->times && parent->occ>(UINT64_MAX-child->occ)/edge->times) {
+                lp_vec_free(&ready);
+                fputs("fills: occurrence count exceeds uint64\n",stderr);
+                return 0;
+            }
+            child->occ+=parent->occ*edge->times;
+            if (!--child->pending) lp_push(&ready,edge->child);
+        }
+    }
+    int ok=ready.n==n;
+    lp_vec_free(&ready);
+    if (!ok) fputs("fills: cycle in the stored containment graph\n",stderr);
+    return ok;
 }
-typedef struct { double occ; uint64_t paths; } Acc;
+typedef struct { uint64_t occ, paths; } Acc;
 typedef struct { lp_id id; Acc a; } Followed;
-static int by_occ(const void *a, const void *b){ double x = ((const Followed *)a)->a.occ, y = ((const Followed *)b)->a.occ; return x < y ? 1 : x > y ? -1 : 0; }
+static int by_occ(const void *a, const void *b){
+    const Followed *x=a,*y=b;
+    if (x->a.occ!=y->a.occ) return x->a.occ<y->a.occ ? 1 : -1;
+    return lp_id_cmp(&x->id,&y->id);
+}
 
 static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int limit);
 int cmd_fills(int argc, char **argv){
-    const char *conninfo = laplace_db(), *t0p = NULL; int limit = 12;
+    const char *conninfo = laplace_db(), *t0p = NULL; int limit = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-n", .kind = 'i', .at = &limit }, { .flag = "-t", .kind = 's', .at = &t0p }, { 0 } });
-    if (a >= argc) { fprintf(stderr, "usage: laplace fills [-d conninfo] [-n N] phrase\n"); return 2; }
+    if (a >= argc || limit<0) { fprintf(stderr, "usage: laplace fills [-d conninfo] [-n N] phrase\n"); return 2; }
     tier0_open(t0p); table_init(); ctx_open(1);
     return fills(conninfo, CTX[0], argv[a], limit);
 }
@@ -44,7 +68,7 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
 
     PGconn *pg = db_read(conninfo);
     lp_idmap *d = lp_idmap_sized(sizeof(DNode)), *acc = lp_idmap_sized(sizeof(Acc));
-    typedef struct { int node; lp_id *f; size_t nf; } Cont; lp_vec(Cont) conts = { 0 };
+    typedef struct { size_t node; lp_id *f; size_t nf; } Cont; lp_vec(Cont) conts = { 0 };
 
     /* 2. containers and what follows the phrase in each */
     double t = now();
@@ -56,29 +80,43 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
     PGresult *r = db_call(pg, LP_SQL_CONTAINERS_DEFAULT, &a);
     Ids front = { 0 };
     for (int i = 0; i < PQntuples(r); i++) {
-        lp_path p = col_path(r, i, 1); size_t fc = p.n * 4 + 16; lp_id *out = malloc(sizeof(lp_id) * fc);
-        size_t k = lp_path_follows(p, ph, (size_t)np, out, fc);
-        if (!k) { free(out); continue; }
-        lp_push(&conts, (Cont){ (int)lp_idmap_put(d, col_id(r, i, 0), NULL), out, k < fc ? k : fc }); lp_push(&front, *col_id(r, i, 0));
+        lp_path p = col_path(r, i, 1);
+        size_t k = lp_path_follows(p, ph, (size_t)np, NULL, 0);
+        if (!k) continue;
+        lp_id *out = lp_alloc(sizeof *out * k);
+        lp_path_follows(p, ph, (size_t)np, out, k);
+        bool fresh;
+        size_t node=lp_idmap_put(d,col_id(r,i,0),&fresh);
+        if (!fresh) { lp_free(out); continue; }
+        lp_push(&conts,(Cont){node,out,k});
+        lp_push(&front,*col_id(r,i,0));
     }
     size_t direct = conts.n; PQclear(r); double t_cont = now() - t;
 
+    int rc=1;
+    Followed *f=NULL;
     /* 3. leaf to trunk */
     t = now(); int levels = 0; uint64_t fetched = 0;
     while (front.n) {
         levels++; Ids next = { 0 };
-        for (size_t i0 = 0; i0 < front.n; i0 += 20000) {
-            size_t k = front.n - i0 < 20000 ? front.n - i0 : 20000;
+        for (size_t i0 = 0; i0 < front.n; i0 += DB_ID_WINDOW) {
+            size_t k = front.n - i0 < DB_ID_WINDOW ? front.n - i0 : DB_ID_WINDOW;
             args_reset(&a); arg_ids(&a, front.v + i0, k);
             PGresult *q = db_call(pg, LP_SQL_FILLS, &a);
             fetched += (uint64_t)PQntuples(q);
             for (int j = 0; j < PQntuples(q); j++) {
-                bool fresh; int pidx = (int)lp_idmap_put(d, col_id(q, j, 0), &fresh);
-                if (fresh) lp_push(&next, *col_id(q, j, 0));
-                int ci = (int)lp_idmap_find(d, col_id(q, j, 1)); if (ci < 0 || ci == pidx) continue;     /* the child it holds, and how often */
-                uint32_t times = (uint32_t)col_i64(q, j, 2); DNode *c = lp_idmap_at(d, (size_t)ci); size_t u = 0;
-                while (u < c->up.n && c->up.v[u].parent != pidx) u++;
-                if (u < c->up.n) c->up.v[u].times += times; else lp_push(&c->up, (Up){ pidx, times });
+                bool fresh;
+                size_t pidx=lp_idmap_put(d,col_id(q,j,0),&fresh);
+                if (fresh) lp_push(&next,*col_id(q,j,0));
+                int64_t ci=lp_idmap_find(d,col_id(q,j,1));
+                int64_t times=col_i64(q,j,2);
+                if (ci<0 || times<=0) {
+                    fputs("fills: invalid child or multiplicity from laplace_fills\n",stderr);
+                    PQclear(q); lp_vec_free(&next); goto cleanup;
+                }
+                DNode *parent=lp_idmap_at(d,pidx),*child=lp_idmap_at(d,(size_t)ci);
+                lp_push(&parent->down,((Down){(size_t)ci,(uint64_t)times}));
+                child->pending++;
             }
             PQclear(q);
         }
@@ -89,30 +127,45 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
 
     /* 4 and 5 */
     t = now();
+    if (!count_occurrences(d)) goto cleanup;
     for (size_t i = 0; i < conts.n; i++) {
-        double w = occ_of(d, conts.v[i].node);
-        for (size_t j = 0; j < conts.v[i].nf; j++) { Acc *x = lp_idmap_get(acc, &conts.v[i].f[j], NULL); x->occ += w; x->paths++; }
+        uint64_t w=((DNode *)lp_idmap_at(d,conts.v[i].node))->occ;
+        for (size_t j=0;j<conts.v[i].nf;j++) {
+            Acc *x=lp_idmap_get(acc,&conts.v[i].f[j],NULL);
+            if (w>UINT64_MAX-x->occ || x->paths==UINT64_MAX) {
+                fputs("fills: successor count exceeds uint64\n",stderr);
+                goto cleanup;
+            }
+            x->occ+=w;
+            x->paths++;
+        }
     }
-    size_t nacc = lp_idmap_count(acc); Followed *f = malloc(sizeof(Followed) * (nacc + 1));
+    size_t nacc = lp_idmap_count(acc); f = malloc(sizeof(Followed) * (nacc + 1));
     for (size_t i = 0; i < nacc; i++) { f[i].id = *lp_idmap_key(acc, i); f[i].a = *(Acc *)lp_idmap_at(acc, i); }
     lp_sort(f, nacc, sizeof(Followed), by_occ);
     double t_w = now() - t;
 
-    /* the top continuations as text: their paths fetched together, a level at a time */
-    Reader *rd = reader_new(pg);
-    lp_vec(lp_id) display={0};
-    for (size_t i = 0; i < nacc && (int)i < limit; i++) lp_push(&display,f[i].id);
-    reader_prefetch(rd,display.v,display.n,60);lp_vec_free(&display);
-    printf("%-24s %14s %10s\n", "follows", "occurrences", "paths");
-    for (size_t i = 0; i < nacc && (int)i < limit; i++) {
-        char *tx = reader_text(rd, &f[i].id, 60);
-        printf("%-24s %14.0f %10llu\n", tx, f[i].a.occ, (unsigned long long)f[i].a.paths); free(tx);
+    /* -n is an explicit presentation request. Aggregation is complete
+     * before applying it and the default renders all distinct successors. */
+    Reader *rd=reader_new(pg);
+    size_t shown=limit && (size_t)limit<nacc ? (size_t)limit : nacc;
+    Ids display={0};
+    for (size_t i=0;i<shown;i++) lp_push(&display,f[i].id);
+    reader_prefetch(rd,display.v,display.n,0); lp_vec_free(&display);
+    printf("%-24s %14s %10s\n","follows","occurrences","paths");
+    for (size_t i=0;i<shown;i++) {
+        char *tx=reader_text(rd,&f[i].id,0);
+        printf("%-24s %14llu %10llu\n",tx,(unsigned long long)f[i].a.occ,(unsigned long long)f[i].a.paths);
+        free(tx);
     }
+    if (shown<nacc) printf("showing %zu of %zu distinct continuations\n",shown,nacc);
     reader_free(rd);
     printf("\n%zu paths hold the phrase; %d levels up to the trunks, %zu nodes, %llu parent paths fetched\n", direct, levels, lp_idmap_count(d), (unsigned long long)fetched);
     printf("containers %.1f ms   leaf to trunk %.1f ms   weighting %.2f ms   total %.1f ms\n", t_cont * 1000, t_up * 1000, t_w * 1000, (now() - T) * 1000);
-    for (size_t i = 0; i < lp_idmap_count(d); i++) lp_vec_free(&((DNode *)lp_idmap_at(d, i))->up);
-    for (size_t i = 0; i < conts.n; i++) free(conts.v[i].f);
+    rc=0;
+cleanup:
+    for (size_t i=0;i<lp_idmap_count(d);i++) lp_vec_free(&((DNode *)lp_idmap_at(d,i))->down);
+    for (size_t i = 0; i < conts.n; i++) lp_free(conts.v[i].f);
     lp_vec_free(&conts); lp_vec_free(&keys); lp_vec_free(&front); args_free(&a); lp_idmap_free(d); lp_idmap_free(acc); free(f); free(ph);
-    PQfinish(pg); return 0;
+    PQfinish(pg); return rc;
 }
