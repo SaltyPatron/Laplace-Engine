@@ -2108,6 +2108,14 @@ static void test_standardization_offline(void){
     LpWitnessShare shares[8];
     int nw = witness_attribution_bp(att, 2, NULL, 0, 0, shares, 8);
     assert(nw == 1 && lp_id_eq(&shares[0].witness, &shared_lin) && shares[0].share_bp == 10000);
+    double folded_info = shares[0].fisher_info;
+    nw = witness_attribution_bp(att, 2, &w2, 1, 1, shares, 8);
+    assert(nw == 1 && lp_id_eq(&shares[0].witness, &w2) && shares[0].share_bp == 10000);
+    assert(shares[0].trust == att[1].trust && shares[0].games == 4);
+    lp_id both[] = {w2,w1};
+    nw = witness_attribution_bp(att, 2, both, 2, 1, shares, 8);
+    assert(nw == 2 && shares[0].share_bp == 5000 && shares[1].share_bp == 5000);
+    assert(shares[0].fisher_info + shares[1].fisher_info == folded_info);
 
     /* 3. Firmware include directive + cycle rejection */
     const char *base_f = "lp_test_inc_base.firmware";

@@ -114,6 +114,7 @@ int witness_attribution_bp(const Attested *att, int natt, const lp_id *witness_s
         size_t m = 0;
         for (int k = i; k < j; k++) {
             const Attested *a = ord[k];
+            if (!lp_witness_allowed(&sc, &a->trunk, a->trust)) continue;
             double g = floor(a->games + 0.5);
             if (g < 1.0 || g > 9007199254740992.0) continue;
             double wins = a->score;
@@ -132,22 +133,29 @@ int witness_attribution_bp(const Attested *att, int natt, const lp_id *witness_s
             size_t written = 0;
             if (lp_attest_series_scoped(NULL, ws, m, &sc, &st, info, (size_t)natt, &written)) {
                 for (size_t u = 0; u < written; u++) {
-                    bool fresh;
-                    size_t at = lp_idmap_put(acc, &info[u].dependence_root, &fresh);
-                    WitAcc *w = lp_idmap_at(acc, at);
-                    if (fresh) {
-                        w->witness = info[u].dependence_root;
-                        w->info = 0.0;
-                        w->trust = 0.0;
-                        w->games = 0;
-                    }
-                    w->info += info[u].information;
-                    w->games += info[u].games;
+                    /* The series folds a lineage once. A scoped receipt must
+                     * name only authorized witnesses. Divide the root's one
+                     * contribution in proportion to their admitted games. */
+                    const lp_id *root = &info[u].dependence_root;
+                    double trust = 0.0;
                     for (size_t x = 0; x < m; x++) {
-                        if (lp_id_eq(&ws[x].entry.dependence_root, &info[u].dependence_root) ||
-                            lp_id_eq(&ws[x].witness, &info[u].dependence_root)) {
-                            if (ws[x].trust > w->trust) w->trust = ws[x].trust;
-                        }
+                        if (!lp_id_eq(&ws[x].entry.dependence_root, root)) continue;
+                        trust = fmax(trust, ws[x].trust);
+                        if (!scoped) continue;
+                        bool fresh;
+                        WitAcc *w = lp_idmap_get(acc, &ws[x].witness, &fresh);
+                        if (fresh) *w = (WitAcc){.witness=ws[x].witness};
+                        w->info += info[u].information * ((double)ws[x].entry.games / (double)info[u].games);
+                        w->games += ws[x].entry.games;
+                        w->trust = fmax(w->trust, ws[x].trust);
+                    }
+                    if (!scoped) {
+                        bool fresh;
+                        WitAcc *w = lp_idmap_get(acc, root, &fresh);
+                        if (fresh) *w = (WitAcc){.witness=*root};
+                        w->info += info[u].information;
+                        w->games += info[u].games;
+                        w->trust = fmax(w->trust, trust);
                     }
                 }
             }
