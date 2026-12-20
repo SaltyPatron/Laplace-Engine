@@ -125,8 +125,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (fwrc) { snprintf(out->error, sizeof out->error, "%s", err); out->exit_code = fwrc; return fwrc; }
     out->firmware_id = fw.id.image_id;
     refuse_named(&fw);
-    double elect_horizon = 0.0;
-    lp_program_set_elect_ctx(&fw, 0.0);
+    lp_program_set_elect_ctx(&fw);
 
     if (!req->in_ooda_probe && lp_chess_ooda_try_turn(req, fw_ptr, out)) {
         return out->exit_code;
@@ -288,8 +287,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         out->exit_code = 1;
         return 1;
     }
-    elect_horizon = lp_fan_info_horizon(st->substrate_total, fw.fan);
-    lp_program_set_elect_ctx(&fw, elect_horizon);
     double t_sal = now();
     if (want_times && st->trace_out) fprintf(st->trace_out, "[TIME] setup=%.1fms (fw=%.1f t0=%.1f lex=%.1f db=%.1f) salience+mask=%.1fms\n",
         (t_p0 - T) * 1000.0, (t_s0 - T) * 1000.0, (t_s1 - t_s0) * 1000.0, (t_s2 - t_s1) * 1000.0, (t_p0 - t_s2) * 1000.0, (t_sal - t_p0) * 1000.0);
@@ -400,7 +397,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         /* The number of SQL calls depends on missing keys. Check required
          * reads where the keys are known. A cache hit costs no probe. */
         double t_joint=now();
-        if (need_field && !envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon, uniq, hub, hh, nh);
+        if (need_field && !envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, uniq, hub, hh, nh);
         if (lp_program_cli_times && st->trace_out)
             fprintf(st->trace_out,"[TIME] joint coupling=%0.1fms\n",(now()-t_joint)*1000.0);
         if (need_field && st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
@@ -718,7 +715,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             Prop p; memset(&p, 0, sizeof p);
             p.id = nx[i].id; p.kind = P_FOLLOW; p.cont = nx[i].len; p.times = nx[i].times; p.occ = -1; p.shape = INFINITY;
             const Cell *x = cell_find(&fd, &nx[i].id);
-            if (x) { p.conf = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0; p.hub = x->hub; }
+            if (x) { p.conf = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0; }
             lp_program_weigh_prop(st, &fd, hw, &content_mask, multi_anc_prompt, &p); pp[np++] = p;
         }
         lp_free(nx);
@@ -741,7 +738,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (already || lp_idmap_find(skipped,&x->id)>=0 || lp_idmap_find(proposed_ids,&x->id)>=0) continue;
             Prop fp; memset(&fp, 0, sizeof fp); fp.id = x->id; fp.kind = P_CHAIN; fp.occ = -1; fp.shape = INFINITY;
             double raw_xc = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0;
-            fp.conf = (x->chain_conf > 0.0) ? lp_cond_parallel(raw_xc, x->chain_conf) : raw_xc; fp.hub = x->hub;
+            fp.conf = (x->chain_conf > 0.0) ? lp_cond_parallel(raw_xc, x->chain_conf) : raw_xc;
             lp_program_weigh_prop(st, &fd, hw, &content_mask, multi_anc_prompt, &fp);
             if (fp.grounds > 0) { lp_idmap_put(proposed_ids,&fp.id,NULL); pp[np++] = fp; }
         }
@@ -753,9 +750,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             int ncand_occ = 0;
             for (int i = 0; i < st->nocc; i++) {
                 if (!st->composed[i] || !bit_test(&st->open, i)) continue;
-                int is_pref = (elect_horizon > 0.0 && st->info_bits[i] >= elect_horizon) ||
-                              lp_is_anchor_occ(st, i, step_mean_r);
-                if (!is_pref) continue;
+                /* Each distinct open operand can ground a chain. Search in
+                 * role/salience order without a posting-count veto. */
                 int dup = 0;
                 for (int k = 0; k < ncand_occ && !dup; k++) dup = lp_id_eq(&st->occ[cand_occ[k]], &st->occ[i]);
                 if (!dup) {
@@ -764,15 +760,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                                                         st->salience[i] > 0.0 ? st->salience[i] : 1.0);
                     ncand_occ++;
                 }
-            }
-            if (ncand_occ == 0) {
-                int best_occ = -1; double best_r = -1.0;
-                for (int i = 0; i < st->nocc; i++) {
-                    if (st->composed[i] && bit_test(&st->open, i) && st->role[i] > best_r) {
-                        best_r = st->role[i]; best_occ = i;
-                    }
-                }
-                if (best_occ >= 0) { cand_occ[0] = best_occ; cand_sc[0] = best_r; ncand_occ = 1; }
             }
             for (int a = 1; a < ncand_occ; a++) {
                 int ci = cand_occ[a]; double cs = cand_sc[a]; int p = a;
@@ -794,7 +781,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     Prop cp; memset(&cp, 0, sizeof cp); cp.id = ans; cp.kind = P_CHAIN; cp.occ = idx; cp.shape = INFINITY;
                     cp.chain_claim = last.claim;
                     cp.conf = lp_confidence(&last.r, fw.k); bit_set(st->pool, &cp.by[CH_STRAND], idx); cp.agree = 1;
-                    cp.cont = 0; cp.tier = 0;
+                    cp.cont = 0;
                     cp.grounds = lp_owed(st, &cp.by[CH_STRAND], &st->open);
                     if (cp.grounds == 0) cp.grounds = (int)(st->role[idx] * 1000.0 + 0.5);
                     pp[np++] = cp;
@@ -836,7 +823,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (!fresh) { if (an[c_].d < pp[*have].shape) pp[*have].shape = an[c_].d; continue; }
                 *have=(uint32_t)np;
                 Prop sp; memset(&sp, 0, sizeof sp); sp.id = *id; sp.kind = P_SHAPE; sp.occ = -1; sp.shape = an[c_].d;
-                const Cell *x = cell_find(&fd, id); if (x) { sp.conf = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0; sp.hub = x->hub; }
+                const Cell *x = cell_find(&fd, id); if (x) { sp.conf = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0; }
                 lp_program_weigh_prop(st, &fd, hw, &content_mask, multi_anc_prompt, &sp); pp[np++] = sp;
             }
             for (int c_ = 0; c_ < na; c_++) free(an[c_].v);
@@ -971,27 +958,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     lp_vec_free(&lq_ids); lp_vec_free(&candidate);
                 }
             }
-            /* Language projection may replace a tuple with its word.
-             * Resolve the new handles in one wave before structural reads. */
-            reader_prefetch_direct(st->rd,top_ids,npre);
-
-            if (fw.multi_tier) {
-                for (size_t z=0;z<npre;z++) {
-                    if (pp[z].tier>=2 || pp[z].grounds<=0) continue;
-                    size_t nv=0,non_cp=0;
-                    const lp_realize_child *v=reader_children(st->rd,&pp[z].id,&nv,NULL);
-                    /* Two composed children suffice to establish this lower
-                     * bound on structural tier. A repeated run counts too. */
-                    for (size_t i=0;i<nv && non_cp<2;i++)
-                        if (reader_part_visible(v+i) && lp_tier0_codepoint(T0,&v[i].id)<0) non_cp+=v[i].run;
-                    if (non_cp>=2) pp[z].tier=2;
-                }
-            }
             uint64_t reads=reader_trips(st->rd)-reader_before;
             st->trips+=reads;
             st->work.db_probes+=reads;
 
-            if (st->pg && npre >= 1) {
+            int compare_shared = 0;
+            for (int k=0;k<fw.nelect;k++) compare_shared |= fw.elect[k] == FW_E_SHARED;
+            if (compare_shared && st->pg && npre > 1) {
                 if (!require_probes(st, 1)) {
                     lp_free(top_ids); lp_free(pp);
                     disposition = "truncated: candidate salience budget exhausted";
@@ -999,11 +972,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
                 double t_cs0 = now();
                 int ncsal = 0;
-                /* Alternative lexicalizations share the concept's fanout.
-                 * A rare spelling does not strengthen its underlying claim. */
+                /* A definition and a name reached via the same attested
+                 * sense meet at the same concept. lexical_to is deliberately
+                 * empty for definitions. lexical_source identifies a valid
+                 * projection and is cleared when another proof replaces it. */
                 for (size_t z = 0; z < npre; z++) {
                     const Cell *x = cell_find(&fd, &pp[z].id);
-                    if (x && !lp_id_eq(&x->lexical_to, &(lp_id){{0}}))
+                    if (x && !lp_id_eq(&x->lexical_source, &(lp_id){{0}}))
                         top_ids[z] = x->lexical_concept;
                 }
                 lp_idmap *concepts=lp_idmap_new();
@@ -1016,37 +991,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 st->work.rows_scanned += (uint64_t)ncsal;
                 if (want_times && st->trace_out && step == 0)
                     fprintf(st->trace_out, "[TIME] cand_salience(%zu)=%.1fms\n", npre, (now() - t_cs0) * 1000.0);
-                int64_t c_tot = st->substrate_total;
-                for (int r = 0; r < ncsal; r++) if (csal[r].total > c_tot) c_tot = csal[r].total;
-                if (c_tot > st->substrate_total) {
-                    st->substrate_total = c_tot;
-                    elect_horizon = lp_fan_info_horizon(c_tot, fw.fan);
-                    lp_program_set_elect_ctx(&fw, elect_horizon);
-                }
-                /* breadth is OpenMP scheduling granularity. Changing it must
-                 * neither reject a grounded endpoint nor change its weight.
-                 * Frequency still participates in firmware election and the
-                 * existing confidence adjustment against a grounded rival. */
-                double stock_conf = 1.0 / (1.0 + fw.k * fw.k);
-                int any_high_info = 0;
+                /* Posting counts order the shared key only. They cannot
+                 * erase coverage, rescale confidence or veto a candidate. */
                 for (size_t z=0;z<npre;z++) {
                     size_t row=(size_t)lp_idmap_find(concepts,top_ids+z);
-                    pp[z].hub=(double)csal[row].df;
-                    pp[z].info_bits=csal[row].info_bits;
-                    if (pp[z].grounds>0 && ((elect_horizon>0.0 && pp[z].info_bits>=elect_horizon) || pp[z].cont>0))
-                        any_high_info=1;
+                    pp[z].meeting_df=csal[row].df;
                 }
                 lp_idmap_free(concepts);
-                for (size_t z = 0; z < npre; z++) {
-                    const Cell *cxz = cell_find(&fd, &pp[z].id);
-                    if (cxz && cxz->evidence_conf > 0.0 &&
-                        bit_count_and(&cxz->evidence_support, &anchor_mask) >= 2) continue;
-                    if (any_high_info && elect_horizon > 0.0 && pp[z].tier <= 1 && pp[z].cont == 0 &&
-                               pp[z].info_bits > 0.0 && pp[z].info_bits < elect_horizon && pp[z].conf < stock_conf) {
-                        double ratio = lp_clamp01(pp[z].info_bits / elect_horizon);
-                        pp[z].grounds = (int)((double)pp[z].grounds * (ratio * ratio) + 0.5);
-                    }
-                }
                 lp_free(csal);
             }
 
@@ -1089,9 +1040,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 fprintf(st->trace_out,"           candidates=%d showing=%d\n",np,preview);
                 for (int dz = 0; dz < preview; dz++) {
                     char id[33]; id_text(&pp[dz].id,id);
-                    fprintf(st->trace_out, "           cand %d: %s g=%d cont=%d agr=%d hds=%zu cooc=%ld wk=%ld conf=%.3f hub=%.0f f=%.5f inl=%d\n",
+                    fprintf(st->trace_out, "           cand %d: %s g=%d cont=%d agr=%d hds=%zu cooc=%ld wk=%ld conf=%.3f meeting_df=%lld f=%.5f inl=%d\n",
                             dz + 1, id, pp[dz].grounds, pp[dz].cont, pp[dz].agree, pp[dz].heads,
-                            pp[dz].cooc, pp[dz].walk, pp[dz].conf, pp[dz].hub, pp[dz].force, pp[dz].inlang);
+                            pp[dz].cooc, pp[dz].walk, pp[dz].conf, (long long)pp[dz].meeting_df, pp[dz].force, pp[dz].inlang);
                 }
             }
         }

@@ -3,15 +3,9 @@
 #include <unicode/uchar.h>
 
 static _Thread_local const Firmware *ELECT;
-static _Thread_local double ELECT_HORIZON;
 
-void lp_program_set_elect_ctx(const Firmware *fw, double horizon){
+void lp_program_set_elect_ctx(const Firmware *fw){
     ELECT = fw;
-    ELECT_HORIZON = horizon;
-}
-
-double lp_program_get_elect_horizon(void){
-    return ELECT_HORIZON;
 }
 
 static int cell_matches_prompt_lang(const State *st, const Field *fd, const Cell *x){
@@ -36,7 +30,6 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     (void)hw;
     const Cell *x = cell_find(fd, &p->id);
     memset(p->by, 0, sizeof p->by); p->cooc = p->walk = 0; p->heads = x ? x->nheads : 0;
-    p->tier = x ? x->tier : 0;
     p->force = x ? x->force : 0.0;
     p->inlang = (x && x->inlang) ? 1 : cell_matches_prompt_lang(st, fd, x);
     int atom = lp_tier0_codepoint(T0, &p->id) >= 0;
@@ -129,23 +122,11 @@ static int key_cmp(const Prop *x, const Prop *y, int k){
     case FW_E_LEXICAL:    return y->lexical - x->lexical;
     case FW_E_HEADS:      return x->heads != y->heads ? (x->heads > y->heads ? -1 : 1) : 0;
     case FW_E_CONFIDENCE: return x->conf != y->conf ? (x->conf > y->conf ? -1 : 1) : 0;
-    case FW_E_SHARED: {
-        int bx = 0, by = 0;
-        double fan_cap = (ELECT && ELECT->fan > 0) ? (double)ELECT->fan : 1.0;
-        if (x->info_bits > 0.0 && ELECT_HORIZON > 0.0) {
-            if (x->info_bits < ELECT_HORIZON) bx = (int)ceil(ELECT_HORIZON - x->info_bits);
-        } else if (x->hub > 0.0) {
-            double ex = x->hub / (fan_cap * (1.0 + (double)x->cooc * (double)x->cooc));
-            bx = ex > 1.0 ? (int)ceil(log2(ex)) : 0;
-        }
-        if (y->info_bits > 0.0 && ELECT_HORIZON > 0.0) {
-            if (y->info_bits < ELECT_HORIZON) by = (int)ceil(ELECT_HORIZON - y->info_bits);
-        } else if (y->hub > 0.0) {
-            double ey = y->hub / (fan_cap * (1.0 + (double)y->cooc * (double)y->cooc));
-            by = ey > 1.0 ? (int)ceil(log2(ey)) : 0;
-        }
-        return bx != by ? (bx < by ? -1 : 1) : 0;
-    }
+    case FW_E_SHARED:
+        /* Least-shared meeting first (Firmware 18.9). The exact posting
+         * count has the inverse order of self-information at common N.
+         * Equal meetings fall through to the next elected dimension. */
+        return (x->meeting_df > y->meeting_df) - (x->meeting_df < y->meeting_df);
     }
     return 0;
 }

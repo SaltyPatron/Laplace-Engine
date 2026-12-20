@@ -185,8 +185,6 @@ int resolve_salience(State *st){
 static void apply_salience_roles(State *st, const double *best_upos_score){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return;
     double max_s = st->max_salience;
-    int content_fan = (st->fw->fan > 0 && st->fw->fan <= INT_MAX / 2) ? (st->fw->fan * 2) : st->fw->fan;
-    double ih = lp_fan_info_horizon(st->substrate_total, content_fan);
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
         if (st->oov_occ[i]) {
@@ -199,14 +197,13 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
             continue;
         }
         double sn = lp_clamp01(st->salience[i] / max_s);
-        double non_hub_info = 0.0;
-        if (st->max_info_bits > ih && st->info_bits[i] > ih)
-            non_hub_info = lp_clamp01((st->info_bits[i] - ih) / (st->max_info_bits - ih));
-        int has_upos = (best_upos_score && best_upos_score[i] > 0.0);
-        double hub_untagged_floor = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : st->fw->lambda;
-        double base_r = has_upos ? lp_clamp01(st->role[i])
-                      : ((st->df_ready && st->df[i] > st->fw->fan) ? hub_untagged_floor : 1.0);
-        double spec = lp_cond_parallel(sn, lp_cond_series(base_r, non_hub_info));
+        /* Use the full self-information range (Pull 19.11), as in joint
+         * trajectory attention. Posting count is already in info_bits.
+         * It cannot identify a missing grammatical role (Firmware 18.8). */
+        double info = st->max_info_bits > 0.0 ? lp_clamp01(st->info_bits[i] / st->max_info_bits) : 0.0;
+        int has_upos = best_upos_score && best_upos_score[i] > 0.0;
+        double base_r = has_upos ? lp_clamp01(st->role[i]) : 1.0;
+        double spec = lp_cond_parallel(sn, lp_cond_series(base_r, info));
         st->role[i] = lp_cond_series(base_r, spec);
         /* Frequency measures specificity, not whether a positively
          * witnessed grammatical role can be omitted. Preserve the minimum
@@ -506,9 +503,6 @@ void contextual_salience_lift(State *st, const Field *fd){
     }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->role[i] <= 0.0) continue;
-        if (!st->has_occ_mask[i] && lp_id_eq(&st->role_read[i], &(lp_id){{0}}) &&
-            st->df_ready && st->df[i] > st->fw->fan)
-            continue;
         double sn = (st->nsalience > 0 && st->max_salience > 0.0) ? lp_clamp01(st->salience[i] / max_s) : 0.0;
         if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}}) && st->role[i] < lift_floor) continue;
         if (st->nsalience > 0 && st->max_salience > 0.0 && sn < lift_floor) continue;

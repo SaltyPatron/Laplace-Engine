@@ -83,11 +83,6 @@ static inline double lp_cond_parallel(double a, double b){
     double ca = lp_clamp01(a), cb = lp_clamp01(b);
     return 1.0 - (1.0 - ca) * (1.0 - cb);
 }
-static inline double lp_fan_info_horizon(int64_t total, int fan){
-    if (total <= 0 || fan <= 0 || total <= (int64_t)fan) return 0.0;
-    double h = -log2((double)((int64_t)fan + 1) / (double)(total + 1));
-    return h > 0.0 ? h : 0.0;
-}
 
 /* Steering reserves features [56,60) for spectral coordinates. This
  * fixes the projection width, never the number of nodes or edges. */
@@ -668,14 +663,15 @@ typedef struct {
     lp_id id;
     lp_id chain_claim;
     int kind, grounds, cont;
-    double conf, hub, info_bits, force;
+    double conf, force;
+    int64_t meeting_df;
     int64_t times;
     int occ, agree;
     long cooc, walk;
     Bits by[3];
     double shape;
     size_t heads;
-    int tier, inlang, lexical;
+    int inlang, lexical;
 } Prop;
 
 /* A projection from an attested construction keeps the local participant
@@ -733,7 +729,7 @@ void state_free(State *st);
 /* program_couple.c */
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
-void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
+void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
 int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
@@ -780,8 +776,7 @@ int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, c
 int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *nambig);
 
 /* program_steer.c */
-void lp_program_set_elect_ctx(const Firmware *fw, double horizon);
-double lp_program_get_elect_horizon(void);
+void lp_program_set_elect_ctx(const Firmware *fw);
 void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *hw, const Bits *content_mask, int multi_anc_prompt, Prop *p);
 int lp_program_elect(const void *a, const void *b);
 int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);

@@ -1,4 +1,4 @@
-"""Check real phrase witnesses and invariance under changes in worker block size.
+"""Check real phrase witnesses and their stability across requested firmware variations.
 
 Pass pairs chosen from the loaded recipe's lexicalizations and a separately
 checked unsupported observation. The two claim paths and their shared concept
@@ -49,7 +49,7 @@ def verify_source(db, step, prompt, answer, timeout):
     res = subprocess.run(args, input=sql, encoding='utf8', capture_output=True, timeout=timeout)
     require(res.returncode == 0 and res.stdout.strip() == 't', (prompt, step, res.stderr))
 
-def run(args, prompt, expected, firmware, width):
+def run(args, prompt, expected, firmware, width, fan):
     cmd = [args.engine, 'turn', '-d', args.db, '--read', '--seed', '1',
            '--firmware', str(firmware), '--receipt-stdout', '--', prompt]
     start = time.perf_counter()
@@ -68,13 +68,15 @@ def run(args, prompt, expected, firmware, width):
         verify_source(args.db, steps[0], prompt, expected, args.timeout)
     else:
         require(not steps and answer['disposition'].startswith('abstained:'), (prompt, events))
-    print(json.dumps(dict(prompt=prompt, breadth=width, text=answer['text'], ms=ms,
+    print(json.dumps(dict(prompt=prompt, breadth=width, pull_fan=fan, text=answer['text'], ms=ms,
                           decision=answer['decision_id'], work=work, steps=steps,
+                          roles=by_name['resolve']['roles'], grounding=by_name.get('grounding'),
                           scan=by_name.get('scan_plan'))), flush=True)
     # A firmware edit changes its content ID. Compare actual evidence,
     # eligibility and decisions independently of that identifier and time.
-    return (answer['text'], answer['disposition'], steps, by_name.get('grounding'),
-            by_name.get('obligations'), by_name.get('scan_plan'))
+    decision = (answer['text'], answer['disposition'], steps, by_name.get('obligations'),
+                by_name['resolve']['roles'])
+    return decision, by_name.get('grounding'), by_name.get('scan_plan')
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -83,6 +85,8 @@ def main():
     p.add_argument('--pair', action='append', nargs=2, required=True)
     p.add_argument('--unsupported', action='append', required=True)
     p.add_argument('--breadth', type=int, action='append', required=True)
+    p.add_argument('--pull-fan', type=int, action='append', default=[],
+                   help='also compare supported lexical proofs and roles at this pull fan')
     p.add_argument('--timeout', type=float, required=True, help='external test guard, seconds per process')
     args = p.parse_args()
     os.environ['PGOPTIONS'] = os.getenv('PGOPTIONS','')+' -c default_transaction_read_only=on'
@@ -91,16 +95,29 @@ def main():
     source = program.read_text(encoding='utf8')
     baseline = {}
     with tempfile.TemporaryDirectory() as temp:
-        for width in [None, *args.breadth]:
+        variants = [(w, None) for w in [None, *args.breadth]] + [(None, f) for f in args.pull_fan]
+        for width, fan in variants:
             fw = program
             if width is not None:
                 text, n = re.subn(r'(?m)^([ \t]*breadth[ \t]+)\d+$', lambda m: m[1]+str(width), source)
                 require(n == 1 and width>0 and text!=source, 'choose a different, positive width')
                 fw = Path(temp)/f'width-{width}.firmware'
                 fw.write_text(text, encoding='utf8')
+            if fan is not None:
+                prefix, sep, pull = source.partition('\nfor pull\n')
+                text, n = re.subn(r'(?m)^([ \t]*fan[ \t]+)\d+$', lambda m: m[1]+str(fan), pull)
+                require(sep and n == 1 and fan>0 and text!=pull, 'choose a different, positive pull fan')
+                fw = Path(temp)/f'pull-{fan}.firmware'
+                fw.write_text(prefix+sep+text, encoding='utf8')
             for prompt, expected in args.pair+[(x,'') for x in args.unsupported]:
-                result=run(args,prompt,expected,fw,width)
-                require(baseline.setdefault(prompt,result)==result,(prompt,'worker block changed result'))
+                result=run(args,prompt,expected,fw,width,fan)
+                reference=baseline.setdefault(prompt,result)
+                # A different observation fan can require an extra probe.
+                # Its scheduling is distinct from the proof of the answer.
+                if fan is None:
+                    require(reference==result,(prompt,'worker block changed result'))
+                else:
+                    require(reference[0]==result[0],(prompt,fan,'pull fan changed result or roles'))
 
 if __name__=='__main__':
     main()

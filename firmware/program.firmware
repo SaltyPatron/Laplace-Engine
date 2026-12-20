@@ -47,6 +47,9 @@
 #   sure N                     how many standard errors separate two counts of the walks; within them, nothing tells them apart
 #   lift N                     how much more often than its base rate a word is observed beside a position for that to ground it
 #   elect KEY...               the order the evidence is compared in: grounds continuity agree heads cooccur walks shape confidence shared lexical
+#                              shared orders by ascending posting count of the meeting identity.
+#                              A lexical definition and another name for the same sense meet at
+#                              the same concept. Its frequency never discounts grounded positions.
 #   only predicate NAME...     only strands of these relations are read: a head alone, to measure what it gives (an ablation)
 #   tie first | draw | ask     what proposals the evidence cannot tell apart get: the first by ID, a draw, or a question
 #   seed observation | session the seed is the observation and this firmware's text, or those and the session and turn too
@@ -131,6 +134,8 @@ for pull
   # Attested construction vocabulary. A slot's alias is scoped to its sense.
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*"
   agreement Gender Masc Gender Fem Number Sing Number Plur
+  # Pull uses fan in structural observation probes. It does not define a
+  # frequency threshold for roles, claims, trajectory votes or election.
   fan 4096
   # the evidence a turn weighs: walks from every position, how the trajectory so far attends to a proposal, and the
   # election order over it; a tie is what nothing in the evidence tells apart, and this firmware takes the first by ID

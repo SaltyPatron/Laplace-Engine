@@ -1143,7 +1143,7 @@ FrameProjection lp_program_frames(State *st, const LpForwardRequest *req, int st
         if (ans.answer>=0 && lp_program_is_realizable_id(st,hw,&e.words[ans.answer].id)) {
             out.ordinal=ans.answer;
             out.proposal=(Prop){ .id=e.words[ans.answer].id, .kind=P_BOUND, .occ=ans.answer<base ? -1 : ans.answer-base,
-                                  .shape=INFINITY, .conf=ans.weakest, .force=ans.strength, .tier=e.words[ans.answer].tier };
+                                  .shape=INFINITY, .conf=ans.weakest, .force=ans.strength };
             for (int k=0;k<n;k++) {
                 if (cs[k].predicate!=ans.premise.verb && cs[k].predicate!=ans.query.verb) continue;
                 int end=k+1<n?offsets[k+1]:total;

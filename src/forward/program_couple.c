@@ -955,7 +955,7 @@ static int anchor_priority(const void *left,const void *right){
     if (a->weight!=b->weight) return a->weight>b->weight ? -1 : 1;
     return (a->ordinal>b->ordinal)-(a->ordinal<b->ordinal);
 }
-void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
+void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows){
     const Firmware *fw = st->fw;
     double mean_anc_r = lp_mean_composed_role(st);
@@ -1140,7 +1140,10 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
                 }
                 double ib=vsal[vi].info_bits;
                 int64_t vdf=vsal[vi].df;
-                if (role_w >= mean_fw_role && ib > 0.0 && vdf > 0 && (elect_horizon <= 0.0 || ib >= elect_horizon)) {
+                /* Role and information already enter the product below. A
+                 * positive contribution survives regardless of other roles
+                 * or the number of observations read in a block. */
+                if (role_w > 0.0 && ib > 0.0 && vdf > 0) {
                     double attn_c = topv[vi].attn / (1.0 + topv[vi].attn);
                     double ib_c = st->max_info_bits > ib ? lp_clamp01(ib / st->max_info_bits) : 1.0;
                     topv[vi].score = lp_cond_series(attn_c, lp_cond_series(ib_c, role_w));
