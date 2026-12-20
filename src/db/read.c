@@ -272,15 +272,17 @@ long holds_count(PGconn *pg,const lp_id *keys,int n,int kind){
 /* Up the container index to the files inside PostgreSQL (laplace_held_closure).
  * Deduplicates (parent, child) edges in vertex order and projects seed hub flags
  * and node/edge arrays onto HeldUp. */
-void held_up(PGconn *pg,const lp_id *keys,int nkeys,int by,int cap,size_t max_nodes,HeldUp *out){
+void held_up(PGconn *pg,const lp_id *keys,int nkeys,int by,int cap,int32_t max_nodes,HeldUp *out){
     memset(out,0,sizeof *out);
     if(nkeys<=0)return;
     Args args={0};
     arg_ids(&args,keys,(size_t)nkeys);
     arg_i16(&args,(int16_t)by);
     arg_i64(&args,(int64_t)cap);
-    arg_i32(&args,128);
-    arg_i32(&args,(int32_t)(max_nodes>(size_t)INT32_MAX?(size_t)INT32_MAX:max_nodes));
+    /* A simple chain has fewer edges than nodes. max_nodes therefore
+     * also bounds its depth without introducing a second horizon. */
+    arg_i32(&args,max_nodes);
+    arg_i32(&args,max_nodes);
     PGresult *rows=db_call(pg,LP_SQL_HELD_CLOSURE,&args);
     args_free(&args);
     int nr=PQntuples(rows);
@@ -325,7 +327,7 @@ void held_up(PGconn *pg,const lp_id *keys,int nkeys,int by,int cap,size_t max_no
     PQclear(rows);
 }
 void held_up_free(HeldUp *u){free(u->node);free(u->edge);memset(u,0,sizeof *u);}
-HeldFile *held_in(PGconn *pg,const lp_id *trunk,const lp_id *keys,int nkeys,long cap,long max_nodes,
+HeldFile *held_in(PGconn *pg,const lp_id *trunk,const lp_id *keys,int nkeys,int64_t cap,int64_t max_nodes,
                   uint64_t *hubs,int *levels,int *cut,size_t *nout){
     *nout=0;*hubs=0;*levels=0;*cut=0;
     if(nkeys<=0)return NULL;

@@ -628,14 +628,14 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
 
     Reader *rd = reader_new(pg);
     int resolved = 0;
-    for (int i = 0; h && i < nh && i < 8 && !resolved; i++) {
+    for (int i = 0; h && i < nh && !resolved; i++) {
         if (!h[i].claim) continue;
         lp_id parts[4];
         size_t np = lp_path_ids(h[i].path, (size_t)h[i].path_len, parts, 4);
         if (np != 3 || !lp_id_eq(&parts[1], &rel_decl.id) || !lp_id_eq(&parts[2], &sym_ref.id)) continue;
 
         HeldUp up;
-        held_up(pg, &h[i].entity, 1, HELD_CONTENT, 256, 2048, &up);
+        held_up(pg, &h[i].entity, 1, HELD_CONTENT, -1, INT32_MAX, &up);
         for (size_t k = 0; k < up.n && !resolved; k++) {
             if (!up.node[k].file) continue;
             char *fname = ooda_file_basename(rd, &up.node[k].id);
@@ -658,7 +658,7 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
     }
     if (!resolved) {
         HeldUp up;
-        held_up(pg, &sym_ref.id, 1, HELD_CONTENT, 256, 4096, &up);
+        held_up(pg, &sym_ref.id, 1, HELD_CONTENT, -1, INT32_MAX, &up);
         for (size_t k = 0; k < up.n && !resolved; k++) {
             if (!up.node[k].file) continue;
             char *fname = ooda_file_basename(rd, &up.node[k].id);
