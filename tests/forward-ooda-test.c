@@ -406,6 +406,40 @@ static void test_predicate_policy(void){
         assert(!strcmp(lp_program_answer_exclusion(s,hw,&exact),"prompt_occurrence"));
         state_free(s);
     }
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,8);
+        s->fw=fw;
+        for (int i=0;i<8;i++) {
+            s->occ[i].b[0]=(uint8_t)(1+i);
+            s->composed[i]=i==0 || i==3 || i==5 || i==7;
+            s->sentence[i]=i==7;
+        }
+        s->occ[2]=s->occ[1];
+        lp_program_collect_spans(s);
+        lp_program_index_occurrences(s);
+        lp_idmap *keys=lp_idmap_new();
+        for (int i=0;i<s->nspans;i++) lp_idmap_put(keys,&s->spans[i].id,NULL);
+        lp_id shuffled[6];
+        memcpy(shuffled,s->occ,sizeof shuffled);
+        shuffled[3]=s->occ[4]; shuffled[4]=s->occ[3];
+        Hold rows[4]={0};
+        uint8_t buf[3][320];
+        for (int i=0;i<3;i++){
+            lp_id *v=i==1?shuffled:s->occ;
+            int len=i==2?8:6;
+            rows[i].path=buf[i];
+            rows[i].path_len=(int)lp_ewkb_path(v,len,buf[i],sizeof buf[i]);
+            lp_id_compose(v,len,&rows[i].entity);
+        }
+        rows[3]=rows[0];
+        int before=s->nspans;
+        assert(lp_program_packed_spans(s,keys,rows,4)==1);
+        assert(s->nspans==before+1 && eq(s->spans[before].id,rows[0].entity));
+        assert(bit_count_and(&s->spans[before].support,&s->spans[before].support)==3);
+        assert(lp_program_packed_spans(s,keys,rows,4)==0);
+        lp_idmap_free(keys); state_free(s);
+    }
     state->nocc=0; state->composed[0]=0; state->role[0]=0;
     lp_envelope local=lp_default_turn_envelope();
     assert(!local.max_db_probes && !local.max_rows_scanned);

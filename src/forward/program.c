@@ -376,6 +376,53 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     st->disc.n, nb - before_discourse, hits);
         }
 
+        /* A packed holder can match more than two neighbouring words.
+         * Probe all such new identities together. Preserve both PGresult
+         * owners until every consumer of their borrowed paths is done. */
+        ForwardHolders phrases={0};
+        const int old_base=case_slot_base(st), first_span=st->nspans;
+        double t_spans=now();
+        int added=lp_program_packed_spans(st,uniq,hh,nh);
+        bkeys=lp_idmap_keys(uniq);
+        if (added>0) {
+            hub=lp_realloc(hub,(size_t)(nb+added)*2*sizeof *hub);
+            bocc=lp_realloc(bocc,(size_t)(nb+added)*sizeof *bocc);
+            for (int k=0;k<nb;k++) if (bocc[k]<=-old_base) bocc[k]-=added;
+            for (int k=0;k<added;k++) bocc[nb+k]=-3-first_span-k;
+            phrases=forward_holders(st->pg,bkeys+nb,added,fw.fan,
+                st->witness_scope,st->nwitness_scope,st->witness_scoped,hub+2*nb);
+            if (phrases.owner) {
+                st->trips++; st->work.db_probes++;
+                st->work.rows_scanned+=(uint64_t)PQntuples(phrases.owner);
+            }
+            if (phrases.n<=INT_MAX-nh && phrases.n) {
+                initial.rows=hh=lp_realloc(hh,(size_t)(nh+phrases.n)*sizeof *hh);
+                for (int r=0;r<phrases.n;r++){
+                    hh[nh+r]=phrases.rows[r];
+                    hh[nh+r].src+=nb;
+                }
+                nh+=phrases.n;
+            } else if (phrases.n) added=-1;
+            if (added>0) nb+=added;
+        }
+        if (added<0) {
+            snprintf(out->error,sizeof out->error,"turn: packed span result exceeds indexed ordinal capacity");
+            forward_holders_free(&phrases); forward_holders_free(&initial);
+            lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
+            free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg);
+            state_free(st); lp_text_free(c); out->exit_code=2; return 2;
+        }
+        if (want_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] packed spans=%.1fms keys=%d rows=%d\n",
+                    (now()-t_spans)*1000.0,added,phrases.n);
+        if (added && req->receipt_out) {
+            fprintf(req->receipt_out,"{\"event\":\"packed_spans\",\"rows\":%d,\"ids\":[",phrases.n);
+            for (int i=nb-added;i<nb;i++) {
+                char hex[33]; lp_id_hex(&bkeys[i],hex);
+                fprintf(req->receipt_out,"%s\"%s\"",i==nb-added?"":",",hex);
+            }
+            fputs("]}\n",req->receipt_out);
+        }
         if (req->receipt_out) {
             for (int i = 0; i < st->nocc; i++) {
                 int64_t k = lp_idmap_find(uniq, &st->occ[i]);
@@ -408,7 +455,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (need_field && st->nocc>1 && !envelope_hit(st))
             scan_coverage=lp_scan_claim_coverage(st,uniq,hub,hh,nh);
         lp_program_receipt_watch(req, st, &fd, "couple", 0, hh, nh, NULL, 0);
-        lp_free(seq_of); forward_holders_free(&initial); lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
+        lp_free(seq_of); forward_holders_free(&phrases); forward_holders_free(&initial);
+        lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
         for (int i = 0; i < st->nocc; i++) { Cell *x = cell_find(&fd, &st->occ[i]); if (x) x->force = 0.0; }
         contextual_salience_lift(st, &fd);
         if (!envelope_hit(st))

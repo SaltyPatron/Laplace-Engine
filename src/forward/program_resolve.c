@@ -8,6 +8,15 @@ static void init_composed_words(State *st){
     }
 }
 
+static void add_span(State *st,lp_id id,int start,int end){
+    int k=st->nspans;
+    lp_reserve((void **)&st->spans,&st->span_cap,(size_t)k+1,sizeof *st->spans);
+    st->spans[k].support=(Bits){0};
+    st->spans[st->nspans++].id=id;
+    for (int j=start;j<=end;j++)
+        if (st->composed[j]) bit_set(st->pool,&st->spans[k].support,j);
+}
+
 /* Neighbouring anchors may enclose any number of UAX segments.
  * Keep every separator and intervening word in the content identity. */
 static void collect_spans(State *st, Bits anchors, lp_idmap *seen){
@@ -20,15 +29,7 @@ static void collect_spans(State *st, Bits anchors, lp_idmap *seen){
             if (!lp_id_eq(&span, &st->prompt)) {
                 bool fresh;
                 lp_idmap_put(seen,&span,&fresh);
-                if (fresh) {
-                    int k=st->nspans;
-                    lp_reserve((void **)&st->spans, &st->span_cap, (size_t)k + 1, sizeof *st->spans);
-                    st->spans[k].support = (Bits){0};
-                    st->spans[st->nspans++].id = span;
-                    /* One span hit does not attest a second occurrence. */
-                    for (int j = previous; j <= i; j++)
-                        if (st->composed[j]) bit_set(st->pool, &st->spans[k].support, j);
-                }
+                if (fresh) add_span(st,span,previous,i);
             }
         }
         previous = i;
@@ -57,6 +58,60 @@ void lp_program_collect_spans(State *st){
     collect_spans(st,roles,seen);
     collect_spans(st,words,seen);
     lp_idmap_free(seen);
+}
+
+/* Match a complete returned composition to contiguous prompt IDs, never
+ * to a bag of its words. Check ordered identity including runs and gaps. */
+int lp_program_packed_spans(State *st,lp_idmap *keys,const Hold *h,int n){
+    if (!st->fw->multi_tier || !n || st->nocc<2) return 0;
+    typedef struct { int begin,end; } SpanMatch;
+    SpanMatch *matches=lp_zalloc((size_t)n*sizeof *matches);
+    #pragma omp parallel for schedule(static)
+    for (int r=0;r<n;r++){
+        if (!h[r].path || h[r].path_len<=0) continue;
+        lp_path path=lp_path_of(h[r].path,(size_t)h[r].path_len);
+        if (!path.n || path.n>(size_t)st->nocc) continue;
+        lp_id first=lp_path_id(path,0);
+        const Bits *starts=lp_idmap_lookup(st->occurrence_keys,&first);
+        if (!starts || !bit_any(starts)) continue;
+        lp_id last=lp_path_id(path,path.n-1);
+        if (lp_idmap_find(st->occurrence_keys,&last)<0) continue;
+        size_t len=lp_path_len(path);
+        if (len<2 || len>(size_t)st->nocc) continue;
+        for (int w=0;w<position_words(st) && !matches[r].end;w++){
+            for (uint64_t live=bit_word(starts,w);live;live&=live-1){
+                int a=64*w+__builtin_ctzll(live);
+                if (a>st->nocc-(int)len) break;
+                int b=a+((int)len-1);
+                if (!st->composed[b] || st->sentence[a]!=st->sentence[b] ||
+                    !lp_id_eq(&first,&st->occ[a]) || !lp_id_eq(&last,&st->occ[b])) continue;
+                lp_id id;
+                lp_id_compose(st->occ+a,len,&id);
+                if (lp_id_eq(&id,&h[r].entity)) {
+                    matches[r]=(SpanMatch){a,b};
+                    break;
+                }
+            }
+        }
+    }
+    /* One posting lookup per new identity in the next batch. */
+    int start=st->nspans;
+    for (int r=0;r<n;r++) if (matches[r].end){
+        if (st->nspans==start) {
+            if (lp_idmap_find(keys,&h[r].entity)>=0) continue;
+            if (!require_probes(st,1)) break;
+        }
+        bool fresh;
+        lp_idmap_put(keys,&h[r].entity,&fresh);
+        if (!fresh) continue;
+        if (lp_idmap_count(keys)>INT_MAX/2 || st->nspans>=INT_MAX-3-st->nocc) {
+            lp_free(matches); return -1;
+        }
+        add_span(st,h[r].entity,matches[r].begin,matches[r].end);
+        position_entry(st->witness_positions,&h[r].entity)->span=st->spans[st->nspans-1].support;
+    }
+    lp_free(matches);
+    return st->nspans-start;
 }
 
 /* Each lookup set shares exact keys. The salience input retains every

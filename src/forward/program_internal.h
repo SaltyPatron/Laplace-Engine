@@ -716,6 +716,7 @@ typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 /* program_resolve.c */
 void resolve_roles(State *st);
 void lp_program_collect_spans(State *st);
+int lp_program_packed_spans(State *st, lp_idmap *keys, const Hold *h, int n);
 const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
     const lp_id *ids, int n, lp_mask *masks);
 size_t lp_program_decompose(State *st, Ctx *ctx, const uint8_t *text, size_t bytes, Ref *root);
