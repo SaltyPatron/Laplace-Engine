@@ -53,6 +53,7 @@ Hold *holds_capped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,i
 Hold *holds_endpoint(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,int endpoint,int *hub,int *nout);
 Hold *holds_ends_scoped(PGconn *pg,const lp_id *keys,int n,int cap,
                          const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
+Hold *holds_trajectory_union(PGconn *,const lp_id *,int,const lp_id *,int,int,int *);
 Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
 Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,

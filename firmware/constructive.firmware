@@ -31,9 +31,8 @@ for pull
   usages wordnet-cntlist tag_cnt
   rounds 2
   breadth 80
-  nearest 512
+  # Measure proposal and continuation paths directly, without centroid preselection.
   walks 80
-  walkfan 512
   steps 4
   restart 0.25
   sure 1.8

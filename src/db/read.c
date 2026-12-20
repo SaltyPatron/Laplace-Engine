@@ -143,6 +143,10 @@ Hold *holds_ends_scoped(PGconn *pg,const lp_id *keys,int n,int cap,
      * stays with the walker so a reflexive path cannot vote for itself. */
     return holders_scoped(pg,keys,n,-1,1,1,NULL,cap,1,3,witnesses,nwitnesses,scoped,hub,nout);
 }
+Hold *holds_trajectory_union(PGconn *pg,const lp_id *keys,int n,const lp_id *scope,int nscope,int scoped,int *nout){
+    /* per_part=false and kinds=2 return each matching nonclaim once. */
+    return holders_scoped(pg,keys,n,-1,2,0,NULL,-1,2,0,scope,nscope,scoped,NULL,nout);
+}
 Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int n,int cap,int standing,int kinds,
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout){
     if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);

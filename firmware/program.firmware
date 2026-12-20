@@ -55,9 +55,12 @@
 #                              which shape of the tree to favor, and how many variable vertices a match may skip
 #   rounds N                   coupling rounds a pass spends: layers, each a routed processing and fold round (Forward 20.2)
 #   breadth N                  maximum path block per worker in LAYER and SCAN, all blocks participate
-#   nearest N                  how many entities nearest a curve's centroid the GiST nominates for its shape
+#   nearest N                  Optional centroid shortlist for approximate form nomination. Zero disables form.
+#                              Omit to measure eligible proposal paths and indexed continuation trajectories.
+#                              A centroid rank is not a bound on ordered curve distance.
 #   walks N                    a turn's walkers from each position (0: none); every draw is BLAKE3 of the seed and its place
-#   walkfan N                  maximum path block per worker when building WALK adjacency, all blocks participate
+#   walkfan N                  Optional smaller worker block. Otherwise distribute all paths across active workers.
+#                              Neither setting limits the number of strands in WALK.
 #   steps N                    how many steps each walker takes
 #   restart P                  how often a walker goes home instead of stepping (0 to 1)
 #   sure N                     how many standard errors separate two counts of the walks; within them, nothing tells them apart
@@ -190,9 +193,8 @@ for pull
   # Each layer processes the entire eligible frontier of the previous round.
   rounds 3
   breadth 64
-  nearest 512
+  # Measure proposal and continuation paths directly, without centroid preselection.
   walks 64
-  walkfan 512
   steps 4
   restart 0.25
   sure 2

@@ -904,8 +904,11 @@ static void test_firmware_suite(void){
         assert(fw.ooda_rounds == CASES[i].min_ooda);
         assert(fw.tie == CASES[i].tie);
         assert(fw.shape == CASES[i].shape);
+        assert(fw.nearest<0 && fw.walk_fan==0);
         assert(fw.multi_tier == 1);
         assert(fw.combine_clauses == 1);
+        assert(firmware_load_checked(path,FW_SEARCH,&fw,err,sizeof err)==0);
+        assert(fw.fan==0);
     }
 
     {
@@ -2166,6 +2169,60 @@ static void test_standardization_offline(void){
 /* Caller supplies a multilingual word, two independently verified
  * languages and one absent language. One ranked sense cannot establish
  * both memberships. An empty authorization scope must establish neither. */
+/* Compare the packed last-meeting filter with the election's original
+ * logical-position rule on the actual postings, including repeated keys. */
+static int live_curves(const char *db,char **words){
+    State *st=calloc(1,sizeof *st);
+    Firmware *fw=calloc(1,sizeof *fw);
+    char err[512]={0};
+    assert(st && fw && firmware_load_checked("program",FW_PULL,fw,err,sizeof err)==0);
+    st->pg=db_read(db);
+    st->rd=reader_new(st->pg);
+    st->c=lp_text_new(T0);
+    st->fw=fw;
+    lp_id keys[3];
+    for (int i=0;i<2;i++) assert(lp_text_id(st->c,words[i],strlen(words[i]),keys+i));
+    keys[2]=keys[0];
+    int nh=0;
+    Hold *all=holds_capped_scoped(st->pg,keys,2,-1,0,2,NULL,0,0,NULL,&nh);
+    lp_idmap *wanted=lp_idmap_new();
+    for (int i=0;i<nh;i++){
+        Hold *h=all+i;
+        if (lp_is_internal_metadata_path(st->c,h->path,(size_t)h->path_len)) continue;
+        size_t n=lp_path_ids(h->path,(size_t)h->path_len,NULL,0);
+        lp_id *ids=lp_alloc(n*sizeof *ids);
+        lp_path_ids(h->path,(size_t)h->path_len,ids,n);
+        size_t after=0;
+        for (size_t j=0;j<n;j++)
+            if (lp_id_eq(ids+j,keys) || lp_id_eq(ids+j,keys+1)) after=j+1;
+        for (size_t j=after;after && j<n;j++) if (lp_tier0_codepoint(T0,ids+j)<0){
+            lp_idmap_put(wanted,&h->entity,NULL);
+            break;
+        }
+        lp_free(ids);
+    }
+    holds_free(all,nh);
+    Curve *curves=NULL;
+    int count=shape_near(st,keys,3,NULL,NULL,0,&curves);
+    assert(!st->path_error && !st->work.truncated);
+    printf("per-key postings=%d eligible=%zu measured=%d\n",nh,lp_idmap_count(wanted),count);
+    assert(count>0 && (size_t)count==lp_idmap_count(wanted));
+    lp_idmap *seen=lp_idmap_new();
+    for (int i=0;i<count;i++){
+        bool fresh;
+        lp_idmap_put(seen,&curves[i].id,&fresh);
+        assert(fresh && lp_idmap_find(wanted,&curves[i].id)>=0 && isfinite(curves[i].d));
+        free(curves[i].v);
+    }
+    free(curves);
+    st->witness_scoped=1;
+    assert(shape_near(st,keys,3,NULL,NULL,0,&curves)==0 && !curves);
+    lp_idmap_free(seen); lp_idmap_free(wanted);
+    reader_free(st->rd); PQfinish(st->pg); lp_text_free(st->c);
+    free(st); free(fw);
+    return 0;
+}
+
 static int live_languages(const char *db,const char *word,char **langs){
     State *st=calloc(1,sizeof *st);
     Firmware *fw=calloc(1,sizeof *fw);
@@ -2201,6 +2258,7 @@ static int live_languages(const char *db,const char *word,char **langs){
 }
 
 int main(int argc, char **argv){
+    int curves=argc==5 && !strcmp(argv[1],"--read-curves");
     int languages=argc==7 && !strcmp(argv[1],"--read-languages");
     int export_scope = argc == 2 && !strcmp(argv[1], "--export-scope");
     int offline = argc == 2 && !strcmp(argv[1], "--offline");
@@ -2211,8 +2269,8 @@ int main(int argc, char **argv){
     int long_history = argc == 6 && !strcmp(argv[1], "--abi-read-history-unlimited");
     int read_history = long_history || (argc == 6 && !strcmp(argv[1], "--abi-read-history"));
     /* A malformed read command must never fall through into fixture writes. */
-    if (argc > 1 && !languages && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
-        fputs("Expected --read-languages db word present present absent, --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history[-unlimited] library session prompt history\n", stderr);
+    if (argc > 1 && !curves && !languages && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
+        fputs("Expected --read-curves db first second, --read-languages db word present present absent, --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2221,6 +2279,7 @@ int main(int argc, char **argv){
     table_init();
     ctx_open(1);
 
+    if (curves) return live_curves(argv[2],argv+3);
     if (languages) return live_languages(argv[2],argv[3],argv+4);
     if (read_standard || read_unlimited || read_history)
         return abi_read(argv[2], argv[3], argv[4], (read_unlimited || long_history) ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD,

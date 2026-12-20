@@ -775,6 +775,7 @@ int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
 uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);
 int lp_program_suffix_counts(lp_idmap *,lp_path,int,const lp_id *,const uint8_t *,int,int,Ids *);
 int follows(State *st, Next **result, int first);
+void lp_program_shape_proposals(State *,Prop *,int);
 int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);

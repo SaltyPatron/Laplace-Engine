@@ -205,7 +205,9 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
      * Workers publish to disjoint candidate slots. Preserve input order
      * for compaction and the same stable distance/identity ordering. */
     int workers=0;
-    if (npa>=2) {
+    /* Missing coordinates invalidate a trajectory. Closing a gap would
+     * compare a different sequence under the original identity. */
+    if (npa>=2 && npa==(size_t)n) {
         int requested=omp_get_max_threads();
         if (requested>np_) requested=np_;
         #pragma omp parallel num_threads(requested) reduction(+:workers)
@@ -223,7 +225,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
                     int64_t q=lp_idmap_find(verts,&cv[c][i]);
                     if (q>=0 && has[q]) { memcpy(b+4*m,xyz+4*q,32); m++; }
                 }
-                if (m<2) continue;
+                if (m<2 || m!=(size_t)cn[c]) continue;
                 all[c].id=h[pick[c]].entity;
                 all[c].d=shape_measure(fw->shape,fw->shape_n,pa,npa,b,m);
                 all[c].v=cv[c]; all[c].nv=cn[c]; cv[c]=NULL;
@@ -868,9 +870,78 @@ int follows(State *st, Next **result, int first){
     return m;
 }
 
+/* Before the first election a distance is looked up only by proposal
+ * identity. Resolve exactly those trajectories. Centroid rank cannot
+ * prove anything about Frechet, DTW or EDR order. */
+void lp_program_shape_proposals(State *st,Prop *pp,int np){
+    if (np<2 || st->nocc<2 || envelope_hit(st)) return;
+    int compare=0;
+    for (int k=0;k<st->fw->nelect;k++) compare|=st->fw->elect[k]==FW_E_SHAPE;
+    if (!compare) return;
+    lp_idmap *keys=lp_idmap_new();
+    for (int i=0;i<np;i++)
+        if (lp_tier0_codepoint(T0,&pp[i].id)<0) lp_idmap_put(keys,&pp[i].id,NULL);
+    size_t count=lp_idmap_count(keys);
+    lp_idmap *scores=lp_idmap_sized(sizeof(double));
+    for (size_t at=0;at<count && !envelope_hit(st);) {
+        size_t n=count-at;
+        if (n>DB_ID_WINDOW) n=DB_ID_WINDOW;
+        if (!require_probes(st,1)) break;
+        int nh=0;
+        Hold *paths=paths_of(st->pg,lp_idmap_keys(keys)+at,(int)n,&nh);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+        Curve *curves=NULL;
+        int measured=shape_measured(st,st->occ,st->nocc,NULL,paths,nh,&curves);
+        for (int j=0;j<measured;j++) {
+            bool fresh;
+            double *value=lp_idmap_get(scores,&curves[j].id,&fresh);
+            if (fresh || curves[j].d<*value) *value=curves[j].d;
+            free(curves[j].v);
+        }
+        free(curves); holds_free(paths,nh);
+        at+=n;
+    }
+    for (int i=0;i<np;i++) {
+        const double *d=lp_idmap_lookup(scores,&pp[i].id);
+        if (d) pp[i].shape=*d;
+    }
+    lp_idmap_free(scores); lp_idmap_free(keys);
+}
+
+/* A later form proposal requires the next composition after the LAST
+ * matching pass operand. Read the union of their trajectory postings once.
+ * A nonmatching path, or a path ending at that match, cannot contribute.
+ * Test packed vertices before coordinate resolution or run expansion. */
+static int shape_successors(State *st,const lp_id *ids,int n,Curve **result){
+    if (!require_probes(st,1)) return 0;
+    lp_idmap *window=lp_idmap_new();
+    for (int i=0;i<n;i++) lp_idmap_put(window,ids+i,NULL);
+    int nh=0;
+    Hold *rows=holds_trajectory_union(st->pg,lp_idmap_keys(window),(int)lp_idmap_count(window),
+        st->witness_scope,st->nwitness_scope,st->witness_scoped,&nh);
+    st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+    int kept=0;
+    for (int i=0;i<nh;i++){
+        lp_path p=lp_path_of(rows[i].path,(size_t)rows[i].path_len);
+        int successor=0,match=0;
+        for (size_t j=p.n;j>0;j--){
+            lp_id id=lp_path_id(p,j-1);
+            if (lp_idmap_find(window,&id)>=0) { match=1; break; }
+            if (lp_tier0_codepoint(T0,&id)<0) successor=1;
+        }
+        if (match && successor) rows[kept++]=rows[i];
+        else free(rows[i].path);
+    }
+    lp_idmap_free(window);
+    int count=shape_measured(st,ids,n,NULL,rows,kept,result);
+    holds_free(rows,kept);
+    return count;
+}
+
 int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result){
     *result = NULL;
-    if (n < 2 || st->fw->nearest <= 0) return 0;
+    if (n < 2 || !st->fw->nearest || (st->witness_scoped && !st->nwitness_scope)) return 0;
+    if (st->fw->nearest<0) return shape_successors(st,ids,n,result);
     if (occ_of && !os_config()->couple_sql)
         return shape_measured(st, ids, n, occ_of, initial, nh_initial, result);
     const Firmware *fw = st->fw;

@@ -952,6 +952,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             break;
         }
+        if (!step && !projection.active && fw.nearest<0)
+            lp_program_shape_proposals(st,pp,np);
         lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
         if (np > 0 && !projection.active && st->rd) {
             size_t npre = (size_t)np;

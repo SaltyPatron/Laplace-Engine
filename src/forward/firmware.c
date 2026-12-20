@@ -463,7 +463,7 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
     if (!fw_heap) return fw_fail(err, err_cap, 1, "out of memory loading firmware\n");
     fw_heap->k = 2.0; fw_heap->lambda = 0.05; fw_heap->fan = op == FW_SEARCH ? 0 : 4096; fw_heap->hops = 8; fw_heap->emit = 32;
     fw_heap->top_within = 0; fw_heap->fact = 2.0; fw_heap->order_witness = 1; fw_heap->shape = FW_FRECHET;
-    fw_heap->walks = 64; fw_heap->steps = 4; fw_heap->walk_fan = 512; fw_heap->nearest = 512; fw_heap->rounds = 2; fw_heap->breadth = 64;
+    fw_heap->walks = 64; fw_heap->steps = 4; fw_heap->walk_fan = 0; fw_heap->nearest = -1; fw_heap->rounds = 2; fw_heap->breadth = 64;
     fw_heap->restart = 0.25; fw_heap->sure = 2.0; fw_heap->lift = 2.0; fw_heap->tie = FW_TIE_FIRST;
     fw_heap->ooda_rounds = 0; fw_heap->salience_floor = 0.0; fw_heap->multi_tier = 1; fw_heap->combine_clauses = 1;
     {
@@ -700,8 +700,11 @@ int cmd_firmware(int argc, char **argv){
     printf(",\"top_within\":%.17g,\"order\":\"%s\",\"shape\":\"%s\",\"shape_n\":%.17g",
            fw.top_within, fw.order_witness ? "witness" : "standing",
            (fw.shape >= 0 && fw.shape < 4) ? SHAPES[fw.shape] : "frechet", fw.shape_n);
-    printf(",\"walks\":%d,\"steps\":%d,\"walk_fan\":%d,\"nearest\":%d,\"rounds\":%d,\"breadth\":%d",
-           fw.walks, fw.steps, fw.walk_fan, fw.nearest, fw.rounds, fw.breadth);
+    printf(",\"walks\":%d,\"steps\":%d,\"walk_fan\":",fw.walks,fw.steps);
+    if (fw.walk_fan) printf("%d",fw.walk_fan); else fputs("null",stdout);
+    fputs(",\"nearest\":",stdout);
+    if (fw.nearest>=0) printf("%d",fw.nearest); else fputs("null",stdout);
+    printf(",\"rounds\":%d,\"breadth\":%d",fw.rounds,fw.breadth);
     printf(",\"restart\":%.17g,\"sure\":%.17g,\"lift\":%.17g,\"tie\":\"%s\",\"seed\":\"%s\"",
            fw.restart, fw.sure, fw.lift,
            (fw.tie >= 0 && fw.tie < 3) ? TIES[fw.tie] : "first",
@@ -785,8 +788,13 @@ void firmware_say(const Firmware *fw, int op){
     if (fw->nweigh) printf(", weighs %d kinds of strand", fw->nweigh);
     if (op == FW_PULL) {
         static const char *T[] = { "first", "draw", "ask" };
-        printf(", rounds %d of breadth %d, walks %d of %d steps (fan %d), restart %g, sure %g, lift %g, a tie: %s, seed: %s, ooda %d, multitier %d, combine %d",
-               fw->rounds, fw->breadth, fw->walks, fw->steps, fw->walk_fan, fw->restart, fw->sure, fw->lift, T[fw->tie],
+        printf(", rounds %d of breadth %d, walks %d of %d steps",fw->rounds,fw->breadth,fw->walks,fw->steps);
+        if (fw->walk_fan) printf(" (worker block at most %d)",fw->walk_fan);
+        else fputs(" (automatic worker blocks)",stdout);
+        if (fw->nearest>0) printf(", approximate centroid shortlist %d",fw->nearest);
+        else fputs(fw->nearest ? ", direct curve comparison" : ", form disabled",stdout);
+        printf(", restart %g, sure %g, lift %g, a tie: %s, seed: %s, ooda %d, multitier %d, combine %d",
+               fw->restart, fw->sure, fw->lift, T[fw->tie],
                fw->seed_session ? "session" : "observation", fw->ooda_rounds, fw->multi_tier, fw->combine_clauses);
     }
     if (fw->nonly_predicate) { printf(", only the heads"); for (int i = 0; i < fw->nonly_predicate; i++) printf(" %s", fw->only_predicate[i]); }

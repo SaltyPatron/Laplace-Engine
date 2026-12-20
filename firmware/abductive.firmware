@@ -32,9 +32,8 @@ for pull
   shape outliers 2
   rounds 3
   breadth 64
-  nearest 512
+  # Measure proposal and continuation paths directly, without centroid preselection.
   walks 64
-  walkfan 512
   steps 5
   restart 0.3
   sure 1.8

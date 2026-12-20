@@ -32,9 +32,8 @@ for pull
   shape dtw
   rounds 2
   breadth 96
-  nearest 1024
+  # Measure proposal and continuation paths directly, without centroid preselection.
   walks 96
-  walkfan 512
   steps 5
   restart 0.2
   sure 1.5
