@@ -7,7 +7,7 @@
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
-EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
+static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches, const lp_id *goal){
     EndpointRows result={0};
     if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
     const Firmware *fw=st->fw;
@@ -21,13 +21,15 @@ EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matc
     if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
     arg_i64(&args,0);
-    arg_null(&args); /* unrestricted opposite endpoint */
+    if (goal) arg_ids(&args,goal,1);
+    else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
-    else if (need_matches) arg_null(&args);
+    else if (goal || need_matches) arg_null(&args);
     /* Witness filtering always requires the scoped overload. Only LAYER's
      * activity test otherwise consumes the consensus match count. */
-    bool scoped=st->witness_scoped || need_matches;
-    PGresult *q=db_call(st->pg,scoped?LP_SQL_CLAIMS_EACH_SCOPED:LP_SQL_CLAIMS_EACH_FULL,&args);
+    LpSqlId sql=goal ? LP_SQL_CLAIMS_EACH_TO_GOAL :
+        (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
+    PGresult *q=db_call(st->pg,sql,&args);
     args_free(&args);
     result.owner=q;
     result.n=PQntuples(q);
@@ -52,6 +54,14 @@ EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matc
     }
     if (result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
     return result;
+}
+
+EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
+    return endpoint_query(st,keys,nk,need_matches,NULL);
+}
+
+EndpointRows read_goal_competitors(State *st, const lp_id *keys, int nk, const lp_id *goal){
+    return endpoint_query(st,keys,nk,false,goal);
 }
 
 void release_endpoint_rows(EndpointRows *rows){

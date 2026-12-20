@@ -539,3 +539,23 @@ LP_SQL(INGEST_GENERATION, 0,
     " FROM pg_catalog.pg_database d, pg_catalog.pg_extension e"
     " JOIN pg_catalog.pg_class a ON a.relnamespace=e.extnamespace AND a.relname='attestation'"
     " WHERE d.datname=current_database() AND e.extname='laplace'")
+/* On the last hop a source without a qualified connection to the goal
+ * cannot finish. An opposite endpoint has a specific direction, so take
+ * the union of first-to-last and last-to-first hits. Intersect those endpoint postings first. Rank the complete
+ * competing strands of each surviving source in the caller, including ones
+ * going elsewhere. Filtering those out here would promote an otherwise
+ * out-of-fan goal. Retain original ordinals, including repeated inputs. */
+LP_SQL(CLAIMS_EACH_TO_GOAL, 9,
+    "WITH hits AS ("
+    " SELECT DISTINCT i FROM (VALUES (1::smallint),(2::smallint)) dirs(side)"
+    " CROSS JOIN LATERAL @extschema@.laplace_claims_each("
+    " $1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
+    " dirs.side, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
+    "), origins AS ("
+    " SELECT array_agg(i ORDER BY i) AS ord,"
+    " array_agg(($1::@extschema@.blake3[])[i::int] ORDER BY i) AS ids FROM hits"
+    " HAVING count(*) > 0"
+    ") SELECT o.ord[c.i::int] AS i, c.entity, c.path, c.rating, c.deviation, c.volatility"
+    " FROM origins o CROSS JOIN LATERAL @extschema@.laplace_claims_each("
+    " o.ids, $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint,"
+    " $6::@extschema@.blake3[], $7::bigint, NULL::@extschema@.blake3[], $9::@extschema@.blake3[]) c")

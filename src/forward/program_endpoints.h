@@ -4,6 +4,7 @@
 /* Hold paths borrow the binary result until the entire wave is reduced. */
 typedef struct { PGresult *owner; Hold *rows; int n; } EndpointRows;
 EndpointRows read_endpoints(State *, const lp_id *, int, bool need_matches);
+EndpointRows read_goal_competitors(State *, const lp_id *, int, const lp_id *goal);
 void release_endpoint_rows(EndpointRows *);
 
 /* Store only fields shared by the consumers. The source key is already

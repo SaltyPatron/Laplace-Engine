@@ -32,7 +32,10 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
                           double bound,const lp_id *goal,uint64_t *crossed,uint64_t *overflow){
     lp_id *keys=lp_alloc(sizeof(lp_id)*(size_t)n);
     for (int i=0;i<n;i++) keys[i]=wave[i].id;
-    EndpointRows input=read_endpoints(st,keys,n,false);
+    /* Every batch belongs to one hop. Earlier hops may still reach the
+     * goal indirectly and therefore require all admissible destinations. */
+    bool terminal=goal && wave[0].hops+1==st->fw->hops;
+    EndpointRows input=terminal ? read_goal_competitors(st,keys,n,goal) : read_endpoints(st,keys,n,false);
     if (st->path_error) { fprintf(stderr,"degrees received an invalid endpoint row\n"); exit(1); }
     EndpointBatch batch=project_endpoints(st,keys,n,input.rows,input.n,NULL,0,"degrees");
     if (st->path_error) { fprintf(stderr,"degrees: unrepresentable claim arity\n"); exit(1); }
@@ -68,6 +71,7 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
             if (i-first==(size_t)st->fw->fan) (*overflow)++;
             continue;
         }
+        if (terminal && !lp_id_eq(&e->path.id,goal)) continue;
         (*crossed)++;
         const DegreePath *from=wave+e->src;
         DegreePath p=e->path;

@@ -8,12 +8,13 @@ param(
     [Parameter(Mandatory)][string]$Unsupported,
     [Parameter(Mandatory)][int]$Hops,
     [Parameter(Mandatory)][int]$Fan,
+    [string]$CompetingGoal,
     [string]$Firmware = "$PSScriptRoot/../firmware/program.firmware"
 )
 $ErrorActionPreference = 'Stop'
 if ($Hops -lt 1 -or $Fan -lt 1) { throw 'Use a positive depth and fan for the grounded route' }
-function Read-DegreeRows([int]$Width, [int]$Depth, [string]$Destination, [bool]$Expected) {
-    $options = @('degrees','-d',$Database,'--firmware',$Firmware,'--fan',$Fan,'--hops',$Depth,'--batch',$Width,$Origin)
+function Read-DegreeRows([int]$Width, [int]$Depth, [string]$Destination, [bool]$Expected, [int]$WidthOfFan=$Fan) {
+    $options = @('degrees','-d',$Database,'--firmware',$Firmware,'--fan',$WidthOfFan,'--hops',$Depth,'--batch',$Width,$Origin)
     if ($Destination) { $options += $Destination }
     $reply = & $Executable @options
     $status = $LASTEXITCODE
@@ -38,5 +39,11 @@ foreach ($width in 2,64) {
 }
 Read-DegreeRows 2 ($Hops-1) $Goal $false
 Read-DegreeRows 2 $Hops $Unsupported $false
+# Supply a real direct target outranked by another strand. Restricting
+# the last hop to the goal before ranking would make both reads succeed.
+if ($CompetingGoal) {
+    Read-DegreeRows 2 1 $CompetingGoal $false 1
+    Read-DegreeRows 2 1 $CompetingGoal $true $Fan
+}
 $baseline
 $route
