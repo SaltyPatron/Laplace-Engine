@@ -47,13 +47,74 @@ static void test_history_segments(lp_text *text){
     puts("[PASS] Prior message roots, sentence boundaries and repeated occurrences beyond the prompt window");
 }
 
+/* Intrinsic projection only. The public transport and actual stored
+ * membership are exercised separately against the populated database. */
+static void test_session_projection(lp_text *text){
+    State *st=calloc(1,sizeof *st);
+    const char *question="  Aster arrived. Beryl left.  ";
+    const char *answer="Beryl";
+    struct LpHistoryIndex *cache=NULL;
+    LpForwardRequest req={.history_index=&cache,.prompt_text=(const uint8_t *)question,.prompt_len=strlen(question)};
+    st->c=text;
+    lp_id response,control;
+    assert(lp_text_id(text,question,strlen(question),&st->prompt));
+    assert(lp_text_id(text,answer,strlen(answer),&response));
+    assert(lp_text_id(text,"control",7,&control));
+    st->handle=control;
+    lp_program_history_admit(st,&req,response,answer,strlen(answer));
+    lp_push(&st->disc,control);
+    st->stored_start=1;
+    lp_push(&st->disc,st->prompt);
+    lp_push(&st->disc,response);
+    lp_push(&st->disc,st->prompt);
+    st->stored_count=3;
+    FrameInput projected={0};
+    assert(lp_program_history_project(st,&req,&projected)==1);
+    assert(projected.reused==3 && !projected.rebuilt && projected.roots.n==3);
+    FrameWords explicit={0};
+    lp_program_frame_message(text,&explicit,(const uint8_t *)question,strlen(question),0);
+    lp_program_frame_message(text,&explicit,(const uint8_t *)answer,strlen(answer),1);
+    lp_program_frame_message(text,&explicit,(const uint8_t *)question,strlen(question),2);
+    assert(projected.words.n==explicit.n);
+    for (size_t i=0;i<explicit.n;i++) {
+        FrameWord *a=&projected.words.v[i],*b=&explicit.v[i];
+        assert(!a->bytes && eq(a->id,b->id) && a->tier==b->tier);
+        assert(a->message==b->message && a->sentence==b->sentence && a->composed==b->composed);
+    }
+    lp_vec_free(&explicit);
+    lp_program_frame_input_free(&projected);
+    lp_program_history_free(cache);
+    lp_vec_free(&st->disc);
+    st->nocc=3;
+    st->occ[0]=response; st->occ[1]=control; st->occ[2]=response;
+    st->composed[0]=st->composed[1]=st->composed[2]=1;
+    st->role[0]=st->role[1]=st->role[2]=1;
+    st->polarity[2]=-1;
+    lp_program_index_occurrences(st);
+    Bits positive={0},negative={0};
+    lp_id triple[]={control,response,control};
+    assert(lp_match_prompt_predicate_occ(st,triple,3,&positive,&negative,NULL));
+    assert(positive.w[0]==1 && negative.w[0]==4);
+    lp_idmap_free(st->occurrence_keys);
+    free(st);
+    puts("[PASS] Stored roots exclude framing and preserve repeated occurrences, boundaries and polarity");
+}
+
 static void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *text = lp_text_new(T0);
     State *state = calloc(1, sizeof *state);
     Firmware *fw = calloc(1, sizeof *fw);
     assert(hw && text && state && fw);
+    Args wide={0};
+    for (int i=0;i<257;i++) arg_i32(&wide,i);
+    assert(wide.n==257);
+    args_reset(&wide);
+    arg_null(&wide);
+    assert(wide.n==1 && wide.a[0].binary==SQL_NULL);
+    args_free(&wide);
     test_history_segments(text);
+    test_session_projection(text);
     char error[512] = "";
     assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
     state->fw = fw;
@@ -222,6 +283,30 @@ static void test_predicate_policy(void){
     lp_id saved_form = fw->id.sense_rel[2];
     assert(fw->nsense_predicate > 2);
     fw->id.sense_rel[2] = rel;
+    lp_program_index_occurrences(state);
+    assert(lp_program_joint_first(state,anchors,NULL,NULL,NULL)==0);
+    assert(lp_program_joint_first(state,single,NULL,NULL,NULL)==-1);
+    {
+        lp_id ids[]={v[0],v[1],v[2]};
+        uint8_t tiers[]={0,0,0};
+        lp_id children[]={v[0],v[1],v[2],rel,v[1],v[2],rel,v[0],v[1],v[2],rel};
+        uint8_t data[512];
+        size_t bytes=lp_ewkb_path(children,11,data,sizeof data);
+        lp_idmap *counts=lp_idmap_sized(sizeof(Next));
+        Ids scratch={0};
+        assert(lp_program_suffix_counts(counts,lp_path_of(data,bytes),1,ids,tiers,3,1,&scratch)==2);
+        const Next *hit=lp_idmap_lookup(counts,&rel);
+        assert(hit && hit->times==2 && hit->len==3);
+        lp_vec_free(&scratch); lp_idmap_free(counts);
+        lp_id late[514];
+        for (int t=0;t<513;t++) late[t]=v[t%2];
+        late[513]=rel;
+        uint8_t *path=lp_alloc(514*32+64);
+        Hold h={.path=path,.path_len=(int)lp_ewkb_path(late,514,path,514*32+64)};
+        assert(lp_program_record_place(&h,&v[0],&rel)==514);
+        assert(!lp_program_record_place(&h,&v[2],&rel));
+        lp_free(path);
+    }
     lp_id link[] = {state->occ[0], rel, v[2]};
     Hold att = { .claim=1, .stood=1, .matches=1, .r=lp_rating_stock() };
     lp_program_note_form(state,&att,link,3);

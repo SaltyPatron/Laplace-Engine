@@ -58,6 +58,11 @@ LP_SQL(WITNESS_TRUST, 1,
     "SELECT witness, trust FROM @extschema@.laplace_witness_trust($1::@extschema@.blake3[])")
 LP_SQL(WITNESS_TRUST_ALL, 0,
     "SELECT witness FROM @extschema@.laplace_witness_trust()")
+LP_SQL(CLAIM_POSITIONS, 1,
+    "SELECT claim, min(\"position\")::integer FROM @extschema@.laplace_attested($1::@extschema@.blake3[])"
+    " WHERE \"position\" > 0 GROUP BY claim")
+LP_SQL(WITNESS_LINEAGES, 1,
+    "SELECT witness, coalesce(lineage, witness) FROM @extschema@.laplace_witness_trust($1::@extschema@.blake3[])")
 LP_SQL(ATTESTED, 1,
     "SELECT claim, trunk, games, tokens, score, \"position\", trust, witness FROM @extschema@.laplace_attested($1::@extschema@.blake3[])")
 LP_SQL(ATTESTED_WITNESS, 1,
@@ -78,6 +83,10 @@ LP_SQL(FORWARD, 2,
 LP_SQL(FORWARD_TURN, 2,
     "SELECT i, j, paths, next, times FROM @extschema@.laplace_forward($1::@extschema@.blake3[], $2::bigint)"
     " ORDER BY j, i, times DESC, next")
+LP_SQL(SUFFIX_PATHS, 2,
+    "SELECT path,tier FROM @extschema@.laplace_holders($1::@extschema@.blake3[], $2::@extschema@.blake3[], false, (-1)::smallint, -1::bigint, 2::smallint)")
+LP_SQL(SUFFIX_PATHS_SCOPED, 3,
+    "SELECT path,tier FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], false, (-1)::smallint, -1::bigint, 2::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])")
 LP_SQL(FORWARD_SUFFIX, 2,
     "SELECT i, j, next, times FROM @extschema@.laplace_forward_suffix($1::@extschema@.blake3[], $2::bigint)")
 LP_SQL(CLAIMS_EACH, 4,

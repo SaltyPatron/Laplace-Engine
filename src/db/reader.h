@@ -51,6 +51,8 @@ int hold_order(const void *,const void *);
  * hub[2*k] is the claim overflow; hub[2*k+1] is the observation overflow. */
 Hold *holds_capped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,int *hub,int *nout);
 Hold *holds_endpoint(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,int endpoint,int *hub,int *nout);
+Hold *holds_ends_scoped(PGconn *pg,const lp_id *keys,int n,int cap,
+                         const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
 Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int standing,int kinds,
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout);
 Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,int,
@@ -116,13 +118,13 @@ typedef struct { lp_id file, unit; uint64_t keys; int64_t length; int tier; uint
 HeldFile *held_in(PGconn *pg,const lp_id *trunk,const lp_id *keys,int nkeys,long cap,long max_nodes,
                   uint64_t *hubs,int *levels,int *cut,size_t *nout);
 int tier_max(PGconn *pg,const lp_id *ids,int n);
-#define ARGS_MAX 12
 enum { SQL_TEXT=0, SQL_BIN=1, SQL_ID_ARRAY=2, SQL_NULL=3 }; /* binary payload whose element OID binds at execution */
 typedef struct { lp_buf b; int binary; } SqlArg;
-typedef struct Args { SqlArg a[ARGS_MAX]; int n; } Args;                    /* zeroed to begin; args_free when done */
+typedef struct Args { SqlArg *a; size_t cap; int n, used; } Args;                    /* zeroed to begin; args_free when done */
 void arg_ids(Args *, const lp_id *ids, size_t n);                     /* a blake3[], in binary */
 void arg_text(Args *, const char *s);                                 /* a value as text: the server casts it */
 void arg_raw(Args *, const void *bytes, size_t n);                    /* bytes already in the binary form */
+SqlArg *arg_slot(Args *, int binary);
 void args_reset(Args *);                                              /* empty, its buffers kept for the next statement */
 void args_free(Args *);
 /* One transport grain, independent of admitted set size. Binary ID arrays

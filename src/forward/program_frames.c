@@ -72,14 +72,17 @@ static void resolve_predicates(Evidence *e, Clause *cs, int nc){
                 if ((j>start && o!=c->word[j-1]+1) || o==c->focus ||
                     tag(e,o,LP_UPOS_SLOT_ADP) || tag(e,o,LP_UPOS_SLOT_PUNCT)) break;
                 const FrameWord *part=e->words+o;
-                if (!part->bytes || !part->len ||
-                    (j>start && (part[-1].message!=part->message ||
-                    part[-1].bytes+part[-1].len!=part->bytes))) break;
+                if (j>start && part[-1].message!=part->message) break;
+                if (!part->scalars && (!part->bytes || !part->len)) break;
                 size_t at=0;
-                uint32_t cp;
-                while (at<part->len && lp_utf8_next(part->bytes,part->len,&at,&cp)) {
+                while (at<(part->scalars ? part->nscalars : part->len)) {
                     lp_id scalar;
-                    lp_id_codepoint(cp,&scalar);
+                    if (part->scalars) scalar=part->scalars[at++];
+                    else {
+                        uint32_t cp;
+                        if (!lp_utf8_next(part->bytes,part->len,&at,&cp)) break;
+                        lp_id_codepoint(cp,&scalar);
+                    }
                     lp_push(&cps,scalar);
                     if (j==start) continue;
                     Stem s={.clause=k,.start=start,.end=j};
@@ -1160,7 +1163,8 @@ done:
         out.ordinal=-1;
         out.reason="truncated: frame evidence budget exhausted";
     }
-    if (out.ordinal>=0 && out.ordinal<base) {
+    if (out.ordinal>=0 && out.ordinal<base && stored) out.prior_stored=1;
+    else if (out.ordinal>=0 && out.ordinal<base) {
         const FrameWord *w=e.words+out.ordinal;
         out.prior_answer=malloc(w->len+1);
         if (out.prior_answer) {

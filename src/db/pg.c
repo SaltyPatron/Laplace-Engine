@@ -16,12 +16,25 @@ DbTraffic db_traffic(void){
         atomic_load_explicit(&copy_streams,memory_order_relaxed)};
 }
 
-static SqlArg *arg_next(Args *a){ if (a->n >= ARGS_MAX) { fprintf(stderr, "a statement of more than %d parameters\n", ARGS_MAX); exit(1); } SqlArg *x = &a->a[a->n++]; x->b.n = 0; return x; }
-void arg_ids(Args *a, const lp_id *ids, size_t n){ SqlArg *x = arg_next(a); lp_pg_ids(&x->b, 0, ids, n); x->binary = SQL_ID_ARRAY; }
-void arg_text(Args *a, const char *s){ SqlArg *x = arg_next(a); lp_buf_put(&x->b, s, strlen(s) + 1); x->b.n--; x->binary = 0; }
-void arg_raw(Args *a, const void *bytes, size_t n){ SqlArg *x = arg_next(a); lp_buf_put(&x->b, bytes, n); x->binary = 1; }
-void args_reset(Args *a){ a->n = 0; }
-void args_free(Args *a){ for (int i = 0; i < ARGS_MAX; i++) lp_buf_free(&a->a[i].b); a->n = 0; }
+/* Building a request never terminates the host. The named contract checks
+ * the completed arity before preparation. Retain buffers across resets. */
+SqlArg *arg_slot(Args *a,int binary){
+    lp_reserve((void **)&a->a,&a->cap,(size_t)a->n+1,sizeof *a->a);
+    if (a->n==a->used) a->a[a->used++]=(SqlArg){0};
+    SqlArg *slot=a->a+a->n++;
+    slot->binary=binary;
+    slot->b.n=0;
+    return slot;
+}
+void arg_ids(Args *a,const lp_id *ids,size_t n){ lp_pg_ids(&arg_slot(a,SQL_ID_ARRAY)->b,0,ids,n); }
+void arg_text(Args *a,const char *s){ SqlArg *x=arg_slot(a,SQL_TEXT); lp_buf_put(&x->b,s,strlen(s)+1); x->b.n--; }
+void arg_raw(Args *a,const void *bytes,size_t n){ lp_buf_put(&arg_slot(a,SQL_BIN)->b,bytes,n); }
+void args_reset(Args *a){ a->n=0; }
+void args_free(Args *a){
+    for (int i=0;i<a->used;i++) lp_buf_free(&a->a[i].b);
+    lp_free(a->a);
+    *a=(Args){0};
+}
 
 /* ---- COPY: rows flushed to the server as the buffer fills */
 static int put(void *pg, const uint8_t *b, size_t n){ return PQputCopyData((PGconn *)pg, (const char *)b, (int)n) == 1; }

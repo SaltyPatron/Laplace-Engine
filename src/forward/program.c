@@ -221,7 +221,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (st->pg && (!req->read_only || (req->session && *req->session && strcmp(req->session, "stateless")))) {
         Claim *tc = session_turns(st->pg, &fw, &handle.id, &nturn, &ordinal);
         st->trips++; st->work.db_probes++;
-        if (!st->disc.n && nturn > 0) {
+        /* Framing (including a system prompt) is not supplied dialogue.
+         * Append stored roots after the caller's separate discourse keys. */
+        if (!req->nprior_messages && nturn > 0) {
+            st->stored_start=st->disc.n;
             uint64_t before = reader_trips(st->rd);
             lp_id *turns = lp_alloc((size_t)nturn * sizeof *turns);
             for (int i = 0; i < nturn; i++) turns[i] = tc[i].part[1];
@@ -240,11 +243,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
                 lp_vec_reserve(&st->disc, st->disc.n + parts);
                 st->disc.n += reader_parts(st->rd, turn, st->disc.v + st->disc.n, parts);
+                st->stored_count+=parts;
             }
         }
         free(tc);
     }
-    if (nturn == 0 && req->discourse && req->ndiscourse > 0) {
+    if (nturn == 0 && req->nprior_messages > 0) {
         nturn = 1;
         ordinal = 2;
     }
@@ -286,6 +290,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     resolve_roles(st);
     resolve_polarity(st);
+    lp_program_index_occurrences(st);
     lp_vec_reserve(&st->traj, (size_t)st->nocc+1);
     memcpy(st->traj.v, st->occ, sizeof(lp_id) * (size_t)st->nocc);
     st->traj.n = (size_t)st->nocc;
@@ -441,7 +446,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             if (!grounded_i) ungrounded_oov = 1;
         }
-        projection = lp_program_frames(st,req,!req->ndiscourse && nturn>0,req->receipt_out);
+        projection = lp_program_frames(st,req,st->stored_count!=0,req->receipt_out);
         double t_lay0 = now();
         for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && can_spend_probes(st, 2); round++) {
             lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
@@ -469,23 +474,25 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     double t_fol0 = now();
     Bind *bind = calloc((size_t)st->nocc + 1, sizeof(Bind));
     Readings R = { 0 };
-    if (projection.active) {
+    /* Resolving the field is local. A denied DB probe must never change
+     * binding order or turn it into an all-pairs comparison. */
+    if (projection.active || envelope_hit(st)) {
         for (int i = 0; i < st->nocc; i++) bind[i].choice = -1;
     } else {
         lp_program_readings_build(st, &fd, bind, &R);
     }
     lp_idmap *skipped = lp_idmap_new();
-    Next *nx0 = NULL; int nn0 = 0;
 
-    if (!projection.active && !ungrounded_oov && can_spend_probes(st, 1) && st->nocc > 0 && !(st->witness_scoped && st->nwitness_scope <= 0)) {
-        nn0 = follows(st, &nx0);
+    if (R.h && st->nocc > 0) {
         for (int p = 0; p < st->nocc; p++) {
             if (bind[p].ncand) {
                 double sc; int lv; int pick = lp_program_reading_for(st, &fd, bind, &R, p, p, &sc, &lv);
                 bind[p].choice = pick; bind[p].level = lv;
             }
-            pass_add(st, &st->occ[p]);
-            if (bind[p].choice >= 0) pass_add(st, &fd.c[R.cand[bind[p].choice].cell].id);
+            if (!ungrounded_oov && !(st->witness_scoped && st->nwitness_scope <= 0)) {
+                pass_add(st, &st->occ[p]);
+                if (bind[p].choice >= 0) pass_add(st, &fd.c[R.cand[bind[p].choice].cell].id);
+            }
             for (int j = 0; j < p; j++) {
                 if (!bind[j].ncand) continue;
                 double sc; int lv; int np_ = lp_program_reading_for(st, &fd, bind, &R, j, p + 1, &sc, &lv);
@@ -515,11 +522,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     free(R.cand); free(R.first);
 
     if (!ncentre) {
-        for (int i = 0; i < st->nocc && ncentre < 8; i++) {
+        for (int i = 0; i < st->nocc; i++) {
             if (((st->open.w[i >> 6] >> (i & 63)) & 1) && !st->ctx_hub[i] && lp_is_anchor_occ(st, i, mean_role)) centre[ncentre++] = st->occ[i];
         }
         if (!ncentre) {
-            for (int i = 0; i < st->nocc && ncentre < 8; i++) {
+            for (int i = 0; i < st->nocc; i++) {
                 if (((st->open.w[i >> 6] >> (i & 63)) & 1) && !st->ctx_hub[i] && st->role[i] > 0.0) centre[ncentre++] = st->occ[i];
             }
         }
@@ -541,7 +548,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     double t_sc0 = now();
     int fd_before_scan = fd.n;
     int need_scan = 1;
-    if (!ungrounded_oov && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && n_init_operands > 0) {
+    /* The resource contract controls whether work can be performed.
+     * Determine the outstanding obligations the same way for every caller. */
+    if (!ungrounded_oov && n_init_operands > 0) {
         int coord_sc = (n_init_operands >= 2) ? prompt_was_coordinated : 1;
         if (!coord_sc) {
             int has_joint = 0;
@@ -630,10 +639,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         int multi_anc_prompt = bit_count_and(&content_mask, &content_mask) >= 2;
 
-        Next *nx = step == 0 ? nx0 : NULL;
-        int nn = step == 0 ? nn0 : 0;
-        if (!projection.active && step > 0 && !step_in_memory_frontier && can_spend_probes(st,1))
-            nn = follows(st,&nx);
+        Next *nx = NULL;
+        int nn = 0;
+        const int joint = shared_clause || (!nemit && !prompt_was_coordinated);
+        if (!projection.active && !step_in_memory_frontier && can_spend_probes(st,1)) {
+            int first = joint ? lp_program_joint_first(st,anchor_mask,NULL,NULL,NULL) : -1;
+            nn = follows(st,&nx,first);
+        }
         /* One slot per successor, field cell and possible prompt chain.
          * Additional form nominations are reserved once their count is known. */
         size_t pcap = (size_t)fd.n + (size_t)nn + (size_t)st->nocc + 1;
@@ -655,7 +667,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (x) { p.conf = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0; p.hub = x->hub; }
             lp_program_weigh_prop(st, &fd, hw, &content_mask, multi_anc_prompt, &p); pp[np++] = p;
         }
-        if (step > 0) lp_free(nx);
+        lp_free(nx);
         int have_attested_claim = 0;
         for (int z = 0; z < fd.n && !have_attested_claim; z++) {
             const Cell *x = &fd.c[z];
@@ -814,15 +826,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
 
-        if (np && (shared_clause || (!nemit && !prompt_was_coordinated))) {
+        if (np && joint) {
             int proposed = np;
-            /* Joint grounding inspects the structure of outstanding chain
-             * proposals. Queue all such handles before the first lookup. */
-            if (st->rd && !projection.active) {
-                for (int z=0; z<np; z++)
-                    if (pp[z].grounds>0 && pp[z].kind==P_CHAIN && pp[z].occ<0)
-                        reader_want(st->rd,&pp[z].id);
-            }
             lp_program_receipt_watch(req, st, &fd, "propose", step+1, NULL, 0, pp, np);
             np = lp_program_joint_proposals(st, &fd, pp, np, anchor_mask);
             lp_program_receipt_watch(req, st, &fd, "ground", step+1, NULL, 0, pp, np);
@@ -1111,7 +1116,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             /* Only the UAX occurrence that supplied the answer may echo. This
              * works for a novel name without asking the DB to render an OOV ID. */
             int i = sel.occ;
-            if (projection.prior_answer) {
+            if (projection.prior_stored) {
+                lp_id checked;
+                tx=reader_full_text(st->rd,&realize_id,&tl);
+                if (tx && (!lp_text_id(st->c,tx,tl,&checked) || !lp_id_eq(&realize_id,&checked))) {
+                    free(tx); tx=NULL;
+                }
+            } else if (projection.prior_answer) {
                 lp_id checked;
                 tl=projection.prior_length;
                 if (lp_text_id(st->c,projection.prior_answer,tl,&checked) && lp_id_eq(&realize_id,&checked)) {
@@ -1312,10 +1323,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         disposition = bit_count_and(&st->open, &st->open) ? "open: obligations remain" : "complete: every obligation is grounded";
     }
     free(projection.prior_answer);
-    lp_idmap_free(skipped); lp_idmap_free(distances); lp_free(nx0);
+    lp_idmap_free(skipped); lp_idmap_free(distances);
     free(basis_raw);
     free(basis_Q);
     if (nemit >= max_emit_eff) disposition = "the emission budget is spent";
+    if (st->path_error) {
+        snprintf(out->error,sizeof out->error,"invalid observation path or run overflow");
+        free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
+        if (owns_pg) PQfinish(pg);
+        state_free(st); lp_text_free(c);
+        out->exit_code=1;
+        return 1;
+    }
     if (envelope_hit(st)) {
         st->work.truncated = 1;
         st->work.exhausted_reason = lp_work_exceeded(st->envelope, &st->work);
@@ -1334,13 +1353,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         receipt_realize(req->receipt_out, &fw.id.image_id, &st->program_id, &decision_id, out_buf, disposition);
     }
 
+    Ref resp={0};
     if (outn > 0) {
-        Ref resp_ref = text_ref(CTX[0], (const uint8_t *)out_buf, outn);
-        out->response_id = resp_ref.id;
+        resp=text_ref(CTX[0], (const uint8_t *)out_buf, outn);
+        out->response_id=resp.id;
     }
 
     if (!req->read_only && outn && (st->pg || conninfo)) {
-        Ref resp = text_ref(CTX[0], (const uint8_t *)out_buf, outn);
         Ref lap = text_ref(CTX[0], (const uint8_t *)responder, strlen(responder));
         LoadStats ls = { 0 }; lp_id turn = { 0 };
         if (turn_witness(st->pg, conninfo, who, lap, handle, pr, resp, ordinal, &ls, &turn)) {
@@ -1352,6 +1371,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         st->admitted = ls.ent_rows;
         out->response_id = resp.id;
         out->turn_id = turn;
+        lp_program_history_admit(st,req,resp.id,out_buf,outn);
         if (st->trace_out) {
             char ti[33]; lp_id_hex(&turn, ti);
             fprintf(st->trace_out, "WITNESS    turn %s, at %d in the session: %llu entities new, the user's [session, turn] and %s's [response, prompt]\n",

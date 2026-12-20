@@ -577,7 +577,7 @@ void resolve_prompt_langs(State *st, Field *fd){
      * prompt's occurrence bitset. Keep every supported bridge in order. */
     typedef struct {
         lp_id cid; Bits occ, nocc, docc; double force, cc;
-        lp_rating r; int has_r, pos; int64_t uses;
+        lp_rating r; int has_r; uint64_t pos; int64_t uses;
     } Sense;
     size_t bridges=0;
     for (int z=0;z<fd->n;z++) bridges+=fd->c[z].bridge!=0;
@@ -824,6 +824,7 @@ void state_free(State *st){
     lp_vec_free(&st->emitted_parts);
     for (size_t i=0; i<st->activities.n; i++) free(st->activities.v[i]);
     lp_vec_free(&st->activities);
+    lp_idmap_free(st->occurrence_keys);
     lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
     free(st->salience_rows);

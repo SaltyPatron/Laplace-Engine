@@ -10,7 +10,7 @@ void lp_program_apply_refuse_witness_scope(State *st){
     if (st->witness_scoped && st->nwitness_scope <= 0) return;
 
     Args wa = { 0 };
-    PGresult *wq = call_st(st, LP_SQL_WITNESSES_NAMED, &wa);
+    PGresult *wq = call_st(st, LP_SQL_WITNESS_TRUST_ALL, &wa);
     args_free(&wa);
     if (!wq) return;
 
@@ -105,11 +105,18 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         lp_frontier_reach(fr, &centre[i], NULL, NULL, 0.0, 0.0, base_h);
     }
     int rounds = 0; const lp_reached *x;
+    lp_vec(lp_reached) wave={0};
+    lp_vec(int) sources={0}, hubs={0};
+    Ids operands={0};
     while (rounds++ < fw->hops && can_spend_probes(st, 1)) {
-        lp_reached batch[16]; int n = 0;
-        while (n < 16 && (x = lp_frontier_next(fr))) batch[n++] = *x;
-        if (!n) break;
-        lp_id ids[64]; int m = 0, who[64];
+        wave.n=0;
+        while ((x=lp_frontier_next(fr))) lp_push(&wave,*x);
+        if (!wave.n) break;
+        int n=(int)wave.n,m=0;
+        const lp_reached *batch=wave.v;
+        lp_vec_reserve(&operands,wave.n); lp_vec_reserve(&sources,wave.n);
+        lp_id *ids=operands.v;
+        int *who=sources.v;
         for (int i = 0; i < n; i++) {
             if ((int)batch[i].hops >= fw->hops) continue;
             if (rounds > 1) {
@@ -168,30 +175,25 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
 
         if (envelope_hit(st)) break;
         const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
-        if (rounds > 1 && m > 0 && st->pg && can_spend_probes(st, 2)) {
-            int nssal = 0;
-            LpSalienceRow *ssal = salience_df_of(st->pg, ids, m, &nssal);
-            st->trips++; st->work.db_probes++;
+        if (rounds > 1 && m > 0 && lang_list) {
             int km = 0;
             for (int e = 0; e < m; e++) {
                 int skip_e = (lang_list && lp_highway_slot(hw, lang_list, &ids[e]) >= 0);
-                for (int r = 0; r < nssal && !skip_e; r++) {
-                    if (lp_id_eq(&ssal[r].id, &ids[e]) && ssal[r].df > (int64_t)fw->fan) skip_e = 1;
-                }
                 if (skip_e) continue;
                 ids[km] = ids[e]; who[km] = who[e]; km++;
             }
-            free(ssal);
             m = km;
             if (!m) continue;
         }
-        int hub[128], nh = 0;
-        int scan_fan = fw->fan;
-        if (rounds > 1 && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && scan_fan > 256) scan_fan = 256;
-        Hold *hh = holds_capped_scoped(st->pg, ids, m, scan_fan, 1, 1,
+        lp_vec_reserve(&hubs,2*(size_t)m);
+        int *hub=hubs.v,nh=0;
+        double scan_start=now();
+        Hold *hh = holds_ends_scoped(st->pg, ids, m, -1,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
 
+        if (lp_program_cli_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] scan[%d] endpoints(%d)=%.1fms nh=%d\n",rounds,m,(now()-scan_start)*1000.0,nh);
         lp_index_internal_heads(st, hh, nh);
         typedef struct { lp_id target, from, entity, via, rel; lp_rating r; double g; Bits sup, nsup, dsup; int flip, is_bridge, lat, tier; uint32_t hops; } ScanPush;
         ScanPush *pushes = malloc(sizeof(ScanPush) * (size_t)(nh ? nh : 1));
@@ -314,6 +316,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         free(pts); free(has); free(tids); free(pushes);
         holds_free(hh, nh);
     }
+    lp_vec_free(&operands); lp_vec_free(&sources); lp_vec_free(&hubs); lp_vec_free(&wave);
     lp_frontier_free(fr); lp_vec_free(&rn);
 }
 
@@ -371,21 +374,36 @@ static void reach_of(const State *st, const Cell *x, int i, int upto, double *wa
 
 void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
     R->h = lp_highway_map(NULL); R->cand = NULL; R->nc = 0; R->first = calloc((size_t)st->nocc + 1, sizeof(int));
-    int cc = 0;
-    for (int i = 0; i < st->nocc; i++) { memset(&bind[i], 0, sizeof bind[i]); bind[i].choice = -1; }
-    if (!R->h) return;
-    for (int i = 0; i < st->nocc; i++) {
-        R->first[i] = R->nc;
-        if (!st->composed[i] || st->role[i] <= 0.0) continue;
-        for (int z = 0; z < fd->n; z++) {
-            const Cell *x = &fd->c[z]; int list; uint32_t slot;
-            if ((!x->routes[R_CLAIM] && !x->routes[R_LAYER]) || !((x->support.w[i >> 6] >> (i & 63)) & 1) || !lp_reading_of(R->h, &x->id, &list, &slot)) continue;
-            size_t c_ = (size_t)cc; lp_reserve((void **)&R->cand, &c_, (size_t)R->nc + 1, sizeof(Cand)); cc = (int)c_;
-            R->cand[R->nc++] = (Cand){ z, i, list, slot };
+    Bits active={0};
+    for (int i=0;i<st->nocc;i++){
+        memset(&bind[i],0,sizeof bind[i]);bind[i].choice=-1;
+        if(st->composed[i] && st->role[i]>0.0)bit_set(&active,i);
+    }
+    if(!R->h)return;
+    /* Resolve a highway once per cell. Scatter the reading to all its
+     * supported occurrences, then keep the original identity tie order. */
+    lp_vec(Cand) by_occ[MAXOCC]={0};
+    for(int z=0;z<fd->n;z++){
+        const Cell *x=&fd->c[z];
+        int list;uint32_t slot;
+        if((!x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
+           !bit_count_and(&x->support,&active) || !lp_reading_of(R->h,&x->id,&list,&slot))continue;
+        for(int i=0;i<st->nocc;i++){
+            if(!((active.w[i>>6] & x->support.w[i>>6]) & (UINT64_C(1)<<(i&63))))continue;
+            Cand c={z,i,list,slot};
+            lp_push(&by_occ[i],c);
+            R->nc++;
         }
-        bind[i].ncand = R->nc - R->first[i];
-        CAND_FD = fd;
-        if (bind[i].ncand > 1) lp_sort(R->cand + R->first[i], (size_t)bind[i].ncand, sizeof(Cand), cand_by_id);
+    }
+    R->cand=malloc(sizeof(Cand)*(size_t)R->nc);
+    CAND_FD=fd;
+    for(int i=0;i<st->nocc;i++){
+        int n=(int)by_occ[i].n;
+        bind[i].ncand=n;
+        R->first[i+1]=R->first[i]+n;
+        if(n>1)lp_sort(by_occ[i].v,(size_t)n,sizeof(Cand),cand_by_id);
+        if(n)memcpy(R->cand+R->first[i],by_occ[i].v,sizeof(Cand)*(size_t)n);
+        lp_vec_free(&by_occ[i]);
     }
     R->first[st->nocc] = R->nc;
 }

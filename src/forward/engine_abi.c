@@ -45,6 +45,7 @@ struct LpEngineHandle {
     pthread_mutex_t mu;
     char           *conninfo;
     PGconn         *pg;
+    struct LpHistoryIndex *history_index;
 };
 
 static int authority_preflight(const LpEngineAuthorityScope *auth, uint32_t need_cap, int want_write,
@@ -372,6 +373,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .ndiscourse = disc.n,
         .prior_messages = prior.v,
         .nprior_messages = prior.n,
+        .history_index = &h->history_index,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
         .trace_out = (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
@@ -544,6 +546,7 @@ void lp_engine_free(LpEngineHandle *h){
     if (!h) return;
     pthread_mutex_lock(&h->mu);
     if (h->pg) { PQfinish(h->pg); h->pg = NULL; }
+    lp_program_history_free(h->history_index);
     free(h->conninfo); h->conninfo = NULL;
     pthread_mutex_unlock(&h->mu);
     pthread_mutex_destroy(&h->mu);

@@ -1,5 +1,6 @@
 /* Forward multi-round LAYER propagation, deterministic random WALK, CHAIN forks, and Laplacian Eigenmaps SPECTRAL field. */
 #include "program_internal.h"
+#include "laplace/geometry.h"
 
 /* Join the prompt's witnessed sense to an independently attested
  * definition or lexicalization. Keep the actual terminal and the
@@ -80,6 +81,28 @@ static int by_force_layer(const void *a, const void *b){
     return memcmp(&x->id, &y->id, 16);
 }
 
+typedef struct {
+    const lp_id *subject, *claim;
+    uint64_t offset, place;
+    int contains_subject;
+} RecordPlace;
+static bool record_span(void *ctx,const lp_ewkb_span *span){
+    RecordPlace *r=ctx;
+    for (size_t i=0;i<span->count;i++) {
+        double v[4]; lp_id id;
+        lp_ewkb_vertex(span,i,v);
+        lp_xyz_to_id(v,&id);
+        r->contains_subject|=lp_id_eq(&id,r->subject);
+        if (!r->place && lp_id_eq(&id,r->claim)) r->place=r->offset+1;
+        r->offset+=lp_m_run(v[3]);
+    }
+    return true;
+}
+uint64_t lp_program_record_place(const Hold *h,const lp_id *subject,const lp_id *claim){
+    RecordPlace r={.subject=subject,.claim=claim};
+    return lp_ewkb_visit(h->path,(size_t)h->path_len,record_span,&r,NULL) && r.contains_subject ? r.place : 0;
+}
+
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
@@ -115,39 +138,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     lp_sort(c, (size_t)m, sizeof(Cell *), by_force_layer);
     int want_times = lp_program_cli_times || os_config()->times;
     double t_lr0 = now();
-    int cap_b = fw->breadth;
-    if (st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD) {
-        if (cap_b > 48) cap_b = 48;
-    }
-    if (round >= 1 && m > 0 && st->pg && can_spend_probes(st, 2) &&
-        (!st->envelope || st->envelope->preset > LP_ENVELOPE_FAST)) {
-        int nprobe = m < 192 ? m : 192;
-        lp_id *pkeys = malloc(sizeof(lp_id) * (size_t)nprobe);
-        int64_t *ccnts = calloc((size_t)nprobe, sizeof(int64_t));
-        for (int i = 0; i < nprobe; i++) pkeys[i] = c[i]->id;
-        int nlsal = 0;
-        LpSalienceRow *lsal = salience_df_of(st->pg, pkeys, nprobe, &nlsal);
-        st->trips++; st->work.db_probes++;
-        for (int r = 0; r < nlsal; r++) {
-            int idx = lsal[r].ord - 1;
-            if (idx >= 0 && idx < nprobe) ccnts[idx] = lsal[r].df;
-        }
-        free(lsal);
-        int kept = 0;
-        for (int i = 0; i < nprobe && kept < cap_b; i++) {
-            if (ccnts[i] > (int64_t)fw->fan) {
-                c[i]->hub = 1;
-                continue;
-            }
-            if (ccnts[i] <= 0) continue;
-            c[kept++] = c[i];
-        }
-        free(pkeys); free(ccnts);
-        m = kept;
-        if (!m) { free(c); return 0; }
-    } else if (m > cap_b) {
-        m = cap_b;
-    }
+    /* Sorting defines reduction order, not membership. Intersect all
+     * admitted operands against claim postings, including late keys. */
     lp_id *keys = malloc(sizeof(lp_id) * (size_t)m);
     lp_id *vias = malloc(sizeof(lp_id) * (size_t)m);
     lp_id *crels = malloc(sizeof(lp_id) * (size_t)m);
@@ -170,17 +162,13 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     }
     free(c);
     int *hub = malloc(sizeof(int) * 2 * (size_t)m), nh = 0;
-    int layer_fan = fw->fan;
-    if (st->envelope && st->envelope->preset == LP_ENVELOPE_FAST) {
-        if (layer_fan > 512) layer_fan = 512;
-    } else if (st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD) {
-        if (layer_fan > 1024) layer_fan = 1024;
-    }
-    Hold *h = holds_capped_scoped(st->pg, keys, m, layer_fan, 1, 1,
+    /* Coupling needs every supported endpoint, even when a key would
+     * exceed the traversal policy. A walk budget cannot decide evidence. */
+    Hold *h = holds_ends_scoped(st->pg, keys, m, -1,
         st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
     double t_lr1 = now();
     if (want_times && st->trace_out)
-        fprintf(st->trace_out, "[TIME] layer[%d] holds(%d,fan=%d)=%.1fms nh=%d\n", round, m, layer_fan, (t_lr1 - t_lr0) * 1000.0, nh);
+        fprintf(st->trace_out, "[TIME] layer[%d] endpoints(%d)=%.1fms nh=%d\n", round, m, (t_lr1 - t_lr0) * 1000.0, nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
 
     lp_index_internal_heads(st, h, nh);
@@ -204,7 +192,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             }
             continue;
         }
-        lp_id rel_k = rn.n >= 3 ? rn.v[1] : keys[s];
+        if (lp_tuple_other(rn.v, rn.n, &keys[s]) < 0) continue;
+        lp_id rel_k = rn.v[1];
         uint8_t sr_key[20];
         memcpy(sr_key, &s, 4);
         memcpy(sr_key + 4, rel_k.b, 16);
@@ -214,7 +203,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     free(role_mul);
     typedef struct { lp_id claim, subj, target; } GlossOrd;
     lp_vec(Description) descriptions = {0};
-    GlossOrd gloss_ord[128];
+    GlossOrd *gloss_ord = NULL;
+    size_t gloss_cap=0;
     int ngloss_ord = 0;
     int fresh_n = 0;
     for (int r = 0; r < nh; r++) {
@@ -352,7 +342,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             x->r = h[r].r; x->has_r = 1; x->via = keys[s]; x->rel = rel; x->claim_id = h[r].entity;
         }
         if (step_c > x->chain_conf) x->chain_conf = step_c;
-        if (fw->order_witness && is_gloss_rel(st, &rel) && rdeg >= 2 && ngloss_ord < 128) {
+        if (fw->order_witness && is_gloss_rel(st, &rel) && rdeg >= 2) {
+            lp_reserve((void **)&gloss_ord,&gloss_cap,(size_t)ngloss_ord+1,sizeof *gloss_ord);
             gloss_ord[ngloss_ord++] = (GlossOrd){ h[r].entity, keys[s], rn.v[other] };
         }
         if (claim_inlang) x->inlang = 1;
@@ -397,41 +388,31 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     lp_vec_free(&descriptions);
 
     if (fw->order_witness && ngloss_ord >= 2 && st->pg && can_spend_probes(st, 1)) {
-        lp_id gclaims[128];
+        lp_id *gclaims=lp_alloc(sizeof *gclaims*(size_t)ngloss_ord);
         for (int k = 0; k < ngloss_ord; k++) gclaims[k] = gloss_ord[k].claim;
         int ngh = 0;
-        Hold *gh = holds_above(st->pg, gclaims, ngloss_ord, -1, 1, 0, &ngh);
+        Hold *gh=holds_both_obs_scoped(st->pg,gclaims,ngloss_ord,NULL,-1,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,&ngh);
+        lp_free(gclaims);
         st->trips++; st->work.db_probes++;
-        int gplace[128];
-        for (int k = 0; k < ngloss_ord; k++) gplace[k] = 0;
-        for (int j = 0; j < ngh; j++) {
-            int k = gh[j].src;
-            if (k < 0 || k >= ngloss_ord || gh[j].claim) continue;
-            size_t nv = lp_path_vertices(gh[j].path, (size_t)gh[j].path_len, NULL, 0);
-            if (!nv || nv > 512) continue;
-            lp_vertex vt[512];
-            lp_path_vertices(gh[j].path, (size_t)gh[j].path_len, vt, nv);
-            int has_subj = 0;
-            for (size_t z = 0; z < nv && !has_subj; z++) has_subj = lp_id_eq(&vt[z].id, &gloss_ord[k].subj);
-            if (!has_subj) continue;
-            int at = 0, place = 0;
-            for (size_t z = 0; z < nv && !place; z++) {
-                if (lp_id_eq(&vt[z].id, &gloss_ord[k].claim)) place = at + 1;
-                at += (int)vt[z].run;
-            }
-            if (place > 0 && (!gplace[k] || place < gplace[k])) gplace[k] = place;
+        uint64_t *gplace=lp_zalloc((size_t)ngloss_ord*sizeof *gplace);
+        lp_idmap *minima=lp_idmap_sized(sizeof(uint64_t));
+        for (int j=0;j<ngh;j++) {
+            int k=gh[j].src;
+            if (k<0 || k>=ngloss_ord || gh[j].claim) continue;
+            uint64_t place=lp_program_record_place(gh+j,&gloss_ord[k].subj,&gloss_ord[k].claim);
+            if (!place || (gplace[k] && place>=gplace[k])) continue;
+            gplace[k]=place;
+            uint64_t *first=lp_idmap_get(minima,&gloss_ord[k].subj,NULL);
+            if (!*first || place<*first) *first=place;
         }
-        holds_free(gh, ngh);
-        for (int k = 0; k < ngloss_ord; k++) {
+        holds_free(gh,ngh);
+        for (int k=0;k<ngloss_ord;k++) {
             if (!gplace[k]) continue;
-            int min_p = gplace[k];
-            for (int j = 0; j < ngloss_ord; j++) {
-                if (gplace[j] > 0 && lp_id_eq(&gloss_ord[j].subj, &gloss_ord[k].subj) && gplace[j] < min_p)
-                    min_p = gplace[j];
-            }
+            uint64_t min_p=*(const uint64_t *)lp_idmap_lookup(minima,&gloss_ord[k].subj);
             Cell *gx = cell_find(fd, &gloss_ord[k].target);
             if (gx) {
-                int rel_rank = 1 + (gplace[k] - min_p);
+                uint64_t rel_rank = 1 + (gplace[k] - min_p);
                 if (!gx->best_pos || rel_rank < gx->best_pos) gx->best_pos = rel_rank;
                 if (rel_rank > 1) {
                     double decay = 1.0 / (double)rel_rank;
@@ -440,7 +421,10 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 }
             }
         }
+        lp_idmap_free(minima);
+        lp_free(gplace);
     }
+    lp_free(gloss_ord);
 
     if (hw && st->nlang > 0 && st->lexical.np >= 3 &&
         st->lexical.concept >= 0 && st->lexical.concept < st->lexical.np &&
@@ -453,8 +437,11 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         lp_id *ccid = malloc(sizeof(lp_id) * ccap);
         uint8_t *cchr = malloc(ccap);
         int nc = 0;
+        lp_idmap *concepts=lp_idmap_new();
         for (int i = 0; i < m; i++) {
             if (lat[i] || !is_highway_concept_id(hw, st, &keys[i])) continue;
+            bool fresh; lp_idmap_put(concepts,&keys[i],&fresh);
+            if (!fresh) continue;
             ckeys[nc] = keys[i]; csup[nc] = sup[i]; cdsup[nc] = dsup[i];
             cfo[nc] = fo[i]; cccf[nc] = cconf[i]; ccr[nc] = cr[i]; ccid[nc] = ccid_snap[i]; cchr[nc] = chas_r[i];
             nc++;
@@ -464,9 +451,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
             if (!(cx->lexical_conf > 0.0) || bit_count_and(&cx->lexical_support, &st->open) < 2) continue;
-            int dup = 0;
-            for (int k = 0; k < nc && !dup; k++) dup = lp_id_eq(&ckeys[k], &cx->id);
-            if (dup) continue;
+            bool fresh; lp_idmap_put(concepts,&cx->id,&fresh);
+            if (!fresh) continue;
             ckeys[nc] = cx->id; csup[nc] = cdsup[nc] = cx->lexical_support;
             cfo[nc] = cx->force; cccf[nc] = cx->lexical_conf; ccr[nc] = cx->r;
             ccid[nc] = cx->origin_claim; cchr[nc] = cx->has_r ? 1 : 0;
@@ -478,31 +464,25 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 if (cx->layer < 1 || cx->lateral_hop || cx->hub || !(cx->force > 0.0)) continue;
                 if (bit_count_and(&cx->direct_support, &LAYER_ANCHORS) < 2) continue;
                 if (!is_highway_concept_id(hw, st, &cx->id)) continue;
-                int dup = 0;
-                for (int k = 0; k < nc && !dup; k++) dup = lp_id_eq(&ckeys[k], &cx->id);
-                if (dup) continue;
+                bool fresh; lp_idmap_put(concepts,&cx->id,&fresh);
+                if (!fresh) continue;
                 ckeys[nc] = cx->id; csup[nc] = cx->support; cdsup[nc] = cx->direct_support;
                 cfo[nc] = cx->force; cccf[nc] = cx->chain_conf; ccr[nc] = cx->r; ccid[nc] = cx->claim_id; cchr[nc] = cx->has_r ? 1 : 0;
                 nc++;
             }
         }
         if (nc > 0) {
-            int lx_cap = (fw->fan > 0 && fw->fan < 256) ? fw->fan : 256;
             const lp_id *synset_words_rel = (fw->nsense_predicate > 1) ? &fw->id.sense_rel[1] : NULL;
             const lp_id *synonym_rel = (fw->nsense_predicate > 3) ? &fw->id.sense_rel[3] : NULL;
-            int any_lx_hit = 0;
             for (int y = 0; y < st->nlang && can_spend_probes(st, 1); y++) {
-                if (y >= 1 && any_lx_hit && st->envelope && st->envelope->preset <= LP_ENVELOPE_STANDARD && !can_spend_probes(st, 12))
-                    break;
                 double t_lx0 = now();
                 int nh_lx = 0;
-                Hold *hlx = holds_both_capped_scoped(st->pg, ckeys, nc, &st->lang[y], lx_cap,
+                Hold *hlx = holds_both_scoped(st->pg, ckeys, nc, &st->lang[y],
                     st->witness_scope, st->nwitness_scope, st->witness_scoped, &nh_lx);
                 if (want_times && st->trace_out)
                     fprintf(st->trace_out, "[TIME] layer[%d] lx_proj(nc=%d)=%.1fms nh=%d\n", round, nc, (now() - t_lx0) * 1000.0, nh_lx);
                 st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh_lx;
                 if (nh_lx > 0) {
-                    any_lx_hit = 1;
                     size_t n_cand_st = (size_t)nh_lx * 3u;
                     lp_id *st_ids = calloc(n_cand_st, sizeof(lp_id));
                     lp_rating *st_rat = calloc(n_cand_st, sizeof(lp_rating));
@@ -652,6 +632,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 holds_free(hlx, nh_lx);
             }
         }
+        lp_idmap_free(concepts);
         free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(ccid); free(cchr);
     }
     walk_seed_holds(st, keys, m, h, nh, hub);
@@ -756,13 +737,17 @@ void lp_program_walk(State *st, int from, int to){
     Ids rn = { 0 }; Args a = { 0 };
     for (int s = 0; s < fw->steps; s++) {
         int nn = 0;
-        for (int i = 0; i < nw && nn < 32; i++) {
+        for (int i = 0; i < nw; i++) {
             bool fresh; lp_idmap_put(am, &pos[i], &fresh);
             if (fresh) { lp_reserve((void **)&adj, &acap, (size_t)nadj + 1, sizeof(Adj)); memset(&adj[nadj++], 0, sizeof(Adj)); need[nn++] = pos[i]; }
         }
-        if (nn && can_spend_probes(st, (!st->envelope || st->envelope->preset > LP_ENVELOPE_STANDARD) ? 3 : 10)) {
+        if (nn && !can_spend_probes(st, 1)) {
+            st->walk_adj=adj; st->walk_acap=acap; st->walk_nadj=nadj;
+            break;
+        }
+        if (nn) {
             int *hub = malloc(sizeof(int) * 2 * (size_t)nn), nh = 0;
-            Hold *hh = holds_capped_scoped(st->pg, need, nn, fw->walk_fan, 1, 1,
+            Hold *hh = holds_ends_scoped(st->pg, need, nn, fw->walk_fan,
                 st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
             int *held = calloc((size_t)nn, sizeof(int));

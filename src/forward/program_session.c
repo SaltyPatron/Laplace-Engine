@@ -85,7 +85,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
     fputs(",\"user\":", R); lp_fput_json(R, user); fputs(",\"session\":", R); lp_fput_json(R, session);
     fprintf(R, ",\"ordinal\":%d,\"turns_before\":%d", ordinal, nturn);
     if (st) {
-        fprintf(R, ",\"discourse_count\":%zu", st->disc.n);
+        fprintf(R, ",\"discourse_count\":%zu,\"stored_messages\":%zu", st->disc.n,st->stored_count);
         if (st->witness_scoped) fprintf(R, ",\"scope_count\":%d", st->nwitness_scope);
         fputs(",\"elect\":[", R);
         for (int i = 0; i < st->fw->nelect; i++) {

@@ -113,6 +113,13 @@ Hold *holds_endpoint(PGconn *pg,const lp_id *keys,int n,int cap,int standing,int
     if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
     return holders_scoped(pg,keys,n,-1,1,standing,NULL,cap,kinds,endpoint,NULL,0,0,hub,nout);
 }
+Hold *holds_ends_scoped(PGconn *pg,const lp_id *keys,int n,int cap,
+                         const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout){
+    if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
+    /* Either endpoint, claim mask only. The exact opposite-end check
+     * stays with the walker so a reflexive path cannot vote for itself. */
+    return holders_scoped(pg,keys,n,-1,1,1,NULL,cap,1,3,witnesses,nwitnesses,scoped,hub,nout);
+}
 Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int n,int cap,int standing,int kinds,
                           const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout){
     if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);

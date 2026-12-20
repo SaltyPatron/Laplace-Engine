@@ -51,7 +51,7 @@ typedef struct {
     lp_id id;
     double force, cost, chain_conf;
     int64_t best_uses;
-    int best_pos;
+    uint64_t best_pos;
     Bits support, neg_support, direct_support;
     int routes[R_KINDS];
     lp_id via, rel, claim_id;
@@ -138,6 +138,7 @@ typedef struct {
     DbReadCounts read_start;
     Lexicalization lexical;
     lp_vec(ActivityProof *) activities;
+    lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
@@ -146,7 +147,8 @@ typedef struct {
     lp_id role_read[MAXOCC], role_claim[MAXOCC]; double role_confidence[MAXOCC];
     double role_lower[MAXOCC];
     Ids disc;
-    Ids traj; int ntraj;
+    size_t stored_start, stored_count;
+    Ids traj; int ntraj, path_error;
     Bits open;
     uint64_t trips;
     uint64_t admitted;
@@ -278,7 +280,7 @@ static inline int envelope_hit(State *st){
         st->work.rows_scanned=st->read_counts->rows-st->read_start.rows;
     }
     st->work.wall_us = (uint64_t)((now() - st->t_start_s) * 1e6);
-    return st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE;
+    return st->path_error || (st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE);
 }
 /* A local call without an explicit resource contract uses the firmware's
  * search policy. Explicit API and tenant envelopes are passed through. */
@@ -342,24 +344,31 @@ static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
 }
 /* Keep all directed readings allowed by the current firmware and
  * witness scope. No spelling transformation creates a form edge. */
+static inline void lp_program_index_occurrences(State *st){
+    st->occurrence_keys=lp_idmap_sized(sizeof(Bits));
+    for (int j=0; j<st->nocc; j++) {
+        for (int v=0; v<=!!st->has_occ_lower[j]; v++) {
+            bool fresh;
+            Bits *positions=lp_idmap_get(st->occurrence_keys,v?&st->occ_lower[j]:&st->occ[j],&fresh);
+            if (fresh) memset(positions,0,sizeof *positions);
+            if (st->composed[j]) bit_set(positions,j);
+        }
+    }
+}
 static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *tuple, size_t n){
     const Firmware *fw = st->fw;
     if (n != 3 || fw->nsense_predicate <= 2 || !h->claim || !h->stood ||
         h->matches <= 0 || !(h->r.rating > LP_GLICKO_RATING) ||
         !lp_id_eq(&tuple[1],&fw->id.sense_rel[2]) || lp_id_eq(&tuple[0],&tuple[2]) ||
         !head_read(fw,tuple,n)) return;
-    for (int j = 0; j < st->nocc; j++) {
-        if (!st->composed[j]) continue;
-        /* A lookup can reach a tuple from either end. Only the subject
-         * supplies this occurrence's reading of the directed predicate. */
-        if (!lp_id_eq(&st->occ[j], &tuple[0]) &&
-            !(st->has_occ_lower[j] && lp_id_eq(&st->occ_lower[j], &tuple[0]))) continue;
-        if (!st->forms) st->forms = lp_idmap_sized(sizeof(Bits));
-        bool added;
-        Bits *forms = lp_idmap_at(st->forms, lp_idmap_put(st->forms, &tuple[2], &added));
-        if (added) memset(forms, 0, sizeof *forms);
-        bit_set(forms, j);
-    }
+    /* Only subject positions establish this directed reading. */
+    const Bits *subject=lp_idmap_lookup(st->occurrence_keys,&tuple[0]);
+    if (!subject || !bit_count_and(subject,subject)) return;
+    if (!st->forms) st->forms=lp_idmap_sized(sizeof(Bits));
+    bool fresh;
+    Bits *forms=lp_idmap_get(st->forms,&tuple[2],&fresh);
+    if (fresh) *forms=*subject;
+    else for (int w=0; w<MAXOCC/64; w++) forms->w[w]|=subject->w[w];
 }
 static inline int lp_program_form_match(const State *st, int occurrence, const lp_id *word){
     if (lp_id_eq(&st->occ[occurrence],word) ||
@@ -455,13 +464,16 @@ static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v,
     if (!st || !v || n < 3) return 0;
     int hit = 0;
     for (size_t p = 1; p + 1 < n; p++) {
-        for (int j = 0; j < st->nocc; j++) {
-            if (!st->composed[j] || !(st->role[j] > 0.0)) continue;
-            if (lp_id_eq(&v[p], &st->occ[j]) || (st->has_occ_lower[j] && lp_id_eq(&v[p], &st->occ_lower[j]))) {
-                if (st->polarity[j] < 0) { if (nsup_out) bit_set(nsup_out, j); }
-                else { if (sup_out) bit_set(sup_out, j); }
-                if (pull_io) *pull_io = lp_cond_parallel(*pull_io, st->role[j]);
-                hit = 1;
+        const Bits *positions=lp_idmap_lookup(st->occurrence_keys,&v[p]);
+        if (!positions) continue;
+        for (int w=0; w<MAXOCC/64; w++) {
+            for (uint64_t live=positions->w[w]; live; live&=live-1) {
+                int j=64*w+__builtin_ctzll(live);
+                if (!(st->role[j]>0.0)) continue;
+                if (st->polarity[j]<0) { if (nsup_out) bit_set(nsup_out,j); }
+                else if (sup_out) bit_set(sup_out,j);
+                if (pull_io) *pull_io=lp_cond_parallel(*pull_io,st->role[j]);
+                hit=1;
             }
         }
     }
@@ -495,9 +507,12 @@ typedef struct {
     int active, ordinal;
     Prop proposal;
     const char *reason;
+    int prior_stored;
     char *prior_answer;
     size_t prior_length;
 } FrameProjection;
+void lp_program_history_admit(State *,const LpForwardRequest *,lp_id,const char *,size_t);
+void lp_program_history_free(struct LpHistoryIndex *);
 FrameProjection lp_program_frames(State *, const LpForwardRequest *, int stored, FILE *);
 void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
 
@@ -542,7 +557,10 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
 void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
-int follows(State *st, Next **result);
+int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
+uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);
+int lp_program_suffix_counts(lp_idmap *,lp_path,int,const lp_id *,const uint8_t *,int,int,Ids *);
+int follows(State *st, Next **result, int first);
 int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);

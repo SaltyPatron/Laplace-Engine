@@ -181,12 +181,24 @@ Claim *claims_of(PGconn *pg, const lp_id *e, int fan, double k, int *n, int *cap
  * (provenance by containment: a walk up from the claims to the records and trunks that hold them). */
 void positions_of(PGconn *pg, Claim *c, int n){
     if (!n) return;
-    lp_id *ids = malloc(sizeof(lp_id) * (size_t)n); lp_idmap *at = lp_idmap_sized(sizeof(int));
-    for (int i = 0; i < n; i++) { ids[i] = c[i].id; bool f; int *x = lp_idmap_get(at, &c[i].id, &f); if (f) *x = i; }
-    int na = 0; Attested *a = attested(pg, ids, n, &na, NULL);
-    for (int j = 0; j < na; j++) { if (!a[j].position) continue; const int *x = lp_idmap_lookup(at, &a[j].claim); if (!x) continue;
-        int i = *x, pos = (int)a[j].position; if (!c[i].position || pos < c[i].position) c[i].position = pos; }
-    free(a); lp_idmap_free(at);
+    /* A position read needs neither witness display names nor lineage.
+     * Scatter each minimum positive position to every matching input. */
+    lp_idmap *positions = lp_idmap_sized(sizeof(int));
+    for (int i=0; i<n; i++) {
+        bool fresh;
+        int *pos=lp_idmap_get(positions,&c[i].id,&fresh);
+        if (fresh) *pos=0;
+    }
+    Args args={0};
+    arg_ids(&args,lp_idmap_keys(positions),lp_idmap_count(positions));
+    PGresult *rows=db_call(pg,LP_SQL_CLAIM_POSITIONS,&args);
+    for (int j=0; j<PQntuples(rows); j++)
+        *(int *)lp_idmap_get(positions,col_id(rows,j,0),NULL)=col_i32(rows,j,1);
+    for (int i=0; i<n; i++) {
+        const int *pos=lp_idmap_lookup(positions,&c[i].id);
+        if (*pos && (!c[i].position || *pos<c[i].position)) c[i].position=*pos;
+    }
+    PQclear(rows); args_free(&args); lp_idmap_free(positions);
     /* A claim said within a record has its place in the record's own trajectory (Physicality: the trajectory records
      * the order of the constituents, so no ordinal is needed): the entry lists its senses in the order its witness
      * gave them. For the claims no record gave a place, the paths that hold each are fetched as one set, and the
@@ -207,7 +219,6 @@ void positions_of(PGconn *pg, Claim *c, int n){
         }
         holds_free(h, nh); free(want); free(of);
     }
-    free(ids);
 }
 /* As given first, then by how hard the strand tugs back. */
 int claim_by_position(const void *a, const void *b){

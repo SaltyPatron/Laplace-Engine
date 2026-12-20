@@ -92,16 +92,13 @@ static void put_be64(lp_buf *b, uint64_t v) {
     lp_buf_put(b, p, sizeof p);
 }
 
-static SqlArg *arg_slot(Args *a, int binary) {
-    if (a->n >= ARGS_MAX) {
-        fputs("postgres contract: too many query parameters\n", stderr);
-        abort();
-    }
-    SqlArg *s = &a->a[a->n++];
-    s->b.n = 0;
-    s->binary = binary;
-    return s;
-}
+/* Binds are needed only after the arity check. Derive their stack width
+ * from the widest compiled SQL contract, including new declarations. */
+typedef union {
+#define LP_SQL(name, arity, sql) char slot_##name[(arity) ? (arity) : 1];
+#include "sql_catalog.def"
+#undef LP_SQL
+} BindWidth;
 
 static void pg_array_head(lp_buf *b, uint32_t elem_oid, size_t n) {
     put_be32(b, n ? 1u : 0u);
@@ -484,8 +481,8 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
     char stmt_name[24];
     if (prepare_contract_stmt(pg, st, id, stmt_name, sizeof stmt_name, err, errsz) != 0) return NULL;
 
-    const char *vals[ARGS_MAX] = { 0 };
-    int lens[ARGS_MAX] = { 0 }, fmts[ARGS_MAX] = { 0 };
+    const char *vals[sizeof(BindWidth)] = { 0 };
+    int lens[sizeof(BindWidth)] = { 0 }, fmts[sizeof(BindWidth)] = { 0 };
     uint32_t id_oid = 0;
     for (int i = 0; i < n; i++) {
         SqlArg *s = &a->a[i];

@@ -14,6 +14,8 @@ typedef struct {
     double confidence, lower;
     lp_mask mask;
     const uint8_t *bytes;
+    const lp_id *scalars;
+    size_t nscalars;
     size_t len, message, sentence;
     int composed, polarity, tier, interrogative;
 } FrameWord;
@@ -21,7 +23,8 @@ typedef lp_vec(FrameWord) FrameWords;
 typedef struct {
     FrameWords words;
     Ids roots;
-    lp_vec(char *) owned;
+    struct LpHistoryIndex *local_index;
+    size_t reused, rebuilt;
     int current;
 } FrameInput;
 typedef lp_vec(Strand) Strands;
@@ -42,6 +45,7 @@ typedef struct {
     int exhausted, saturated;
 } Evidence;
 lp_id lp_program_frame_message(lp_text *,FrameWords *,const uint8_t *,size_t,size_t);
+int lp_program_history_project(State *,const LpForwardRequest *,FrameInput *);
 int lp_program_frame_input(Evidence *,const LpForwardRequest *,int,FrameInput *);
 void lp_program_frame_input_free(FrameInput *);
 

@@ -82,31 +82,140 @@ static void historical_roles(Evidence *e,FrameWords *words){
     lp_idmap_free(unique);
 }
 
+/* The index stores only intrinsic data for the active session. The database
+ * supplies membership and order on every turn. No role, authorization,
+ * speaker, testimony or conclusion is cached. */
+typedef struct {
+    lp_id id;
+    size_t sentence, first, count;
+    int tier;
+} Segment;
+typedef struct { lp_vec(Segment) parts; Ids scalars; } Segments;
+typedef struct LpHistoryIndex {
+    lp_id session;
+    lp_idmap *by_root;
+} HistoryIndex;
+
+void lp_program_history_free(HistoryIndex *index){
+    if (!index) return;
+    for (size_t i=0;i<lp_idmap_count(index->by_root);i++) {
+        Segments *s=lp_idmap_at(index->by_root,i);
+        lp_vec_free(&s->parts);
+        lp_vec_free(&s->scalars);
+    }
+    lp_idmap_free(index->by_root);
+    lp_free(index);
+}
+
+static HistoryIndex *index_for(HistoryIndex **slot,lp_id session){
+    if (*slot && !eq((*slot)->session,session)) {
+        lp_program_history_free(*slot);
+        *slot=NULL;
+    }
+    if (!*slot) {
+        *slot=lp_zalloc(sizeof **slot);
+        (*slot)->session=session;
+        (*slot)->by_root=lp_idmap_sized(sizeof(Segments));
+    }
+    return *slot;
+}
+
+/* Verify once before publishing a projection. A singleton, a repeated
+ * block and an ICU word can have the same tier, so tier is never used
+ * as a substitute for a word or sentence boundary. */
+static int index_message(HistoryIndex *index,lp_text *text,lp_id root,const uint8_t *bytes,size_t length){
+    if (lp_idmap_find(index->by_root,&root)>=0) return 1;
+    FrameWords words={0};
+    lp_id id=lp_program_frame_message(text,&words,bytes,length,0);
+    if (!eq(id,root)) { lp_vec_free(&words); return 0; }
+    Segments value={0};
+    lp_vec_reserve(&value.parts,words.n);
+    for (size_t i=0;i<words.n;i++) {
+        const FrameWord *w=words.v+i;
+        Segment part={.id=w->id,.tier=w->tier,.sentence=w->sentence,.first=value.scalars.n};
+        /* Only adjacent word atoms can participate in a joined predicate. */
+        if (w->composed && ((i && words.v[i-1].composed) ||
+                (i+1<words.n && words.v[i+1].composed))) {
+            size_t at=0;
+            uint32_t cp;
+            while (at<w->len && lp_utf8_next(w->bytes,w->len,&at,&cp)) {
+                lp_id scalar;
+                lp_id_codepoint(cp,&scalar);
+                lp_push(&value.scalars,scalar);
+            }
+            part.count=value.scalars.n-part.first;
+        }
+        lp_push(&value.parts,part);
+    }
+    lp_vec_free(&words);
+    *(Segments *)lp_idmap_get(index->by_root,&root,NULL)=value;
+    return 1;
+}
+
+void lp_program_history_admit(State *st,const LpForwardRequest *req,lp_id response,const char *output,size_t length){
+    if (!req->history_index) return;
+    HistoryIndex *index=index_for(req->history_index,st->handle);
+    if (!index_message(index,st->c,st->prompt,req->prompt_text,req->prompt_len) ||
+        !index_message(index,st->c,response,(const uint8_t *)output,length))
+        fputs("turn: admitted message failed history index identity verification\n",stderr);
+}
+
+int lp_program_history_project(State *st,const LpForwardRequest *req,FrameInput *input){
+    HistoryIndex *index=index_for(req->history_index ? req->history_index : &input->local_index,st->handle);
+    const lp_id *roots=st->disc.v+st->stored_start;
+    lp_idmap *needed=lp_idmap_new();
+    for (size_t i=0;i<st->stored_count;i++)
+        if (lp_idmap_find(index->by_root,roots+i)<0) lp_idmap_put(needed,roots+i,NULL);
+
+    /* Cold recovery for a restart or a turn admitted by another process.
+     * Fetch all missing subtrees in waves, never one request per message.
+     * Older storage does not mark ICU boundaries on singleton compositions. */
+    size_t n=lp_idmap_count(needed);
+    if (n) reader_prefetch_closure(st->rd,lp_idmap_keys(needed),n,INT_MAX,LP_SAID_SKIP_DEFAULT);
+    for (size_t i=0;i<n;i++) {
+        lp_id root=*lp_idmap_key(needed,i);
+        size_t len=0;
+        char *bytes=reader_full_text(st->rd,&root,&len);
+        int ok=bytes && index_message(index,st->c,root,(const uint8_t *)bytes,len);
+        free(bytes);
+        if (!ok) { lp_idmap_free(needed); return 0; }
+        input->rebuilt++;
+    }
+    lp_idmap_free(needed);
+    for (size_t m=0;m<st->stored_count;m++) {
+        const Segments *s=lp_idmap_lookup(index->by_root,roots+m);
+        if (!s) return 0;
+        if (s->parts.n>(size_t)INT_MAX-input->words.n) return -1;
+        lp_push(&input->roots,roots[m]);
+        lp_vec_reserve(&input->words,input->words.n+s->parts.n);
+        for (size_t i=0;i<s->parts.n;i++) {
+            const Segment *p=s->parts.v+i;
+            FrameWord word={.id=p->id,.tier=p->tier,.sentence=p->sentence,.message=m,
+                .polarity=1,.composed=lp_is_uax29_word_atom_id(&p->id),
+                .scalars=p->count?s->scalars.v+p->first:NULL,.nscalars=p->count};
+            lp_push(&input->words,word);
+        }
+    }
+    input->reused=st->stored_count-input->rebuilt;
+    return 1;
+}
+
 int lp_program_frame_input(Evidence *e,const LpForwardRequest *req,int stored,FrameInput *input){
     State *st=e->st;
-    size_t messages=stored ? st->disc.n : req->nprior_messages;
+    size_t messages=stored ? st->stored_count : req->nprior_messages;
     uint64_t before=reader_trips(st->rd);
-    if (stored) reader_prefetch(st->rd,st->disc.v,st->disc.n,0);
-    int valid=1;
-    for (size_t m=0;m<messages;m++) {
-        const char *s;
-        size_t len;
-        if (stored) {
-            char *owned=reader_full_text(st->rd,&st->disc.v[m],&len);
-            if (!owned) { valid=0; break; }
-            lp_push(&input->owned,owned);
-            s=owned;
-        } else {
-            s=req->prior_messages[m];
-            len=strlen(s);
-        }
-        lp_id id=lp_program_frame_message(st->c,&input->words,(const uint8_t *)s,len,m);
-        if (stored && !eq(id,st->disc.v[m])) { valid=0; break; }
+    int valid=stored ? lp_program_history_project(st,req,input) : 1;
+    if (!stored) for (size_t m=0;m<messages;m++) {
+        const char *s=req->prior_messages[m];
+        lp_id id=lp_program_frame_message(st->c,&input->words,(const uint8_t *)s,strlen(s),m);
         lp_push(&input->roots,id);
     }
     uint64_t trips=reader_trips(st->rd)-before;
     st->trips+=trips; st->work.db_probes+=trips;
-    if (!valid) return 0;
+    if (stored && req->receipt_out)
+        fprintf(req->receipt_out,"{\"event\":\"history\",\"messages\":%zu,\"reused\":%zu,\"rebuilt\":%zu,\"path_probes\":%llu}\n",
+            messages,input->reused,input->rebuilt,(unsigned long long)trips);
+    if (valid<=0) return valid;
     if (input->words.n>(size_t)INT_MAX-(size_t)st->nocc) return -1;
     input->current=(int)input->words.n;
     if (input->current) historical_roles(e,&input->words);
@@ -124,6 +233,6 @@ int lp_program_frame_input(Evidence *e,const LpForwardRequest *req,int stored,Fr
     return 1;
 }
 void lp_program_frame_input_free(FrameInput *input){
-    for (size_t i=0;i<input->owned.n;i++) free(input->owned.v[i]);
-    lp_vec_free(&input->owned); lp_vec_free(&input->words); lp_vec_free(&input->roots);
+    lp_program_history_free(input->local_index);
+    lp_vec_free(&input->words); lp_vec_free(&input->roots);
 }

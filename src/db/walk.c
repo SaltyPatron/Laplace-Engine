@@ -10,10 +10,20 @@
 
 /* ---- the witnesses: a trunk in the attestation table, and its trust (laplace_witness_trust: one index probe each) */
 void witnesses_known(PGconn *pg, Root *r, size_t n){
-    lp_id *ids = malloc(sizeof(lp_id) * (n + 1)); for (size_t i = 0; i < n; i++) ids[i] = r[i].id;
-    Args q = { 0 }; arg_ids(&q, ids, n); PGresult *w = db_call(pg, LP_SQL_WITNESS_TRUST, &q);
-    for (int j = 0; j < PQntuples(w); j++) for (size_t k = 0; k < n; k++) if (!memcmp(col_id(w, j, 0), &r[k].id, 16)) { r[k].witness = 1; r[k].trust = col_f64(w, j, 1); }
-    PQclear(w); args_free(&q); free(ids);
+    if (!n) return;
+    lp_idmap *keys=lp_idmap_new(), *trusts=lp_idmap_sized(sizeof(double));
+    for (size_t i=0; i<n; i++) lp_idmap_put(keys,&r[i].id,NULL);
+    Args q={0}; arg_ids(&q,lp_idmap_keys(keys),lp_idmap_count(keys));
+    PGresult *w=db_call(pg,LP_SQL_WITNESS_TRUST,&q);
+    lp_idmap_free(keys);
+    for (int j=0; j<PQntuples(w); j++)
+        *(double *)lp_idmap_get(trusts,col_id(w,j,0),NULL)=col_f64(w,j,1);
+    for (size_t i=0; i<n; i++) {
+        const double *trust=lp_idmap_lookup(trusts,&r[i].id);
+        if (trust) { r[i].witness=1; r[i].trust=*trust; }
+    }
+    lp_idmap_free(trusts);
+    PQclear(w); args_free(&q);
 }
 
 /* Who said these claims: one row a claim and the witness trunk above it, read from the attestation records. Every
@@ -21,19 +31,13 @@ void witnesses_known(PGconn *pg, Root *r, size_t n){
  * the process outlived an extension upgrade and sent every read up the containment DAG instead. */
 void witness_resolve_lineage(PGconn *pg, Attested *att, int natt){
     if (!pg || !att || natt <= 0) return;
-    Args q = { 0 };
-    PGresult *r = db_call_try(pg, LP_SQL_WITNESSES_NAMED, &q, NULL, 0);
-    args_free(&q);
-    if (!r) return;
-    int nr = PQntuples(r);
-    lp_idmap *lmap = lp_idmap_sized(sizeof(lp_id));
-    for (int i = 0; i < nr; i++) {
-        if (PQgetisnull(r, i, 0)) continue;
-        const lp_id *wid = col_id(r, i, 0);
-        const lp_id *lin = PQgetisnull(r, i, 2) ? wid : col_id(r, i, 2);
-        lp_id *dst = (lp_id *)lp_idmap_get(lmap, wid, NULL);
-        if (dst) *dst = *lin;
-    }
+    lp_idmap *keys=lp_idmap_new(), *lmap=lp_idmap_sized(sizeof(lp_id));
+    for (int i=0; i<natt; i++) lp_idmap_put(keys,&att[i].trunk,NULL);
+    Args q={0}; arg_ids(&q,lp_idmap_keys(keys),lp_idmap_count(keys));
+    PGresult *r=db_call(pg,LP_SQL_WITNESS_LINEAGES,&q);
+    args_free(&q); lp_idmap_free(keys);
+    for (int i=0; i<PQntuples(r); i++)
+        *(lp_id *)lp_idmap_get(lmap,col_id(r,i,0),NULL)=*col_id(r,i,1);
     PQclear(r);
     for (int i = 0; i < natt; i++) {
         const lp_id *lin = (const lp_id *)lp_idmap_lookup(lmap, &att[i].trunk);

@@ -129,6 +129,7 @@ typedef struct LpForwardRequest {
     size_t             ndiscourse;
     const char *const *prior_messages; /* borrowed, one intact message per entry */
     size_t             nprior_messages;
+    struct LpHistoryIndex **history_index; /* optional immutable segment cache, owned by the ABI handle */
     FILE              *trace_out;
     FILE              *receipt_out;
     void             (*on_step)(void *ctx, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence);

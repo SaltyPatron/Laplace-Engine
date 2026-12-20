@@ -319,7 +319,9 @@ static int covers_open_sentences(const State *st, const Bits *eff_sup){
  * prefetch or election. A suffix ends at the active trajectory's tail.
  * Trajectory votes rank eligible endpoints. Shared containers, including
  * overlapping subtrees of the same observation, do not prove a relation. */
-int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
+/* The necessary extent of a continuation is known before reading paths.
+ * Use the same signed, sentence-aware obligation set in planning and proof. */
+int lp_program_joint_first(const State *st, Bits anchors, Bits *positive, Bits *negative, int *spans){
     int first = -1, first_open = -1, multiple = 0;
     Bits negated = {0};
     double mean = lp_mean_composed_role(st);
@@ -341,6 +343,17 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         if (first_open < 0) first_open = i;
         else if (st->sentence[i] != st->sentence[first_open]) multiple = 1;
     }
+    if (multiple && (first < 0 || st->sentence[first] != st->sentence[first_open])) first = first_open;
+    if (positive) *positive=anchors;
+    if (negative) *negative=negated;
+    if (spans) *spans=multiple;
+    return multiple || bit_count_and(&anchors,&anchors)>=2 ? first : -1;
+}
+
+int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
+    Bits negated;
+    int multiple;
+    int first=lp_program_joint_first(st,anchors,&anchors,&negated,&multiple);
     int required = bit_count_and(&negated,&negated);
     if (required) {
         /* Only a signed strand that flipped polarity can support the
@@ -371,25 +384,6 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         }
         return kept;
     }
-    if (multiple && (first < 0 || st->sentence[first] != st->sentence[first_open])) first = first_open;
-    if (st->rd) {
-        lp_id pre_ids[64];
-        size_t npre = 0;
-        for (int z = 0; z < np && npre < 64; z++) {
-            if (pp[z].grounds <= 0 || pp[z].kind != P_CHAIN || pp[z].occ >= 0) continue;
-            const Cell *x = cell_find(fd, &pp[z].id);
-            if (!x || x->lateral_hop || !(x->evidence_conf > 0.0) ||
-                lp_id_eq(&x->evidence, &(lp_id){{0}})) continue;
-            if (is_gloss_rel(st, &x->rel) ||
-                !lp_id_eq(&x->lexical_source, &(lp_id){{0}}) ||
-                !lp_id_eq(&x->lexical_to, &(lp_id){{0}})) continue;
-            int es = bit_count_and(&x->evidence_support, &anchors);
-            int ds = bit_count_and(&x->direct_support, &anchors);
-            if (es >= 1 && ds >= 1 && (es < need || ds < need))
-                pre_ids[npre++] = x->id;
-        }
-        if (npre > 0) reader_prefetch_direct(st->rd, pre_ids, npre);
-    }
     int kept = 0;
     for (int z = 0; z < np; z++) {
         Prop p = pp[z];
@@ -400,57 +394,18 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         }
         const Cell *x = cell_find(fd, &p.id);
         if (!x || x->lateral_hop || p.occ >= 0) continue;
+        /* Anchor coverage comes from the claim's evidence and its direct
+         * strands only. Words of the candidate's own surface that repeat a
+         * prompt word are not evidence for that prompt word: [lightning,
+         * ObjectUse, cause fire] does not answer "what causes lightning". */
         Bits eff_sup;
         for (int w = 0; w < MAXOCC / 64; w++)
             eff_sup.w[w] = x->evidence_support.w[w] & x->direct_support.w[w];
-        int used_phrase_cov = 0;
-        if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
-            bit_count_and(&eff_sup, &anchors) >= 1 &&
-            bit_count_and(&eff_sup, &anchors) < need &&
-            st->rd && !lp_id_eq(&x->evidence, &(lp_id){{0}}) &&
-            !is_gloss_rel(st, &x->rel) &&
-            lp_id_eq(&x->lexical_source, &(lp_id){{0}}) &&
-            lp_id_eq(&x->lexical_to, &(lp_id){{0}})) {
-            lp_id parts[64];
-            size_t nparts = reader_parts(st->rd, &x->id, parts, 64);
-            if (nparts >= 2) {
-                int has_neg_part = 0, has_novel_word = 0;
-                Bits phrase_cov = { 0 };
-                for (size_t k = 0; k < nparts && !has_neg_part; k++) {
-                    for (int ni = 0; st->fw && ni < st->fw->nnegate; ni++) {
-                        if (lp_id_eq(&parts[k], &st->fw->id.negate[ni])) { has_neg_part = 1; break; }
-                    }
-                    if (has_neg_part) break;
-                    if (lp_tier0_codepoint(T0, &parts[k]) < 0 && lp_is_uax29_word_atom_id(&parts[k])) {
-                        int matches_any_prompt = 0;
-                        for (int j = 0; j < st->nocc; j++) {
-                            if (st->composed[j] && lp_program_form_match(st, j, &parts[k])) {
-                                matches_any_prompt = 1;
-                                if ((anchors.w[j >> 6] >> (j & 63)) & 1) bit_set(&phrase_cov, j);
-                            }
-                        }
-                        if (!matches_any_prompt) has_novel_word = 1;
-                    }
-                }
-                if (!has_neg_part && has_novel_word && bit_count_and(&phrase_cov, &anchors) > 0) {
-                    for (int w = 0; w < MAXOCC / 64; w++) eff_sup.w[w] |= phrase_cov.w[w];
-                    used_phrase_cov = 1;
-                }
-            }
-        }
         if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
             bit_count_and(&eff_sup, &anchors) == need &&
             (!multiple || covers_open_sentences(st, &eff_sup))) {
             p.conf = x->evidence_conf;
             p.lexical = !lp_id_eq(&x->lexical_to, &(lp_id){{0}});
-            if (used_phrase_cov) {
-                for (int w = 0; w < MAXOCC / 64; w++) p.by[CH_STRAND].w[w] |= eff_sup.w[w];
-                Bits all_by = { 0 };
-                for (int c_ = 0; c_ < 3; c_++)
-                    for (int w = 0; w < MAXOCC / 64; w++) all_by.w[w] |= p.by[c_].w[w];
-                int ng = lp_owed(st, &all_by, &st->open);
-                if (ng > p.grounds) p.grounds = ng;
-            }
         } else continue;
         pp[kept++] = p;
     }
