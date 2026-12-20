@@ -1024,7 +1024,7 @@ FrameProjection lp_program_frames(State *st, const LpForwardRequest *req, int st
     /* One focus test per current occurrence, three arc tests per word
      * and one voice test per nonempty clause. */
     lp_id *tests=lp_alloc(((size_t)st->nocc+3*input.words.n+(size_t)n)*sizeof *tests);
-    int candidates[MAXOCC], nt=0, focus=-1;
+    int *candidates=lp_alloc(input.words.n*sizeof *candidates), nt=0, focus=-1;
     for (int i=offsets[n-1];i<total;i++) if (e.words[i].composed && !is_boundary[i]) {
         candidates[nt]=i;
         tests[nt++]=pair_id(e.words[i].id,feature);
@@ -1147,7 +1147,7 @@ FrameProjection lp_program_frames(State *st, const LpForwardRequest *req, int st
             for (int k=0;k<n;k++) {
                 if (cs[k].predicate!=ans.premise.verb && cs[k].predicate!=ans.query.verb) continue;
                 int end=k+1<n?offsets[k+1]:total;
-                for (int i=offsets[k];i<end;i++) if (i>=base && e.words[i].composed) bit_set(&out.proposal.by[CH_STRAND],i-base);
+                for (int i=offsets[k];i<end;i++) if (i>=base && e.words[i].composed) bit_set(st->pool, &out.proposal.by[CH_STRAND],i-base);
             }
             out.proposal.grounds=lp_owed(st,&out.proposal.by[CH_STRAND],&st->open);
             out.reason=NULL;
@@ -1275,7 +1275,7 @@ done:
     lp_vec_free(&e.bridges);
 cleanup:
     lp_free(positions); lp_free(dets); lp_free(at); lp_free(cs);
-    lp_free(seen); lp_free(tests); lp_free(offsets); lp_free(is_boundary);
+    lp_free(candidates); lp_free(seen); lp_free(tests); lp_free(offsets); lp_free(is_boundary);
     lp_vec_free(&e.annotations);
     lp_program_frame_input_free(&input);
     return out;

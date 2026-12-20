@@ -46,53 +46,53 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     Bits contra; memset(&contra, 0, sizeof contra);
     for (int j = 0; j < st->npos; j++) {
         if (lp_id_eq(&st->occ[j], &p->id)) continue;
-        int is_content_j = (j >= st->nocc) || !content_mask || ((content_mask->w[j >> 6] >> (j & 63)) & 1);
+        int is_content_j = (j >= st->nocc) || !content_mask || bit_test(content_mask, j);
         int v = is_content_j ? visits(st, &p->id, j) : 0;
         int b = (is_content_j && (multi_anc_prompt || !x || !x->has_r)) ? beside(st, j, &p->id) : 0;
         if (v >= 2) p->walk += v;
         p->cooc += b;
-        if (atom || j >= st->nocc || !((st->open.w[j >> 6] >> (j & 63)) & 1)) continue;
+        if (atom || j >= st->nocc || !bit_test(&st->open, j)) continue;
         int is_neg_occ = st->polarity[j] < 0;
         int has_strand_route = x && (x->has_r || x->routes[R_CLAIM] > 0 || x->routes[R_LAYER] > 0 || x->routes[R_SCAN] > 0 || x->routes[R_DISCOURSE] > 0);
-        int has_pos_strand = has_strand_route && ((x->support.w[j >> 6] >> (j & 63)) & 1);
-        int has_neg_strand = has_strand_route && ((x->neg_support.w[j >> 6] >> (j & 63)) & 1);
-        if (has_pos_strand) bit_set(&p->by[CH_STRAND], j);
-        if (has_neg_strand) bit_set(&contra, j);
+        int has_pos_strand = has_strand_route && bit_test(&x->support, j);
+        int has_neg_strand = has_strand_route && bit_test(&x->neg_support, j);
+        if (has_pos_strand) bit_set(st->pool, &p->by[CH_STRAND], j);
+        if (has_neg_strand) bit_set(st->pool, &contra, j);
         if (is_content_j && v >= 2 && !(x && x->lateral_hop)) {
-            if (is_neg_occ && !has_pos_strand && !is_neg_word) bit_set(&contra, j);
-            else if (!has_neg_strand) bit_set(&p->by[CH_WALK], j);
+            if (is_neg_occ && !has_pos_strand && !is_neg_word) bit_set(st->pool, &contra, j);
+            else if (!has_neg_strand) bit_set(st->pool, &p->by[CH_WALK], j);
         }
         if (is_content_j && beside_grounds(st, j, &p->id)) {
-            if (is_neg_occ && !has_pos_strand && !is_neg_word) bit_set(&contra, j);
-            else if (!has_neg_strand && (multi_anc_prompt || !x || !x->has_r)) bit_set(&p->by[CH_BESIDE], j);
+            if (is_neg_occ && !has_pos_strand && !is_neg_word) bit_set(st->pool, &contra, j);
+            else if (!has_neg_strand && (multi_anc_prompt || !x || !x->has_r)) bit_set(st->pool, &p->by[CH_BESIDE], j);
         }
     }
     if (x && x->traj_votes >= 2) {
         p->cooc += x->traj_votes;
-        for (int w = 0; w < MAXOCC / 64; w++)
-            p->by[CH_BESIDE].w[w] |= x->direct_support.w[w] & st->open.w[w] & (content_mask ? content_mask->w[w] : ~0ull);
+        for (int w=0; w<position_words(st); w++)
+            bit_write(st->pool, &p->by[CH_BESIDE], w, bit_word(&p->by[CH_BESIDE], w) | (bit_word(&x->direct_support, w) & bit_word(&st->open, w) & (content_mask ? bit_word(content_mask, w) : ~0ull)));
     }
     Bits u; memset(&u, 0, sizeof u); p->agree = 0;
     for (int c = 0; c < 3; c++) {
         /* The firmware scores walk visits separately. A walk through a
          * strand already counted at that occurrence adds no new support. */
         int contributes = 0;
-        for (int w = 0; w < MAXOCC / 64; w++) {
-            contributes |= (p->by[c].w[w] & ~u.w[w]) != 0;
-            u.w[w] |= p->by[c].w[w];
+        for (int w=0; w<position_words(st); w++) {
+            contributes |= (bit_word(&p->by[c], w) & ~bit_word(&u, w)) != 0;
         }
+        bit_union(st->pool, &u, &p->by[c]);
         p->agree += contributes;
     }
     int pos_g = 0;
     int use_cmask = content_mask && bit_count_and(content_mask, content_mask) > 0;
     if (x) {
         double gsum = 0.0;
-        for (int w = 0; w < MAXOCC / 64; w++) {
-            uint64_t m = u.w[w] & st->open.w[w] & (use_cmask ? content_mask->w[w] : ~0ull);
+        for (int w=0; w<position_words(st); w++) {
+            uint64_t m = bit_word(&u, w) & bit_word(&st->open, w) & (use_cmask ? bit_word(content_mask, w) : ~0ull);
             while (m) {
                 int b = __builtin_ctzll(m), idx = w * 64 + b;
-                double rw = (idx < MAXOCC && st->role[idx] > 0.0) ? st->role[idx] : 1.0;
-                int direct = !x->lateral_hop && (((x->direct_support.w[w] >> b) & 1) != 0);
+                double rw = (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 1.0;
+                int direct = !x->lateral_hop && (((bit_word(&x->direct_support, w) >> b) & 1) != 0);
                 gsum += direct ? rw : lp_cond_series(rw, st->fw->lambda);
                 m &= m - 1;
             }
@@ -112,7 +112,7 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
         pos_g = (int)(gsum * hop_decay * basin_align * 1000.0 + 0.5);
     } else {
         Bits eff_open = st->open;
-        if (use_cmask) for (int w = 0; w < MAXOCC / 64; w++) eff_open.w[w] &= content_mask->w[w];
+        if (use_cmask) bit_intersect(st->pool, &eff_open, content_mask);
         pos_g = lp_owed(st, &u, &eff_open);
     }
     int neg_g = lp_owed(st, &contra, &st->open);
@@ -305,7 +305,7 @@ int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const
  * It still carries obligations. Keep this check occurrence-based so a
  * repeated handle cannot discharge a different sentence by itself. */
 static int open_word(const State *st, int i){
-    return st->composed[i] && ((st->open.w[i >> 6] >> (i & 63)) & 1);
+    return st->composed[i] && bit_test(&st->open, i);
 }
 
 static int covers_open_sentences(const State *st, const Bits *eff_sup){
@@ -317,7 +317,7 @@ static int covers_open_sentences(const State *st, const Bits *eff_sup){
         }
         if (!open_word(st, i) || st->polarity[i] < 0) continue;
         required = 1;
-        if (eff_sup->w[i >> 6] & (1ull << (i & 63)))
+        if (bit_word(eff_sup, i >> 6) & (1ull << (i & 63)))
             covered = 1;
     }
     return !required || covered;
@@ -341,12 +341,12 @@ int lp_program_joint_first(const State *st, Bits anchors, Bits *positive, Bits *
                 int operator_word=0;
                 for (int k=0; st->fw && k<st->fw->nnegate; k++)
                     operator_word |= lp_id_eq(&st->occ[i],&st->fw->id.negate[k]);
-                if (!operator_word) bit_set(&negated,i);
+                if (!operator_word) bit_set(st->pool, &negated,i);
             }
-            anchors.w[i >> 6] &= ~(1ull << (i & 63));
+            bit_write(st->pool, &anchors, i >> 6, bit_word(&anchors, i >> 6) & (~(1ull << (i & 63))));
             continue;
         }
-        if (first < 0 && ((anchors.w[i >> 6] >> (i & 63)) & 1)) first = i;
+        if (first < 0 && bit_test(&anchors, i)) first = i;
         if (!open_word(st, i)) continue;
         if (first_open < 0) first_open = i;
         else if (st->sentence[i] != st->sentence[first_open]) multiple = 1;
@@ -406,9 +406,8 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
          * strands only. Words of the candidate's own surface that repeat a
          * prompt word are not evidence for that prompt word: [lightning,
          * ObjectUse, cause fire] does not answer "what causes lightning". */
-        Bits eff_sup;
-        for (int w = 0; w < MAXOCC / 64; w++)
-            eff_sup.w[w] = x->evidence_support.w[w] & x->direct_support.w[w];
+        Bits eff_sup = x->evidence_support;
+        bit_intersect(st->pool, &eff_sup, &x->direct_support);
         if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
             bit_count_and(&eff_sup, &anchors) == need &&
             (!multiple || covers_open_sentences(st, &eff_sup))) {
@@ -445,7 +444,7 @@ int lp_program_anchors_coordinated(const State *st, const void *hw_ptr){
     int first_anc = -1, last_anc = -1, cnt = 0;
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->polarity[i] < 0) continue;
-        if (!((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
+        if (!bit_test(&st->open, i)) continue;
         if (!lp_is_anchor_occ(st, i, mr)) continue;
         if (first_anc < 0) first_anc = i;
         last_anc = i;
@@ -542,10 +541,10 @@ int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Pr
     const Cell *x = fd ? cell_find(fd, &p->id) : NULL;
 
     for (int j = 0; j < st->nocc; j++) {
-        int sup = (x && ((x->support.w[j >> 6] >> (j & 63)) & 1)) ||
-                  ((p->by[0].w[j >> 6] >> (j & 63)) & 1) ||
-                  ((p->by[1].w[j >> 6] >> (j & 63)) & 1) ||
-                  ((p->by[2].w[j >> 6] >> (j & 63)) & 1);
+        int sup = (x && bit_test(&x->support, j)) ||
+                  bit_test(&p->by[0], j) ||
+                  bit_test(&p->by[1], j) ||
+                  bit_test(&p->by[2], j);
         if (sup) out[j % 24] += st->role[j] > 0.0 ? st->role[j] : 1.0;
     }
 

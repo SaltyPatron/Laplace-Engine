@@ -40,7 +40,7 @@ static int operands(const Evidence *e, Bits anchors, ActivityProof *p){
         if (tag(e,i,LP_UPOS_SLOT_VERB)) {
             if (p->predicate>=0 || missing(st->role_claim[i])) return 0;
             p->predicate=i;
-        } else if ((anchors.w[i>>6]>>(i&63))&1) {
+        } else if (bit_test(&anchors, i)) {
             if (p->subject<0) p->subject=i;
             else if (p->object<0) p->object=i;
             else return 0;
@@ -201,7 +201,7 @@ static void offer(State *st, Cell *x, const Description *d, const ActivityProof 
     x->origin_sense=d->description;
     x->lexical_conf=c;
     x->lexical_support=anchors;
-    bit_set(&x->lexical_support,path->predicate);
+    bit_set(st->pool, &x->lexical_support,path->predicate);
 }
 void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anchors,
                            const Description *desc, size_t ndesc){

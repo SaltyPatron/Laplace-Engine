@@ -86,16 +86,18 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
     lp_frontier *fr = lp_frontier_new();
     double goal_c[4] = { 0 }; int has_goal = 0;
     {
-        double pc[MAXOCC * 4]; uint8_t hc[MAXOCC];
         int nq = st->nocc > 0 ? st->nocc : 0;
         if (nq > 0) {
-            if (!program_coords(st, st->occ, nq, pc, hc)) { lp_frontier_free(fr); return; }
+            double *pc=lp_alloc((size_t)nq * 4 * sizeof *pc);
+            uint8_t *hc=lp_alloc((size_t)nq);
+            if (!program_coords(st, st->occ, nq, pc, hc)) { lp_free(pc); lp_free(hc); lp_frontier_free(fr); return; }
             double wsum = 0.0;
             for (int i = 0; i < nq; i++) {
                 if (!hc[i] || !st->composed[i]) continue;
                 double w = st->salience[i] > 0.0 ? st->salience[i] : st->role[i];
                 if (w > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] += w * pc[4 * i + d]; wsum += w; }
             }
+            lp_free(pc); lp_free(hc);
             if (wsum > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] /= wsum; has_goal = 1; }
         }
     }
@@ -170,7 +172,8 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
                         Cell *cx = cell(fd, &rec->id); cx->routes[R_SCAN]++;
                         double cw_g = lp_cond_series(ca_force, lp_clamp01(1.0 - fw->lambda));
                         cx->force = lp_cond_parallel(cx->force, cw_g);
-                        for (int w = 0; w < MAXOCC / 64; w++) { cx->support.w[w] |= sup.w[w]; cx->direct_support.w[w] |= dsup.w[w]; }
+                        bit_union(st->pool, &cx->support, &sup);
+                        bit_union(st->pool, &cx->direct_support, &dsup);
                         if (cost < cx->cost) { cx->cost = cost; if (had_r) { cx->r = cr; cx->has_r = 1; cx->via = at->id; cx->rel = at->id; cx->claim_id = ca_cid; } }
                     }
                 }
@@ -323,18 +326,16 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
                 else if (!sp->lat) cx->lateral_hop = 0;
                 if ((!sp->lat || cx->lateral_hop) && (int)sp->hops < cx->layer) cx->layer = (int)sp->hops;
             }
-            for (int w = 0; w < MAXOCC / 64; w++) {
-                if (sp->flip) {
-                    cx->support.w[w] |= source->nsup.w[w];
-                    cx->neg_support.w[w] |= source->sup.w[w];
-                } else {
-                    if (is_new_cx || !sp->lat || cx->lateral_hop) cx->support.w[w] |= source->sup.w[w];
-                    cx->neg_support.w[w] |= source->nsup.w[w];
-                }
+            if (sp->flip) {
+                bit_union(st->pool, &cx->support, &source->nsup);
+                bit_union(st->pool, &cx->neg_support, &source->sup);
+            } else {
+                if (is_new_cx || !sp->lat || cx->lateral_hop) bit_union(st->pool, &cx->support, &source->sup);
+                bit_union(st->pool, &cx->neg_support, &source->nsup);
             }
             if (!sp->lat && !sp->flip) {
                 if (sp->hops <= 1) {
-                    for (int w = 0; w < MAXOCC / 64; w++) cx->direct_support.w[w] |= source->dsup.w[w];
+                    bit_union(st->pool, &cx->direct_support, &source->dsup);
                 } else {
                     int new_da = bit_count_and(&source->dsup, &source->dsup);
                     int cur_da = bit_count_and(&cx->direct_support, &cx->direct_support);
@@ -370,7 +371,7 @@ static double reading_compat(const State *st, const Field *fd, const Readings *R
     double lam = st->fw ? lp_clamp01(st->fw->lambda) : 0.05;
     double hop_keep = lp_clamp01(1.0 - lam);
     double g = 0.0;
-    if (((ca->support.w[b->occ >> 6] >> (b->occ & 63)) & 1) || ((cb->support.w[a->occ >> 6] >> (a->occ & 63)) & 1)) {
+    if (((bit_word(&ca->support, b->occ >> 6) >> (b->occ & 63)) & 1) || ((bit_word(&cb->support, a->occ >> 6) >> (a->occ & 63)) & 1)) {
         g = lp_cond_parallel(g, hop_keep);
     }
     int v_ab = visits(st, &cb->id, a->occ) + visits(st, &ca->id, b->occ);
@@ -383,8 +384,8 @@ static double reading_compat(const State *st, const Field *fd, const Readings *R
         g = lp_cond_parallel(g, lp_cond_series(hop_keep, (double)c_ab / 2.0));
     }
     int shared_other = 0;
-    for (int w = 0; w < MAXOCC / 64 && !shared_other; w++) {
-        uint64_t m = ca->support.w[w] & cb->support.w[w];
+    for (int w = 0; w < position_words(st) && !shared_other; w++) {
+        uint64_t m = bit_word(&ca->support, w) & bit_word(&cb->support, w);
         if (w == (a->occ >> 6)) m &= ~(1ull << (a->occ & 63));
         if (w == (b->occ >> 6)) m &= ~(1ull << (b->occ & 63));
         if (m) shared_other = 1;
@@ -404,7 +405,7 @@ static void reach_of(const State *st, const Cell *x, int i, int upto, double *wa
     for (int j = 0; j < upto; j++) {
         if (j == i || !st->composed[j] || st->role[j] <= 0.0) continue;
         *walks += st->role[j] * visits(st, &x->id, j);
-        *strands += (int)((x->support.w[j >> 6] >> (j & 63)) & 1);
+        *strands += (int)bit_test(&x->support, j);
     }
 }
 
@@ -413,19 +414,19 @@ void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
     Bits active={0};
     for (int i=0;i<st->nocc;i++){
         memset(&bind[i],0,sizeof bind[i]);bind[i].choice=-1;
-        if(st->composed[i] && st->role[i]>0.0)bit_set(&active,i);
+        if(st->composed[i] && st->role[i]>0.0)bit_set(st->pool, &active,i);
     }
     if(!R->h)return;
     /* Resolve a highway once per cell. Scatter the reading to all its
      * supported occurrences, then keep the original identity tie order. */
-    lp_vec(Cand) by_occ[MAXOCC]={0};
+    lp_vec(Cand) *by_occ=lp_zalloc((size_t)st->nocc * sizeof *by_occ);
     for(int z=0;z<fd->n;z++){
         const Cell *x=&fd->c[z];
         int list;uint32_t slot;
         if((!x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
            !bit_count_and(&x->support,&active) || !lp_reading_of(R->h,&x->id,&list,&slot))continue;
         for(int i=0;i<st->nocc;i++){
-            if(!((active.w[i>>6] & x->support.w[i>>6]) & (UINT64_C(1)<<(i&63))))continue;
+            if(!((bit_word(&active, i>>6) & bit_word(&x->support, i>>6)) & (UINT64_C(1)<<(i&63))))continue;
             Cand c={z,i,list,slot};
             lp_push(&by_occ[i],c);
             R->nc++;
@@ -441,6 +442,7 @@ void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
         if(n)memcpy(R->cand+R->first[i],by_occ[i].v,sizeof(Cand)*(size_t)n);
         lp_vec_free(&by_occ[i]);
     }
+    lp_free(by_occ);
     R->first[st->nocc] = R->nc;
 }
 
@@ -496,7 +498,7 @@ int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *
     }
     int bound = 0;
     for (int i = 0; i < st->nocc; i++) {
-        int owes = (st->open.w[i >> 6] >> (i & 63)) & 1;
+        int owes = (bit_word(&st->open, i >> 6) >> (i & 63)) & 1;
         if (bind[i].choice >= 0) {
             bound += owes;
             if (bind[i].level && owes) (*nambig)++;

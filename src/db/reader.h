@@ -61,6 +61,8 @@ Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
                             const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
+Hold *joint_holders(PGconn *pg,const lp_id *keys,int nkeys,int kinds,
+                    const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 Hold *holds_both_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int cap,
                                const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
 Hold *holds_pair_capped_scoped(PGconn *pg,const lp_id *a,const lp_id *b,int cap,

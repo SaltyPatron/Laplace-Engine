@@ -1,5 +1,6 @@
 /* Forward stage COUPLE: indexed container/claim coupling, 4D trajectory shape metrics, continuations, and context. */
 #include "program_internal.h"
+#include "program_joint.h"
 #include "laplace/geometry.h"
 #include <omp.h>
 
@@ -9,8 +10,8 @@ static inline void matching_positions(const State *st, const lp_id *id, Bits *ma
     const Bits *direct=lp_idmap_lookup(st->occurrence_keys,id);
     const Bits *alternate=st->forms ? lp_idmap_lookup(st->forms,id) : NULL;
     if (!direct && !alternate) return;
-    for (int w=0; w<MAXOCC/64; w++)
-        matches->w[w]|=(direct ? direct->w[w] : 0) | (alternate ? alternate->w[w] : 0);
+    if (direct) bit_union(st->pool, matches, direct);
+    if (alternate) bit_union(st->pool, matches, alternate);
 }
 typedef struct { const State *st; Bits matches; size_t length; } PathSupport;
 static bool collect_support(void *ctx, const lp_ewkb_span *span){
@@ -254,7 +255,7 @@ static void head_note(State *st, Cell *x, const lp_id *rel, double conf, int occ
     bool f; HeadStat *s = lp_idmap_at(st->heads, lp_idmap_put(st->heads, rel, &f));
     if (f) memset(s, 0, sizeof *s);
     s->strands++; s->force += conf;
-    if (occ >= 0) bit_set(&s->support, occ);
+    if (occ >= 0) bit_set(st->pool, &s->support, occ);
 }
 
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys){
@@ -265,7 +266,10 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
     int *kn = calloc((size_t)(nk ? nk : 1), sizeof(int));
     for (int i = from; i < to; i++) {
         int k = at[i - from];
-        if (k >= 0 && k < nk && !km[k] && !hub[2 * k + 1]) km[k] = lp_idmap_new();
+        if (k >= 0 && k < nk && !km[k] && !hub[2 * k + 1]) {
+            km[k] = lp_idmap_new();
+            lp_push(&st->context_maps,km[k]);
+        }
     }
     for (int z = 0; z < nh; z++) {
         int k = h[z].src; if (k < 0 || k >= nk || !km[k] || h[z].claim) continue;
@@ -316,16 +320,17 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     double c_mean_r = lp_mean_composed_role(st);
     Bits prompt_anc_mask = { 0 }, negative = { 0 };
     for (int j = 0; j < st->nocc; j++) {
-        if (st->polarity[j]<0) bit_set(&negative,j);
+        if (st->polarity[j]<0) bit_set(st->pool, &negative,j);
         if (st->composed[j] && st->role[j] > 0.0) {
             prompt_words++;
             if (lp_is_anchor_occ(st, j, c_mean_r)) {
-                bit_set(&prompt_anc_mask, j);
+                bit_set(st->pool, &prompt_anc_mask, j);
                 prompt_anchors++;
             }
         }
     }
 
+    const int coordinated = kind == R_CLAIM && lp_program_anchors_coordinated(st, hw);
     lp_index_internal_heads(st, h, nh);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     for (int i = 0; i < nh; i++) {
@@ -364,7 +369,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         Bits span_sup = { 0 };
         if (occ < 0 && raw_occ != -2) {
             if (raw_occ == -1 && occ_of && lp_id_eq(&keys[s], &st->prompt)) {
-                for (int j = 0; j < st->nocc; j++) if (st->composed[j]) bit_set(&span_sup, j);
+                for (int j = 0; j < st->nocc; j++) if (st->composed[j]) bit_set(st->pool, &span_sup, j);
             } else if (raw_occ <= -3 && raw_occ > -case_slot_base(st)) {
                 int si = -raw_occ - 3;
                 if (si >= 0 && si < st->nspans) span_sup = st->spans[si].support;
@@ -426,16 +431,16 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 for (size_t p = 0; p < rn.n; p++) {
                     if (lp_id_eq(&rn.v[p], &keys[s])) continue;
                     for (int j = 0; j < st->nocc; j++) {
-                        if (((st->open.w[j >> 6] >> (j & 63)) & 1) && lp_id_eq(&rn.v[p], &st->occ[j])) {
-                            bit_set(&span_sup, j);
+                        if (bit_test(&st->open, j) && lp_id_eq(&rn.v[p], &st->occ[j])) {
+                            bit_set(st->pool, &span_sup, j);
                             recouple_direct = 1;
                         }
                     }
                     const Cell *pc = cell_find(fd, &rn.v[p]);
                     if (pc) {
-                        for (int w = 0; w < MAXOCC / 64; w++) {
-                            uint64_t m = pc->support.w[w] & st->open.w[w];
-                            if (m) { span_sup.w[w] |= m; recouple_direct = 1; }
+                        for (int w=0; w<position_words(st); w++) {
+                            uint64_t m = bit_word(&pc->support, w) & bit_word(&st->open, w);
+                            if (m) { bit_write(st->pool, &span_sup, w, bit_word(&span_sup, w) | (m)); recouple_direct = 1; }
                         }
                     }
                 }
@@ -444,26 +449,24 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             }
             if (occ >= 0) {
                 int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ flip_occ;
-                if (neg) bit_set(&x->neg_support, occ);
-                else { bit_set(&x->support, occ); if (!edge_lat) bit_set(&x->direct_support, occ); }
+                if (neg) bit_set(st->pool, &x->neg_support, occ);
+                else { bit_set(st->pool, &x->support, occ); if (!edge_lat) bit_set(st->pool, &x->direct_support, occ); }
             } else if (bit_count_and(&span_sup, &span_sup) > 0) {
                 Bits *dst = flip_occ ? &x->neg_support : &x->support;
-                for (int w = 0; w < MAXOCC / 64; w++) dst->w[w] |= span_sup.w[w];
+                bit_union(st->pool, dst, &span_sup);
                 if (!flip_occ && !edge_lat && (raw_occ != -2 || recouple_direct)) {
-                    for (int w = 0; w < MAXOCC / 64; w++) x->direct_support.w[w] |= span_sup.w[w];
+                    bit_union(st->pool, &x->direct_support, &span_sup);
                 }
             }
             if (has_pred_occ) {
-                for (int w = 0; w < MAXOCC / 64; w++) {
-                    if (flip_occ) {
-                        x->support.w[w] |= pred_nsup.w[w];
-                        x->direct_support.w[w] |= pred_nsup.w[w];
-                        x->neg_support.w[w] |= pred_sup.w[w];
-                    } else {
-                        x->support.w[w] |= pred_sup.w[w];
-                        x->direct_support.w[w] |= pred_sup.w[w];
-                        x->neg_support.w[w] |= pred_nsup.w[w];
-                    }
+                if (flip_occ) {
+                    bit_union(st->pool, &x->support, &pred_nsup);
+                    bit_union(st->pool, &x->direct_support, &pred_nsup);
+                    bit_union(st->pool, &x->neg_support, &pred_sup);
+                } else {
+                    bit_union(st->pool, &x->support, &pred_sup);
+                    bit_union(st->pool, &x->direct_support, &pred_sup);
+                    bit_union(st->pool, &x->neg_support, &pred_nsup);
                 }
             }
             if (eff_pull > 0.0 && !edge_lat) head_note(st, x, &rel, step_g, occ);
@@ -480,21 +483,19 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 xa->force = lp_cond_parallel(xa->force, arg_g); xa->routes[eff_kind]++;
                 if (occ >= 0) {
                     int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ flip_occ;
-                    if (neg) bit_set(&xa->neg_support, occ);
-                    else { bit_set(&xa->support, occ); if (!edge_lat) bit_set(&xa->direct_support, occ); }
+                    if (neg) bit_set(st->pool, &xa->neg_support, occ);
+                    else { bit_set(st->pool, &xa->support, occ); if (!edge_lat) bit_set(st->pool, &xa->direct_support, occ); }
                 } else if (bit_count_and(&span_sup, &span_sup) > 0) {
                     Bits *dst = flip_occ ? &xa->neg_support : &xa->support;
-                    for (int w = 0; w < MAXOCC / 64; w++) dst->w[w] |= span_sup.w[w];
+                    bit_union(st->pool, dst, &span_sup);
                     if (!flip_occ && !edge_lat) {
-                        for (int w = 0; w < MAXOCC / 64; w++) xa->direct_support.w[w] |= span_sup.w[w];
+                        bit_union(st->pool, &xa->direct_support, &span_sup);
                     }
                 }
                 if (has_pred_occ) {
-                    for (int w = 0; w < MAXOCC / 64; w++) {
-                        xa->support.w[w] |= pred_sup.w[w];
-                        if (!edge_lat) xa->direct_support.w[w] |= pred_sup.w[w];
-                        xa->neg_support.w[w] |= pred_nsup.w[w];
-                    }
+                    bit_union(st->pool, &xa->support, &pred_sup);
+                    if (!edge_lat) bit_union(st->pool, &xa->direct_support, &pred_sup);
+                    bit_union(st->pool, &xa->neg_support, &pred_nsup);
                 }
                 note_tuple_evidence(st, xa, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
                 if (!xa->has_r || conf > lp_confidence(&xa->r, fw->k)) {
@@ -505,8 +506,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         } else {
             Bits obs_sup = { 0 }, obs_nsup = { 0 };
             if (occ >= 0) {
-                if (occ < st->nocc && st->polarity[occ] < 0) bit_set(&obs_nsup, occ);
-                else bit_set(&obs_sup, occ);
+                if (occ < st->nocc && st->polarity[occ] < 0) bit_set(st->pool, &obs_nsup, occ);
+                else bit_set(st->pool, &obs_sup, occ);
             } else if (bit_count_and(&span_sup, &span_sup) > 0) {
                 obs_sup = span_sup;
             }
@@ -516,9 +517,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 continue;
             }
             size_t nv=scan.length;
-            for (int w=0; w<MAXOCC/64; w++) {
-                obs_sup.w[w]|=scan.matches.w[w]&~negative.w[w];
-                obs_nsup.w[w]|=scan.matches.w[w]&negative.w[w];
+            for (int w=0; w<position_words(st); w++) {
+                bit_write(st->pool, &obs_sup, w, bit_word(&obs_sup, w) | (bit_word(&scan.matches, w)&~bit_word(&negative, w)));
+                bit_write(st->pool, &obs_nsup, w, bit_word(&obs_nsup, w) | (bit_word(&scan.matches, w)&bit_word(&negative, w)));
             }
             int obs_anchors = prompt_anchors > 0
                 ? (bit_count_and(&obs_sup, &prompt_anc_mask) + bit_count_and(&obs_nsup, &prompt_anc_mask))
@@ -526,7 +527,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             int joint_obs = (obs_anchors >= 2);
             if ((prompt_anchors >= 2 ? prompt_anchors : prompt_words) >= 2 && !joint_obs) continue;
             if (!joint_obs && !fw->multi_tier) continue;
-            int is_coord = (kind == R_CLAIM && joint_obs) ? lp_program_anchors_coordinated(st, hw) : 0;
+            int is_coord = joint_obs && coordinated;
             int before_obs = fd->n;
             Cell *x = cell(fd, &h[i].entity);
             int is_new_obs = (fd->n > before_obs);
@@ -538,11 +539,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             double density = lp_clamp01((double)obs_anchors / (double)plen);
             double obs_g = lp_cond_series((joint_obs && !is_coord) ? 1.0 : fw->lambda, lp_cond_series(pull, density));
             x->force = lp_cond_parallel(x->force, obs_g);
-            for (int w = 0; w < MAXOCC / 64; w++) {
-                x->support.w[w] |= obs_sup.w[w];
-                x->neg_support.w[w] |= obs_nsup.w[w];
-                if (joint_obs && !is_coord) x->direct_support.w[w] |= obs_sup.w[w];
-            }
+            bit_union(st->pool, &x->support, &obs_sup);
+            bit_union(st->pool, &x->neg_support, &obs_nsup);
+            if (joint_obs && !is_coord) bit_union(st->pool, &x->direct_support, &obs_sup);
         }
     }
 
@@ -612,19 +611,17 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 note_tuple_evidence(st, x, h2[i].entity, hk[s], rel, edge_lat, 0, conf, rn.v, rn.n);
                 if (occ >= 0) {
                     int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ is_neg_rel(st, &rel);
-                    if (neg) bit_set(&x->neg_support, occ);
-                    else { bit_set(&x->support, occ); if (!edge_lat) bit_set(&x->direct_support, occ); }
+                    if (neg) bit_set(st->pool, &x->neg_support, occ);
+                    else { bit_set(st->pool, &x->support, occ); if (!edge_lat) bit_set(st->pool, &x->direct_support, occ); }
                 } else if (s >= hubs) {
                     for (int j = 0; j < st->nocc; j++) {
-                        if (!((span_sup.w[j >> 6] >> (j & 63)) & 1)) continue;
-                        if ((st->polarity[j] < 0) ^ is_neg_rel(st,&rel)) bit_set(&x->neg_support,j);
-                        else bit_set(&x->support,j);
+                        if (!bit_test(&span_sup, j)) continue;
+                        if ((st->polarity[j] < 0) ^ is_neg_rel(st,&rel)) bit_set(st->pool, &x->neg_support,j);
+                        else bit_set(st->pool, &x->support,j);
                     }
                 } else if (bit_count_and(&span_sup, &span_sup) > 0) {
-                    for (int w = 0; w < MAXOCC / 64; w++) {
-                        x->support.w[w] |= span_sup.w[w];
-                        if (!edge_lat) x->direct_support.w[w] |= span_sup.w[w];
-                    }
+                    bit_union(st->pool, &x->support, &span_sup);
+                    if (!edge_lat) bit_union(st->pool, &x->direct_support, &span_sup);
                 }
                 if (pull > 0.0) head_note(st, x, &rel, step_g, occ);
                 if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) { x->r = rt; x->has_r = 1; x->via = hk[s]; x->rel = rel; x->claim_id = h2[i].entity; }
@@ -673,7 +670,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     lp_vec_free(&rn);
 
     if (kind == R_CLAIM && occ_of && nk > 0) {
-        int at[MAXOCC]; for (int i = 0; i < st->nocc; i++) at[i] = -1;
+        int *at=lp_alloc((size_t)st->nocc*sizeof *at); for (int i = 0; i < st->nocc; i++) at[i] = -1;
         lp_idmap *index = lp_idmap_sized(sizeof(int));
         for (int k = nk-1; k >= 0; k--) *(int *)lp_idmap_get(index, &keys[k], NULL) = k;
         for (int i = 0; i < st->nocc; i++) {
@@ -684,6 +681,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         }
         lp_idmap_free(index);
         lp_program_context_fill(st, 0, st->nocc, at, nk, h, nh, hub, keys);
+        lp_free(at);
         walk_seed_holds(st, keys, nk, h, nh, hub);
     }
 }
@@ -756,13 +754,13 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             x->segment = 1; x->tier = col_i16(q, r, 8);
             x->force = lp_cond_parallel(x->force, lp_cond_series(fw->lambda, pull));
             x->routes[R_CONTAIN]++;
-            if (occ >= 0) bit_set(&x->support, occ);
+            if (occ >= 0) bit_set(st->pool, &x->support, occ);
             continue;
         }
         lp_rating rt = col_rating(q, r, 3); lp_id part[3] = { *col_id(q, r, 6), *col_id(q, r, 7), *id };
         double conf = lp_cond_series(lp_confidence(&rt, fw->k), strand_weight(fw, fw->id.weigh, part, 3));
         x->force = lp_cond_parallel(x->force, lp_cond_series(conf, pull));
-        x->routes[kind]++; if (occ >= 0) bit_set(&x->support, occ);
+        x->routes[kind]++; if (occ >= 0) bit_set(st->pool, &x->support, occ);
         if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) {
             lp_id cid = {{0}};
             if (lp_id_eq(&part[0], &part[1])) { lp_id p2[2] = { part[0], part[2] }; lp_id_compose(p2, 2, &cid); }
@@ -901,24 +899,34 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
 }
 
 void context(State *st, int from, int to){
-    lp_id keys[MAXOCC]; int at[MAXOCC], nk = 0;
-    for (int i = from; i < to; i++) {
-        if (st->ctx[i] || st->ctx_hub[i]) continue;
-        st->ctx[i] = NULL; st->ctx_n[i] = 0; st->ctx_hub[i] = 0; at[i - from] = -1;
-        if (!st->composed[i] || st->role[i] <= 0.0) continue;
-        int dup = -1; for (int j = 0; j < from && dup < 0; j++) if (lp_id_eq(&st->occ[j], &st->occ[i]) && (st->ctx[j] || st->ctx_hub[j])) dup = j;
-        if (dup >= 0) { st->ctx[i] = st->ctx[dup]; st->ctx_n[i] = st->ctx_n[dup]; st->ctx_hub[i] = st->ctx_hub[dup]; continue; }
-        int k = -1; for (int z = 0; z < nk; z++) if (lp_id_eq(&keys[z], &st->occ[i])) k = z;
-        if (k < 0) { keys[nk] = st->occ[i]; k = nk++; }
-        at[i - from] = k;
+    if (to<=from) return;
+    int *at=lp_alloc((size_t)(to-from)*sizeof *at);
+    lp_idmap *ready=lp_idmap_sized(sizeof(int)), *pending=lp_idmap_new();
+    for (int i=0;i<to;i++) if (st->ctx[i] || st->ctx_hub[i]) {
+        bool fresh;
+        int *source=lp_idmap_get(ready,&st->occ[i],&fresh);
+        if (fresh) *source=i;
     }
-    if (!nk || !require_probes(st,1)) return;
-    int *hub = malloc(sizeof(int) * 2 * (size_t)nk), nh = 0;
-    Hold *h = holds_capped_scoped(st->pg, keys, nk, st->fw->fan, 0, 2,
-        st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
-    lp_program_context_fill(st, from, to, at, nk, h, nh, hub, keys);
-    holds_free(h, nh); free(hub);
+    for (int i=from;i<to;i++) {
+        at[i-from]=-1;
+        if (st->ctx[i] || st->ctx_hub[i] || !st->composed[i] || st->role[i]<=0.0) continue;
+        const int *source=lp_idmap_lookup(ready,&st->occ[i]);
+        if (source) {
+            st->ctx[i]=st->ctx[*source]; st->ctx_n[i]=st->ctx_n[*source]; st->ctx_hub[i]=st->ctx_hub[*source];
+        } else at[i-from]=(int)lp_idmap_put(pending,&st->occ[i],NULL);
+    }
+    lp_idmap_free(ready);
+    int nk=(int)lp_idmap_count(pending);
+    if (nk && require_probes(st,1)) {
+        const lp_id *keys=lp_idmap_keys(pending);
+        int *hub=lp_alloc(2*(size_t)nk*sizeof *hub), nh=0;
+        Hold *h=holds_capped_scoped(st->pg,keys,nk,st->fw->fan,0,2,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,&nh);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+        lp_program_context_fill(st,from,to,at,nk,h,nh,hub,keys);
+        holds_free(h,nh); lp_free(hub);
+    }
+    lp_idmap_free(pending); lp_free(at);
 }
 
 int beside_grounds(const State *st, int i, const lp_id *id){
@@ -936,126 +944,124 @@ static int trajectory_order(const void *left,const void *right){
     return memcmp(a->id.b,b->id.b,sizeof a->id.b);
 }
 
-void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon){
+typedef struct { int ordinal; double weight; } WeightedAnchor;
+static int anchor_priority(const void *left,const void *right){
+    const WeightedAnchor *a=left,*b=right;
+    if (a->weight!=b->weight) return a->weight>b->weight ? -1 : 1;
+    return (a->ordinal>b->ordinal)-(a->ordinal<b->ordinal);
+}
+void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
+                                    lp_idmap *probed, const int *hub, const Hold *rows, int nrows){
     const Firmware *fw = st->fw;
     double mean_anc_r = lp_mean_composed_role(st);
-    int anc[MAXOCC], nanc = 0;
-    for (int i = 0; i < st->nocc && nanc < MAXOCC; i++) {
-        if (!st->composed[i] || st->role[i] <= 0.0) continue;
-        if (!lp_is_anchor_occ(st, i, mean_anc_r)) continue;
-        int dup = 0;
-        for (int k = 0; k < nanc && !dup; k++) dup = lp_id_eq(&st->occ[anc[k]], &st->occ[i]);
-        if (!dup) anc[nanc++] = i;
+    int nanc=0;
+    lp_idmap *seen=lp_idmap_new();
+    WeightedAnchor *anchors=lp_alloc((size_t)st->nocc*sizeof *anchors);
+    for (int i=0;i<st->nocc;i++) {
+        if (!st->composed[i] || st->role[i]<=0.0 || !lp_is_anchor_occ(st,i,mean_anc_r)) continue;
+        bool fresh;
+        lp_idmap_put(seen,&st->occ[i],&fresh);
+        if (fresh) anchors[nanc++]=(WeightedAnchor){i,st->role[i]*(st->salience[i]>0.0?st->salience[i]:1e-6)};
     }
-    for (int a = 1; a < nanc; a++) {
-        int cur = anc[a], p = a;
-        double w_cur = st->role[cur] * (st->salience[cur] > 0.0 ? st->salience[cur] : 1e-6);
-        while (p > 0) {
-            int prev = anc[p - 1];
-            double w_prev = st->role[prev] * (st->salience[prev] > 0.0 ? st->salience[prev] : 1e-6);
-            if (!(w_cur > w_prev)) break;
-            anc[p] = prev; p--;
-        }
-        anc[p] = cur;
+    lp_idmap_free(seen);
+    if (nanc<2 || (nanc==2 && lp_program_prompt_anchors_coordinated(st,lp_highway_map(NULL),
+                    anchors[0].ordinal,anchors[1].ordinal))) {
+        lp_free(anchors); return;
     }
-    int first_anc_occ = -1, last_anc_occ = -1;
-    for (int a = 0; a < nanc; a++) {
-        if (first_anc_occ < 0 || anc[a] < first_anc_occ) first_anc_occ = anc[a];
-        if (anc[a] > last_anc_occ) last_anc_occ = anc[a];
-    }
-    /* A coordinated list may share a relation. Preserve pair probes when
-     * there are additional anchors that could bind the separate operands. */
-    if (nanc < 2 || (nanc == 2 && lp_program_prompt_anchors_coordinated(st, lp_highway_map(NULL), first_anc_occ, last_anc_occ)))
-        return;
+    lp_sort(anchors,(size_t)nanc,sizeof *anchors,anchor_priority);
+    lp_idmap *rank=lp_idmap_sized(sizeof(const Hold *));
+    for (int i=0;i<nanc;i++) lp_idmap_put(rank,&st->occ[anchors[i].ordinal],NULL);
+    JointPaths joint={0};
+    lp_joint_paths(st,&joint,rank,probed,hub,rows,nrows);
+    lp_idmap_free(rank);
 
-    typedef struct { int count, last_r, best_sup_hits; double attn, best_sup_w; Bits sup; lp_id paths[2]; } TrajVote;
+    typedef struct { int count, best_sup_hits; size_t last_r; double attn, best_sup_w; Bits sup; lp_id paths[2]; } TrajVote;
     lp_idmap *voted_paths = lp_idmap_new();
+    lp_idmap *word_atoms = lp_idmap_new();
     lp_idmap *vmap = lp_idmap_sized(sizeof(TrajVote));
     Ids prn = { 0 };
-    int vote_seq = 0;
-    for (int piv = 0; piv + 1 < nanc && require_probes(st, 1); piv++) {
-        int npartners = nanc - (piv + 1);
-        lp_id pkeys[MAXOCC];
-        for (int pi = 0; pi < npartners; pi++) pkeys[pi] = st->occ[anc[piv + 1 + pi]];
-        int npair = 0;
-        Hold *ph = holds_both_capped_scoped(st->pg, pkeys, npartners, &st->occ[anc[piv]], -1,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, &npair);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npair;
-        lp_index_internal_heads(st, ph, npair);
-        for (int r = 0; r < npair; r++, vote_seq++) {
-            if (ph[r].src < 0 || ph[r].src >= npartners) continue;
-            int piv_occ = anc[piv];
-            int p_occ = anc[piv + 1 + ph[r].src];
-            if (lp_id_eq(&ph[r].entity, &st->prompt) || lp_is_internal_metadata_path(st->c, ph[r].path, (size_t)ph[r].path_len)) continue;
-            if (ph[r].claim) {
-                if (!ph[r].stood) continue;
-                path_into(&prn, lp_path_of(ph[r].path, (size_t)ph[r].path_len));
-                if (prn.n < 3 || !head_read(fw, prn.v, prn.n)) continue;
-                int predicate = lp_match_prompt_predicate_occ(st, prn.v, prn.n, NULL, NULL, NULL);
-                if (!predicate && is_lateral_hop_rel(st, &prn.v[1])) continue;
-                double sc = lp_cond_series(lp_confidence(&ph[r].r, fw->k), strand_weight(fw, fw->id.weigh, prn.v, (int)prn.n));
+    size_t vote_seq = 0;
+    for (size_t s=0;s<joint.slices.n;s++) {
+        const JointSlice *slice=joint.slices.v+s;
+        const Hold *path=slice->path;
+        if (lp_id_eq(&path->entity,&st->prompt) ||
+            lp_is_internal_metadata_path(st->c,path->path,(size_t)path->path_len)) continue;
+        if (path->claim && !path->stood) continue;
+        path_into(&prn,lp_path_of(path->path,(size_t)path->path_len));
+        int piv_occ=anchors[slice->pivot].ordinal;
+        int predicate=0;
+        double sc=0;
+        if (path->claim) {
+            if (prn.n < 3 || !head_read(fw, prn.v, prn.n)) continue;
+            predicate = lp_match_prompt_predicate_occ(st, prn.v, prn.n, NULL, NULL, NULL);
+            if (!predicate && is_lateral_hop_rel(st, &prn.v[1])) continue;
+            sc = lp_cond_series(lp_confidence(&path->r, fw->k), strand_weight(fw, fw->id.weigh, prn.v, (int)prn.n));
+        }
+        for (size_t j=slice->start;j<slice->end;j++,vote_seq++) {
+            int p_occ=anchors[joint.ranks.v[j]].ordinal;
+            if (path->claim) {
                 double pair_pull = lp_cond_parallel(st->role[piv_occ], st->role[p_occ]);
                 for (size_t p = 0; p < prn.n; p++) {
                     if (p == 1 || lp_id_eq(&prn.v[p], &st->occ[piv_occ]) || lp_id_eq(&prn.v[p], &st->occ[p_occ]) || lp_id_eq(&prn.v[p], &st->prompt)) continue;
                     Cell *x = cell(fd, &prn.v[p]);
                     x->layer = 0; x->lateral_hop = 0;
                     x->force = lp_cond_parallel(x->force, lp_cond_series(sc, pair_pull));
-                    note_tuple_evidence(st, x, ph[r].entity, st->occ[piv_occ], prn.v[1], 0, predicate, sc, prn.v, prn.n);
+                    note_tuple_evidence(st, x, path->entity, st->occ[piv_occ], prn.v[1], 0, predicate, sc, prn.v, prn.n);
                     x->routes[R_CLAIM]++;
-                    bit_set(&x->support, piv_occ); bit_set(&x->support, p_occ);
-                    bit_set(&x->direct_support, piv_occ); bit_set(&x->direct_support, p_occ);
+                    bit_set(st->pool, &x->support, piv_occ); bit_set(st->pool, &x->support, p_occ);
+                    bit_set(st->pool, &x->direct_support, piv_occ); bit_set(st->pool, &x->direct_support, p_occ);
                     if (!x->has_r || sc > lp_confidence(&x->r, fw->k)) {
-                        x->r = ph[r].r; x->has_r = 1; x->rel = prn.v[1]; x->via = st->occ[piv_occ]; x->claim_id = ph[r].entity;
+                        x->r = path->r; x->has_r = 1; x->rel = prn.v[1]; x->via = st->occ[piv_occ]; x->claim_id = path->entity;
                     }
                 }
                 continue;
             }
-            Cell *x = cell(fd, &ph[r].entity);
-            x->layer = 0; x->lateral_hop = 0; x->segment = 1; x->tier = ph[r].tier;
-            path_into(&prn, lp_path_of(ph[r].path, (size_t)ph[r].path_len));
+            Cell *x = cell(fd, &path->entity);
+            x->layer = 0; x->lateral_hop = 0; x->segment = 1; x->tier = path->tier;
             size_t plen = prn.n;
             double dens = lp_clamp01(2.0 / (double)(plen >= 2 ? plen : 2));
             double pair_pull = lp_cond_parallel(st->role[piv_occ], st->role[p_occ]);
             x->force = lp_cond_parallel(x->force, lp_cond_series(dens, pair_pull));
             x->routes[R_CONTAIN]++;
-            bit_set(&x->support, piv_occ); bit_set(&x->support, p_occ);
-            bit_set(&x->direct_support, piv_occ); bit_set(&x->direct_support, p_occ);
-            if (plen >= 3) {
+            bit_set(st->pool, &x->support, piv_occ); bit_set(st->pool, &x->support, p_occ);
+            bit_set(st->pool, &x->direct_support, piv_occ); bit_set(st->pool, &x->direct_support, p_occ);
+            if (plen >= 3 && lp_idmap_find(voted_paths,&path->entity)<0) {
                 int p0 = -1, p1 = -1;
-                for (size_t k = 0; k < plen; k++) {
+                for (size_t k = 0; k < plen && (p0<0 || p1<0); k++) {
                     if (p0 < 0 && lp_id_eq(&prn.v[k], &st->occ[piv_occ])) p0 = (int)k;
                     if (p1 < 0 && lp_id_eq(&prn.v[k], &st->occ[p_occ])) p1 = (int)k;
                 }
                 if (p0 >= 0 && p1 >= 0) {
                     /* The same path may be returned for multiple anchor pairs. */
-                    bool first_path;
-                    lp_idmap_put(voted_paths, &ph[r].entity, &first_path);
-                    if (!first_path) continue;
+                    lp_idmap_put(voted_paths, &path->entity, NULL);
                     Bits traj_sup; memset(&traj_sup, 0, sizeof traj_sup);
                     double traj_w = 0.0;
                     for (size_t k=0; k<plen; k++) matching_positions(st,&prn.v[k],&traj_sup);
-                    for (int w=0; w<MAXOCC/64; w++) {
-                        for (uint64_t live=traj_sup.w[w]; live; live&=live-1) {
+                    for (int w=0; w<position_words(st); w++) {
+                        for (uint64_t live=bit_word(&traj_sup, w); live; live&=live-1) {
                             int oi=64*w+__builtin_ctzll(live);
                             if (!lp_is_anchor_occ(st,oi,mean_anc_r)) {
-                                traj_sup.w[w]&=~(UINT64_C(1)<<(oi&63));
+                                bit_write(st->pool, &traj_sup, w, bit_word(&traj_sup, w) & (~(UINT64_C(1)<<(oi&63))));
                                 continue;
                             }
                             traj_w+=st->role[oi];
                         }
-                        x->support.w[w]|=traj_sup.w[w];
-                        x->direct_support.w[w]|=traj_sup.w[w];
                     }
+                    bit_union(st->pool, &x->support, &traj_sup);
+                    bit_union(st->pool, &x->direct_support, &traj_sup);
                     for (size_t k = 0; k < plen; k++) {
-                        if (!lp_is_uax29_word_atom_id(&prn.v[k])) continue;
                         int skip_occ = lp_id_eq(&prn.v[k], &st->prompt) || lp_id_eq(&prn.v[k], &st->handle);
                         skip_occ |= lp_idmap_find(st->occurrence_keys,&prn.v[k])>=0;
                         if (skip_occ) continue;
+                        bool unseen;
+                        uint32_t *is_word=lp_idmap_get(word_atoms,prn.v+k,&unseen);
+                        if (unseen) *is_word=lp_is_uax29_word_atom_id(prn.v+k);
+                        if (!*is_word) continue;
                         int d0 = abs((int)k - p0), d1 = abs((int)k - p1);
                         int gap = d0 < d1 ? d0 : d1;
                         bool fresh = false;
                         TrajVote *tv = lp_idmap_at(vmap, lp_idmap_put(vmap, &prn.v[k], &fresh));
-                        if (fresh) { memset(tv, 0, sizeof *tv); tv->last_r = -1; }
+                        if (fresh) { memset(tv, 0, sizeof *tv); tv->last_r = SIZE_MAX; }
                         if (tv->last_r != vote_seq) {
                             tv->last_r = vote_seq;
                             tv->count++;
@@ -1064,9 +1070,9 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
                                 tv->best_sup_w = traj_w;
                                 tv->sup = traj_sup;
                                 tv->best_sup_hits = 1;
-                                tv->paths[0] = ph[r].entity;
-                            } else if (traj_w == tv->best_sup_w && !memcmp(&tv->sup, &traj_sup, sizeof traj_sup)) {
-                                if (tv->best_sup_hits == 1) tv->paths[1] = ph[r].entity;
+                                tv->paths[0] = path->entity;
+                            } else if (traj_w == tv->best_sup_w && bit_equal(&tv->sup, &traj_sup)) {
+                                if (tv->best_sup_hits == 1) tv->paths[1] = path->entity;
                                 tv->best_sup_hits++;
                             }
                         }
@@ -1074,8 +1080,10 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
                 }
             }
         }
-        holds_free(ph, npair);
     }
+    lp_joint_free(&joint);
+    lp_idmap_free(word_atoms);
+    lp_free(anchors);
     size_t nvm = lp_idmap_count(vmap);
     if (nvm > 0 && !envelope_hit(st)) {
         TrajectoryCandidate *topv=lp_alloc(nvm*sizeof *topv);
@@ -1145,10 +1153,8 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon)
                 x->routes[R_CONTAIN]++;
                 x->layer = 0;
                 x->lateral_hop = 0;
-                for (int w = 0; w < MAXOCC / 64; w++) {
-                    x->support.w[w] |= topv[vi].sup.w[w];
-                    x->direct_support.w[w] |= topv[vi].sup.w[w];
-                }
+                bit_union(st->pool, &x->support, &topv[vi].sup);
+                bit_union(st->pool, &x->direct_support, &topv[vi].sup);
             }
         }
         lp_free(topv);

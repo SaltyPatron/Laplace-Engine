@@ -20,11 +20,11 @@ static const char *RK[R_KINDS] = { "strand", "follows", "discourse", "reached", 
 /* Extract positive operand anchors (excluding a clause-initial imperative framing VERB when >= 2 nominal anchors follow in coordination). */
 static int build_operand_anchor_mask(const State *st, const lp_highway *hw, const Bits *within, double mean_r, Bits *out_mask, int *first_out, int *last_out){
     memset(out_mask, 0, sizeof *out_mask);
-    int idxs[MAXOCC], n = 0;
+    int *idxs = lp_alloc((size_t)st->nocc * sizeof *idxs), n = 0;
     double max_r = 0.0;
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->polarity[i] < 0) continue;
-        if (within && !((within->w[i >> 6] >> (i & 63)) & 1)) continue;
+        if (within && !bit_test(within, i)) continue;
         if (!lp_is_anchor_occ(st, i, mean_r)) continue;
         idxs[n++] = i;
         if (st->role[i] > max_r) max_r = st->role[i];
@@ -41,11 +41,12 @@ static int build_operand_anchor_mask(const State *st, const lp_highway *hw, cons
     }
     int cnt = 0, fa = -1, la = -1;
     for (int k = start; k < n; k++) {
-        bit_set(out_mask, idxs[k]);
+        bit_set(st->pool, out_mask, idxs[k]);
         if (fa < 0) fa = idxs[k];
         la = idxs[k];
         cnt++;
     }
+    lp_free(idxs);
     if (first_out) *first_out = fa;
     if (last_out) *last_out = la;
     return cnt;
@@ -56,23 +57,25 @@ static int build_operand_anchor_mask(const State *st, const lp_highway *hw, cons
 static Bits shared_trajectory_anchors(const State *st, const Field *fd, const lp_highway *hw, Bits operands){
     Bits shared = {0};
     for (int i = 0; i < st->nocc; i++) {
-        if (!((operands.w[i >> 6] >> (i & 63)) & 1)) continue;
+        if (!bit_test(&operands, i)) continue;
         Bits peers = {0};
         for (int z = 0; z < fd->n; z++) {
             const Cell *x = &fd->c[z];
             const Bits *sup = &x->trajectory_support;
-            if (x->traj_votes < 2 || !((sup->w[i >> 6] >> (i & 63)) & 1) ||
+            if (x->traj_votes < 2 || !bit_test(sup, i) ||
                 bit_count_and(sup, &operands) != 2 || !lp_program_is_realizable_answer_cell(st, hw, x)) continue;
-            for (int w = 0; w < MAXOCC / 64; w++) peers.w[w] |= sup->w[w] & operands.w[w];
+            Bits selected = *sup;
+            bit_intersect(st->pool, &selected, &operands);
+            bit_union(st->pool, &peers, &selected);
         }
         int first = -1, last = -1;
         for (int j = 0; j < st->nocc; j++) {
-            if (j == i || !((peers.w[j >> 6] >> (j & 63)) & 1)) continue;
+            if (j == i || !bit_test(&peers, j)) continue;
             if (first < 0) first = j;
             last = j;
         }
         if (first >= 0 && last > first && lp_program_prompt_anchors_coordinated(st, hw, first, last))
-            bit_set(&shared, i);
+            bit_set(st->pool, &shared, i);
     }
     return shared;
 }
@@ -89,7 +92,9 @@ static int open_anchors_covered_in_field(const State *st, const Field *fd, const
         int used = 0;
         for (int k = 0; k < nemit && !used; k++) used = lp_id_eq(&emitted[k], &cx->id);
         if (used || lp_idmap_find(skipped,&cx->id)>=0) continue;
-        for (int w = 0; w < MAXOCC / 64; w++) cov.w[w] |= cx->direct_support.w[w] & open_ops->w[w];
+        Bits selected = cx->direct_support;
+        bit_intersect(st->pool, &selected, open_ops);
+        bit_union(st->pool, &cov, &selected);
     }
     return bit_count_and(&cov, open_ops) >= need;
 }
@@ -185,17 +190,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (fw.lexical[0][0] && !st->lexical.np) lexicalization_of(st->c, &fw, &st->lexical);
     double t_s2 = now();
 
-    size_t occurrences = 0;
-    Ref pr = text_occurrences(CTX[0], req->prompt_text, req->prompt_len, st->occ, MAXOCC, &occurrences);
+    Ref pr;
+    size_t occurrences = lp_program_decompose(st, CTX[0], req->prompt_text, req->prompt_len, &pr);
     st->prompt = pr.id; st->prompt_tier = pr.tier;
     out->prompt_id = pr.id;
     out->firmware_id = fw.id.image_id;
-    if (occurrences > MAXOCC) {
-        snprintf(out->error, sizeof out->error, "turn: prompt has %zu occurrences; this execution window supports %d\n", occurrences, MAXOCC);
+    if (occurrences > INT_MAX) {
+        snprintf(out->error, sizeof out->error, "turn: %zu occurrences exceed the native ordinal type", occurrences);
         state_free(st); lp_text_free(c);
         out->exit_code = 2; return 2;
     }
-    st->nocc = (int)occurrences;
 
     if (st->trace_out) firmware_say(&fw, FW_PULL);
 
@@ -311,7 +315,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     {
         double tc = now();
         size_t prompt_keys = 2 * (size_t)st->nocc + (size_t)st->nspans + 1;
-        if (st->disc.n > (size_t)INT_MAX / 2 - prompt_keys) {
+        if (prompt_keys > (size_t)INT_MAX / 2 || st->disc.n > (size_t)INT_MAX / 2 - prompt_keys) {
             snprintf(out->error, sizeof out->error, "turn: discourse exceeds indexed ordinal capacity");
             free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
             out->exit_code = 2; return 2;
@@ -380,10 +384,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         /* The number of SQL calls depends on missing keys. Check required
          * reads where the keys are known. A cache hit costs no probe. */
-        if (!envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon);
+        if (!envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon, uniq, hub, hh, nh);
         if (st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
-            int p_occ[MAXOCC]; for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
+            int *p_occ = lp_alloc((size_t)st->nocc * sizeof *p_occ); for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
             nnear = shape_near(st, st->occ, st->nocc, p_occ, hh, nh, &near);
+            lp_free(p_occ);
         }
         lp_program_receipt_watch(req, st, &fd, "couple", 0, hh, nh, NULL, 0);
         lp_free(seq_of); holds_free(hh, nh); lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
@@ -400,9 +405,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             fprintf(st->trace_out, "RESOLVE    prompt %s, tier %d, %d occurrences; session \"%s\" of %s, turn %d (%d before it, %zu discourse entities)\n",
                     idt, pr.tier, st->nocc, session, user, ordinal, nturn, st->disc.n);
             if (!st->prompt_text) {
-                lp_id pref[MAXOCC]; size_t npref = 0;
+                lp_id *pref = lp_alloc((size_t)st->nocc * sizeof *pref); size_t npref = 0;
                 for (int i = 0; i < st->nocc; i++) if (st->composed[i]) pref[npref++] = st->occ[i];
                 if (npref) reader_prefetch(st->rd, pref, npref, 32);
+                lp_free(pref);
             }
             fprintf(st->trace_out, "           obligations:");
             for (int i = 0; i < st->nocc; i++) {
@@ -410,10 +416,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     if (st->prompt_text && st->occ_len[i] > 0 && st->occ_off[i] + st->occ_len[i] <= st->prompt_len) {
                         fprintf(st->trace_out, " %.*s%s(%.2f)", (int)st->occ_len[i],
                                 (const char *)(st->prompt_text + st->occ_off[i]),
-                                (st->open.w[i >> 6] >> (i & 63)) & 1 ? "" : "~", st->role[i]);
+                                (bit_word(&st->open, i >> 6) >> (i & 63)) & 1 ? "" : "~", st->role[i]);
                     } else {
                         char *tx = reader_text(st->rd, &st->occ[i], 32);
-                        fprintf(st->trace_out, " %s%s(%.2f)", tx, (st->open.w[i >> 6] >> (i & 63)) & 1 ? "" : "~", st->role[i]);
+                        fprintf(st->trace_out, " %s%s(%.2f)", tx, (bit_word(&st->open, i >> 6) >> (i & 63)) & 1 ? "" : "~", st->role[i]);
                         free(tx);
                     }
                 }
@@ -427,10 +433,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         for (int i = 0; i < st->nocc && !ungrounded_oov; i++) {
             if (!st->composed[i] || !st->oov_occ[i] || st->polarity[i] < 0) continue;
-            if (!((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
+            if (!bit_test(&st->open, i)) continue;
             int grounded_i = 0;
             for (int z = 0; z < fd.n && !grounded_i; z++) {
-                if (((fd.c[z].support.w[i >> 6] >> (i & 63)) & 1) &&
+                if (bit_test(&fd.c[z].support, i) &&
                     (fd.c[z].has_r || fd.c[z].routes[R_CLAIM] > 0))
                     grounded_i = 1;
             }
@@ -504,20 +510,20 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     free(near);
 
     int nambig = 0, nbound = projection.active ? 0 : lp_program_orient(st, &fd, bind, &R, &nambig), ncentre = 0, capped = 0;
-    lp_id centre[MAXOCC];
+    lp_id *centre = lp_alloc((size_t)st->nocc * sizeof *centre);
     for (int i = 0; i < st->nocc; i++) {
         capped |= bind[i].capped;
-        if (bind[i].choice >= 0 && ((st->open.w[i >> 6] >> (i & 63)) & 1)) centre[ncentre++] = fd.c[bind[i].choice].id;
+        if (bind[i].choice >= 0 && bit_test(&st->open, i)) centre[ncentre++] = fd.c[bind[i].choice].id;
     }
     free(R.cand); free(R.first);
 
     if (!ncentre) {
         for (int i = 0; i < st->nocc; i++) {
-            if (((st->open.w[i >> 6] >> (i & 63)) & 1) && !st->ctx_hub[i] && lp_is_anchor_occ(st, i, mean_role)) centre[ncentre++] = st->occ[i];
+            if (bit_test(&st->open, i) && !st->ctx_hub[i] && lp_is_anchor_occ(st, i, mean_role)) centre[ncentre++] = st->occ[i];
         }
         if (!ncentre) {
             for (int i = 0; i < st->nocc; i++) {
-                if (((st->open.w[i >> 6] >> (i & 63)) & 1) && !st->ctx_hub[i] && st->role[i] > 0.0) centre[ncentre++] = st->occ[i];
+                if (bit_test(&st->open, i) && !st->ctx_hub[i] && st->role[i] > 0.0) centre[ncentre++] = st->occ[i];
             }
         }
     }
@@ -532,7 +538,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (prompt_was_coordinated && fw.combine_clauses && n_init_operands > 2) {
         shared = shared_trajectory_anchors(st, &fd, hw, init_operand_mask);
         if (bit_count_and(&shared, &shared) != 1) shared = (Bits){0};
-        bit_clear(&init_operand_mask, &shared);
+        bit_clear(st->pool, &init_operand_mask, &shared);
     }
 
     double t_sc0 = now();
@@ -549,7 +555,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (!cx->has_r || cx->lateral_hop || !lp_program_is_realizable_answer_cell(st, hw, cx)) continue;
                 if (!(cx->evidence_conf > 0.0)) continue;
                 Bits jsup = cx->direct_support;
-                for (int w = 0; w < MAXOCC / 64; w++) jsup.w[w] &= cx->evidence_support.w[w];
+                bit_intersect(st->pool, &jsup, &cx->evidence_support);
                 if (bit_count_and(&jsup, &init_operand_mask) == n_init_operands) has_joint = 1;
             }
             if (has_joint) need_scan = 0;
@@ -562,6 +568,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_program_scan(st, &fd, centre, ncentre);
         if (fd.n > fd_before_scan) lp_spectral_field_build(st, &fd);
     }
+    lp_free(centre);
     double t_sc1 = now();
     lp_program_receipt_frontier(req->receipt_out, st, &fd, hw);
     if (want_times && st->trace_out)
@@ -590,12 +597,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         Bits content_mask = { 0 };
         int coord_single_clause = 0;
         if (prompt_was_coordinated && bit_count_and(&st->open, &init_operand_mask) > 0) {
-            for (int w = 0; w < MAXOCC / 64; w++)
-                anchor_mask.w[w] = st->open.w[w] & init_operand_mask.w[w];
+            anchor_mask = st->open;
+            bit_intersect(st->pool, &anchor_mask, &init_operand_mask);
             if (fw.combine_clauses && bit_count_and(&anchor_mask, &anchor_mask) >= 2) {
                 for (int i = 0; i < st->nocc; i++) {
-                    if ((anchor_mask.w[i >> 6] >> (i & 63)) & 1) {
-                        bit_set(&content_mask, i);
+                    if (bit_test(&anchor_mask, i)) {
+                        bit_set(st->pool, &content_mask, i);
                         coord_single_clause = 1;
                         break;
                     }
@@ -605,18 +612,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         } else {
             for (int i = 0; i < st->nocc; i++) {
-                if (!st->composed[i] || !((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
+                if (!st->composed[i] || !bit_test(&st->open, i)) continue;
                 if (lp_is_anchor_occ(st, i, step_mean_r)) {
-                    bit_set(&anchor_mask, i);
-                    bit_set(&content_mask, i);
+                    bit_set(st->pool, &anchor_mask, i);
+                    bit_set(st->pool, &content_mask, i);
                 }
             }
         }
         if (!bit_count_and(&anchor_mask, &anchor_mask)) {
             for (int i = 0; i < st->nocc; i++) {
-                if (st->composed[i] && ((st->open.w[i >> 6] >> (i & 63)) & 1)) {
-                    bit_set(&anchor_mask, i);
-                    bit_set(&content_mask, i);
+                if (st->composed[i] && bit_test(&st->open, i)) {
+                    bit_set(st->pool, &anchor_mask, i);
+                    bit_set(st->pool, &content_mask, i);
                 }
             }
         }
@@ -625,7 +632,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int shared_clause = bit_count_and(&shared, &st->open) > 0 &&
                             bit_count_and(&content_mask, &init_operand_mask) > 0;
         if (shared_clause) {
-            for (int w = 0; w < MAXOCC / 64; w++) content_mask.w[w] |= shared.w[w];
+            bit_union(st->pool, &content_mask, &shared);
             anchor_mask = content_mask;
         }
         int multi_anc_prompt = bit_count_and(&content_mask, &content_mask) >= 2;
@@ -685,9 +692,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_idmap_free(proposed_ids);
         int need_chain = (np == 0);
         if (step == 0 && need_chain && fw.nalt > 0 && st->nocc > 0 && !envelope_hit(st)) {
-            int cand_occ[MAXOCC]; double cand_sc[MAXOCC]; int ncand_occ = 0;
+            int *cand_occ = lp_alloc((size_t)st->nocc * sizeof *cand_occ);
+            double *cand_sc = lp_alloc((size_t)st->nocc * sizeof *cand_sc);
+            int ncand_occ = 0;
             for (int i = 0; i < st->nocc; i++) {
-                if (!st->composed[i] || !((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
+                if (!st->composed[i] || !bit_test(&st->open, i)) continue;
                 int is_pref = (elect_horizon > 0.0 && st->info_bits[i] >= elect_horizon) ||
                               lp_is_anchor_occ(st, i, step_mean_r);
                 if (!is_pref) continue;
@@ -703,7 +712,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (ncand_occ == 0) {
                 int best_occ = -1; double best_r = -1.0;
                 for (int i = 0; i < st->nocc; i++) {
-                    if (st->composed[i] && ((st->open.w[i >> 6] >> (i & 63)) & 1) && st->role[i] > best_r) {
+                    if (st->composed[i] && bit_test(&st->open, i) && st->role[i] > best_r) {
                         best_r = st->role[i]; best_occ = i;
                     }
                 }
@@ -728,13 +737,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     if (already) continue;
                     Prop cp; memset(&cp, 0, sizeof cp); cp.id = ans; cp.kind = P_CHAIN; cp.occ = idx; cp.shape = INFINITY;
                     cp.chain_claim = last.claim;
-                    cp.conf = lp_confidence(&last.r, fw.k); bit_set(&cp.by[CH_STRAND], idx); cp.agree = 1;
+                    cp.conf = lp_confidence(&last.r, fw.k); bit_set(st->pool, &cp.by[CH_STRAND], idx); cp.agree = 1;
                     cp.cont = 0; cp.tier = 0;
                     cp.grounds = lp_owed(st, &cp.by[CH_STRAND], &st->open);
                     if (cp.grounds == 0) cp.grounds = (int)(st->role[idx] * 1000.0 + 0.5);
                     pp[np++] = cp;
                 }
             }
+            lp_free(cand_occ); lp_free(cand_sc);
         }
         if (step == 0) {
             for (int z = 0; z < np; z++) {
@@ -784,12 +794,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 const Cell *cx = cell_find(&fd, &pp[z].id);
                 Bits strand_sup = pp[z].by[CH_STRAND];
                 if (cx && (cx->has_r || cx->routes[R_CLAIM] > 0 || cx->routes[R_LAYER] > 0 || cx->routes[R_SCAN] > 0 || cx->routes[R_DISCOURSE] > 0)) {
-                    for (int w = 0; w < MAXOCC / 64; w++) strand_sup.w[w] |= cx->support.w[w];
+                    bit_union(st->pool, &strand_sup, &cx->support);
                 }
                 if (pp[z].conf <= 0.0) {
                     Bits sup_all = strand_sup;
                     for (int c_ = 0; c_ < 3; c_++)
-                        for (int w = 0; w < MAXOCC / 64; w++) sup_all.w[w] |= pp[z].by[c_].w[w];
+                        bit_union(st->pool, &sup_all, &pp[z].by[c_]);
                     if (!bit_count_and(&sup_all, &anchor_mask)) pp[z].grounds = 0;
                 }
                 if (pp[z].conf > 0.0 && pp[z].grounds > 0) {
@@ -807,7 +817,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     if (has_anchor_attested_valid && !joint_traj) {
                         Bits strand_sup = pp[z].by[CH_STRAND];
                         if (cx && (cx->has_r || cx->routes[R_CLAIM] > 0 || cx->routes[R_LAYER] > 0 || cx->routes[R_SCAN] > 0 || cx->routes[R_DISCOURSE] > 0)) {
-                            for (int w = 0; w < MAXOCC / 64; w++) strand_sup.w[w] |= cx->support.w[w];
+                            bit_union(st->pool, &strand_sup, &cx->support);
                         }
                         if (!bit_count_and(&strand_sup, &anchor_mask)) continue;
                     }
@@ -1249,18 +1259,17 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         Bits open_before = st->open;
         if (sel.kind == P_BOUND) {
-            bit_clear(&st->open, &sel.by[CH_STRAND]);
+            bit_clear(st->pool, &st->open, &sel.by[CH_STRAND]);
         } else if (coord_single_clause) {
-            bit_clear(&st->open, &clause_operands);
+            bit_clear(st->pool, &st->open, &clause_operands);
         } else {
-            if (scx) bit_clear(&st->open, &scx->support);
-            for (int c_ = 0; c_ < 3; c_++) bit_clear(&st->open, &sel.by[c_]);
+            if (scx) bit_clear(st->pool, &st->open, &scx->support);
+            for (int c_ = 0; c_ < 3; c_++) bit_clear(st->pool, &st->open, &sel.by[c_]);
         }
 
         int rem = lp_owed(st, &st->open, &st->open);
-        Bits rem_operand_anchors = { 0 };
-        for (int w = 0; w < MAXOCC / 64; w++)
-            rem_operand_anchors.w[w] = st->open.w[w] & (prompt_was_coordinated ? init_operand_mask.w[w] : anchor_mask.w[w]);
+        Bits rem_operand_anchors = st->open;
+        bit_intersect(st->pool, &rem_operand_anchors, prompt_was_coordinated ? &init_operand_mask : &anchor_mask);
         int open_anchors = bit_count_and(&rem_operand_anchors, &rem_operand_anchors);
         if (req->receipt_out)
             lp_program_receipt_obligations(req->receipt_out, step + 1, st, &open_before,

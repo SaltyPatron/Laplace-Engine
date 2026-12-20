@@ -13,7 +13,7 @@
 #include <limits.h>
 #include <string.h>
 
-#define MAXOCC 256
+#include "occurrences.h"
 
 /* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
 #define LP_UPOS_SLOT_ADP   1u
@@ -30,11 +30,6 @@
 #define LP_NOVELTY_DIM 64
 
 extern int lp_program_cli_times;
-
-typedef struct { uint64_t w[MAXOCC / 64]; } Bits;
-static inline void bit_set(Bits *b, int i){ if (i >= 0 && i < MAXOCC) b->w[i >> 6] |= 1ull << (i & 63); }
-static inline int bit_count_and(const Bits *a, const Bits *b){ int n = 0; for (int i = 0; i < MAXOCC / 64; i++) n += __builtin_popcountll(a->w[i] & b->w[i]); return n; }
-static inline void bit_clear(Bits *a, const Bits *b){ for (int i = 0; i < MAXOCC / 64; i++) a->w[i] &= ~b->w[i]; }
 
 enum { R_CLAIM, R_FOLLOWS, R_DISCOURSE, R_SCAN, R_CONTAIN, R_LAYER, R_KINDS };
 typedef struct {
@@ -165,10 +160,11 @@ typedef struct {
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
-    lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
-    int8_t polarity[MAXOCC];
-    lp_id role_read[MAXOCC], role_claim[MAXOCC]; double role_confidence[MAXOCC];
-    double role_lower[MAXOCC];
+    OccPool *pool;
+    lp_id *occ; int nocc; double *role; int *composed;
+    int8_t *polarity;
+    lp_id *role_read, *role_claim; double *role_confidence;
+    double *role_lower;
     Ids disc;
     size_t stored_start, stored_count;
     Ids traj; int ntraj, path_error;
@@ -181,30 +177,37 @@ typedef struct {
     Ids pass, emitted, emitted_claims, emitted_parts;
     lp_id *lang; size_t lang_cap; int nlang;
     /* SQL bigint stays 64-bit on LLP64 hosts, including in receipts. */
-    int64_t df[MAXOCC], df_max; int df_ready;
-    lp_idmap *walk_at; int *walk_visits; size_t walk_cap; uint64_t walk_steps, walk_homes; int walk_read;
+    int64_t *df, df_max; int df_ready;
+    lp_idmap **walk_visits; uint64_t walk_steps, walk_homes; int walk_read;
     lp_idmap *walk_am; struct Adj_ *walk_adj; size_t walk_acap; int walk_nadj;
-    lp_idmap *ctx[MAXOCC]; int ctx_n[MAXOCC], ctx_hub[MAXOCC]; lp_idmap *ctx_all; int ctx_total;
+    lp_vec(lp_idmap *) context_maps;
+    lp_idmap **ctx; int *ctx_n, *ctx_hub; lp_idmap *ctx_all; int ctx_total;
     lp_idmap *heads, *ctx_obs, *internal_heads;
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
-    double salience[MAXOCC], max_salience; LpSalienceRow *salience_rows; int nsalience;
-    double info_bits[MAXOCC], max_info_bits;
+    double *salience, max_salience; LpSalienceRow *salience_rows; int nsalience;
+    double *info_bits, max_info_bits;
     int64_t substrate_total;
     lp_id *owned_witness_scope;
     SpectralField spectral;
-    size_t occ_off[MAXOCC], occ_len[MAXOCC];
-    unsigned sentence[MAXOCC];
-    uint8_t occ_tier[MAXOCC], prompt_tier, key_probed[MAXOCC], key_saturated[MAXOCC];
-    int64_t df_exact[MAXOCC];
-    lp_id occ_lower[MAXOCC]; int has_occ_lower[MAXOCC];
-    uint64_t occ_mask[MAXOCC]; uint8_t has_occ_mask[MAXOCC];
-    uint8_t oov_occ[MAXOCC];
+    size_t *occ_off, *occ_len;
+    unsigned *sentence;
+    uint8_t *occ_tier, prompt_tier, *key_probed, *key_saturated;
+    int64_t *df_exact;
+    lp_id *occ_lower; int *has_occ_lower;
+    uint64_t *occ_mask; uint8_t *has_occ_mask;
+    uint8_t *oov_occ;
     /* Salience and role passes can nominate different neighbouring pairs. */
     struct { lp_id id; Bits support; } *spans;
     size_t span_cap; int nspans;
     FILE *trace_out;
 } State;
+
+void lp_program_positions(State *st, int count);
+void lp_program_positions_free(State *st);
+static inline int position_words(const State *st){
+    return st->nocc / 64 + (st->nocc % 64 != 0);
+}
 
 /* One batch indexes prompt occurrences at nonnegative positions. Negative
  * positions encode prompt (-1), discourse (-2), spans (-3-i) and then case
@@ -236,8 +239,8 @@ static inline lp_idmap *index_witness_positions(const State *st){
         WitnessPositions *entry = position_entry(map, &st->occ[i]);
         entry->exact = 1;
         if (!st->composed[i] || !(st->role[i] > 0.0) || st->polarity[i] < 0) continue;
-        bit_set(&entry->positions,i);
-        if (st->has_occ_lower[i]) bit_set(&position_entry(map,&st->occ_lower[i])->positions,i);
+        bit_set(st->pool, &entry->positions,i);
+        if (st->has_occ_lower[i]) bit_set(st->pool, &position_entry(map,&st->occ_lower[i])->positions,i);
     }
     for (int i=0; i<st->nspans; i++)
         position_entry(map,&st->spans[i].id)->span = st->spans[i].support;
@@ -266,15 +269,16 @@ static inline int tuple_support_runs(const State *st, const lp_id *target, const
          * only consume uncovered positions, in the original bit order. */
         while (left--) {
             int taken = 0, matches = 0;
-            for (int w=0; w<MAXOCC/64; w++) {
-                uint64_t remaining = entry->positions.w[w] & ~covered->w[w];
+            for (int w=0; w<position_words(st); w++) {
+                uint64_t remaining = bit_word(&entry->positions, w) & ~bit_word(covered, w);
                 if (!taken && remaining) {
-                    covered->w[w] |= remaining & (0 - remaining);
+                    bit_write(st->pool, covered, w, bit_word(covered, w) | (remaining & (0 - remaining)));
                     taken = 1;
+                    break;
                 }
-                covered->w[w] |= entry->span.w[w];
-                matches |= entry->span.w[w] != 0;
             }
+            matches = bit_count_and(&entry->span, &entry->span) != 0;
+            if (matches) bit_union(st->pool, covered, &entry->span);
             if ((taken || matches) && lp_id_eq(&key,via)) linked=1;
             if (!taken) break;
         }
@@ -326,11 +330,11 @@ static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id vi
 
 static inline int lp_owed(const State *st, const Bits *support, const Bits *open){
     double s = 0;
-    for (int w = 0; w < MAXOCC / 64; w++) {
-        uint64_t m = support->w[w] & open->w[w];
+    for (int w=0; w<position_words(st); w++) {
+        uint64_t m = bit_word(support, w) & bit_word(open, w);
         while (m) {
             int b = __builtin_ctzll(m), idx = w * 64 + b;
-            s += (idx < MAXOCC && st->role[idx] > 0.0) ? st->role[idx] : 1.0;
+            s += (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 1.0;
             m &= m - 1;
         }
     }
@@ -451,7 +455,7 @@ static inline void lp_program_index_occurrences(State *st){
             bool fresh;
             Bits *positions=lp_idmap_get(st->occurrence_keys,v?&st->occ_lower[j]:&st->occ[j],&fresh);
             if (fresh) memset(positions,0,sizeof *positions);
-            if (st->composed[j]) bit_set(positions,j);
+            if (st->composed[j]) bit_set(st->pool, positions,j);
         }
     }
 }
@@ -468,13 +472,13 @@ static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *t
     bool fresh;
     Bits *forms=lp_idmap_get(st->forms,&tuple[2],&fresh);
     if (fresh) *forms=*subject;
-    else for (int w=0; w<MAXOCC/64; w++) forms->w[w]|=subject->w[w];
+    else bit_union(st->pool, forms, subject);
 }
 static inline int lp_program_form_match(const State *st, int occurrence, const lp_id *word){
     if (lp_id_eq(&st->occ[occurrence],word) ||
         (st->has_occ_lower[occurrence] && lp_id_eq(&st->occ_lower[occurrence],word))) return 1;
     const Bits *b = st->forms ? lp_idmap_lookup(st->forms,word) : NULL;
-    return b && ((b->w[occurrence >> 6] >> (occurrence & 63)) & 1);
+    return b && bit_test(b, occurrence);
 }
 static inline int is_gloss_rel(const State *st, const lp_id *rel){
     if (!st || !rel) return 0;
@@ -558,9 +562,10 @@ static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     return !st->fw || st->role[i] >= st->fw->salience_floor;
 }
 static inline int visits(const State *st, const lp_id *id, int o){
-    if (!st->walk_at) return 0;
-    int64_t i = lp_idmap_find(st->walk_at, id);
-    return i < 0 ? 0 : st->walk_visits[(size_t)i * MAXOCC + (size_t)o];
+    if (!st->walk_visits || (unsigned)o >= (unsigned)st->nocc) return 0;
+    lp_idmap *by_id = st->walk_visits[o];
+    int64_t i = lp_idmap_find(by_id, id);
+    return i < 0 ? 0 : (int)*lp_idmap_value(by_id, (size_t)i);
 }
 static inline int beside(const State *st, int i, const lp_id *id){
     if (!st->ctx[i]) return 0;
@@ -578,12 +583,12 @@ static inline int lp_match_predicate_runs(const State *st, TupleRuns tuple, Bits
         /* Repeated contributions to the pull are order-sensitive. Only
          * membership tests are idempotent. Preserve every numeric fold. */
         size_t repeats=pull_io ? run-ends : 1;
-        while (repeats--) for (int w=0; w<MAXOCC/64; w++) {
-            for (uint64_t live=positions->w[w]; live; live&=live-1) {
+        while (repeats--) for (int w=0; w<position_words(st); w++) {
+            for (uint64_t live=bit_word(positions, w); live; live&=live-1) {
                 int j=64*w+__builtin_ctzll(live);
                 if (!(st->role[j]>0.0)) continue;
-                if (st->polarity[j]<0) { if (nsup_out) bit_set(nsup_out,j); }
-                else if (sup_out) bit_set(sup_out,j);
+                if (st->polarity[j]<0) { if (nsup_out) bit_set(st->pool, nsup_out,j); }
+                else if (sup_out) bit_set(st->pool, sup_out,j);
                 if (pull_io) *pull_io=lp_cond_parallel(*pull_io,st->role[j]);
                 hit=1;
             }
@@ -667,6 +672,7 @@ typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 void resolve_roles(State *st);
 const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
     const lp_id *ids, int n, lp_mask *masks);
+size_t lp_program_decompose(State *st, Ctx *ctx, const uint8_t *text, size_t bytes, Ref *root);
 int resolve_salience(State *st);
 void resolve_polarity(State *st);
 void contextual_salience_lift(State *st, const Field *fd);
@@ -679,7 +685,8 @@ void state_free(State *st);
 /* program_couple.c */
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
-void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon);
+void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
+                                    lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
 int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
 uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);

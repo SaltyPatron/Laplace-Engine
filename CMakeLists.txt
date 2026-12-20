@@ -32,10 +32,14 @@ set(ENGINE_QUERY_SOURCES
     src/forward/firmware.c
     src/forward/forward.c
     src/forward/program_internal.h
+    src/forward/occurrences.h
+    src/forward/occurrences.c
     src/forward/program_resolve.c
     src/forward/program_frames.c
     src/forward/program_history.c
     src/forward/program_couple.c
+    src/forward/program_joint.c
+    src/forward/program_joint.h
     src/forward/program_endpoints.c
     src/forward/program_walk.c
     src/forward/program_layer.c

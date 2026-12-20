@@ -8,27 +8,12 @@ static void init_composed_words(State *st){
     }
 }
 
-typedef struct { State *st; int next_occ; } AllSegFind;
-static void all_seg_cb(void *sink, size_t offset, size_t length, const lp_ref *value){
-    AllSegFind *f = sink;
-    State *st = f->st;
-    for (int i = f->next_occ; i < st->nocc; i++) {
-        if (lp_id_eq(&value->id, &st->occ[i])) {
-            st->occ_off[i] = offset;
-            st->occ_len[i] = length;
-            st->occ_tier[i] = value->tier;
-            f->next_occ = i + 1;
-            return;
-        }
-    }
-}
-
 /* Neighbouring anchors may enclose any number of UAX segments.
  * Keep every separator and intervening word in the content identity. */
 static void collect_spans(State *st, Bits anchors){
     int previous = -1;
     for (int i = 0; i < st->nocc; i++) {
-        if (!((anchors.w[i >> 6] >> (i & 63)) & 1)) continue;
+        if (!bit_test(&anchors, i)) continue;
         if (previous >= 0 && st->sentence[previous] == st->sentence[i]) {
             lp_id span;
             lp_id_compose(st->occ + previous, (size_t)(i - previous + 1), &span);
@@ -43,7 +28,7 @@ static void collect_spans(State *st, Bits anchors){
                 /* One match is not evidence for a second occurrence. */
                 if (!bit_count_and(&st->spans[k].support, &st->spans[k].support)) {
                     for (int j = previous; j <= i; j++)
-                        if (st->composed[j]) bit_set(&st->spans[k].support, j);
+                        if (st->composed[j]) bit_set(st->pool, &st->spans[k].support, j);
                 }
             }
         }
@@ -51,51 +36,32 @@ static void collect_spans(State *st, Bits anchors){
     }
 }
 
-/* Only the mask and alternate-frequency lookups are sets. At most one
- * original and one Unicode case variant can be inserted per occurrence. */
-static int salience_key(lp_id *keys, int *count, const lp_id *id){
-    for (int i = 0; i < *count; i++) if (lp_id_eq(&keys[i], id)) return i;
-    keys[*count] = *id;
-    return (*count)++;
-}
-
+/* Each lookup set shares exact keys. The salience input retains every
+ * position and sentence boundary, including repeated IDs. */
 int resolve_salience(State *st){
     free(st->salience_rows); st->salience_rows = NULL; st->nsalience = 0;
     st->max_salience = 0.0; st->max_info_bits = 0.0; st->substrate_total = 0; st->nspans = 0;
     st->df_ready = 0; st->df_max = 0;
-    memset(st->salience, 0, sizeof st->salience);
-    memset(st->info_bits, 0, sizeof st->info_bits);
-    memset(st->df, 0, sizeof st->df);
-    memset(st->df_exact, 0, sizeof st->df_exact);
-    memset(st->occ_off, 0, sizeof st->occ_off);
-    memset(st->occ_len, 0, sizeof st->occ_len);
-    memset(st->has_occ_lower, 0, sizeof st->has_occ_lower);
-    memset(st->occ_mask, 0, sizeof st->occ_mask);
-    memset(st->has_occ_mask, 0, sizeof st->has_occ_mask);
-    memset(st->oov_occ, 0, sizeof st->oov_occ);
+    memset(st->salience, 0, (size_t)st->nocc * sizeof *st->salience);
+    memset(st->info_bits, 0, (size_t)st->nocc * sizeof *st->info_bits);
+    memset(st->df, 0, (size_t)st->nocc * sizeof *st->df);
+    memset(st->df_exact, 0, (size_t)st->nocc * sizeof *st->df_exact);
+    memset(st->has_occ_lower, 0, (size_t)st->nocc * sizeof *st->has_occ_lower);
+    memset(st->occ_mask, 0, (size_t)st->nocc * sizeof *st->occ_mask);
+    memset(st->has_occ_mask, 0, (size_t)st->nocc * sizeof *st->has_occ_mask);
+    memset(st->oov_occ, 0, (size_t)st->nocc * sizeof *st->oov_occ);
     if (!st->pg || st->nocc <= 0) return 0;
 
     init_composed_words(st);
 
-    if (st->prompt_text && st->prompt_len > 0) {
-        AllSegFind af = { .st = st, .next_occ = 0 };
-        lp_text_segments(st->c, st->prompt_text, st->prompt_len, all_seg_cb, &af);
-        size_t ends[MAXOCC];
-        size_t count=lp_text_sentence_ends(st->c,ends,MAXOCC);
-        unsigned sentence=0;
-        for(int i=0;i<af.next_occ;i++) {
-            while (sentence<count && sentence<MAXOCC && st->occ_off[i]>=ends[sentence]) sentence++;
-            st->sentence[i]=sentence;
-        }
-    }
-
-    lp_id keys[MAXOCC * 2]; int nkeys = 0;
-    int exact[MAXOCC], lower[MAXOCC];
+    lp_idmap *forms = lp_idmap_new();
+    int *exact = lp_alloc((size_t)st->nocc * sizeof *exact);
+    int *lower = lp_alloc((size_t)st->nocc * sizeof *lower);
     for (int i = 0; i < st->nocc; i++) {
-        exact[i] = st->composed[i] ? salience_key(keys, &nkeys, &st->occ[i]) : -1;
+        exact[i] = st->composed[i] ? (int)lp_idmap_put(forms, &st->occ[i], NULL) : -1;
         lower[i] = -1;
     }
-    int nexact = nkeys;
+    int nexact = (int)lp_idmap_count(forms);
 
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
@@ -120,15 +86,20 @@ int resolve_salience(State *st){
                     }
                     lp_id lid = lp_text_decompose(st->c, lbuf, ln, NULL, NULL).id;
                     free(lbuf);
-                    if (!lp_id_eq(&lid, &st->occ[i])) lower[i] = salience_key(keys, &nkeys, &lid);
+                    if (!lp_id_eq(&lid, &st->occ[i])) lower[i] = (int)lp_idmap_put(forms, &lid, NULL);
                 }
             }
         }
     }
-    if (!nkeys) return 0;
-
+    size_t unique = lp_idmap_count(forms);
+    if (!unique || unique > INT_MAX) {
+        lp_idmap_free(forms); lp_free(exact); lp_free(lower);
+        return unique ? -1 : 0;
+    }
+    const lp_id *keys = lp_idmap_keys(forms);
+    int nkeys = (int)unique;
     int nsal = 0, nvariants = nkeys - nexact;
-    int64_t frequencies[MAXOCC * 2] = {0};
+    int64_t *frequencies = lp_zalloc(unique * sizeof *frequencies);
     /* The server already shares posting lists by ID. It needs every
      * occurrence, in order, to form neighboring pairs and normalize once. */
     LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
@@ -136,7 +107,10 @@ int resolve_salience(State *st){
         st->witness_scoped ? st->nwitness_scope : 0,
         keys + nexact, nvariants, frequencies + nexact, &nsal);
     st->trips++; st->work.db_probes++;
-    if (!rows || nsal != st->nocc) { free(rows); return -1; }
+    if (!rows || nsal != st->nocc) {
+        lp_idmap_free(forms); lp_free(exact); lp_free(lower); lp_free(frequencies);
+        free(rows); return -1;
+    }
     st->work.rows_scanned += (uint64_t)(nsal + nvariants);
     st->salience_rows = rows;
     st->nsalience = nsal;
@@ -146,7 +120,8 @@ int resolve_salience(State *st){
         if (exact[i] >= 0) frequencies[exact[i]] = rows[i].df;
     }
 
-    uint64_t masks[MAXOCC * 2]; uint8_t masked[MAXOCC * 2] = {0};
+    uint64_t *masks = lp_zalloc(unique * sizeof *masks);
+    uint8_t *masked = lp_zalloc(unique * sizeof *masked);
     /* A shared lexical union includes evidence outside a restricted view.
      * In that view only the scoped standing probes can resolve a role. */
     if (!st->witness_scoped) {
@@ -192,13 +167,15 @@ int resolve_salience(State *st){
         if (st->info_bits[i] > st->max_info_bits) st->max_info_bits = st->info_bits[i];
     }
 
+    lp_free(masks); lp_free(masked); lp_free(frequencies);
+    lp_free(exact); lp_free(lower); lp_idmap_free(forms);
     if (st->fw->multi_tier && st->max_salience > 0.0) {
         /* A declared zero floor admits every positive contribution. A prompt
          * mean would silently raise it when an unrelated word is added. */
         double thresh = st->fw->salience_floor * st->max_salience;
         Bits anchors = {0};
         for (int i = 0; i < st->nocc; i++)
-            if (st->composed[i] && st->salience[i] > 0.0 && st->salience[i] >= thresh) bit_set(&anchors, i);
+            if (st->composed[i] && st->salience[i] > 0.0 && st->salience[i] >= thresh) bit_set(st->pool, &anchors, i);
         collect_spans(st, anchors);
     }
     return 0;
@@ -213,7 +190,7 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
         if (!st->composed[i]) continue;
         if (st->oov_occ[i]) {
             st->role[i] = 1.0;
-            bit_set(&st->open, i);
+            bit_set(st->pool, &st->open, i);
             continue;
         }
         if (st->df_ready && st->df[i] <= 0) {
@@ -235,7 +212,7 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
          * policy-weighted support shared by all its possible readings.
          * The same evidence went into the role, so never add it twice. */
         if (has_upos && st->role_lower[i] > st->role[i]) st->role[i]=st->role_lower[i];
-        if (st->role[i] > 0.0) bit_set(&st->open, i);
+        if (st->role[i] > 0.0) bit_set(st->pool, &st->open, i);
     }
 }
 
@@ -360,8 +337,8 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
-    double best_score[MAXOCC];
-    int claim_cnt[MAXOCC] = {0}, any_claimed = 0;
+    double *best_score=lp_alloc((size_t)st->nocc * sizeof *best_score);
+    int *claim_cnt=lp_zalloc((size_t)st->nocc * sizeof *claim_cnt), any_claimed = 0;
     for (int r = 0; h && r < nh; r++) {
         int s = h[r].src;
         if (!h[r].claim || !h[r].stood || s < 0 || s >= nk) continue;
@@ -391,7 +368,7 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
                 st->df[i] > fw->fan || st->has_occ_mask[i]) continue;
             st->oov_occ[i] = 1;
             st->role[i] = 1.0;
-            bit_set(&st->open, i);
+            bit_set(st->pool, &st->open, i);
         }
     }
     double op_tax = fw->lambda > 0.0 ? fw->lambda : fw->salience_floor;
@@ -403,13 +380,14 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
                    !(best_score[i] > 0.0 && st->role[i] < mean_r) &&
                    (best_score[i] > 0.0 || st->salience[i] > 0.0)) {
             st->role[i] = lp_cond_parallel(st->role[i], 1.0 - op_tax);
-            bit_set(&st->open, i);
+            bit_set(st->pool, &st->open, i);
         }
     }
     memset(&st->open, 0, sizeof st->open);
     for (int i = 0; i < st->nocc; i++) {
-        if (st->composed[i] && st->role[i] > 0.0) bit_set(&st->open, i);
+        if (st->composed[i] && st->role[i] > 0.0) bit_set(st->pool, &st->open, i);
     }
+    lp_free(best_score); lp_free(claim_cnt);
 }
 
 void resolve_roles(State *st){
@@ -417,7 +395,7 @@ void resolve_roles(State *st){
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
     init_composed_words(st);
-    double mask_score[MAXOCC];
+    double *mask_score=lp_alloc((size_t)st->nocc * sizeof *mask_score);
     /* A stored lexical union may be partial and belongs to one exact
      * form. It cannot veto another attested reading of that form or of
      * its separate variant. Resolve the finite firmware vocabulary once
@@ -468,14 +446,15 @@ void resolve_roles(State *st){
     weight_roles(st, mask_score);
     free(rcands);
     memset(&st->open, 0, sizeof st->open);
-    for (int i = 0; i < st->nocc; i++) if (st->composed[i] && st->role[i] > 0.0) bit_set(&st->open, i);
+    for (int i = 0; i < st->nocc; i++) if (st->composed[i] && st->role[i] > 0.0) bit_set(st->pool, &st->open, i);
     apply_salience_roles(st, mask_score);
+    lp_free(mask_score);
 
     if (st->fw->multi_tier) {
         double mean_r = lp_mean_composed_role(st);
         Bits anchors = {0};
         for (int i = 0; i < st->nocc; i++)
-            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(&anchors, i);
+            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(st->pool, &anchors, i);
         collect_spans(st, anchors);
     }
 }
@@ -491,7 +470,7 @@ void resolve_polarity(State *st){
         st->polarity[i] = -1;
         if (st->composed[i] && st->role[i] > 0.0) {
             st->role[i] = lp_cond_parallel(st->role[i], op_tax);
-            bit_set(&st->open, i);
+            bit_set(st->pool, &st->open, i);
         }
         int scoped = 0, best_k = -1;
         double best_sc = -1.0;
@@ -506,10 +485,10 @@ void resolve_polarity(State *st){
                 if (best_k < 0 || sc > best_sc) { best_k = k; best_sc = sc; }
             }
         }
-        if (scoped > 0 && st->composed[i]) { st->role[i] = op_tax; bit_set(&st->open, i); }
+        if (scoped > 0 && st->composed[i]) { st->role[i] = op_tax; bit_set(st->pool, &st->open, i); }
         if (best_k >= 0) {
             st->role[best_k] = lp_cond_parallel(st->role[best_k], 1.0 - op_tax);
-            bit_set(&st->open, best_k);
+            bit_set(st->pool, &st->open, best_k);
         }
     }
 }
@@ -529,7 +508,7 @@ void contextual_salience_lift(State *st, const Field *fd){
         int multi = 0;
         for (int z = 0; z < fd->n && !multi; z++) {
             const Cell *x = &fd->c[z];
-            if (x->segment && x->tier >= 2 && ((x->support.w[i >> 6] >> (i & 63)) & 1) &&
+            if (x->segment && x->tier >= 2 && bit_test(&x->support, i) &&
                 bit_count_and(&x->support, &x->support) >= 2)
                 multi = 1;
         }
@@ -537,7 +516,7 @@ void contextual_salience_lift(State *st, const Field *fd){
                    ((double)st->ctx_total / (double)st->ctx_n[i]) >= st->fw->lift;
         if (multi || disc || (st->polarity[i] < 0 && st->role[i] >= mean_r)) {
             double lifted = lp_cond_parallel(st->role[i], sn > 0.0 ? sn : st->fw->lambda);
-            if (lifted > st->role[i]) { st->role[i] = lifted; bit_set(&st->open, i); }
+            if (lifted > st->role[i]) { st->role[i] = lifted; bit_set(st->pool, &st->open, i); }
         }
     }
 }
@@ -679,7 +658,8 @@ void resolve_prompt_langs(State *st, Field *fd){
         bool fresh = false;
         LangVote *lv = lp_idmap_at(votes, lp_idmap_put(votes, lid, &fresh));
         if (fresh) memset(lv, 0, sizeof *lv);
-        for (int w = 0; w < MAXOCC / 64; w++) lv->b.w[w] |= sense[i].occ.w[w] | sense[i].nocc.w[w];
+        bit_union(st->pool, &lv->b, &sense[i].occ);
+        bit_union(st->pool, &lv->b, &sense[i].nocc);
         if (sense[i].uses > 0) lv->uses += sense[i].uses;
         if (sense[i].cc > lv->max_cc) lv->max_cc = sense[i].cc;
         lv->force = lp_cond_parallel(lv->force, sense[i].force);
@@ -779,11 +759,9 @@ void resolve_prompt_langs(State *st, Field *fd){
             if (sense[i].uses > cx->best_uses) cx->best_uses = sense[i].uses;
             if (sense[i].pos > 0 && (!cx->best_pos || sense[i].pos < cx->best_pos)) cx->best_pos = sense[i].pos;
             cx->routes[R_CLAIM]++;
-            for (int w = 0; w < MAXOCC / 64; w++) {
-                cx->support.w[w] |= sense[i].occ.w[w];
-                cx->neg_support.w[w] |= sense[i].nocc.w[w];
-                cx->direct_support.w[w] |= sense[i].docc.w[w];
-            }
+            bit_union(st->pool, &cx->support, &sense[i].occ);
+            bit_union(st->pool, &cx->neg_support, &sense[i].nocc);
+            bit_union(st->pool, &cx->direct_support, &sense[i].docc);
             if (sense[i].has_r && (!cx->has_r || sense[i].cc > cx->chain_conf)) {
                 cx->r = sense[i].r;
                 cx->has_r = 1;
@@ -794,7 +772,6 @@ void resolve_prompt_langs(State *st, Field *fd){
             if (sense[i].cc > cx->chain_conf) cx->chain_conf = sense[i].cc;
             if (st->fw->walks > 0 && st->fw->steps > 0) {
                 if (!st->walk_am) st->walk_am = lp_idmap_new();
-                if (!st->walk_at) st->walk_at = lp_idmap_new();
                 bool f_s = false;
                 size_t sl_s = lp_idmap_put(st->walk_am, &sense_ids[i], &f_s);
                 if (f_s) {
@@ -837,18 +814,16 @@ void state_free(State *st){
     free(st->salience_rows);
     free(st->owned_witness_scope);
     lp_spectral_field_free(&st->spectral);
-    for (int i = 0; i < MAXOCC; i++) {
-        if (!st->ctx[i]) continue;
-        lp_idmap *m = st->ctx[i];
-        lp_idmap_free(m);
-        for (int j = i + 1; j < MAXOCC; j++) if (st->ctx[j] == m) st->ctx[j] = NULL;
-        st->ctx[i] = NULL;
-    }
+    for (size_t i=0; i<st->context_maps.n; i++) lp_idmap_free(st->context_maps.v[i]);
+    lp_vec_free(&st->context_maps);
+    lp_program_positions_free(st);
     lp_idmap_free(st->ctx_all);
     lp_idmap_free(st->ctx_obs);
     lp_idmap_free(st->heads);
-    lp_idmap_free(st->walk_at);
-    free(st->walk_visits);
+    if (st->walk_visits) {
+        for (int o=0; o<st->nocc; o++) lp_idmap_free(st->walk_visits[o]);
+        lp_free(st->walk_visits);
+    }
     lp_idmap_free(st->walk_am);
     for (int i = 0; i < st->walk_nadj; i++) free(st->walk_adj[i].h);
     free(st->walk_adj);

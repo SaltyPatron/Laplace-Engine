@@ -27,10 +27,8 @@ static void project_evidence(const State *st, Cell *value, const Cell *origin, l
     value->evidence_conf = conf;
     value->evidence_predicate = 0;
     value->lateral_hop = 0;
-    for (int w = 0; w < MAXOCC / 64; w++) {
-        value->direct_support.w[w] |= origin->lexical_support.w[w];
-        value->support.w[w] |= origin->lexical_support.w[w];
-    }
+    bit_union(st->pool, &value->direct_support, &origin->lexical_support);
+    bit_union(st->pool, &value->support, &origin->lexical_support);
 }
 
 static _Thread_local Bits LAYER_ANCHORS;
@@ -40,7 +38,7 @@ static double anchor_weight(const Bits *b){
     if (!LAYER_ST) return 0.0;
     double w = 0.0;
     for (int i = 0; i < LAYER_ST->nocc; i++) {
-        if (((b->w[i >> 6] & LAYER_ANCHORS.w[i >> 6]) >> (i & 63)) & 1) {
+        if (((bit_word(b, i >> 6) & bit_word(&LAYER_ANCHORS, i >> 6)) >> (i & 63)) & 1) {
             double sn = (LAYER_ST->max_salience > 0.0) ? lp_clamp01(LAYER_ST->salience[i] / LAYER_ST->max_salience) : 1.0;
             double ir = (LAYER_ST->max_info_bits > 0.0 && LAYER_ST->info_bits[i] > 0.0)
                 ? lp_clamp01(LAYER_ST->info_bits[i] / LAYER_ST->max_info_bits) : sn;
@@ -110,14 +108,14 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     memset(&LAYER_ANCHORS, 0, sizeof LAYER_ANCHORS);
     double mean_r = lp_mean_composed_role(st);
     for (int i = 0; i < st->nocc; i++) {
-        if (!st->composed[i] || !((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
+        if (!st->composed[i] || !bit_test(&st->open, i)) continue;
         if (lp_is_anchor_occ(st, i, mean_r))
-            bit_set(&LAYER_ANCHORS, i);
+            bit_set(st->pool, &LAYER_ANCHORS, i);
     }
     if (!bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS)) {
         for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && ((st->open.w[i >> 6] >> (i & 63)) & 1))
-                bit_set(&LAYER_ANCHORS, i);
+            if (st->composed[i] && bit_test(&st->open, i))
+                bit_set(st->pool, &LAYER_ANCHORS, i);
         }
     }
     Cell **c = malloc(sizeof(Cell *) * (size_t)(fd->n ? fd->n : 1));
@@ -266,20 +264,18 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         Bits prop_sup = sup[s], prop_nsup = nsup[s], prop_dsup = dsup[s];
         if (unattested_seg_hop) memset(&prop_dsup, 0, sizeof prop_dsup);
         if (has_pred_occ) {
-            for (int w = 0; w < MAXOCC / 64; w++) {
-                prop_sup.w[w] |= pred_sup.w[w];
-                prop_nsup.w[w] |= pred_nsup.w[w];
-                prop_dsup.w[w] |= pred_sup.w[w];
-            }
+            bit_union(st->pool, &prop_sup, &pred_sup);
+            bit_union(st->pool, &prop_nsup, &pred_nsup);
+            bit_union(st->pool, &prop_dsup, &pred_sup);
         }
         if (bit_count_and(&prop_sup, &LAYER_ANCHORS) > 0) {
-            for (int w = 0; w < MAXOCC / 64; w++) prop_sup.w[w] &= LAYER_ANCHORS.w[w];
+            bit_intersect(st->pool, &prop_sup, &LAYER_ANCHORS);
         }
         if (bit_count_and(&prop_nsup, &LAYER_ANCHORS) > 0) {
-            for (int w = 0; w < MAXOCC / 64; w++) prop_nsup.w[w] &= LAYER_ANCHORS.w[w];
+            bit_intersect(st->pool, &prop_nsup, &LAYER_ANCHORS);
         }
         if (bit_count_and(&prop_dsup, &LAYER_ANCHORS) > 0) {
-            for (int w = 0; w < MAXOCC / 64; w++) prop_dsup.w[w] &= LAYER_ANCHORS.w[w];
+            bit_intersect(st->pool, &prop_dsup, &LAYER_ANCHORS);
         }
         int active_flip = flip && bit_count_and(&prop_nsup, &LAYER_ANCHORS) > 0;
         int nary_sibling_spray = (rn.n >= 4 && (other!=0) && !lp_id_eq(&rn.relation, &vias[s]));
@@ -292,21 +288,19 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             project_evidence(st, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
         else if (!edge_lat) x->lateral_hop = 0;
-        for (int w = 0; w < MAXOCC / 64; w++) {
-            if (flip) {
-                x->support.w[w] |= prop_nsup.w[w];
-                x->neg_support.w[w] |= prop_sup.w[w];
-            } else {
-                if (is_new || first_claim || !edge_lat || x->lateral_hop) x->support.w[w] |= prop_sup.w[w];
-                x->neg_support.w[w] |= prop_nsup.w[w];
-            }
+        if (flip) {
+            bit_union(st->pool, &x->support, &prop_nsup);
+            bit_union(st->pool, &x->neg_support, &prop_sup);
+        } else {
+            if (is_new || first_claim || !edge_lat || x->lateral_hop) bit_union(st->pool, &x->support, &prop_sup);
+            bit_union(st->pool, &x->neg_support, &prop_nsup);
         }
         if (!edge_lat) {
             Bits cand_ds = flip ? prop_nsup : prop_dsup;
             int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
             int cur_da = bit_count_and(&x->direct_support, &LAYER_ANCHORS);
             if (has_pred_occ) {
-                for (int w = 0; w < MAXOCC / 64; w++) x->direct_support.w[w] |= cand_ds.w[w];
+                bit_union(st->pool, &x->direct_support, &cand_ds);
             } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > x->chain_conf) || cur_da == 0) {
                 x->direct_support = cand_ds;
             }
@@ -323,7 +317,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             bool f; HeadStat *hs = lp_idmap_at(heads_out, lp_idmap_put(heads_out, &rel, &f));
             if (f) memset(hs, 0, sizeof *hs);
             hs->strands++; hs->force = lp_cond_parallel(hs->force, conf);
-            for (int w = 0; w < MAXOCC / 64; w++) hs->support.w[w] |= prop_sup.w[w] | prop_nsup.w[w];
+            bit_union(st->pool, &hs->support, &prop_sup);
+            bit_union(st->pool, &hs->support, &prop_nsup);
         }
         if (!x->has_r || bit_count_and(&prop_sup, &LAYER_ANCHORS) > prev_anc || step_c > x->chain_conf) {
             x->r = h[r].r; x->has_r = 1; x->via = keys[s]; x->rel = rel; x->claim_id = h[r].entity;
@@ -355,21 +350,19 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 else if (first_claim_xa) { xa->layer = round; xa->lateral_hop = edge_lat; }
                 else if (!edge_lat) xa->lateral_hop = 0;
                 xa->force = lp_cond_parallel(xa->force, arg_share); xa->routes[R_LAYER]++;
-                for (int w = 0; w < MAXOCC / 64; w++) {
-                    if (flip) {
-                        xa->support.w[w] |= prop_nsup.w[w];
-                        xa->neg_support.w[w] |= prop_sup.w[w];
-                    } else {
-                        if (is_new_xa || first_claim_xa || !edge_lat || xa->lateral_hop) xa->support.w[w] |= prop_sup.w[w];
-                        xa->neg_support.w[w] |= prop_nsup.w[w];
-                    }
+                if (flip) {
+                    bit_union(st->pool, &xa->support, &prop_nsup);
+                    bit_union(st->pool, &xa->neg_support, &prop_sup);
+                } else {
+                    if (is_new_xa || first_claim_xa || !edge_lat || xa->lateral_hop) bit_union(st->pool, &xa->support, &prop_sup);
+                    bit_union(st->pool, &xa->neg_support, &prop_nsup);
                 }
                 if (!edge_lat) {
                     Bits cand_ds = flip ? prop_nsup : prop_dsup;
                     int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
                     int cur_da = bit_count_and(&xa->direct_support, &LAYER_ANCHORS);
                     if (has_pred_occ) {
-                        for (int w = 0; w < MAXOCC / 64; w++) xa->direct_support.w[w] |= cand_ds.w[w];
+                        bit_union(st->pool, &xa->direct_support, &cand_ds);
                     } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > xa->chain_conf) || cur_da == 0) {
                         xa->direct_support = cand_ds;
                     }
@@ -565,13 +558,14 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         lx_c->force = lp_cond_parallel(lx_c->force, step_fo);
                         if (lx_uses[r] > lx_c->best_uses) lx_c->best_uses = (int64_t)lx_uses[r];
                         lx_c->routes[R_LAYER]++;
-                        for (int w = 0; w < MAXOCC / 64; w++) {
-                            if (is_new_lx || first_claim_lx || !single_anc_synonym || lx_c->lateral_hop)
-                                lx_c->support.w[w] |= csup[ci].w[w] & LAYER_ANCHORS.w[w];
+                        if (is_new_lx || first_claim_lx || !single_anc_synonym || lx_c->lateral_hop) {
+                            Bits selected = csup[ci];
+                            bit_intersect(st->pool, &selected, &LAYER_ANCHORS);
+                            bit_union(st->pool, &lx_c->support, &selected);
                         }
                         if (!single_anc_synonym) {
-                            Bits cand_ds = { 0 };
-                            for (int w = 0; w < MAXOCC / 64; w++) cand_ds.w[w] = cdsup[ci].w[w] & LAYER_ANCHORS.w[w];
+                            Bits cand_ds = cdsup[ci];
+                            bit_intersect(st->pool, &cand_ds, &LAYER_ANCHORS);
                             int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
                             int cur_da = bit_count_and(&lx_c->direct_support, &LAYER_ANCHORS);
                             if (new_da > cur_da || cur_da == 0) lx_c->direct_support = cand_ds;
@@ -873,7 +867,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
 
     for (int j = 0; j < st->nocc && nr < LP_SPEC_MAX_NODES; j++) {
         if (!st->composed[j] || !(st->role[j] > 0.0)) continue;
-        if (!((st->open.w[j >> 6] >> (j & 63)) & 1)) continue;
+        if (!bit_test(&st->open, j)) continue;
         bool fresh = false;
         size_t sl = lp_idmap_put(raw_map, &st->occ[j], &fresh);
         if (fresh) {
@@ -889,13 +883,13 @@ void lp_spectral_field_build(State *st, const Field *fd){
         memset(&LAYER_ANCHORS, 0, sizeof LAYER_ANCHORS);
         double mean_r = lp_mean_composed_role(st);
         for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i] || !((st->open.w[i >> 6] >> (i & 63)) & 1)) continue;
-            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(&LAYER_ANCHORS, i);
+            if (!st->composed[i] || !bit_test(&st->open, i)) continue;
+            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(st->pool, &LAYER_ANCHORS, i);
         }
         if (!bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS)) {
             for (int i = 0; i < st->nocc; i++) {
-                if (st->composed[i] && ((st->open.w[i >> 6] >> (i & 63)) & 1))
-                    bit_set(&LAYER_ANCHORS, i);
+                if (st->composed[i] && bit_test(&st->open, i))
+                    bit_set(st->pool, &LAYER_ANCHORS, i);
             }
         }
         LAYER_ST = st;
@@ -946,11 +940,11 @@ void lp_spectral_field_build(State *st, const Field *fd){
                 }
             }
             for (int j = 0; j < st->nocc; j++) {
-                if (!st->composed[j] || !((st->open.w[j >> 6] >> (j & 63)) & 1)) continue;
+                if (!st->composed[j] || !bit_test(&st->open, j)) continue;
                 int64_t ij = lp_idmap_find(raw_map, &st->occ[j]);
                 if (ij < 0 || ij >= nr || (int)ij == r) continue;
-                int has_dir = ((x->direct_support.w[j >> 6] >> (j & 63)) & 1) != 0;
-                int has_sup = ((x->support.w[j >> 6] >> (j & 63)) & 1) != 0;
+                int has_dir = bit_test(&x->direct_support, j) != 0;
+                int has_sup = bit_test(&x->support, j) != 0;
                 if (has_dir || has_sup) {
                     double g = lp_cond_series(st->role[j], x->force);
                     if (!has_dir || x->lateral_hop) g = lp_cond_series(g, lam);
@@ -961,7 +955,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
             }
         }
         for (int j = 0; j < st->nocc; j++) {
-            if (!st->composed[j] || !((st->open.w[j >> 6] >> (j & 63)) & 1)) continue;
+            if (!st->composed[j] || !bit_test(&st->open, j)) continue;
             int64_t ij = lp_idmap_find(raw_map, &st->occ[j]);
             if (ij < 0 || ij >= nr || (int)ij == r) continue;
             if (fw && fw->walks > 0 && fw->steps > 0) {

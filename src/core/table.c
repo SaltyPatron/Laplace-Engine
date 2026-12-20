@@ -466,15 +466,19 @@ static void text_occurrence(void *sink, size_t offset, size_t length, const lp_r
     if (parts->count < parts->cap) parts->out[parts->count] = value->id;
     parts->count++;
 }
-Ref text_occurrences(Ctx *c, const uint8_t *s, size_t n, lp_id *out, size_t cap, size_t *count){
+Ref text_visit(Ctx *c, const uint8_t *s, size_t n, lp_text_segment_fn visit, void *sink){
     /* Native owns the canonical UAX #29 tree. A worker or byte-window boundary
      * must never introduce a second text decomposition or change its ID. */
-    TextOccurrences parts = { out, cap, 0 };
-    Ref r = lp_text_decompose_segments(c, s, n, compose_sink, NULL,
-        count ? text_occurrence : NULL, &parts); r.said = 0;
-    if (count) *count = parts.count;
+    Ref r = lp_text_decompose_segments(c, s, n, compose_sink, NULL, visit, sink);
+    r.said = 0;
     static const lp_id absent = {{0}};
     if (n && lp_id_eq(&r.id,&absent)) { input_error_prefix(); fputs("invalid scalar content has no canonical text entity\n",stderr); exit(1); }
+    return r;
+}
+Ref text_occurrences(Ctx *c, const uint8_t *s, size_t n, lp_id *out, size_t cap, size_t *count){
+    TextOccurrences parts = { out, cap, 0 };
+    Ref r = text_visit(c, s, n, count ? text_occurrence : NULL, &parts);
+    if (count) *count = parts.count;
     return r;
 }
 Ref text_ref(Ctx *c, const uint8_t *s, size_t n){

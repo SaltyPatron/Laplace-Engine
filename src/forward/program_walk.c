@@ -25,7 +25,6 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
     const Firmware *fw=st->fw;
     if (!fw->walks || !fw->steps || nk<=0) return;
     if (!st->walk_am) st->walk_am=lp_idmap_new();
-    if (!st->walk_at) st->walk_at=lp_idmap_new();
     int *slot=lp_alloc((size_t)nk*sizeof *slot);
     int added=0;
     for (int e=0;e<nk;e++){
@@ -138,7 +137,8 @@ static void index_slots(const State *st, SlotIndex *slots){
 
 void lp_program_walk(State *st, int from, int to){
     const Firmware *fw = st->fw; if (fw->walks <= 0 || fw->steps <= 0) return;
-    int org[MAXOCC], no = 0;
+    if (to<=from) return;
+    int *org = lp_alloc((size_t)(to-from)*sizeof *org), no = 0;
     double mean_r = lp_mean_composed_role(st);
     for (int i = from; i < to; i++) {
         if (st->composed[i] && !st->ctx_hub[i] &&
@@ -146,15 +146,15 @@ void lp_program_walk(State *st, int from, int to){
             org[no++] = i;
     }
     if (!no) for (int i = from; i < to; i++) if (st->composed[i] && !st->ctx_hub[i] && st->role[i] > 0.0) org[no++] = i;
-    if (!no) return;
+    if (!no) { lp_free(org); return; }
     int W=fw->walks;
-    if (W>INT_MAX/no) { st->path_error=1; return; }
+    if (W>INT_MAX/no) { lp_free(org); st->path_error=1; return; }
     int nw=no*W;
     lp_id *pos=lp_alloc(sizeof *pos*(size_t)nw);
     uint8_t *moved=lp_alloc((size_t)nw);
     for (int i=0;i<nw;i++) pos[i]=st->occ[org[i/W]];
     if (!st->walk_am) st->walk_am=lp_idmap_new();
-    if (!st->walk_at) st->walk_at=lp_idmap_new();
+    if (!st->walk_visits) st->walk_visits=lp_zalloc((size_t)st->nocc*sizeof *st->walk_visits);
     int lanes=omp_get_max_threads();
     if (lanes>nw) lanes=nw;
     int *tags=lp_zalloc((size_t)nw*sizeof *tags);
@@ -229,21 +229,26 @@ void lp_program_walk(State *st, int from, int to){
             tags[i]=x->h[lo].tag;
             moved[i]=1;
         }
-        for (int i=0;i<nw;i++){
-            if (!moved[i]) { st->walk_homes++; continue; }
-            st->walk_steps++;
-            bool fresh;
-            size_t vi=lp_idmap_put(st->walk_at,pos+i,&fresh);
-            if (fresh){
-                size_t old=st->walk_cap;
-                lp_reserve((void **)&st->walk_visits,&st->walk_cap,(vi+1)*MAXOCC,sizeof(int));
-                memset(st->walk_visits+old,0,(st->walk_cap-old)*sizeof(int));
+        /* One owner per occurrence. Only destinations actually reached use
+         * storage, including distinct origins with the same starting ID. */
+        uint64_t hits=0;
+        int owners=lanes<no ? lanes : no;
+        #pragma omp parallel for num_threads(owners) schedule(static) reduction(+:hits)
+        for (int j=0;j<no;j++){
+            lp_idmap **counts=st->walk_visits+org[j];
+            for (int i=j*W;i<(j+1)*W;i++){
+                if (!moved[i]) continue;
+                if (!*counts) *counts=lp_idmap_new();
+                size_t at=lp_idmap_put(*counts,pos+i,NULL);
+                (*lp_idmap_value(*counts,at))++;
+                hits++;
             }
-            st->walk_visits[vi*MAXOCC+(size_t)org[i/W]]++;
         }
+        st->walk_steps+=hits;
+        st->walk_homes+=(uint64_t)nw-hits;
     }
     for (size_t i=0;i<slots.rows.n;i++) lp_free(slots.rows.v[i].h);
     lp_vec_free(&slots.rows);
     lp_strmap_free(slots.by_slot);
-    lp_free(tags); lp_free(moved); lp_free(pos);
+    lp_free(org); lp_free(tags); lp_free(moved); lp_free(pos);
 }

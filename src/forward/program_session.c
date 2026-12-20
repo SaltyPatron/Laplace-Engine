@@ -127,7 +127,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
 }
 
 static int receipt_bit(const Bits *b, int i){
-    return (int)((b->w[i >> 6] >> (i & 63)) & 1u);
+    return (int)bit_test(b, i);
 }
 
 /* Occurrence indices preserve repeated uses of one ID. No text lookup or extra probe. */
@@ -144,7 +144,7 @@ void lp_program_receipt_watch(const LpForwardRequest *req, const State *st, cons
     Bits anchors = {0};
     for (int i = 0; i < st->nocc; i++)
         if (receipt_bit(&st->open,i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st,i,mean))
-            bit_set(&anchors,i);
+            bit_set(st->pool, &anchors,i);
     fprintf(R,"{\"event\":\"watch\",\"stage\":\"%s\",\"round\":%d,\"languages\":%d,"
               "\"probes\":%llu,\"anchors\":[",stage,round,st->nlang,(unsigned long long)st->work.db_probes);
     int comma = 0;

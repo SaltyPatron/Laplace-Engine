@@ -42,6 +42,20 @@ static void standings_of(PGconn *pg,Hold *holds,int count){
     }
     args_free(&args);free(links);lp_idmap_free(wanted);
 }
+static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout);
+Hold *joint_holders(PGconn *pg,const lp_id *keys,int nkeys,int kinds,
+                    const lp_id *witnesses,int nwitnesses,int scoped,int *nout){
+    *nout=0;
+    if(nkeys<2 || (scoped && nwitnesses<=0))return NULL;
+    Args args={0};
+    arg_ids(&args,keys,(size_t)nkeys);
+    arg_i16(&args,(int16_t)kinds);
+    if(scoped)arg_ids(&args,witnesses,(size_t)nwitnesses);
+    else arg_null(&args);
+    PGresult *rows=db_call(pg,LP_SQL_JOINT_HOLDERS,&args);
+    args_free(&args);
+    return unpack_holders(pg,rows,nkeys,2,1,NULL,nout);
+}
 static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int each,int standing,
                             const lp_id *required,int cap,int kinds,int endpoint,
                             const lp_id *witnesses,int nwitnesses,int scoped,int *hub,int *nout){
@@ -66,6 +80,10 @@ static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int
             rows=db_call(pg,standing?LP_SQL_HOLDERS_WITH_STANDINGS:LP_SQL_HOLDERS,&args);
         }
     }
+    args_free(&args);
+    return unpack_holders(pg,rows,nkeys,each,standing,hub,nout);
+}
+static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout){
     lp_vec(Hold) out={0};
     for(int row=0;row<PQntuples(rows);row++){
         int ordinal=each?(int)col_i64(rows,row,0):0;
@@ -84,7 +102,7 @@ static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int
         }
         lp_push(&out,hold);
     }
-    PQclear(rows);args_free(&args);
+    PQclear(rows);
     if(out.n>1)lp_sort(out.v,out.n,sizeof(Hold),hold_order);
     if(!each && standing && out.n)standings_of(pg,out.v,(int)out.n);
     *nout=(int)out.n;return out.v;

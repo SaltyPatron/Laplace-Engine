@@ -32,12 +32,25 @@ static void test_history_segments(lp_text *text){
     assert(lp_text_id(text,first,strlen(first),&id) && eq(id,root));
     assert(words.n && words.v[0].sentence==0 && words.v[words.n-1].sentence==1);
     size_t before=words.n;
-    char repeated[6*(MAXOCC+1)+1];
-    for (size_t i=0;i<MAXOCC+1;i++) memcpy(repeated+6*i,"Aster ",6);
+    enum { repetitions=257 };
+    char repeated[6*repetitions+1];
+    for (size_t i=0;i<repetitions;i++) memcpy(repeated+6*i,"Aster ",6);
     repeated[sizeof repeated-1]=0;
     root=lp_program_frame_message(text,&words,(const uint8_t *)repeated,strlen(repeated),1);
     assert(lp_text_id(text,repeated,strlen(repeated),&id) && eq(id,root));
-    assert(words.n==before+2*(MAXOCC+1));
+    assert(words.n==before+2*(repetitions));
+    State *current=calloc(1,sizeof *current);
+    Ref turn;
+    assert(lp_program_decompose(current,text,(const uint8_t *)repeated,strlen(repeated),&turn)==words.n-before);
+    assert(eq(turn.id,root));
+    for (int i=0;i<current->nocc;i++){
+        const FrameWord *w=&words.v[before+(size_t)i];
+        assert(eq(current->occ[i],w->id) && current->occ_len[i]==w->len);
+        assert((const uint8_t *)repeated+current->occ_off[i]==w->bytes);
+        assert(current->sentence[i]==w->sentence);
+    }
+    lp_program_positions_free(current);
+    free(current);
     for (size_t i=before;i<words.n;i+=2) {
         const FrameWord *w=&words.v[i];
         assert(w->message==1 && w->sentence==0 && w->len==5);
@@ -86,6 +99,7 @@ static void test_session_projection(lp_text *text){
     lp_program_frame_input_free(&projected);
     lp_program_history_free(cache);
     lp_vec_free(&st->disc);
+    lp_program_positions(st,66);
     st->nocc=3;
     st->occ[0]=response; st->occ[1]=control; st->occ[2]=response;
     st->composed[0]=st->composed[1]=st->composed[2]=1;
@@ -129,9 +143,10 @@ static void test_session_projection(lp_text *text){
     Bits packed_covered;
     assert(tuple_support(st,&st->prompt,&response,adjacent,4,&covered));
     assert(tuple_support_runs(st,&st->prompt,&response,tuple_packed(packed),&packed_covered));
-    assert(!memcmp(&covered,&packed_covered,sizeof covered));
+    assert(bit_equal(&covered,&packed_covered));
     assert(packed_covered.w[0]==3 && packed_covered.w[1]==2);
     lp_idmap_free(st->witness_positions);
+    lp_program_positions_free(st);
     free(st);
     puts("[PASS] Stored roots exclude framing and preserve repeated occurrences, boundaries and polarity");
 }
@@ -185,12 +200,49 @@ static void test_publication_masks(void){
     printf("[PASS] %zu highway banks and %zu publication slot comparisons\n",hw->nbanks,comparisons);
 }
 
+static void test_occurrence_sets(void){
+    /* Include multiple word boundaries and a sparse far-away occurrence.
+     * Derive membership independently and verify value copies in both directions. */
+    const int sizes[]={1,63,64,65,127,128,129,255,256,257,1025,65537};
+    for (size_t k=0;k<sizeof sizes/sizeof sizes[0];k++) {
+        int n=sizes[k], count=0;
+        OccPool *pool=occ_pool_new();
+        Bits a={0},b={0},reversed={0};
+        for (int i=0;i<n;i++) {
+            if (i%3==0) bit_set(pool,&a,i);
+            if (i%5==0) bit_set(pool,&b,i);
+            if (i%15==0) count++;
+        }
+        for (int i=n-1;i>=0;i--) if (i%3==0) bit_set(pool,&reversed,i);
+        assert(bit_equal(&a,&reversed));
+        assert(bit_count_and(&a,&b)==count);
+        Bits both=a,either=b,only=a;
+        bit_union(pool,&either,&a);
+        bit_intersect(pool,&both,&b);
+        bit_clear(pool,&only,&b);
+        for (int i=0;i<n;i++) {
+            assert(bit_test(&a,i)==(i%3==0));
+            assert(bit_test(&b,i)==(i%5==0));
+            assert(bit_test(&both,i)==(i%15==0));
+            assert(bit_test(&either,i)==(i%3==0 || i%5==0));
+            assert(bit_test(&only,i)==(i%3==0 && i%5!=0));
+        }
+        bit_union(pool,&only,&both);
+        assert(bit_equal(&only,&a));
+        bit_set(pool,&only,INT_MAX-1);
+        assert(!bit_test(&a,INT_MAX-1) && bit_test(&only,INT_MAX-1));
+        bit_clear(pool,&only,&a);
+        assert(bit_count_and(&only,&only)==1);
+        occ_pool_free(pool);
+    }
+}
 static void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *text = lp_text_new(T0);
     State *state = calloc(1, sizeof *state);
     Firmware *fw = calloc(1, sizeof *fw);
     assert(hw && text && state && fw);
+    lp_program_positions(state,5);
     Args wide={0};
     for (int i=0;i<257;i++) arg_i32(&wide,i);
     assert(wide.n==257);
@@ -275,6 +327,31 @@ static void test_predicate_policy(void){
         fw->walk_fan=saved;
         walk_seed_holds(walk,input,2,h,7,hub);
         assert(walk->walk_read==2 && walk->walk_adj[0].n==4 && walk->walk_adj[0].h[3].cumulative==mass);
+        /* Disjoint origins, including a repeated ID beyond the old array.
+         * Each packed edge has exactly one reachable destination. */
+        lp_program_positions(walk,514);
+        int previous_steps=fw->steps;
+        double previous_restart=fw->restart;
+        fw->steps=1;
+        fw->restart=0;
+        const int sources[]={0,256,513};
+        for (int j=0;j<3;j++) {
+            int i=sources[j];
+            walk->occ[i]=input[j%2];
+            walk->role[i]=1;
+            walk->composed[i]=1;
+        }
+        lp_program_walk(walk,0,walk->nocc);
+        assert(walk->walk_steps==3u*fw->walks && !walk->walk_homes);
+        for (int j=0;j<3;j++) {
+            int i=sources[j];
+            assert(visits(walk,&input[1-j%2],i)==fw->walks);
+            assert(!visits(walk,&input[j%2],i));
+            assert(lp_idmap_count(walk->walk_visits[i])==1);
+        }
+        assert(!walk->walk_visits[255] && !visits(walk,&input[1],255));
+        fw->steps=previous_steps;
+        fw->restart=previous_restart;
         state_free(walk);
     }
     for (size_t k = 0; k < sizeof labels / sizeof labels[0]; k++) {
@@ -347,7 +424,7 @@ static void test_predicate_policy(void){
     assert(lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
     state->sentence[4] = 1;
     state->composed[4] = 1;
-    bit_set(&state->open, 4);
+    bit_set(state->pool, &state->open, 4);
     assert(!lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
     state->open = (Bits){0};
     assert(lp_program_prompt_anchors_coordinated(state, hw, 0, 3));
@@ -360,8 +437,8 @@ static void test_predicate_policy(void){
     Field field = {0};
     Cell *candidate = cell(&field, &v[2]);
     Bits anchors = {0};
-    bit_set(&anchors, 0);
-    bit_set(&anchors, 3);
+    bit_set(state->pool, &anchors, 0);
+    bit_set(state->pool, &anchors, 3);
     state->open = anchors;
     state->occ[0] = v[0];
     state->occ[3] = lp_text_decompose(text, (const uint8_t *)"property", 8, NULL, NULL).id;
@@ -372,7 +449,7 @@ static void test_predicate_policy(void){
     Prop proposal = { .kind=P_CHAIN, .id=v[2], .occ=-1, .grounds=1 };
     lp_id rel = lp_text_decompose(text, (const uint8_t *)"another", 7, NULL, NULL).id;
     Bits single = {0};
-    bit_set(&single,0);
+    bit_set(state->pool, &single,0);
     candidate->claim_id = rel;
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, single));
     proposal.chain_claim = rel;
@@ -393,29 +470,29 @@ static void test_predicate_policy(void){
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
     state->polarity[3]=-1;
     assert(!lp_program_joint_proposals(state,&field,&proposal,1,single));
-    bit_set(&candidate->support,3);
+    bit_set(state->pool, &candidate->support,3);
     assert(lp_program_joint_proposals(state,&field,&proposal,1,single));
-    bit_set(&candidate->neg_support,3);
+    bit_set(state->pool, &candidate->neg_support,3);
     assert(!lp_program_joint_proposals(state,&field,&proposal,1,single));
     candidate->support=candidate->neg_support=(Bits){0};
     state->polarity[3]=1;
     /* A lower-salience question still needs evidence at its own
      * occurrence. Neither a repeated handle nor pooled support suffices. */
     state->occ[4] = state->occ[0];
-    bit_set(&state->open, 4);
+    bit_set(state->pool, &state->open, 4);
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
-    bit_set(&candidate->direct_support, 4);
+    bit_set(state->pool, &candidate->direct_support, 4);
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
-    bit_set(&candidate->evidence_support, 4);
+    bit_set(state->pool, &candidate->evidence_support, 4);
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     state->open = anchors;
     state->composed[4] = 0;
     state->sentence[4] = 0;
     candidate->evidence_conf = 0;
     candidate->traj_votes = 2;
-    bit_set(&candidate->trajectory_support, 0);
+    bit_set(state->pool, &candidate->trajectory_support, 0);
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
-    bit_set(&candidate->trajectory_support, 3);
+    bit_set(state->pool, &candidate->trajectory_support, 3);
     /* Two shared containers still do not establish a relation. */
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     proposal = (Prop){ .kind=P_FOLLOW, .id=v[0], .occ=-1, .grounds=1, .cont=4 };
@@ -1791,6 +1868,7 @@ int main(int argc, char **argv){
         return test_abi_export_scope(&abi);
     }
     if (policy_only) {
+        test_occurrence_sets();
         test_predicate_policy();
         test_publication_masks();
         return 0;
