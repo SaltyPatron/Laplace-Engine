@@ -44,6 +44,8 @@ typedef struct {
     char negate[FW_NAMES][96], negate_relation[FW_NAMES][96], scope_stop[FW_NAMES][96]; int nnegate, nnegate_relation, nscope_stop;
     char only_predicate[FW_NAMES][96]; int nonly_predicate;
     char frame[FB_COUNT][96]; int nframe;
+    char agreement[FW_NAMES][96]; int nagreement;
+    lp_id agreement_ids[FW_NAMES];
     char internal_bank[FW_NAMES][96]; int ninternal_bank;
     char prevalence[96]; int prevalence_pair;      /* prevalence_pair: the count is of the pair [word, concept] itself */                              /* the relation by which a source counts a word's concepts (a tagged corpus): the prior of a fork */   /* when any is named, only strands whose relation is one of these are read: one head, or a few, alone */
     struct { int what, n; } take[FW_TAKES]; int ntake; /* a pull's steps, in order */
@@ -125,6 +127,8 @@ typedef struct LpForwardRequest {
     const lp_envelope *envelope;
     const lp_id       *discourse;
     size_t             ndiscourse;
+    const char *const *prior_messages; /* borrowed, one intact message per entry */
+    size_t             nprior_messages;
     FILE              *trace_out;
     FILE              *receipt_out;
     void             (*on_step)(void *ctx, int step, const char *kind, const lp_id *id, const char *text, double grounds, int continuity, double confidence);

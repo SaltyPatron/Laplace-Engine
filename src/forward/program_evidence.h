@@ -9,6 +9,21 @@ typedef struct {
     size_t bridge; /* one-based index, zero for a direct claim */
 } Strand;
 typedef struct { Strand source, peer; } LexicalBridge;
+typedef struct {
+    lp_id id, role, role_claim;
+    double confidence, lower;
+    lp_mask mask;
+    const uint8_t *bytes;
+    size_t len, message, sentence;
+    int composed, polarity, tier, interrogative;
+} FrameWord;
+typedef lp_vec(FrameWord) FrameWords;
+typedef struct {
+    FrameWords words;
+    Ids roots;
+    lp_vec(char *) owned;
+    int current;
+} FrameInput;
 typedef lp_vec(Strand) Strands;
 typedef struct {
     const Strand *label, *role, *class_link, *mapping;
@@ -16,6 +31,7 @@ typedef struct {
 } RolePath;
 typedef struct {
     State *st;
+    FrameWord *words;
     const lp_id *schema;
     const lp_bank *upos;
     const lp_highway *hw;
@@ -25,6 +41,9 @@ typedef struct {
     lp_vec(RolePath) roles;
     int exhausted, saturated;
 } Evidence;
+lp_id lp_program_frame_message(lp_text *,FrameWords *,const uint8_t *,size_t,size_t);
+int lp_program_frame_input(Evidence *,const LpForwardRequest *,int,FrameInput *);
+void lp_program_frame_input_free(FrameInput *);
 
 static inline int eq(lp_id a, lp_id b){ return lp_id_eq(&a, &b); }
 static inline int missing(lp_id id){ return eq(id, (lp_id){{0}}); }
@@ -44,9 +63,10 @@ static inline int allowed(const Evidence *e, lp_id rel){
 }
 static inline int tag(const Evidence *e, int i, unsigned slot){
     const lp_tier0_record *r = lp_highway_at(e->hw, e->upos->list, slot);
-    return r && eq(e->st->role_read[i], r->id);
+    return r && eq(e->words ? e->words[i].role : e->st->role_read[i], r->id);
 }
 static inline int possible(const Evidence *e, int i, unsigned slot){
+    if (e->words) return tag(e,i,slot) || lp_mask_has(e->words[i].mask,e->upos,slot);
     return tag(e, i, slot) || (e->st->has_occ_mask[i] && lp_mask_has(e->st->occ_mask[i], e->upos, slot));
 }
 static inline int room(Evidence *e){

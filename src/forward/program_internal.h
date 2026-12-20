@@ -484,8 +484,15 @@ typedef struct {
 
 /* A projection from an attested construction keeps the local participant
  * distinct from the corpus example. No new testimony is written. */
-typedef struct { int active, ordinal; Prop proposal; const char *reason; } FrameProjection;
-FrameProjection lp_program_frames(State *, FILE *);
+typedef struct {
+    int active, ordinal;
+    Prop proposal;
+    const char *reason;
+    char *prior_answer;
+    size_t prior_length;
+} FrameProjection;
+FrameProjection lp_program_frames(State *, const LpForwardRequest *, int stored, FILE *);
+void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;
 typedef struct { int ncand, choice, level, capped; double score; } Bind;

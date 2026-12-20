@@ -33,6 +33,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_internal.h
     src/forward/program_resolve.c
     src/forward/program_frames.c
+    src/forward/program_history.c
     src/forward/program_couple.c
     src/forward/program_layer.c
     src/forward/program_activity.c

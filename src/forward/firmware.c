@@ -150,6 +150,14 @@ static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap,
                 if (!rc && fw.nframe != FB_COUNT)
                     rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires %d vocabulary operands\n", fw.path, line, FB_COUNT);
             }
+        } else if (!strcmp(tok, "agreement")) {
+            if (in != FW_PULL || !fw.nframe || fw.nagreement)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: declare agreement once after frames under for pull\n", fw.path, line);
+            else {
+                rc = names_chk(fw.agreement, &fw.nagreement, FW_NAMES, fw.path, line, err, err_cap);
+                if (!rc && (!fw.nagreement || fw.nagreement%2))
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: agreement requires attribute and value pairs\n", fw.path, line);
+            }
         } else if (!strcmp(tok, "internal")) {
             v = strtok(NULL, " \t\r\n");
             if (in != FW_PULL || !v || strcmp(v, "bank"))
@@ -446,6 +454,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     }
     for (int i = 0; !rc && i < fw->nframe; i++)
         rc = firmware_name_chk(c, fw, fw->frame[i], &fw->id.frame[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nagreement; i++)
+        rc = firmware_name_chk(c, fw, fw->agreement[i], &fw->agreement_ids[i], err, err_cap);
     for (int i = 0; i < fw->nrefuse_predicate; i++) fw->id.refuse[i] = NAMED(fw->refuse_predicate[i]);
     for (int i = 0; i < fw->nonly_predicate; i++) fw->id.only[i] = NAMED(fw->only_predicate[i]);
     for (int i = 0; i < fw->nrefuse_witness; i++) fw->id.refuse_witness[i] = NAMED(fw->refuse_witness[i]);
@@ -562,6 +572,8 @@ int cmd_firmware(int argc, char **argv){
         putchar(']'); }
     fputs("],\"frames\":[", stdout);
     for (int i = 0; i < fw.nframe; i++) { if (i) putchar(','); lp_fput_json(stdout, fw.frame[i]); }
+    fputs("],\"agreement\":[", stdout);
+    for (int i = 0; i < fw.nagreement; i++) { if (i) putchar(','); lp_fput_json(stdout, fw.agreement[i]); }
     fputs("],\"elect\":[", stdout);
     for (int i = 0; i < fw.nelect; i++) { if (i) putchar(','); lp_fput_json(stdout, lp_election_key[fw.elect[i]]); }
     fputs("],\"internal_banks\":[", stdout);

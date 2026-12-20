@@ -439,7 +439,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             if (!grounded_i) ungrounded_oov = 1;
         }
-        projection = lp_program_frames(st, req->receipt_out);
+        projection = lp_program_frames(st,req,!req->ndiscourse && nturn>0,req->receipt_out);
         double t_lay0 = now();
         for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && can_spend_probes(st, 2); round++) {
             lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
@@ -1102,7 +1102,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             /* Only the UAX occurrence that supplied the answer may echo. This
              * works for a novel name without asking the DB to render an OOV ID. */
             int i = sel.occ;
-            if (i >= 0 && i < st->nocc && req->prompt_text && st->occ_len[i] &&
+            if (projection.prior_answer) {
+                lp_id checked;
+                tl=projection.prior_length;
+                if (lp_text_id(st->c,projection.prior_answer,tl,&checked) && lp_id_eq(&realize_id,&checked)) {
+                    tx=projection.prior_answer;
+                    projection.prior_answer=NULL;
+                }
+            } else if (i >= 0 && i < st->nocc && req->prompt_text && st->occ_len[i] &&
                 st->occ_off[i] < req->prompt_len && st->occ_len[i] <= req->prompt_len - st->occ_off[i] &&
                 lp_id_eq(&realize_id, &st->occ[i])) {
                 const char *bytes = (const char *)req->prompt_text + st->occ_off[i];
@@ -1295,6 +1302,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         disposition = bit_count_and(&st->open, &st->open) ? "open: obligations remain" : "complete: every obligation is grounded";
     }
+    free(projection.prior_answer);
     lp_idmap_free(skipped); lp_idmap_free(distances); lp_free(nx0);
     free(basis_raw);
     free(basis_Q);

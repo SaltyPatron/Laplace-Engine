@@ -315,6 +315,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
 
     pthread_mutex_lock(&h->mu);
     Ids disc = {0};
+    lp_vec(const char *) prior={0};
     /* Each segment consumes at least one byte. Reserve enough for a full
      * message, keeping order and duplicates until the indexed lookup. */
     size_t messages = req->messages ? req->nmessages : 0;
@@ -327,6 +328,9 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
             text = m->content;
         }
         if (!text || !*text) continue;
+        if (i<messages && last_user_idx>=0 && i<(size_t)last_user_idx &&
+            (!strcmp(req->messages[i].role,"user") || !strcmp(req->messages[i].role,"assistant")))
+            lp_push(&prior,text);
         size_t bytes = strlen(text), got = 0;
         lp_vec_reserve(&disc, disc.n + bytes);
         text_occurrences(CTX[0], (const uint8_t *)text, bytes, disc.v + disc.n, bytes, &got);
@@ -337,6 +341,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         pthread_mutex_unlock(&h->mu);
         free(fw);
         lp_vec_free(&disc);
+        lp_vec_free(&prior);
         out->status_code = 1;
         snprintf(out->error, sizeof out->error, "no database connection");
         snprintf(out->disposition, sizeof out->disposition, "error: offline");
@@ -365,6 +370,8 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .envelope = &env,
         .discourse = disc.v,
         .ndiscourse = disc.n,
+        .prior_messages = prior.v,
+        .nprior_messages = prior.n,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
         .trace_out = (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
@@ -415,6 +422,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     pthread_mutex_unlock(&h->mu);
     free(fw);
     lp_vec_free(&disc);
+    lp_vec_free(&prior);
     out->status_code = rc;
     out->firmware_id = fres.firmware_id;
     out->program_id = fres.program_id;

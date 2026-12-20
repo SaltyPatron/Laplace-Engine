@@ -1,5 +1,6 @@
 #include "forward/query.h"
 #include "forward/program_internal.h"
+#include "forward/program_evidence.h"
 #include "forward/ooda.h"
 #include "forward/engine_abi.h"
 #include "chess/chess_rules.h"
@@ -23,12 +24,36 @@ const char *laplace_recipes(void){ return env_or("LAPLACE_RECIPES", LAPLACE_RECI
 const char *laplace_grammars(void){ return env_or("LAPLACE_GRAMMARS", LAPLACE_GRAMMARS_DEFAULT); }
 const char *laplace_ucd(void){ return env_or("LAPLACE_UCD", LAPLACE_UCD_DEFAULT); }
 
+static void test_history_segments(lp_text *text){
+    FrameWords words={0};
+    const char *first="Aster arrived. Beryl left.";
+    lp_id id,root=lp_program_frame_message(text,&words,(const uint8_t *)first,strlen(first),0);
+    assert(lp_text_id(text,first,strlen(first),&id) && eq(id,root));
+    assert(words.n && words.v[0].sentence==0 && words.v[words.n-1].sentence==1);
+    size_t before=words.n;
+    char repeated[6*(MAXOCC+1)+1];
+    for (size_t i=0;i<MAXOCC+1;i++) memcpy(repeated+6*i,"Aster ",6);
+    repeated[sizeof repeated-1]=0;
+    root=lp_program_frame_message(text,&words,(const uint8_t *)repeated,strlen(repeated),1);
+    assert(lp_text_id(text,repeated,strlen(repeated),&id) && eq(id,root));
+    assert(words.n==before+2*(MAXOCC+1));
+    for (size_t i=before;i<words.n;i+=2) {
+        const FrameWord *w=&words.v[i];
+        assert(w->message==1 && w->sentence==0 && w->len==5);
+        assert(w->bytes==(const uint8_t *)repeated+3*(i-before));
+        assert(eq(w->id,words.v[0].id) && w[1].len==1 && w[1].bytes[0]==' ');
+    }
+    lp_vec_free(&words);
+    puts("[PASS] Prior message roots, sentence boundaries and repeated occurrences beyond the prompt window");
+}
+
 static void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *text = lp_text_new(T0);
     State *state = calloc(1, sizeof *state);
     Firmware *fw = calloc(1, sizeof *fw);
     assert(hw && text && state && fw);
+    test_history_segments(text);
     char error[512] = "";
     assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
     state->fw = fw;
@@ -544,7 +569,7 @@ static int abi_read(const char *library, const char *session, const char *prompt
     if (history) {
         req.messages = messages;
         req.nmessages = 2;
-        req.envelope = NULL;
+        if (preset!=LP_ENVELOPE_UNLIMITED) req.envelope = NULL;
     }
     LpEngineTurnResponse out = {0};
     int rc = 0;
@@ -561,6 +586,8 @@ static int abi_read(const char *library, const char *session, const char *prompt
         printf("ABI_RESULT {\"prompt\":\"%s\",", (lp_id_hex(&out.prompt_id, hex), hex));
         lp_id_hex(&out.decision_id, hex);
         printf("\"decision\":\"%s\",", hex);
+        printf("\"exhausted_reason\":%d,\"wall_us\":%llu,", (int)out.work.exhausted_reason,
+               (unsigned long long)out.work.wall_us);
         printf("\"probes\":%llu,\"rows\":%llu,\"truncated\":%s,",
                (unsigned long long)out.work.db_probes, (unsigned long long)out.work.rows_scanned,
                out.work.truncated ? "true" : "false");
@@ -1482,10 +1509,11 @@ int main(int argc, char **argv){
     int policy_only = argc == 2 && !strcmp(argv[1], "--predicate-policy");
     int read_standard = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read");
     int read_unlimited = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read-unlimited");
-    int read_history = argc == 6 && !strcmp(argv[1], "--abi-read-history");
+    int long_history = argc == 6 && !strcmp(argv[1], "--abi-read-history-unlimited");
+    int read_history = long_history || (argc == 6 && !strcmp(argv[1], "--abi-read-history"));
     /* A malformed read command must never fall through into fixture writes. */
     if (argc > 1 && !export_scope && !offline && !chess_only && !policy_only && !read_standard && !read_unlimited && !read_history) {
-        fputs("Expected --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history library session prompt history\n", stderr);
+        fputs("Expected --offline, --export-scope, --predicate-policy, --chess-only, --abi-read[-unlimited] library session prompt [witness] or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1495,7 +1523,7 @@ int main(int argc, char **argv){
     ctx_open(1);
 
     if (read_standard || read_unlimited || read_history)
-        return abi_read(argv[2], argv[3], argv[4], read_unlimited ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD,
+        return abi_read(argv[2], argv[3], argv[4], (read_unlimited || long_history) ? LP_ENVELOPE_UNLIMITED : LP_ENVELOPE_STANDARD,
                         !read_history && argc == 6 ? argv[5] : NULL, read_history ? argv[5] : NULL);
     if (export_scope) {
         AbiVtable abi = load_abi_dll(LAPLACE_ENGINE_ABI_DLL);

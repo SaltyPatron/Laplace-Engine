@@ -313,26 +313,31 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
  * lineage. Compare it once, whether read by exact ID or encountered in
  * COUPLE. A firmware weight applies after selection. It is not evidence.
  * Equal support for different tags leaves the occurrence unresolved. */
-static void consider_role(State *st, int i, int role, lp_id claim, const lp_rating *rating){
+void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_rating *rating,
+                          lp_id *winner, lp_id *proof, double *best, double *lower){
     /* Even a refuted role has a nonzero logistic probability. */
     if (!(rating->rating > LP_GLICKO_RATING)) return;
-    double confidence = lp_confidence(rating, st->fw->k);
+    double confidence = lp_confidence(rating, fw->k);
     if (!(confidence > 0.0)) return;
-    lp_id tag=st->fw->id.role[role];
-    double support=lp_cond_series(confidence,st->fw->role[role]);
-    if (st->role_confidence[i]==0.0 || support<st->role_lower[i]) st->role_lower[i]=support;
-    if (confidence < st->role_confidence[i]) return;
-    if (confidence == st->role_confidence[i]) {
-        if (!lp_id_eq(&tag, &st->role_read[i])) {
-            st->role_read[i] = (lp_id){{0}};
-            st->role_claim[i] = (lp_id){{0}};
+    lp_id tag=fw->id.role[role];
+    double support=lp_cond_series(confidence,fw->role[role]);
+    if ((*best)==0.0 || support<(*lower)) (*lower)=support;
+    if (confidence < (*best)) return;
+    if (confidence == (*best)) {
+        if (!lp_id_eq(&tag, &(*winner))) {
+            (*winner) = (lp_id){{0}};
+            (*proof) = (lp_id){{0}};
             return;
         }
-        if (memcmp(claim.b, st->role_claim[i].b, sizeof claim.b) >= 0) return;
+        if (memcmp(claim.b, (*proof).b, sizeof claim.b) >= 0) return;
     }
-    st->role_read[i] = tag;
-    st->role_claim[i] = claim;
-    st->role_confidence[i] = confidence;
+    (*winner) = tag;
+    (*proof) = claim;
+    (*best) = confidence;
+}
+static void consider_role(State *st, int i, int role, lp_id claim, const lp_rating *rating){
+    lp_program_role_vote(st->fw,role,claim,rating,&st->role_read[i],&st->role_claim[i],
+                         &st->role_confidence[i],&st->role_lower[i]);
 }
 
 static void weight_roles(State *st, double *resolved){
