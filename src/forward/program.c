@@ -1081,8 +1081,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             lp_free(pp); if (!nemit) disposition = "unresolved: what follows grounds nothing that is owed"; break;
         }
 
-        int tied[192], nt = 0;
-        for (int z = 0; z < np && nt < 192; z++) if (!z || lp_program_cannot_tell(&pp[0], &pp[z], &fw)) tied[nt++] = z;
+        int *tied = lp_alloc((size_t)np * sizeof *tied);
+        int nt = 0;
+        for (int z = 0; z < np; z++) if (!z || lp_program_cannot_tell(&pp[0], &pp[z], &fw)) tied[nt++] = z;
         int pick = 0;
         if (nt > 1) {
             if (fw.tie == FW_TIE_DRAW) pick = tied[(int)(draw(st, 0x5e1ec7u, (uint32_t)step, 0) * nt)];
@@ -1093,14 +1094,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 char *t1 = reader_text(st->rd, &pp[tied[1]].id, 64);
                 char askbuf[256];
                 snprintf(askbuf, sizeof askbuf, "Multiple equally supported readings found (%s vs %s); which did you intend?", t0, t1);
-                free(t0); free(t1); lp_free(pp);
+                free(t0); free(t1); lp_free(tied); lp_free(pp);
                 if (envelope_hit(st)) break;
                 lp_program_append_out(&out_buf, &outn, askbuf, 0, fw.combine_clauses);
                 disposition = "ambiguous: proposals the evidence cannot tell apart, and the firmware asks";
                 break;
             }
         }
-        Prop sel = pp[pick]; lp_free(pp);
+        Prop sel = pp[pick]; lp_free(tied); lp_free(pp);
 
         lp_id realize_id = sel.id;
         if (sel.kind != P_BOUND) {
