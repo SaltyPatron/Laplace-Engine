@@ -146,6 +146,23 @@ static void test_session_projection(lp_text *text){
     assert(bit_equal(&covered,&packed_covered));
     assert(packed_covered.w[0]==3 && packed_covered.w[1]==2);
     lp_idmap_free(st->witness_positions);
+    /* Only the attested composition may discharge all of its positions.
+     * Reordering the words or using the candidate itself does not qualify. */
+    st->nocc=4;
+    st->prompt_tier=2;
+    st->occ[3]=response;
+    st->composed[3]=1;
+    st->role[3]=1;
+    lp_id_compose(st->occ,4,&st->prompt);
+    lp_id permuted[]={control,response,response,response}, other;
+    lp_id_compose(permuted,4,&other);
+    lp_id witness[]={st->prompt,other};
+    st->witness_positions=index_witness_positions(st);
+    assert(tuple_support(st,&other,&st->prompt,witness,2,&covered));
+    assert(bit_word(&covered,0)==11); /* positions 0, 1 and 3. Position 2 is negative. */
+    assert(!tuple_support(st,&st->prompt,&other,witness,2,&covered));
+    assert(!bit_any(&covered));
+    lp_idmap_free(st->witness_positions);
     lp_program_positions_free(st);
     free(st);
     puts("[PASS] Stored roots exclude framing and preserve repeated occurrences, boundaries and polarity");

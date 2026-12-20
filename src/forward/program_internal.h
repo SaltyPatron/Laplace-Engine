@@ -246,6 +246,16 @@ static inline lp_idmap *index_witness_positions(const State *st){
     }
     for (int i=0; i<st->nspans; i++)
         position_entry(map,&st->spans[i].id)->span = st->spans[i].support;
+    /* COUPLE probes the root independently of its interior spans. An
+     * attested edge whose operand is that exact composition witnesses its
+     * positive positions, including repeated words. A different container
+     * that happens to contain those words cannot match this handle. */
+    if (st->nocc>1 && st->prompt_tier>0) {
+        WitnessPositions *root=position_entry(map,&st->prompt);
+        for (int i=0;i<st->nocc;i++)
+            if (st->composed[i] && st->role[i]>0.0 && st->polarity[i]>=0)
+                bit_set(st->pool,&root->span,i);
+    }
     return map;
 }
 

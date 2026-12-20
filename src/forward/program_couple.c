@@ -577,6 +577,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 Bits span_sup = { 0 };
                 if (s >= hubs) {
                     span_sup = *(Bits *)lp_idmap_lookup(st->forms,&hk[s]);
+                } else if (raw_occ == -1 && lp_id_eq(&hk[s],&st->prompt)) {
+                    const WitnessPositions *root=lp_idmap_lookup(st->witness_positions,&hk[s]);
+                    if (root) span_sup=root->span;
                 } else if (raw_occ <= -case_slot_base(st)) { occ = -raw_occ - case_slot_base(st); is_case_var = 1; }
                 else if (raw_occ <= -3 && raw_occ > -case_slot_base(st)) {
                     int si = -raw_occ - 3;
