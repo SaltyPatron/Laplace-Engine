@@ -8,7 +8,7 @@ typedef struct { const Strand *entry, *form; lp_id concept, language; } Sense;
 typedef lp_vec(Sense) Senses;
 typedef struct { const Strand *edge, *form; lp_id verb, object; } Activity;
 typedef lp_vec(Activity) Activities;
-typedef struct { const Sense *object; const Strand *parent; lp_id sense, entry, word; } Category;
+typedef struct { const Sense *object; const Strand *parent; lp_id sense, entry, word; double confidence; } Category;
 typedef lp_vec(Category) Categories;
 
 static double strength(const Strand *s){
@@ -158,39 +158,59 @@ static void categories(Evidence *e, const Activities *events, const Senses *obje
     for (size_t i=0;i<objects->n;i++) lp_idmap_put(keys,&objects->v[i].concept,NULL);
     collect(e,keys,&st->fw->id.activity[SUPER],&e->pairs);
     lp_idmap_free(keys);
-    keys=lp_idmap_new();
-    for (size_t i=0;i<objects->n;i++){
+    /* Only a witnessed lexicalization can complete a category proof.
+     * Ask for those strands once per distinct event object, then intersect
+     * the exact sense identity with each authorized class and language.
+     * No speculative Cartesian product is sent to the standings reader. */
+    lp_idmap *words=lp_idmap_new();
+    for (size_t k=0;k<events->n;k++) lp_idmap_put(words,&events->v[k].object,NULL);
+    Strands labels={0};
+    collect(e,words,&st->lexical.sense,&labels);
+    lp_idmap *by_claim=lp_idmap_sized(sizeof(double));
+    for (size_t k=0;k<labels.n;k++) {
+        const Strand *label=labels.v+k;
+        if (lp_idmap_find(words,&label->a)<0) continue;
+        *(double *)lp_idmap_get(by_claim,&label->id,NULL)=label->confidence;
+    }
+    for (size_t i=0;i<objects->n && labels.n;i++){
         const Sense *s=&objects->v[i];
         for (size_t j=0;j<e->pairs.n;j++){
             const Strand *t=&e->pairs.v[j];
             if (!eq(t->a,s->concept)) continue;
-            for (size_t k=0;k<events->n;k++){
-                lp_id word=events->v[k].object;
-                lp_id v[3]={word};
+            for (size_t k=0;k<lp_idmap_count(words);k++){
+                lp_id word=*lp_idmap_key(words,k), v[3]={word};
                 v[st->lexical.lang]=s->language;
                 v[st->lexical.concept]=t->b;
                 lp_id sense; lp_id_compose(v,3,&sense);
                 lp_id id=triple_id(word,st->lexical.sense,sense);
-                if (out->n >= (size_t)st->fw->fan){ e->saturated=1; goto done; }
-                Category c={s,t,sense,id,word};
+                const double *confidence=lp_idmap_lookup(by_claim,&id);
+                if (!confidence) continue;
+                Category c={s,t,sense,id,word,*confidence};
                 lp_push(out,c);
-                lp_idmap_put(keys,&id,NULL);
             }
         }
     }
-    int n=(int)lp_idmap_count(keys);
-    if (n){
-        uint8_t *yes=malloc((size_t)n);
-        probe(e,(lp_id *)lp_idmap_keys(keys),n,yes);
-        free(yes);
-    }
-done:
-    lp_idmap_free(keys);
+    lp_idmap_free(by_claim); lp_idmap_free(words); lp_vec_free(&labels);
+}
+/* A depth contract concerns a serial chain, not the number of parallel
+ * joins. Count optional form edges only when a proof actually used them.
+ * Subject and object arms each have two class/sense edges plus the
+ * terminal lexicalization. Identical membership edges are crossed once. */
+static uint32_t proof_depth(const ActivityProof *path){
+    uint32_t subject=3u+!missing(path->subject_form);
+    uint32_t object=3u+!missing(path->object_form);
+    uint32_t predicate=1u+!eq(path->membership,path->example_membership)
+                         +!missing(path->predicate_form)+!missing(path->example_form);
+    uint32_t nouns=subject>object?subject:object;
+    return nouns>predicate?nouns:predicate;
 }
 static void offer(State *st, Cell *x, const Description *d, const ActivityProof *path, double c, Bits anchors){
     c=lp_cond_series(c,d->confidence);
     if (!(c>0) || x->lexical_conf>c || (x->lexical_conf==c &&
         memcmp(x->origin_claim.b,d->definition.b,sizeof(lp_id))<=0)) return;
+    uint32_t depth=proof_depth(path);
+    if (!require_depth(st,depth)) return;
+    if (depth>st->work.hops) st->work.hops=depth;
     ActivityProof *saved=malloc(sizeof *saved);
     *saved=*path;
     saved->definition=d->definition;
@@ -210,14 +230,12 @@ void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anch
     const lp_bank *upos=hw?lp_highway_bank(hw,"upos"):NULL;
     Evidence e={.st=st,.hw=hw,.upos=upos};
     ActivityProof p={0};
-    /* Each end can traverse a form, a lexicalization and a class edge,
-     * then rejoin the terminal sense in the normal lexical projection. */
-    enum { activity_depth=4 };
-    if (!upos || !upos->list || fw->hops<activity_depth || !st->nlang || st->lexical.np!=3 ||
+    /* These are fixed joins of attested operands, not a request for
+     * recursive navigation. Charge the actual indexed reads in room(). */
+    if (!upos || !upos->list || !st->nlang || st->lexical.np!=3 ||
         st->lexical.lang<1 || st->lexical.lang>2 || st->lexical.concept<1 || st->lexical.concept>2 ||
         !operands(&e,anchors,&p) || !allowed(&e,st->lexical.sense)) return;
     for (int i=0;i<ACTION;i++) if (!allowed(&e,schema[i])) return;
-    if (!require_depth(st,activity_depth)) return;
     lp_idmap *keys=lp_idmap_new(), *parts=lp_idmap_sized(sizeof(Run));
     lp_idmap *verbs=lp_idmap_new();
     Senses subjects={0}, objects={0};
@@ -265,15 +283,11 @@ void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anch
         for (size_t k=0;k<cats.n;k++){
             const Category *c=&cats.v[k];
             if (!eq(c->word,a->object)) continue;
-            const Strand *label=NULL;
-            for (size_t j=0;j<e.annotations.n;j++)
-                if (eq(e.annotations.v[j].id,c->entry)) { label=&e.annotations.v[j]; break; }
-            if (!label) continue;
             const Sense *o=c->object;
             p.object_entry=o->entry->id; p.object_sense=o->entry->b;
             p.object_form=o->form?o->form->id:(lp_id){{0}};
             p.generalization=c->parent->id; p.category_entry=c->entry; p.category_sense=c->sense;
-            double oc=vc*strength(o->form)*strength(o->entry)*strength(c->parent)*strength(label);
+            double oc=vc*strength(o->form)*strength(o->entry)*strength(c->parent)*c->confidence;
             for (size_t j=0;j<subjects.n;j++){
                 const Sense *s=&subjects.v[j];
                 if (!eq(s->entry->a,a->edge->a) || !eq(s->language,o->language)) continue;

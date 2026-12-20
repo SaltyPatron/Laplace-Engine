@@ -111,7 +111,11 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
     lp_vec(lp_reached) wave={0};
     lp_vec(int) sources={0};
     Ids operands={0};
-    while (rounds++ < fw->hops && !envelope_hit(st)) {
+    /* Each reached node carries its own depth, including its depth on
+     * entry. A wave counter is not a path length. Drain the frontier to
+     * a fixed point or until every remaining route is outside the scope. */
+    while (!envelope_hit(st)) {
+        rounds++;
         wave.n=0;
         while ((x=lp_frontier_next(fr))) lp_push(&wave,*x);
         if (!wave.n) break;
@@ -121,7 +125,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         lp_id *ids=operands.v;
         int *who=sources.v;
         /* Centres can already carry the depth of earlier layers. */
-        uint32_t depth=st->work.hops;
+        uint32_t depth=0;
         for (int i = 0; i < n; i++) {
             if ((int)batch[i].hops >= fw->hops) continue;
             if (rounds > 1) {
@@ -133,7 +137,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         }
         if (!m) continue;
         if (!require_depth(st,depth+1)) break;
-        st->work.hops++;
+        if (st->work.hops<depth+1) st->work.hops=depth+1;
 
         if (hw) {
             for (int e = 0; e < m; e++) {
