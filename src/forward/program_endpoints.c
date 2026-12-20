@@ -1,12 +1,13 @@
 /* Immutable packed-path projection shared by LAYER, WALK and SCAN. */
 #include "program_endpoints.h"
 #include <omp.h>
+#include <limits.h>
 
-/* Let the GIN operator intersect the claim bit and requested end(s),
+/* Let the endpoint operator qualify the claim bit and requested end(s),
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
-EndpointRows read_endpoints(State *st, const lp_id *keys, int nk){
+EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
     EndpointRows result={0};
     if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
     const Firmware *fw=st->fw;
@@ -22,8 +23,11 @@ EndpointRows read_endpoints(State *st, const lp_id *keys, int nk){
     arg_i64(&args,0);
     arg_null(&args); /* unrestricted opposite endpoint */
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
-    else arg_null(&args);
-    PGresult *q=db_call(st->pg,LP_SQL_CLAIMS_EACH_SCOPED,&args);
+    else if (need_matches) arg_null(&args);
+    /* Witness filtering always requires the scoped overload. Only LAYER's
+     * activity test otherwise consumes the consensus match count. */
+    bool scoped=st->witness_scoped || need_matches;
+    PGresult *q=db_call(st->pg,scoped?LP_SQL_CLAIMS_EACH_SCOPED:LP_SQL_CLAIMS_EACH_FULL,&args);
     args_free(&args);
     result.owner=q;
     result.n=PQntuples(q);
@@ -39,7 +43,7 @@ EndpointRows read_endpoints(State *st, const lp_id *keys, int nk){
         }
         result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=-1,.claim=1,.stood=1,
             .path=(uint8_t *)PQgetvalue(q,r,2),.path_len=PQgetlength(q,r,2),
-            .r=col_rating(q,r,3),.matches=col_i64(q,r,6)};
+            .r=col_rating(q,r,3),.matches=need_matches?col_i64(q,r,6):0};
     }
     if (invalid){
         st->path_error=1;
@@ -69,37 +73,40 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
      * the last block has one member, or one operand exceeds a whole block. */
     int block=1+(nh-1)/lanes;
     if (grain>0 && grain<block) block=grain;
-    batch.lanes=lanes;
-    batch.arenas=lp_zalloc((size_t)lanes*sizeof *batch.arenas);
     batch.rows=lp_zalloc((size_t)nh*sizeof *batch.rows);
-    int refused=0, accepted=0, workers=0;
-    #pragma omp parallel num_threads(lanes) reduction(+:refused,accepted,workers)
+    int refused=0, accepted=0, workers=0, invalid=0;
+    #pragma omp parallel num_threads(lanes) reduction(+:refused,accepted,workers) reduction(|:invalid)
     {
-        int lane=omp_get_thread_num(), active=0;
-        Ids *arena=&batch.arenas[lane];
+        int active=0;
         #pragma omp for schedule(static,block)
         for (int r=0;r<nh;r++){
             int s=h[r].src;
             if (s<0 || s>=nk || (hub && hub[2*s]) || !h[r].claim || !h[r].stood) continue;
             active=1;
             if (lp_is_metadata_path(&tag,h[r].path,(size_t)h[r].path_len)) continue;
-            lp_path path=lp_path_of(h[r].path,(size_t)h[r].path_len);
-            size_t n=lp_path_len(path);
-            if (n<2) continue;
-            lp_vec_reserve(arena,arena->n+n);
-            lp_id *parts=arena->v+arena->n;
-            n=lp_path_expand(path,parts,n);
-            if (!head_read(fw,parts,n)){ refused++; continue; }
-            int other=lp_tuple_other(parts,n,keys+s);
-            if (other<0) continue;
-            batch.rows[r]=(Endpoint){.offset=arena->n,.n=n,.lane=lane,.other=other,
-                .confidence=lp_confidence(&h[r].r,fw->k),
-                .weight=strand_weight(fw,fw->id.weigh,parts,(int)n)};
-            arena->n+=n;
+            lp_path path=endpoint_path(h+r);
+            lp_claim_parts parts;
+            if (!lp_claim_decode(path,&parts)) continue;
+            if (parts.arity>INT_MAX) { invalid=1; continue; }
+            /* A run can touch both a terminal and a middle position.
+             * The packed membership operator accounts for both roles. */
+            if ((fw->nrefuse_predicate && lp_path_middle_any(path,fw->id.refuse,fw->nrefuse_predicate)) ||
+                (fw->nonly_predicate && !lp_path_middle_any(path,fw->id.only,fw->nonly_predicate))) {
+                refused++; continue;
+            }
+            bool first=lp_id_eq(keys+s,&parts.subj), last=lp_id_eq(keys+s,&parts.obj);
+            if (first==last) continue;
+            double weight=1.0;
+            for (int j=0;j<fw->nweigh;j++)
+                if (fw->weigh[j]<weight && lp_path_middle_any(path,fw->id.weigh+j,1)) weight=fw->weigh[j];
+            batch.rows[r]=(Endpoint){.to=first?parts.obj:parts.subj,.relation=parts.rel,
+                .n=(int)parts.arity,.other=first?(int)parts.arity-1:0,
+                .confidence=lp_confidence(&h[r].r,fw->k),.weight=weight};
             accepted++;
         }
         workers+=active;
     }
+    if (invalid) st->path_error=1;
     batch.refused=refused;
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] %s projection=%.1fms keys=%d rows=%d endpoints=%d workers=%d\n",
@@ -108,8 +115,6 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
 }
 
 void release_endpoints(EndpointBatch *batch){
-    for (int i=0;i<batch->lanes;i++) lp_vec_free(batch->arenas+i);
-    lp_free(batch->arenas);
     lp_free(batch->rows);
     *batch=(EndpointBatch){0};
 }

@@ -186,7 +186,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             if (!m) continue;
         }
         double scan_start=now();
-        EndpointRows rows=read_endpoints(st,ids,m);
+        EndpointRows rows=read_endpoints(st,ids,m,false);
         int nh=rows.n;
         Hold *hh=rows.rows;
 
@@ -196,11 +196,20 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         /* Freeze this entire wave before visiting its packed paths. No reader,
          * ICU state or frontier mutations are shared by worker lanes. Keep
          * the source row ordinal for a stable reduction across thread counts. */
-        typedef struct { lp_id target, from, entity, rel; lp_rating r; double g; Bits sup, nsup, dsup, covered; int flip, is_bridge, lat, linked; uint32_t hops; } ScanPush;
-        ScanPush *pushes = calloc((size_t)(nh ? nh : 1),sizeof *pushes);
-        lp_id *tids = malloc(sizeof(lp_id) * (size_t)(nh ? nh : 1));
-        const Cell **parents = malloc((size_t)m * sizeof *parents);
-        for (int e=0; e<m; e++) parents[e]=cell_find(fd,&batch[who[e]].id);
+        /* A field cell may move as the reduction inserts targets. Copy the
+         * support once per source, before any updates in this wave. */
+        typedef struct { Bits sup, nsup, dsup; int bridge, lateral_hop; } ScanSource;
+        typedef struct {
+            lp_id target, entity, rel; lp_rating r; double g; Bits covered;
+            int source, coord, flip, is_bridge, lat, linked; uint32_t hops;
+        } ScanPush;
+        ScanPush *pushes = lp_zalloc((size_t)(nh ? nh : 1)*sizeof *pushes);
+        ScanSource *parents = lp_zalloc((size_t)m * sizeof *parents);
+        for (int e=0; e<m; e++) {
+            const Cell *ca=cell_find(fd,ids+e);
+            if (ca) parents[e]=(ScanSource){ca->support, ca->neg_support, ca->direct_support,
+                                            ca->bridge, ca->lateral_hop};
+        }
         int lanes = omp_get_max_threads();
         if (lanes > nh) lanes = nh ? nh : 1;
         int workers=0;
@@ -215,45 +224,40 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             if (!endpoints.rows[r].n) continue;
             int e = hh[r].src;
             const lp_reached *at = &batch[who[e]];
-            Ids rn=endpoint_tuple(&endpoints,r);
+            const Endpoint rn=endpoints.rows[r];
+            lp_path path=endpoint_path(hh+r);
             int other=endpoints.rows[r].other;
-            if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
-                              lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
-            if (lp_id_eq(&rn.v[other], &st->prompt) || lp_id_eq(&rn.v[other], &st->handle) || (hw && lp_highway_bank_of(hw, &rn.v[other], NULL))) continue;
-            const WitnessPositions *own=lp_idmap_lookup(st->witness_positions,&rn.v[other]);
+            if (rn.n == 2 && (lp_id_eq(&at->id, &st->handle) || lp_id_eq(&at->id, &st->prompt))) continue;
+            if (lp_id_eq(&rn.to, &st->prompt) || lp_id_eq(&rn.to, &st->handle) || (hw && lp_highway_bank_of(hw, &rn.to, NULL))) continue;
+            const WitnessPositions *own=lp_idmap_lookup(st->witness_positions,&rn.to);
             if (own && own->exact) continue;
             lp_rating rt = hh[r].r;
             double sw=endpoints.rows[r].weight; if (sw <= 0.0) continue;
             double cost = at->cost + lp_cost(&rt, fw->k, fw->lambda) - log(sw);
-            const Cell *ca = parents[e];
-            lp_id rel = rn.n >= 3 ? rn.v[1] : at->id;
-            int flip = 0;
-            for (size_t p = 1; p + 1 < rn.n && !flip; p++)
-                for (int ni = 0; ni < fw->nnegate_relation && !flip; ni++) flip = lp_id_eq(&fw->id.negate_relation[ni], &rn.v[p]);
+            const ScanSource *ca = parents+e;
+            lp_id rel = rn.n >= 3 ? rn.relation : at->id;
+            int flip = fw->nnegate_relation && lp_path_middle_any(path,fw->id.negate_relation,fw->nnegate_relation);
             int is_bridge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel))
-                ? (((size_t)other == rn.n - 1) ? 1 : (other == 0 ? -1 : 0))
+                ? ((other == rn.n - 1) ? 1 : (other == 0 ? -1 : 0))
                 : 0;
-            int fwd_bridge = (rn.n == 2 && ca && ca->bridge && other == 1);
-            int lat = (ca && ca->lateral_hop) || (rn.n == 2 && !fwd_bridge) || is_lateral_hop_rel(st, &rel) || (is_bridge < 0);
+            int fwd_bridge = (rn.n == 2 && ca->bridge && other == 1);
+            int lat = ca->lateral_hop || (rn.n == 2 && !fwd_bridge) || is_lateral_hop_rel(st, &rel) || (is_bridge < 0);
             ScanPush *sp = &pushes[r];
             *sp = (ScanPush){
-                .target=rn.v[other], .from=at->id, .entity=hh[r].entity, .rel=rel, .r=rt, .g=cost,
-                .sup=ca ? ca->support : (Bits){0}, .nsup=ca ? ca->neg_support : (Bits){0},
-                .dsup=ca ? ca->direct_support : (Bits){0},
+                .target=rn.to, .source=e, .entity=hh[r].entity, .rel=rel, .r=rt, .g=cost,
                 .flip=flip, .is_bridge=is_bridge, .lat=lat, .hops=at->hops+1
             };
             if (!lat && !flip && !internal_head(st,&rel) && endpoints.rows[r].confidence>0.0)
-                sp->linked = tuple_support(st,&sp->target,&sp->from,rn.v,rn.n,&sp->covered);
+                sp->linked = tuple_support_runs(st,&sp->target,&at->id,tuple_packed(path),&sp->covered);
         }
         workers+=active;
         }
-        free(parents);
         st->refused+=endpoints.refused;
         release_endpoints(&endpoints);
+        release_endpoint_rows(&rows);
         int npush=0, nneed_h=0;
         for (int r=0; r<nh; r++) if (pushes[r].hops) {
             if ((int)pushes[r].hops < fw->hops) nneed_h++;
-            tids[npush]=pushes[r].target;
             if (npush!=r) pushes[npush]=pushes[r];
             npush++;
         }
@@ -265,37 +269,47 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         if (has_goal && nneed_h > 0) {
             lp_idmap *hm = lp_idmap_new();
             for (int i = 0; i < npush; i++) {
-                if ((int)pushes[i].hops < fw->hops) { bool f; lp_idmap_put(hm, &tids[i], &f); }
+                ScanPush *sp=pushes+i;
+                sp->coord=-1;
+                if ((int)sp->hops >= fw->hops) continue;
+                /* The angle only orders an improved frontier entry. The
+                 * incumbent cost/hops pair can only improve during reduction.
+                 * Keep even dominated routes for the evidence folds below. */
+                const lp_reached *known=lp_frontier_find(fr,&sp->target);
+                if (known && (sp->g>known->cost ||
+                    (sp->g==known->cost && sp->hops>=known->hops))) continue;
+                sp->coord=(int)lp_idmap_put(hm,&sp->target,NULL);
             }
             size_t nu = lp_idmap_count(hm);
-            double *upts = malloc(sizeof(double) * 4 * (nu ? nu : 1));
-            uint8_t *uhas = malloc(nu ? nu : 1);
-            program_coords(st, lp_idmap_keys(hm), (int)nu, upts, uhas);
-            pts = malloc(sizeof(double) * 4 * (size_t)npush);
-            has = calloc((size_t)npush, 1);
-            for (int i = 0; i < npush; i++) {
-                if ((int)pushes[i].hops < fw->hops) {
-                    int64_t q = lp_idmap_find(hm, &tids[i]);
-                    if (q >= 0 && uhas[q]) { memcpy(pts + 4 * (size_t)i, upts + 4 * (size_t)q, 32); has[i] = 1; }
+            if (nu) {
+                pts=lp_alloc(sizeof(double)*4*nu);
+                has=lp_zalloc(nu);
+                if (!program_coords(st,lp_idmap_keys(hm),(int)nu,pts,has)) {
+                    st->work.truncated=1;
+                    st->work.exhausted_reason=LP_LIMIT_DB_PROBES;
                 }
             }
-            free(upts); free(uhas); lp_idmap_free(hm);
+            if (lp_program_cli_times && st->trace_out)
+                fprintf(st->trace_out,"[TIME] scan[%d] nonterminal=%d coordinate_keys=%zu\n",rounds,nneed_h,nu);
+            lp_idmap_free(hm);
         }
         for (int i = 0; i < npush; i++) {
             const ScanPush *sp = &pushes[i];
+            const ScanSource *source=parents+sp->source;
+            const lp_id *from=ids+sp->source;
             double ang_keep = 1.0;
-            if (has_goal && has && has[i]) {
-                double ang = lp_angle4(pts + 4 * (size_t)i, goal_c);
+            if (has && sp->coord>=0 && has[sp->coord]) {
+                double ang = lp_angle4(pts + 4 * (size_t)sp->coord, goal_c);
                 if (isfinite(ang) && ang > 0.0) {
                     if (ang > 3.14159265358979323846) ang = 3.14159265358979323846;
                     ang_keep = lp_clamp01(1.0 - (ang / 3.14159265358979323846));
                 }
             }
-            double c_ct = lp_spectral_commute_cond(&st->spectral, &sp->from, &sp->target);
+            double c_ct = lp_spectral_commute_cond(&st->spectral, from, &sp->target);
             double h_est = fw->lambda * lp_clamp01(1.0 - lp_cond_parallel(ang_keep, c_ct));
-            const lp_reached *parent = lp_frontier_find(fr, &sp->from);
+            const lp_reached *parent = lp_frontier_find(fr, from);
             if (parent && !parent->closed) continue; /* superseded within this batch */
-            int improved = lp_frontier_reach(fr, &sp->target, &sp->from, &sp->entity, sp->g, h_est, sp->hops);
+            int improved = lp_frontier_reach(fr, &sp->target, from, &sp->entity, sp->g, h_est, sp->hops);
             int before_cx = fd->n;
             Cell *cx = cell(fd, &sp->target); cx->routes[R_SCAN]++;
             double scan_g = lp_cond_series(exp(-sp->g), lp_spectral_basin_align(&st->spectral, &sp->target));
@@ -310,20 +324,20 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             }
             for (int w = 0; w < MAXOCC / 64; w++) {
                 if (sp->flip) {
-                    cx->support.w[w] |= sp->nsup.w[w];
-                    cx->neg_support.w[w] |= sp->sup.w[w];
+                    cx->support.w[w] |= source->nsup.w[w];
+                    cx->neg_support.w[w] |= source->sup.w[w];
                 } else {
-                    if (is_new_cx || !sp->lat || cx->lateral_hop) cx->support.w[w] |= sp->sup.w[w];
-                    cx->neg_support.w[w] |= sp->nsup.w[w];
+                    if (is_new_cx || !sp->lat || cx->lateral_hop) cx->support.w[w] |= source->sup.w[w];
+                    cx->neg_support.w[w] |= source->nsup.w[w];
                 }
             }
             if (!sp->lat && !sp->flip) {
                 if (sp->hops <= 1) {
-                    for (int w = 0; w < MAXOCC / 64; w++) cx->direct_support.w[w] |= sp->dsup.w[w];
+                    for (int w = 0; w < MAXOCC / 64; w++) cx->direct_support.w[w] |= source->dsup.w[w];
                 } else {
-                    int new_da = bit_count_and(&sp->dsup, &sp->dsup);
+                    int new_da = bit_count_and(&source->dsup, &source->dsup);
                     int cur_da = bit_count_and(&cx->direct_support, &cx->direct_support);
-                    if (new_da > cur_da || cur_da == 0) cx->direct_support = sp->dsup;
+                    if (new_da > cur_da || cur_da == 0) cx->direct_support = source->dsup;
                 }
             }
             if (!sp->lat) {
@@ -336,11 +350,10 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             if (improved && sp->g < cx->cost) {
                 cx->bridge = sp->is_bridge > 0;
                 cx->cost = sp->g;
-                cx->r = sp->r; cx->has_r = 1; cx->via = sp->from; cx->rel = sp->rel; cx->claim_id = sp->entity;
+                cx->r = sp->r; cx->has_r = 1; cx->via = *from; cx->rel = sp->rel; cx->claim_id = sp->entity;
             }
         }
-        free(pts); free(has); free(tids); free(pushes);
-        release_endpoint_rows(&rows);
+        lp_free(pts); lp_free(has); lp_free(parents); lp_free(pushes);
     }
     lp_vec_free(&operands); lp_vec_free(&sources); lp_vec_free(&wave);
     lp_frontier_free(fr);

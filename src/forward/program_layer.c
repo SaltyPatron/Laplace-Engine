@@ -161,7 +161,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-    EndpointRows wave=read_endpoints(st,keys,m);
+    EndpointRows wave=read_endpoints(st,keys,m,fw->nactivity>0);
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -176,18 +176,18 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     for (int r = 0; r < nh; r++) {
         int s = h[r].src;
         if (!batch.rows[r].n) continue;
-        Ids rn=endpoint_tuple(&batch,r);
+        const Endpoint rn=batch.rows[r];
         if (rn.n == 2) {
             int other_r = batch.rows[r].other;
             if (other_r >= 0) {
                 for (int ri = 0; ri < fw->nrole; ri++) {
-                    if (lp_id_eq(&fw->id.role[ri], &rn.v[other_r]) && fw->role[ri] > role_mul[s])
+                    if (lp_id_eq(&fw->id.role[ri], &rn.to) && fw->role[ri] > role_mul[s])
                         role_mul[s] = fw->role[ri];
                 }
             }
             continue;
         }
-        lp_id rel_k = rn.v[1];
+        lp_id rel_k = rn.relation;
         uint8_t sr_key[20];
         memcpy(sr_key, &s, 4);
         memcpy(sr_key + 4, rel_k.b, 16);
@@ -204,46 +204,46 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     for (int r = 0; r < nh; r++) {
         int s = h[r].src;
         if (!batch.rows[r].n) continue;
-        Ids rn=endpoint_tuple(&batch,r);
-        if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
-                          lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
+        const Endpoint rn=batch.rows[r];
+        if (rn.n == 2 && (lp_id_eq(&keys[s], &st->handle) || lp_id_eq(&keys[s], &st->prompt))) continue;
         int other = batch.rows[r].other;
-        if (other < 0 || lp_id_eq(&rn.v[other], &keys[s]) || lp_id_eq(&rn.v[other], &st->prompt) || lp_id_eq(&rn.v[other], &st->handle) || lp_id_eq(&rn.v[other], &vias[s]) || (hw && lp_highway_bank_of(hw, &rn.v[other], NULL)) || (lang_list && lp_highway_slot(hw, lang_list, &rn.v[other]) >= 0)) continue;
+        if (other < 0 || lp_id_eq(&rn.to, &keys[s]) || lp_id_eq(&rn.to, &st->prompt) || lp_id_eq(&rn.to, &st->handle) || lp_id_eq(&rn.to, &vias[s]) || (hw && lp_highway_bank_of(hw, &rn.to, NULL)) || (lang_list && lp_highway_slot(hw, lang_list, &rn.to) >= 0)) continue;
 
+        lp_path path=endpoint_path(h+r);
         int claim_inlang = 0, claim_foreign = 0;
         if (st->nlang > 0 && lang_list) {
-            for (size_t lp = 0; lp < rn.n; lp++) {
-                if (lp_highway_slot(hw, lang_list, &rn.v[lp]) < 0) continue;
+            for (size_t lp = 0; lp < path.n; lp++) {
+                lp_id part=lp_path_id(path,lp);
+                if (lp_highway_slot(hw, lang_list, &part) < 0) continue;
                 int matched_l = 0;
                 for (int y = 0; y < st->nlang && !matched_l; y++)
-                    matched_l = lp_id_eq(&rn.v[lp], &st->lang[y]);
+                    matched_l = lp_id_eq(&part, &st->lang[y]);
                 if (matched_l) claim_inlang = 1;
                 else claim_foreign = 1;
             }
             if (claim_foreign && !claim_inlang) continue;
         }
-        lp_id rel = rn.n >= 3 ? rn.v[1] : keys[s];
+        lp_id rel = rn.n >= 3 ? rn.relation : keys[s];
         uint8_t sr_key[20];
         memcpy(sr_key, &s, 4);
         memcpy(sr_key + 4, rel.b, 16);
         const int *pdeg = lp_strmap_lookup(rel_deg, sr_key, 20);
         int rdeg = (pdeg && *pdeg > 0) ? *pdeg : 1;
-        int flip = 0;
-        for (size_t p = 1; p + 1 < rn.n && !flip; p++) flip = is_neg_rel(st, &rn.v[p]);
+        int flip = fw->nnegate_relation && lp_path_middle_any(path,fw->id.negate_relation,fw->nnegate_relation);
         double lat_mul = is_lateral_hop_rel(st, &rel) ? fw->lambda : 1.0;
         double edge_c = batch.rows[r].confidence;
         double step_c = (cconf[s] > 0.0) ? lp_cond_series(cconf[s], edge_c) : edge_c;
         double src_fo = fo[s];
         Bits pred_sup = { 0 }, pred_nsup = { 0 };
-        int has_pred_occ = lp_match_prompt_predicate_occ(st, rn.v, rn.n, &pred_sup, &pred_nsup, &src_fo);
+        int has_pred_occ = lp_match_predicate_runs(st, tuple_packed(path), &pred_sup, &pred_nsup, &src_fo);
         double sw = batch.rows[r].weight;
         double conf = lp_cond_series(lp_cond_series(edge_c, sw), lp_cond_series(lat_mul, src_fo)) / (double)rdeg;
-        int before = fd->n; Cell *x = cell(fd, &rn.v[other]);
+        int before = fd->n; Cell *x = cell(fd, &rn.to);
         int is_new = (fd->n > before);
         int first_claim = (!x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN] && !x->routes[R_DISCOURSE]);
         int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
         int is_gloss_subj = (rn.n >= 3 && other == 0 && is_gloss_rel(st, &rel));
-        if ((is_sense_edge && (size_t)other == rn.n - 1) || is_gloss_subj) x->bridge = 1;
+        if ((is_sense_edge && other == rn.n - 1) || is_gloss_subj) x->bridge = 1;
         else if (is_sense_edge && other == 0) x->bridge = 0;
 
         /* Prevent unattested bag-of-words prose containers (cseg[s]) from leaking multi-anchor direct_support
@@ -282,12 +282,12 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             for (int w = 0; w < MAXOCC / 64; w++) prop_dsup.w[w] &= LAYER_ANCHORS.w[w];
         }
         int active_flip = flip && bit_count_and(&prop_nsup, &LAYER_ANCHORS) > 0;
-        int nary_sibling_spray = (rn.n >= 4 && lp_id_eq(&rn.v[0], &keys[s]) && !lp_id_eq(&rn.v[1], &vias[s]));
+        int nary_sibling_spray = (rn.n >= 4 && (other!=0) && !lp_id_eq(&rn.relation, &vias[s]));
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
         int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
-        note_tuple_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, rn.v, rn.n);
-        if (!edge_lat && !flip && rn.n == 3 && other == 2 && lp_id_eq(&keys[s], &rn.v[0]) &&
+        note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
+        if (!edge_lat && !flip && rn.n == 3 && other == 2 && (other!=0) &&
             is_gloss_rel(st, &rel) && !internal_head(st, &rel))
             project_evidence(st, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
@@ -334,43 +334,53 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (step_c > x->chain_conf) x->chain_conf = step_c;
         if (fw->order_witness && is_gloss_rel(st, &rel) && rdeg >= 2) {
             lp_reserve((void **)&gloss_ord,&gloss_cap,(size_t)ngloss_ord+1,sizeof *gloss_ord);
-            gloss_ord[ngloss_ord++] = (GlossOrd){ h[r].entity, keys[s], rn.v[other] };
+            gloss_ord[ngloss_ord++] = (GlossOrd){ h[r].entity, keys[s], rn.to };
         }
         if (claim_inlang) x->inlang = 1;
         double arg_share = rn.n > 2 ? (conf / (double)(rn.n - 2)) : conf;
-        for (size_t p = 0; p < rn.n; p++) {
-            if ((int)p == other || p == 1 || lp_id_eq(&rn.v[p], &keys[s]) || lp_id_eq(&rn.v[p], &st->prompt)) continue;
-            if ((hw && lp_highway_bank_of(hw, &rn.v[p], NULL)) ||
-                (lang_list && lp_highway_slot(hw, lang_list, &rn.v[p]) >= 0)) continue;
-            int before2 = fd->n; Cell *xa = cell(fd, &rn.v[p]);
-            int is_new_xa = (fd->n > before2);
-            int first_claim_xa = (!xa->has_r && !xa->routes[R_CLAIM] && !xa->routes[R_LAYER] && !xa->routes[R_SCAN] && !xa->routes[R_DISCOURSE]);
-            if (is_new_xa) { xa->layer = round; xa->lateral_hop = edge_lat; fresh_n++; }
-            else if (first_claim_xa) { xa->layer = round; xa->lateral_hop = edge_lat; }
-            else if (!edge_lat) xa->lateral_hop = 0;
-            xa->force = lp_cond_parallel(xa->force, arg_share); xa->routes[R_LAYER]++;
-            for (int w = 0; w < MAXOCC / 64; w++) {
-                if (flip) {
-                    xa->support.w[w] |= prop_nsup.w[w];
-                    xa->neg_support.w[w] |= prop_sup.w[w];
-                } else {
-                    if (is_new_xa || first_claim_xa || !edge_lat || xa->lateral_hop) xa->support.w[w] |= prop_sup.w[w];
-                    xa->neg_support.w[w] |= prop_nsup.w[w];
+        /* Only interior arguments beyond the predicate can contribute.
+         * Skip an entire excluded run. For admitted repeats apply the same
+         * ordered force and route updates without allocating a flat tuple. */
+        size_t ordinal=0;
+        for (size_t vertex=0; vertex<path.n; vertex++) {
+            size_t begin=ordinal;
+            ordinal+=lp_path_run(path,vertex);
+            if (ordinal<=2 || begin+1>=(size_t)rn.n) continue;
+            lp_id arg=lp_path_id(path,vertex);
+            if (lp_id_eq(&arg, &keys[s]) || lp_id_eq(&arg, &st->prompt)) continue;
+            if ((hw && lp_highway_bank_of(hw, &arg, NULL)) ||
+                (lang_list && lp_highway_slot(hw, lang_list, &arg) >= 0)) continue;
+            for (size_t p=begin<2 ? 2 : begin; p<ordinal && p+1<(size_t)rn.n; p++) {
+                int before2 = fd->n; Cell *xa = cell(fd, &arg);
+                int is_new_xa = (fd->n > before2);
+                int first_claim_xa = (!xa->has_r && !xa->routes[R_CLAIM] && !xa->routes[R_LAYER] && !xa->routes[R_SCAN] && !xa->routes[R_DISCOURSE]);
+                if (is_new_xa) { xa->layer = round; xa->lateral_hop = edge_lat; fresh_n++; }
+                else if (first_claim_xa) { xa->layer = round; xa->lateral_hop = edge_lat; }
+                else if (!edge_lat) xa->lateral_hop = 0;
+                xa->force = lp_cond_parallel(xa->force, arg_share); xa->routes[R_LAYER]++;
+                for (int w = 0; w < MAXOCC / 64; w++) {
+                    if (flip) {
+                        xa->support.w[w] |= prop_nsup.w[w];
+                        xa->neg_support.w[w] |= prop_sup.w[w];
+                    } else {
+                        if (is_new_xa || first_claim_xa || !edge_lat || xa->lateral_hop) xa->support.w[w] |= prop_sup.w[w];
+                        xa->neg_support.w[w] |= prop_nsup.w[w];
+                    }
                 }
-            }
-            if (!edge_lat) {
-                Bits cand_ds = flip ? prop_nsup : prop_dsup;
-                int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
-                int cur_da = bit_count_and(&xa->direct_support, &LAYER_ANCHORS);
-                if (has_pred_occ) {
-                    for (int w = 0; w < MAXOCC / 64; w++) xa->direct_support.w[w] |= cand_ds.w[w];
-                } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > xa->chain_conf) || cur_da == 0) {
-                    xa->direct_support = cand_ds;
+                if (!edge_lat) {
+                    Bits cand_ds = flip ? prop_nsup : prop_dsup;
+                    int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
+                    int cur_da = bit_count_and(&xa->direct_support, &LAYER_ANCHORS);
+                    if (has_pred_occ) {
+                        for (int w = 0; w < MAXOCC / 64; w++) xa->direct_support.w[w] |= cand_ds.w[w];
+                    } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > xa->chain_conf) || cur_da == 0) {
+                        xa->direct_support = cand_ds;
+                    }
                 }
+                note_run_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
+                if (!xa->has_r) { xa->r = h[r].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[r].entity; }
+                if (step_c > xa->chain_conf) xa->chain_conf = step_c;
             }
-            note_tuple_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, rn.v, rn.n);
-            if (!xa->has_r) { xa->r = h[r].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[r].entity; }
-            if (step_c > xa->chain_conf) xa->chain_conf = step_c;
         }
     }
 

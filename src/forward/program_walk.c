@@ -65,21 +65,20 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
         for (size_t j=lo;j<hi;j++){
             int r=ord[j];
             const Endpoint *row=batch->rows+r;
-            Ids parts=endpoint_tuple(batch,r);
             double w=lp_cond_series(row->confidence,row->weight);
-            if (parts.n>=3 && is_lateral_hop_rel(st,parts.v+1)) w=lp_cond_series(w,fw->lambda);
+            if (row->n>=3 && is_lateral_hop_rel(st,&row->relation)) w=lp_cond_series(w,fw->lambda);
             if (!(w>0.0)) continue;
-            const lp_id *to=parts.v+row->other;
+            const lp_id *to=&row->to;
             /* Membership alone cannot turn a subject or a literal into a
              * property. Require the value position of a typed strand. */
-            int value=row->other==(int)parts.n-1;
-            int tag=value && hw && (parts.n==2 || (parts.n==3 && fw->role_by[0] &&
-                lp_id_eq(parts.v+1,&fw->id.role_by))) && lp_highway_bank_of(hw,to,NULL);
-            if (value && !tag && languages && parts.n==3 && fw->language[0][0] &&
-                lp_id_eq(parts.v+1,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
+            int value=row->other==(int)row->n-1;
+            int tag=value && hw && (row->n==2 || (row->n==3 && fw->role_by[0] &&
+                lp_id_eq(&row->relation,&fw->id.role_by))) && lp_highway_bank_of(hw,to,NULL);
+            if (value && !tag && languages && row->n==3 && fw->language[0][0] &&
+                lp_id_eq(&row->relation,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
             x->h[x->n++]=(Hop_){.to=*to,.entity=h[r].entity,.w=w,.tag=tag,
-                .relation=parts.n>2 ? parts.v[1] : (lp_id){{0}},
-                .arity=(uint32_t)parts.n,.position=(uint32_t)row->other};
+                .relation=row->relation,
+                .arity=(uint32_t)row->n,.position=(uint32_t)row->other};
         }
         lp_program_walk_index(x);
     }
@@ -188,7 +187,7 @@ void lp_program_walk(State *st, int from, int to){
         if (nn && !can_spend_probes(st,1)){ lp_idmap_free(missing); break; }
         if (nn){
             const lp_id *need=lp_idmap_keys(missing);
-            EndpointRows rows=read_endpoints(st,need,nn);
+            EndpointRows rows=read_endpoints(st,need,nn,false);
             if (st->path_error){lp_idmap_free(missing);break;}
             int nh=rows.n;
             Hold *hh=rows.rows;

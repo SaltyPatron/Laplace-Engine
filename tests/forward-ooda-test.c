@@ -109,6 +109,15 @@ static void test_session_projection(lp_text *text){
     assert(covered.w[0]==3 && covered.w[1]==0);
     assert(tuple_support(st,&st->prompt,&response,repeated,4,&covered));
     assert(covered.w[0]==3 && covered.w[1]==2);
+    lp_id adjacent[]={response,response,control,st->prompt};
+    uint8_t raw[4*32+64];
+    size_t bytes=lp_ewkb_path(adjacent,4,raw,sizeof raw);
+    lp_path packed=lp_path_of(raw,bytes);
+    Bits packed_covered;
+    assert(tuple_support(st,&st->prompt,&response,adjacent,4,&covered));
+    assert(tuple_support_runs(st,&st->prompt,&response,tuple_packed(packed),&packed_covered));
+    assert(!memcmp(&covered,&packed_covered,sizeof covered));
+    assert(packed_covered.w[0]==3 && packed_covered.w[1]==2);
     lp_idmap_free(st->witness_positions);
     free(st);
     puts("[PASS] Stored roots exclude framing and preserve repeated occurrences, boundaries and polarity");

@@ -32,28 +32,28 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
                           double bound,const lp_id *goal,uint64_t *crossed,uint64_t *overflow){
     lp_id *keys=lp_alloc(sizeof(lp_id)*(size_t)n);
     for (int i=0;i<n;i++) keys[i]=wave[i].id;
-    EndpointRows input=read_endpoints(st,keys,n);
+    EndpointRows input=read_endpoints(st,keys,n,false);
     if (st->path_error) { fprintf(stderr,"degrees received an invalid endpoint row\n"); exit(1); }
     EndpointBatch batch=project_endpoints(st,keys,n,input.rows,input.n,NULL,0,"degrees");
+    if (st->path_error) { fprintf(stderr,"degrees: unrepresentable claim arity\n"); exit(1); }
     const lp_highway *hw=lp_highway_map(NULL);
     if (!hw) { fprintf(stderr,"degrees requires the highway ROM for bank membership\n"); exit(1); }
     DegreeEdges edges={0};
     for (int i=0;i<input.n;i++) {
         const Endpoint *e=batch.rows+i;
         if (!e->n || e->weight<=0) continue;
-        Ids parts=endpoint_tuple(&batch,i);
         /* Web 15.5. An active intrinsic mask slot cannot act as a
          * generic pivot between unrelated entities. An explicitly named
          * goal may itself be a slot. This does not exclude highway IDs
          * that are not members of a registered mask bank. */
-        const lp_id *other=parts.v+e->other;
+        const lp_id *other=&e->to;
         if (lp_highway_bank_of(hw,other,NULL) && (!goal || !lp_id_eq(other,goal))) continue;
         const Hold *h=input.rows+i;
         double cost=lp_cost(&h->r,st->fw->k,st->fw->lambda)-log(e->weight);
         if (!isfinite(cost) || cost<0) { fprintf(stderr,"degrees requires finite nonnegative crossing costs\n"); exit(1); }
-        DegreeEdge edge={.src=h->src,.path={.id=parts.v[e->other],.claim=h->entity,
-            .cost=cost,.reverse=e->other==0,.triple=parts.n==3}};
-        if (edge.path.triple) edge.path.predicate=parts.v[1];
+        DegreeEdge edge={.src=h->src,.path={.id=e->to,.claim=h->entity,
+            .cost=cost,.reverse=e->other==0,.triple=e->n==3}};
+        if (edge.path.triple) edge.path.predicate=e->relation;
         lp_push(&edges,edge);
     }
     release_endpoints(&batch);

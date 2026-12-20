@@ -3,24 +3,20 @@
 
 /* Hold paths borrow the binary result until the entire wave is reduced. */
 typedef struct { PGresult *owner; Hold *rows; int n; } EndpointRows;
-EndpointRows read_endpoints(State *, const lp_id *, int);
+EndpointRows read_endpoints(State *, const lp_id *, int, bool need_matches);
 void release_endpoint_rows(EndpointRows *);
 
-/* Entries use the ordinal of the sorted holder result. Worker arenas may
- * grow during projection, so publish slices by offset until the barrier. */
+/* Store only fields shared by the consumers. The source key is already
+ * known. Relation is the second logical operand, including a leading run.
+ * Consumers that need interior positions borrow the original packed path. */
 typedef struct {
-    size_t offset, n;
-    int lane, other;
+    lp_id to, relation;
+    int n, other;
     double confidence, weight;
 } Endpoint;
-typedef struct {
-    Endpoint *rows;
-    Ids *arenas;
-    int lanes, refused;
-} EndpointBatch;
-static inline Ids endpoint_tuple(const EndpointBatch *batch, int r){
-    const Endpoint *row = &batch->rows[r];
-    return (Ids){.v=batch->arenas[row->lane].v+row->offset, .n=row->n};
+typedef struct { Endpoint *rows; int refused; } EndpointBatch;
+static inline lp_path endpoint_path(const Hold *row){
+    return lp_path_of(row->path,(size_t)row->path_len);
 }
 EndpointBatch project_endpoints(State *, const lp_id *, int, const Hold *, int, const int *, int, const char *);
 void release_endpoints(EndpointBatch *);

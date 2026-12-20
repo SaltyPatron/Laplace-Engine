@@ -224,28 +224,44 @@ static inline lp_idmap *index_witness_positions(const State *st){
 
 /* Match packed operands against a frozen index. One vertex satisfies at
  * most one repeated word position, or its recorded multi-position span. */
-static inline int tuple_support(const State *st, const lp_id *target, const lp_id *via,
-                                const lp_id *tuple, size_t n, Bits *covered){
+typedef struct { const lp_id *ids; size_t count; lp_path packed; } TupleRuns;
+static inline TupleRuns tuple_ids(const lp_id *ids, size_t n){ return (TupleRuns){.ids=ids,.count=n}; }
+static inline TupleRuns tuple_packed(lp_path path){ return (TupleRuns){.packed=path,.count=path.n}; }
+static inline lp_id tuple_key(TupleRuns t, size_t i){ return t.ids ? t.ids[i] : lp_path_id(t.packed,i); }
+static inline size_t tuple_repeats(TupleRuns t, size_t i){ return t.ids ? 1 : lp_path_run(t.packed,i); }
+static inline int tuple_support_runs(const State *st, const lp_id *target, const lp_id *via,
+                                     TupleRuns tuple, Bits *covered){
     int linked = 0;
     *covered = (Bits){0};
     if (!st->witness_positions) return 0;
-    for (size_t p = 0; p < n; p++) {
-        if (lp_id_eq(&tuple[p], target)) continue;
-        const WitnessPositions *entry = lp_idmap_lookup(st->witness_positions,&tuple[p]);
+    for (size_t p = 0; p < tuple.count; p++) {
+        lp_id key = tuple_key(tuple,p);
+        if (lp_id_eq(&key,target)) continue;
+        const WitnessPositions *entry = lp_idmap_lookup(st->witness_positions,&key);
         if (!entry) continue;
-        int taken = 0, matches = 0;
-        for (int w=0; w<MAXOCC/64; w++) {
-            uint64_t remaining = entry->positions.w[w] & ~covered->w[w];
-            if (!taken && remaining) {
-                covered->w[w] |= remaining & (0 - remaining);
-                taken = 1;
+        size_t left = tuple_repeats(tuple,p);
+        /* The first occurrence also covers its span. Later repeats can
+         * only consume uncovered positions, in the original bit order. */
+        while (left--) {
+            int taken = 0, matches = 0;
+            for (int w=0; w<MAXOCC/64; w++) {
+                uint64_t remaining = entry->positions.w[w] & ~covered->w[w];
+                if (!taken && remaining) {
+                    covered->w[w] |= remaining & (0 - remaining);
+                    taken = 1;
+                }
+                covered->w[w] |= entry->span.w[w];
+                matches |= entry->span.w[w] != 0;
             }
-            covered->w[w] |= entry->span.w[w];
-            matches |= entry->span.w[w] != 0;
+            if ((taken || matches) && lp_id_eq(&key,via)) linked=1;
+            if (!taken) break;
         }
-        if ((taken || matches) && lp_id_eq(&tuple[p],via)) linked=1;
     }
     return linked;
+}
+static inline int tuple_support(const State *st, const lp_id *target, const lp_id *via,
+                                const lp_id *tuple, size_t n, Bits *covered){
+    return tuple_support_runs(st,target,via,tuple_ids(tuple,n),covered);
 }
 
 /* Keep coverage attached to one eligible edge. Accumulated navigation
@@ -266,13 +282,18 @@ static inline void retain_tuple_support(const State *st, Cell *x, lp_id claim, i
     x->evidence_conf = confidence;
 }
 
+static inline void note_run_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
+                                      int lateral, int predicate, double confidence, TupleRuns tuple){
+    if (lateral || internal_head(st, &rel) || !(confidence > 0.0)) return;
+    Bits covered;
+    if (!tuple_support_runs(st, &x->id, &via, tuple, &covered) && !predicate) return;
+    retain_tuple_support(st, x, claim, predicate, confidence, covered);
+}
+
 static inline void note_tuple_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
                                       int lateral, int predicate, double confidence,
                                       const lp_id *tuple, size_t n){
-    if (lateral || internal_head(st, &rel) || !(confidence > 0.0)) return;
-    Bits covered;
-    if (!tuple_support(st, &x->id, &via, tuple, n, &covered) && !predicate) return;
-    retain_tuple_support(st, x, claim, predicate, confidence, covered);
+    note_run_evidence(st,x,claim,via,rel,lateral,predicate,confidence,tuple_ids(tuple,n));
 }
 
 static inline void note_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
@@ -508,13 +529,18 @@ static inline int beside(const State *st, int i, const lp_id *id){
     int64_t k = lp_idmap_find(st->ctx[i], id);
     return k < 0 ? 0 : (int)*lp_idmap_value(st->ctx[i], (size_t)k);
 }
-static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v, size_t n, Bits *sup_out, Bits *nsup_out, double *pull_io){
-    if (!st || !v || n < 3) return 0;
+static inline int lp_match_predicate_runs(const State *st, TupleRuns tuple, Bits *sup_out, Bits *nsup_out, double *pull_io){
     int hit = 0;
-    for (size_t p = 1; p + 1 < n; p++) {
-        const Bits *positions=lp_idmap_lookup(st->occurrence_keys,&v[p]);
+    for (size_t p = 0; p < tuple.count; p++) {
+        size_t run=tuple_repeats(tuple,p), ends=(p==0)+(p+1==tuple.count);
+        if (run<=ends) continue;
+        lp_id key=tuple_key(tuple,p);
+        const Bits *positions=lp_idmap_lookup(st->occurrence_keys,&key);
         if (!positions) continue;
-        for (int w=0; w<MAXOCC/64; w++) {
+        /* Repeated contributions to the pull are order-sensitive. Only
+         * membership tests are idempotent. Preserve every numeric fold. */
+        size_t repeats=pull_io ? run-ends : 1;
+        while (repeats--) for (int w=0; w<MAXOCC/64; w++) {
             for (uint64_t live=positions->w[w]; live; live&=live-1) {
                 int j=64*w+__builtin_ctzll(live);
                 if (!(st->role[j]>0.0)) continue;
@@ -526,6 +552,11 @@ static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v,
         }
     }
     return hit;
+}
+
+static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v, size_t n, Bits *sup_out, Bits *nsup_out, double *pull_io){
+    if (!st || !v || n < 3) return 0;
+    return lp_match_predicate_runs(st,tuple_ids(v,n),sup_out,nsup_out,pull_io);
 }
 
 typedef struct { lp_id id; double d; lp_id *v; int nv; } Curve;
