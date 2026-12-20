@@ -20,4 +20,5 @@ typedef struct {
 void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *probed,
                     const int *hub, const Hold *rows, int nrows);
 void lp_joint_free(JointPaths *out);
+int lp_scan_claim_coverage(const State *,const lp_idmap *,const int *,const Hold *,int);
 #endif

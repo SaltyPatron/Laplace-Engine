@@ -1,6 +1,6 @@
 #include "forward/query.h"
 #include "db/publication_masks.h"
-#include "forward/program_internal.h"
+#include "forward/program_joint.h"
 #include "forward/program_evidence.h"
 #include "forward/ooda.h"
 #include "forward/engine_abi.h"
@@ -162,6 +162,30 @@ static void test_session_projection(lp_text *text){
     assert(bit_word(&covered,0)==11); /* positions 0, 1 and 3. Position 2 is negative. */
     assert(!tuple_support(st,&st->prompt,&other,witness,2,&covered));
     assert(!bit_any(&covered));
+    /* The planner has the same packed tuple contract as SCAN. Incomplete
+     * claim lists cannot establish absence. Observation overflow is separate. */
+    lp_idmap *probed=lp_idmap_new();
+    lp_idmap_put(probed,&response,NULL);
+    lp_idmap_put(probed,&control,NULL);
+    int saturated[6]={0};
+    size_t wn=lp_ewkb_path(witness,2,ewkb,sizeof ewkb);
+    Hold row={.src=2,.claim=1,.path=ewkb,.path_len=(int)wn};
+    assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==INT_MAX);
+    lp_idmap_put(probed,&st->prompt,NULL);
+    assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==3);
+    saturated[5]=1;
+    assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==3);
+    saturated[4]=1;
+    assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==INT_MAX);
+    saturated[4]=0;
+    row.claim=0;
+    assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==0);
+    row.claim=1;
+    lp_id back[]={other,control,response,response};
+    row.path_len=(int)lp_ewkb_path(back,4,ewkb,sizeof ewkb);
+    row.src=0;
+    assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==3);
+    lp_idmap_free(probed);
     lp_idmap_free(st->witness_positions);
     lp_program_positions_free(st);
     free(st);

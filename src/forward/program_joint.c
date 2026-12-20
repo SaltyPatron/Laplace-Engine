@@ -1,5 +1,40 @@
 #include "program_joint.h"
 
+/* A SCAN edge can supply new evidence only through tuple_support_runs.
+ * That call requires its source to be an indexed witness position, and
+ * takes coverage from one claim, never a union across hops. The complete
+ * initial holder posting for such a source contains every incident claim.
+ * Count both directions before firmware refusals, polarity, confidence or
+ * realizability can reduce coverage. A missing or saturated claim posting
+ * gives no bound. Observation saturation is unrelated to this proof. */
+int lp_scan_claim_coverage(const State *st, const lp_idmap *keys, const int *hub,
+                           const Hold *rows, int nrows){
+    if (!st->witness_positions || !keys || !hub) return INT_MAX;
+    for (size_t k=0;k<lp_idmap_count(st->witness_positions);k++){
+        const WitnessPositions *w=lp_idmap_at(st->witness_positions,k);
+        if (!bit_any(&w->positions) && !bit_any(&w->span)) continue;
+        int64_t i=lp_idmap_find(keys,lp_idmap_key(st->witness_positions,k));
+        if (i<0 || hub[2*i]) return INT_MAX;
+    }
+    int best=0;
+    for (int i=0;i<nrows;i++){
+        if (!rows[i].claim) continue;
+        if (rows[i].src<0 || (size_t)rows[i].src>=lp_idmap_count(keys)) return INT_MAX;
+        lp_path path=lp_path_of(rows[i].path,(size_t)rows[i].path_len);
+        if (!path.n) return INT_MAX;
+        const lp_id *via=lp_idmap_key(keys,(size_t)rows[i].src);
+        lp_id a=lp_path_id(path,0), b=lp_path_id(path,path.n-1);
+        int left=lp_id_eq(via,&a), right=lp_id_eq(via,&b);
+        if (left==right) continue; /* same endpoint test as project_endpoints */
+        Bits covered;
+        if (tuple_support_runs(st,left?&b:&a,via,tuple_packed(path),&covered)){
+            int count=bit_count_and(&covered,&covered);
+            if (count>best) best=count;
+        }
+    }
+    return best;
+}
+
 static int rank_order(const void *a, const void *b){
     int i=*(const int *)a, j=*(const int *)b;
     return (i>j)-(i<j);

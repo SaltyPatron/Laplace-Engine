@@ -1,5 +1,5 @@
 /* The forward program: one stateful program answers a turn of a session (Sequence: Forward, Sessions). */
-#include "program_internal.h"
+#include "program_joint.h"
 #include "ooda.h"
 #include "chess/chess_ooda.h"
 
@@ -312,6 +312,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     FrameProjection projection = { .ordinal = -1 };
     int ungrounded_oov = 0;
+    int scan_coverage=INT_MAX;
     {
         double tc = now();
         size_t prompt_keys = 2 * (size_t)st->nocc + (size_t)st->nspans + 1;
@@ -403,6 +404,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             nnear = shape_near(st, st->occ, st->nocc, p_occ, hh, nh, &near);
             lp_free(p_occ);
         }
+        if (need_field && st->nocc>1 && !envelope_hit(st))
+            scan_coverage=lp_scan_claim_coverage(st,uniq,hub,hh,nh);
         lp_program_receipt_watch(req, st, &fd, "couple", 0, hh, nh, NULL, 0);
         lp_free(seq_of); holds_free(hh, nh); lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
         for (int i = 0; i < st->nocc; i++) { Cell *x = cell_find(&fd, &st->occ[i]); if (x) x->force = 0.0; }
@@ -570,15 +573,21 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     double t_sc0 = now();
     int fd_before_scan = fd.n;
+    Next *early_next=NULL;
+    int early_first=-1, early_count=0;
     int need_scan = 1;
     /* The resource contract controls whether work can be performed.
      * Determine the outstanding obligations the same way for every caller. */
     if (!ungrounded_oov && n_init_operands > 0) {
         int coord_sc = (n_init_operands >= 2) ? prompt_was_coordinated : 1;
         if (!coord_sc) {
-            int has_joint = 0;
+            int has_joint = 0, existing_evidence = 0;
             for (int z = 0; z < fd.n && !has_joint; z++) {
                 const Cell *cx = &fd.c[z];
+                /* Navigation may add direct support to existing evidence.
+                 * Do not prune even if this cell is not yet realizable. */
+                if (cx->evidence_conf>0.0 && bit_count_and(&cx->evidence_support,&init_operand_mask)==n_init_operands)
+                    existing_evidence=1;
                 if (!cx->has_r || cx->lateral_hop || !lp_program_is_realizable_answer_cell(st, hw, cx)) continue;
                 if (!(cx->evidence_conf > 0.0)) continue;
                 Bits jsup = cx->direct_support;
@@ -586,6 +595,20 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (bit_count_and(&jsup, &init_operand_mask) == n_init_operands) has_joint = 1;
             }
             if (has_joint) need_scan = 0;
+            else if (!projection.active && !existing_evidence && ncentre>0 &&
+                     scan_coverage<n_init_operands && !envelope_hit(st)) {
+                /* No single incident claim can cover the positive operands.
+                 * An ordered continuation is independently eligible. Read
+                 * it once, in scope, and keep SCAN for its ranking if found. */
+                early_first=lp_program_joint_first(st,init_operand_mask,NULL,NULL,NULL);
+                if (early_first>=0 && early_first<st->ntraj-1 && st->ntraj==st->nocc) {
+                    early_count=follows(st,&early_next,early_first);
+                    if (!early_count && !envelope_hit(st)) need_scan=0;
+                    if (req->receipt_out && !envelope_hit(st))
+                        fprintf(req->receipt_out,"{\"event\":\"scan_plan\",\"claim_coverage_bound\":%d,\"required\":%d,\"successors\":%d,\"scan\":%s}\n",
+                                scan_coverage,n_init_operands,early_count,need_scan?"true":"false");
+                } else early_first=-1;
+            }
         } else {
             if (open_anchors_covered_in_field(st, &fd, hw, &init_operand_mask, NULL, 0, skipped))
                 need_scan = 0;
@@ -669,7 +692,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         const int joint = shared_clause || (!nemit && !prompt_was_coordinated);
         if (!projection.active && !step_in_memory_frontier && !envelope_hit(st)) {
             int first = joint ? lp_program_joint_first(st,anchor_mask,NULL,NULL,NULL) : -1;
-            nn = follows(st,&nx,first);
+            if (step==0 && early_first>=0 && first==early_first) {
+                nn=early_count; nx=early_next; early_next=NULL;
+            } else nn = follows(st,&nx,first);
         }
         /* One slot per successor, field cell and possible prompt chain.
          * Additional form nominations are reserved once their count is known. */
@@ -1351,6 +1376,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         disposition = bit_count_and(&st->open, &st->open) ? "open: obligations remain" : "complete: every obligation is grounded";
     }
     free(projection.prior_answer);
+    lp_free(early_next);
     lp_idmap_free(skipped); lp_idmap_free(distances);
     free(basis_raw);
     free(basis_Q);
