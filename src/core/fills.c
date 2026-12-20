@@ -62,9 +62,13 @@ int cmd_fills(int argc, char **argv){
 static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int limit){
     double T = now();
     /* 1. the phrase's constituents, computed on the client */
-    Ref pr = text_ref(ctx, (const uint8_t *)phrase_text, strlen(phrase_text));
-    size_t cap = strlen(phrase_text) + 1; lp_id *ph = malloc(sizeof(lp_id) * cap); int np = (int)table_parts(&pr.id, ph, cap);
-    if (!np) { ph[0] = pr.id; np = 1; }
+    /* A one-segment trunk collapses to its child. Reading that trunk's
+     * parts would search for codepoints instead of a word occurrence. */
+    size_t bytes=strlen(phrase_text), np=0;
+    if (!bytes) { fputs("fills: an empty phrase has no occurrences\n",stderr); return 2; }
+    lp_id *ph=lp_alloc(bytes*sizeof *ph);
+    text_occurrences(ctx,(const uint8_t *)phrase_text,bytes,ph,bytes,&np);
+    if (!np || np>bytes) { lp_free(ph); fputs("fills: invalid occurrence coverage\n",stderr); return 2; }
 
     PGconn *pg = db_read(conninfo);
     lp_idmap *d = lp_idmap_sized(sizeof(DNode)), *acc = lp_idmap_sized(sizeof(Acc));
@@ -74,8 +78,8 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
     double t = now();
     /* index keys: the phrase's compositions, never its separators (a lone codepoint such as ' ' is in nearly every
      * path); the SIMD scan below still checks the exact run, separators included */
-    Ids keys = { 0 }; for (int i = 0; i < np; i++) if (table_find(&ph[i])) lp_push(&keys, ph[i]);
-    if (!keys.n) for (int i = 0; i < np; i++) lp_push(&keys, ph[i]);
+    Ids keys = { 0 }; for (size_t i = 0; i < np; i++) if (table_find(&ph[i])) lp_push(&keys, ph[i]);
+    if (!keys.n) for (size_t i = 0; i < np; i++) lp_push(&keys, ph[i]);
     Args a = { 0 }; arg_ids(&a, keys.v, keys.n);
     PGresult *r = db_call(pg, LP_SQL_CONTAINERS_DEFAULT, &a);
     Ids front = { 0 };
@@ -166,6 +170,6 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
 cleanup:
     for (size_t i=0;i<lp_idmap_count(d);i++) lp_vec_free(&((DNode *)lp_idmap_at(d,i))->down);
     for (size_t i = 0; i < conts.n; i++) lp_free(conts.v[i].f);
-    lp_vec_free(&conts); lp_vec_free(&keys); lp_vec_free(&front); args_free(&a); lp_idmap_free(d); lp_idmap_free(acc); free(f); free(ph);
+    lp_vec_free(&conts); lp_vec_free(&keys); lp_vec_free(&front); args_free(&a); lp_idmap_free(d); lp_idmap_free(acc); free(f); lp_free(ph);
     PQfinish(pg); return rc;
 }

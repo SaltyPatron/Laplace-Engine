@@ -135,6 +135,8 @@ static inline void field_free(Field *f){
 
 typedef struct {
     const Firmware *fw; PGconn *pg; Reader *rd; lp_text *c;
+    const DbReadCounts *read_counts;
+    DbReadCounts read_start;
     Lexicalization lexical;
     lp_vec(ActivityProof *) activities;
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
@@ -270,6 +272,12 @@ static inline double draw(const State *st, uint32_t a, uint32_t b, uint32_t c){
     return (double)(x >> 11) * 0x1.0p-53;
 }
 static inline int envelope_hit(State *st){
+    /* Reconcile at every budget check, including the final receipt.
+     * One reader call can perform zero, one or many actual transfers. */
+    if (st->read_counts) {
+        st->work.db_probes=st->read_counts->probes-st->read_start.probes;
+        st->work.rows_scanned=st->read_counts->rows-st->read_start.rows;
+    }
     st->work.wall_us = (uint64_t)((now() - st->t_start_s) * 1e6);
     return st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE;
 }

@@ -200,6 +200,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     PGconn *pg = req->pg;
     if (!pg) { pg = db_read(conninfo); owns_pg = 1; }
     st->pg = pg;
+    st->read_counts=db_read_counts(pg);
+    if (st->read_counts) st->read_start=*st->read_counts;
     st->rd = reader_new(pg);
     /* The decision and the returned work counter share the same clock. */
     if (fw.nrefuse_witness > 0 && st->pg) lp_program_apply_refuse_witness_scope(st);

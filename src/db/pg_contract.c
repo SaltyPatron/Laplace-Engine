@@ -47,6 +47,7 @@ typedef struct {
     PGconn *pg;
     int has_binding;
     DbBinding binding;
+    DbReadCounts reads;
     ContractPlan plans[LP_SQL_COUNT];
     ReadOpPlan read_ops[LP_READ_OP_CACHE_MAX];
     int n_read_ops;
@@ -433,6 +434,15 @@ static int prepare_contract_stmt(PGconn *pg, ContractConn *st, LpSqlId id, char 
     return 0;
 }
 
+const DbReadCounts *db_read_counts(PGconn *pg){
+    return pg ? &contract_conn(pg)->reads : NULL;
+}
+static void count_data_result(ContractConn *st,PGresult *result){
+    if (result && PQresultStatus(result)==PGRES_TUPLES_OK) {
+        st->reads.probes++;
+        st->reads.rows+=(uint64_t)PQntuples(result);
+    }
+}
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) {
     if (!pg || PQstatus(pg) != CONNECTION_OK) {
         copy_err(err, errsz, pg ? PQerrorMessage(pg) : "no database connection");
@@ -460,6 +470,7 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
             plan->expanded = expand_sql(SQL_META[id].sql, b);
         }
         PGresult *r = PQexec(pg, plan->expanded);
+        count_data_result(st,r);
         db_traffic_count_command();
         ExecStatusType est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
         if (est != PGRES_TUPLES_OK && est != PGRES_COMMAND_OK) {
@@ -526,6 +537,7 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
         PQclear(r);
         return NULL;
     }
+    count_data_result(st,r);
     return r;
 }
 

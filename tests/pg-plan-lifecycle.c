@@ -34,6 +34,7 @@ static void binding_answer(PGconn *pg,Args *arguments,const lp_id *probe_id){
     char err[256];
     const DbBinding *binding=db_contract_binding(pg,err,sizeof err);
     assert(binding && binding->id_type);
+    DbReadCounts before=*db_read_counts(pg);
     PGresult *r=db_call(pg,LP_SQL_TEST_ECHO_IDS,arguments);
     assert(PQntuples(r)==1 && PQftype(r,0)==binding->id_array);
     lp_id ids[2];assert(lp_pg_ids_read((const uint8_t *)PQgetvalue(r,0,0),(size_t)PQgetlength(r,0,0),ids,2)==2);
@@ -45,6 +46,8 @@ static void binding_answer(PGconn *pg,Args *arguments,const lp_id *probe_id){
     r=db_call(pg,LP_SQL_TEST_PROBE_COUNT,&pa);
     args_free(&pa);
     assert(PQntuples(r)==1 && col_i64(r,0,0)==0);PQclear(r);
+    assert(db_read_counts(pg)->probes-before.probes==3);
+    assert(db_read_counts(pg)->rows-before.rows==3);
 }
 /* Whether a transaction ID is visible in the snapshot the connection's transaction reads. */
 static int visible(PGconn *pg,int64_t xid){

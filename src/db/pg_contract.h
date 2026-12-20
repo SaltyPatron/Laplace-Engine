@@ -41,6 +41,10 @@ void arg_oid_array(Args *a, const uint32_t *vals, size_t n);
 /* Thread-safe binding resolution and per-connection prepared binary execution. */
 const DbBinding *db_contract_binding(PGconn *pg, char *err, size_t errsz);
 PGresult *db_call(PGconn *pg, LpSqlId id, Args *a);
+/* Connection-local data calls and result rows. The pointer remains valid
+ * until PQfinish. Plan preparation and connection setup are separate. */
+typedef struct { uint64_t probes, rows; } DbReadCounts;
+const DbReadCounts *db_read_counts(PGconn *pg);
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz);
 /* Use a single row from LP_SQL_READ_OPERATIONS on this read snapshot. */
 PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const char *json, int64_t max_rows);
