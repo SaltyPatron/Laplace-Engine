@@ -114,6 +114,36 @@ int lp_program_packed_spans(State *st,lp_idmap *keys,const Hold *h,int n){
     return st->nspans-start;
 }
 
+/* A distinct lookup key only. Neither the occurrence nor its frequency,
+ * offsets or identity is rewritten. Use the same ICU scalar mapping for
+ * salience and for nominations of attested labels. */
+int lp_program_case_key(State *st, int i, int title, lp_id *key){
+    if (!st->prompt_text || st->occ_off[i] >= st->prompt_len || !st->occ_len[i] ||
+        st->occ_len[i] > st->prompt_len - st->occ_off[i]) return 0;
+    const uint8_t *seg = st->prompt_text + st->occ_off[i];
+    size_t len = st->occ_len[i], n = 0;
+    if (len > SIZE_MAX / 4) { st->path_error=1; return 0; }
+    uint8_t *buf = NULL;
+    for (size_t p=0; p<len;) {
+        size_t before=p;
+        uint32_t cp;
+        if (!lp_utf8_next(seg,len,&p,&cp)) { st->path_error=1; lp_free(buf); return 0; }
+        UChar32 mapped = title ? u_totitle((UChar32)cp) : u_tolower((UChar32)cp);
+        if (u_hasBinaryProperty((UChar32)cp,UCHAR_CASED)) title=0;
+        if (!buf) {
+            if (cp==(uint32_t)mapped) continue;
+            buf=lp_alloc(len*4);
+            memcpy(buf,seg,before);
+            n=before;
+        }
+        n+=lp_utf8_put((uint32_t)mapped,buf+n);
+    }
+    if (!buf) return 0;
+    *key=lp_text_decompose(st->c,buf,n,NULL,NULL).id;
+    lp_free(buf);
+    return !lp_id_eq(key,&st->occ[i]);
+}
+
 /* Each lookup set shares exact keys. The salience input retains every
  * position and sentence boundary, including repeated IDs. */
 int resolve_salience(State *st){
@@ -143,31 +173,8 @@ int resolve_salience(State *st){
 
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
-        /* Unicode case-variant probe (preserves exact content-addressed occ[i]; "King" != "king"). */
-        if (st->prompt_text && st->occ_len[i] > 0 && st->occ_off[i] + st->occ_len[i] <= st->prompt_len) {
-            const uint8_t *seg = st->prompt_text + st->occ_off[i];
-            size_t slen = st->occ_len[i];
-            int has_upper = 0;
-            for (size_t p = 0; p < slen; ) {
-                uint32_t cp = 0;
-                if (!lp_utf8_next(seg, slen, &p, &cp)) break;
-                if (u_isupper((UChar32)cp) || u_istitle((UChar32)cp)) { has_upper = 1; break; }
-            }
-            if (has_upper) {
-                uint8_t *lbuf = malloc(slen * 4 + 4);
-                if (lbuf) {
-                    size_t ln = 0;
-                    for (size_t p = 0; p < slen; ) {
-                        uint32_t cp = 0;
-                        if (!lp_utf8_next(seg, slen, &p, &cp)) break;
-                        ln += lp_utf8_put((uint32_t)u_tolower((UChar32)cp), lbuf + ln);
-                    }
-                    lp_id lid = lp_text_decompose(st->c, lbuf, ln, NULL, NULL).id;
-                    free(lbuf);
-                    if (!lp_id_eq(&lid, &st->occ[i])) lower[i] = (int)lp_idmap_put(forms, &lid, NULL);
-                }
-            }
-        }
+        lp_id lid;
+        if (lp_program_case_key(st,i,0,&lid)) lower[i]=(int)lp_idmap_put(forms,&lid,NULL);
     }
     size_t unique = lp_idmap_count(forms);
     if (!unique || unique > INT_MAX) {
@@ -207,8 +214,11 @@ int resolve_salience(State *st){
         st->trips++; st->work.db_probes++;
         st->work.rows_scanned+=(uint64_t)nkeys;
     }
+    int previous=-1;
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
+        int initial=previous<0 || st->sentence[previous]!=st->sentence[i];
+        previous=i;
         int k = exact[i], alt = lower[i];
         if ((!masked[k] || !masks[k]) && alt >= 0 && masked[alt]) k = alt;
         if (masked[k]) {
@@ -222,7 +232,7 @@ int resolve_salience(State *st){
         /* A case variant can supply a route for the original position.
          * Its frequency does not replace the exact position's score. */
         if (alt >= 0 && frequencies[alt] > 0 &&
-            (row->df == 0 || (i == 0 && frequencies[alt] > row->df))) {
+            (row->df == 0 || (initial && frequencies[alt] > row->df))) {
             st->occ_lower[i] = keys[alt];
             st->has_occ_lower[i] = 1;
             st->df[i] = frequencies[alt];
@@ -251,9 +261,19 @@ int resolve_salience(State *st){
     return 0;
 }
 
+/* An initial capital can make an ordinary reading appear rare. Adjust
+ * only the inverse-root posting factor used for its role. Preserve the
+ * exact score, span and loss evidence and full weight for unknowns. */
+static double role_salience(const State *st,int i){
+    if (st->nsalience<=0 || st->max_salience<=0.0) return 0.0;
+    double sn=lp_clamp01(st->salience[i]/st->max_salience);
+    if (st->has_occ_lower[i] && st->df_exact[i]>0 && st->df[i]>st->df_exact[i])
+        sn *= sqrt(((double)st->df_exact[i]+1.0)/((double)st->df[i]+1.0));
+    return sn;
+}
+
 static void apply_salience_roles(State *st, const double *best_upos_score){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return;
-    double max_s = st->max_salience;
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
         if (st->oov_occ[i]) {
@@ -265,7 +285,7 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
             st->role[i] = 0.0;
             continue;
         }
-        double sn = lp_clamp01(st->salience[i] / max_s);
+        double sn = role_salience(st,i);
         /* The server already combines posting frequency, neighbouring
          * spans and loss contrast in salience. Its information bits come
          * from the same postings, not an independent vote. Preserve the
@@ -551,7 +571,6 @@ void resolve_polarity(State *st){
 }
 
 void contextual_salience_lift(State *st, const Field *fd){
-    double max_s = st->max_salience > 0.0 ? st->max_salience : 1.0;
     double mean_r = lp_mean_composed_role(st);
     double lift_floor = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : st->fw->lambda;
     /* A shared container already entered the span calculation. Only
@@ -567,8 +586,10 @@ void contextual_salience_lift(State *st, const Field *fd){
     }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->role[i] <= 0.0) continue;
-        double sn = (st->nsalience > 0 && st->max_salience > 0.0) ? lp_clamp01(st->salience[i] / max_s) : 0.0;
-        if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}}) && st->role[i] < lift_floor) continue;
+        double sn = role_salience(st,i);
+        /* The firmware floor applies to the resolved role, including
+         * the neutral prior. A missing tag is no extra evidence. */
+        if (st->role[i] < lift_floor) continue;
         if (st->nsalience > 0 && st->max_salience > 0.0 && sn < lift_floor) continue;
         int disc = st->ctx_n[i] > 0 && !st->ctx_hub[i] && st->ctx_total > 0 &&
                    ((double)st->ctx_total / (double)st->ctx_n[i]) >= st->fw->lift;
@@ -884,6 +905,7 @@ void state_free(State *st){
     lp_vec_free(&st->pass);
     lp_vec_free(&st->emitted);
     lp_vec_free(&st->emitted_claims);
+    lp_vec_free(&st->binding_claims);
     lp_vec_free(&st->emitted_parts);
     for (size_t i=0; i<st->activities.n; i++) free(st->activities.v[i]);
     lp_vec_free(&st->activities);

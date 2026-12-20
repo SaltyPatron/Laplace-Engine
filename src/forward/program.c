@@ -101,6 +101,15 @@ static int open_anchors_covered_in_field(const State *st, const Field *fd, const
 
 static int allow_reader_probe(void *context){ return require_probes((State *)context,1); }
 
+/* The diagnostic receipt sees tentative steps. Client callbacks see only
+ * committed output. Offsets survive reallocations of the text buffer. */
+typedef struct {
+    size_t begin, end;
+    const char *kind;
+    int continuity;
+    double grounds, confidence;
+} PendingStep;
+
 static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult *out, Firmware *fw_ptr){
     #define fw (*fw_ptr)
     int is_ooda = !req->in_ooda_probe &&
@@ -434,6 +443,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int *seq_of = lp_alloc(sizeof(int) * (size_t)(nb ? nb : 1));
         for (int i = 0; i < nb; i++) seq_of[i] = i;
         couple_ingest_holds(st, &fd, hh, nh, hub, bkeys, seq_of, nb, bocc, R_CLAIM);
+        lp_program_join_claims(st, &fd, hh, nh);
 
         /* First resolve local participants against witnessed constructions.
          * Only the general proposal path consumes joint votes and curves.
@@ -694,6 +704,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     double *basis_Q = calloc(LP_NOVELTY_DIM * LP_NOVELTY_DIM, sizeof(double));
     int n_basis = 0;
     int step_in_memory_frontier = 0;
+    int answer_ready = 0;
+    lp_vec(PendingStep) pending = {0};
 
     for (int step = 0; step < budget; step++) {
         /* A database probe can consume the entire budget before step zero. */
@@ -745,9 +757,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         Next *nx = NULL;
         int nn = 0;
-        const int joint = shared_clause || (!nemit && !prompt_was_coordinated);
+        const int joint = shared_clause || !nemit;
         if (!projection.active && !step_in_memory_frontier && !envelope_hit(st)) {
-            int first = joint ? lp_program_joint_first(st,anchor_mask,NULL,NULL,NULL) : -1;
+            int first = joint ? lp_program_joint_first(st,content_mask,NULL,NULL,NULL) : -1;
             if (step==0 && early_first>=0 && first==early_first) {
                 nn=early_count; nx=early_next; early_next=NULL;
             } else nn = follows(st,&nx,first);
@@ -925,18 +937,17 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
 
-        if (np && joint) {
+        if (np) {
             int proposed = np;
             lp_program_receipt_watch(req, st, &fd, "propose", step+1, NULL, 0, pp, np);
-            np = lp_program_joint_proposals(st, &fd, pp, np, anchor_mask);
+            if (joint) np = lp_program_joint_proposals(st, &fd, pp, np, content_mask);
+            if (nemit) np = lp_program_continue_proposals(st, &fd, pp, np, content_mask);
             lp_program_receipt_watch(req, st, &fd, "ground", step+1, NULL, 0, pp, np);
             if (req->receipt_out)
                 fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",
                         step + 1, proposed, np);
-            if (!np && !envelope_hit(st))
-                disposition = proposed > 0
-                    ? "abstained: no attested property or relation grounds the prompt's obligations"
-                    : "abstained: no grounded relation connects the prompt's obligations";
+            if (!np && !nemit && !envelope_hit(st))
+                disposition = "abstained: no attested property or relation grounds the prompt's obligations";
         }
         }
         if (!np) {
@@ -948,7 +959,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 free(clarify);
                 disposition = "ambiguous: clarified with prompt";
             } else if (!nemit && strncmp(disposition, "abstained:", 10) != 0) {
-                disposition = ncentre ? "unresolved: nothing follows and nothing grounds what is open" : disposition;
+                if (ncentre || !strncmp(disposition,"unresolved",10))
+                    disposition = "abstained: nothing follows and nothing grounds what is open";
             }
             break;
         }
@@ -1103,27 +1115,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
             }
         }
-        if (nemit > 0 && pp[0].conf <= 0.0) {
-            lp_free(pp);
-            disposition = bit_count_and(&st->open, &st->open)
-                ? "complete: what is still owed is within what the firmware leaves open"
-                : "complete: every obligation is grounded";
-            break;
-        }
-        if (nemit > 0) {
-            const Cell *cx0 = cell_find(&fd, &pp[0].id);
-            int direct_open_anchor = cx0 && !cx0->lateral_hop && bit_count_and(&cx0->direct_support, &anchor_mask) > 0;
-            int min_lat_grounds = (int)(step_mean_r * lp_clamp01(1.0 - fw.lambda) * 1000.0 + 0.5);
-            if (!direct_open_anchor && pp[0].kind != P_FOLLOW && pp[0].grounds < min_lat_grounds) {
-                lp_free(pp);
-                disposition = bit_count_and(&st->open, &st->open)
-                    ? "complete: what is still owed is within what the firmware leaves open"
-                    : "complete: every obligation is grounded";
-                break;
-            }
-        }
         if (!pp[0].grounds && (nemit == 0 || bit_count_and(&st->open, &st->open))) {
-            lp_free(pp); if (!nemit) disposition = "unresolved: what follows grounds nothing that is owed"; break;
+            lp_free(pp); if (!nemit) disposition = "abstained: what follows grounds nothing that is owed"; break;
         }
 
         int *tied = lp_alloc((size_t)np * sizeof *tied);
@@ -1254,11 +1247,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             const lp_id *claim = lp_id_eq(&attribution, &(lp_id){{0}}) ? NULL : &attribution;
             receipt_step(req->receipt_out, step + 1, skind, &sel.id, claim, &attribution, scx, out_buf + at, sel.grounds / 1000.0, sel.cont, sel.conf);
         }
-        if (req->on_step) req->on_step(req->on_step_ctx, step + 1, skind, &sel.id, out_buf + at, sel.grounds / 1000.0, sel.cont, sel.conf);
+        if (req->on_step)
+            lp_push(&pending, ((PendingStep){at, outn, skind, sel.cont, sel.grounds / 1000.0, sel.conf}));
         free(tx);
 
         conf_sum += sel.conf;
         lp_push(&st->emitted_claims, attribution);
+        lp_id binding = scx && lp_id_eq(&attribution,&scx->evidence) ? scx->binding_claim : (lp_id){{0}};
+        lp_push(&st->binding_claims, binding);
         lp_push(&st->emitted, sel.id);
         nemit++;
         lp_push(&st->traj,sel.id);
@@ -1284,10 +1280,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             char *hit = strstr(out_buf, ss);
             if (hit) { *hit = 0; outn = (size_t)(hit - out_buf); stopped = 1; }
         }
-        if (stopped) { disposition = "stopped: stop sequence reached"; break; }
-
         int curated_hit = 0;
-        if (step == 0 && nt == 1 && fw.fact <= 1.0 && st->pg &&
+        if (!stopped && step == 0 && nt == 1 && fw.fact <= 1.0 && st->pg &&
             !lp_id_eq(&attribution, &(lp_id){{0}}) && require_probes(st,1)) {
             Args fact={0};
             arg_ids(&fact,&attribution,1);
@@ -1304,14 +1298,21 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
 
         Bits open_before = st->open;
-        if (sel.kind == P_BOUND) {
-            bit_clear(st->pool, &st->open, &sel.by[CH_STRAND]);
-        } else if (coord_single_clause) {
-            bit_clear(st->pool, &st->open, &clause_operands);
-        } else {
-            if (scx) bit_clear(st->pool, &st->open, &scx->support);
-            for (int c_ = 0; c_ < 3; c_++) bit_clear(st->pool, &st->open, &sel.by[c_]);
+        /* Walks and neighboring words affect order, never the set of
+         * obligations discharged by a different claim. A continuation
+         * proves only the prompt positions in its matched suffix. */
+        Bits discharged = sel.by[CH_STRAND];
+        if (sel.kind == P_CHAIN && scx && lp_id_eq(&attribution,&scx->evidence)) {
+            discharged = scx->evidence_support;
+            bit_intersect(st->pool,&discharged,&scx->direct_support);
+        } else if (sel.kind == P_FOLLOW) {
+            discharged = (Bits){0};
+            int first=sel.cont<st->ntraj ? st->ntraj-1-sel.cont : 0;
+            for (int i=first; i<st->nocc; i++)
+                if (bit_test(&st->open,i)) bit_set(st->pool,&discharged,i);
         }
+        if (coord_single_clause) bit_intersect(st->pool,&discharged,&clause_operands);
+        bit_clear(st->pool,&st->open,&discharged);
 
         int rem = lp_owed(st, &st->open, &st->open);
         Bits rem_operand_anchors = st->open;
@@ -1321,31 +1322,30 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             lp_program_receipt_obligations(req->receipt_out, step + 1, st, &open_before,
                                            &anchor_mask, &content_mask, scx, &sel,
                                            coord_single_clause, curated_hit, rem, owed0);
+        /* Coverage is a property of the selected steps, independent of
+         * why selection ends. FOLLOW may continue past sufficient coverage.
+         * A trust threshold cannot answer a missing operand. */
+        answer_ready = sel.kind == P_BOUND ||
+            lp_program_should_stop_enough(0, bit_any(&anchor_mask), rem, owed0, fw.enough, open_anchors);
+        if (stopped) { disposition = "stopped: stop sequence reached"; break; }
         if (sel.kind == P_BOUND) {
             disposition = "complete: projected the requested participant from an attested construction";
             break;
         }
-        if (curated_hit && (!fw.combine_clauses || open_anchors == 0)) {
+        if (answer_ready && curated_hit) {
             disposition = "complete: curated fact at firmware trust threshold";
             break;
         }
-        int open_in_fd = (open_anchors > 0) && open_anchors_covered_in_field(st, &fd, hw, &rem_operand_anchors, st->emitted.v, nemit, skipped);
-        /* A resource preset cannot discharge open obligations. If the field
-         * cannot cover them, the actual RECOUPLE reads below must succeed. */
-        int coord_clauses = fw.combine_clauses && (prompt_was_coordinated || lp_program_anchors_coordinated(st, hw));
-        if (lp_program_should_stop_enough(sel.kind == P_FOLLOW, coord_clauses, rem, owed0, fw.enough, open_anchors)) {
-            disposition = bit_count_and(&st->open, &st->open)
+        if (answer_ready) {
+            disposition = bit_any(&st->open)
                 ? "complete: what is still owed is within what the firmware leaves open"
                 : "complete: every obligation is grounded";
-            break;
-        }
-        if (!fw.combine_clauses && nemit >= 1 && !bit_count_and(&st->open, &st->open)) {
-            disposition = "complete: every obligation is grounded";
-            break;
+            if (sel.kind != P_FOLLOW || (!fw.combine_clauses && !bit_any(&st->open))) break;
         }
 
         /* Forward 20.12: advance directly over the in-memory working frontier fd when remaining open operand anchors
          * already have grounded answer cells in fd; perform SQL RECOUPLE only when new external coupling is needed. */
+        int open_in_fd = open_anchors > 0 && open_anchors_covered_in_field(st, &fd, hw, &rem_operand_anchors, st->emitted.v, nemit, skipped);
         step_in_memory_frontier = open_in_fd;
         if (!open_in_fd && step + 1 < budget && !envelope_hit(st) && bit_count_and(&st->open, &st->open) > 0) {
             lp_idmap *keys=lp_idmap_new();
@@ -1370,15 +1370,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (st->trace_out)
                 fprintf(st->trace_out, "RECOUPLE   step %d -> frontier %d (%+d)\n", step + 1, fd.n, fd.n - before_n);
         }
-        disposition = bit_count_and(&st->open, &st->open) ? "open: obligations remain" : "complete: every obligation is grounded";
     }
     free(projection.prior_answer);
     lp_free(early_next);
     lp_idmap_free(skipped); lp_idmap_free(distances);
     free(basis_raw);
     free(basis_Q);
-    if (nemit >= max_emit_eff) disposition = "the emission budget is spent";
     if (st->path_error || st->spectral_error) {
+        lp_vec_free(&pending);
         if (st->spectral_error) snprintf(out->error,sizeof out->error,"spectral field failed (%d)",st->spectral_error);
         else snprintf(out->error,sizeof out->error,"invalid observation path or run overflow");
         free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
@@ -1392,6 +1391,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int reason = lp_work_exceeded(st->envelope, &st->work);
         if (reason != LP_LIMIT_NONE) st->work.exhausted_reason = reason;
         disposition = "truncated: compute envelope exhausted";
+    } else if (nemit && !answer_ready) {
+        if (nemit >= max_emit_eff) {
+            st->work.truncated = 1;
+            st->work.exhausted_reason = LP_LIMIT_TOKENS_OUT;
+            disposition = "truncated: emission budget exhausted with open obligations";
+        } else {
+            disposition = "abstained: selected evidence left required obligations open";
+        }
     }
     /* The receipt can retain diagnostic steps. A partially evaluated prefix
      * must never become an answer, an attribution or learned testimony. */
@@ -1400,8 +1407,21 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             disposition = "truncated: wall deadline exceeded";
         else if (strncmp(disposition, "truncated:", 10))
             disposition = "truncated: required evidence incomplete";
+    }
+    if (st->work.truncated || (nemit && (!answer_ready || !outn))) {
         out_buf[0] = 0; outn = 0; nemit = 0;
     }
+    for (size_t i = 0; i < pending.n && i < (size_t)nemit; i++) {
+        const PendingStep *p = pending.v + i;
+        if (p->begin >= outn) break;
+        size_t end = p->end < outn ? p->end : outn;
+        char saved = out_buf[end];
+        out_buf[end] = 0;
+        req->on_step(req->on_step_ctx, (int)i + 1, p->kind, &st->emitted.v[i],
+                     out_buf + p->begin, p->grounds, p->continuity, p->confidence);
+        out_buf[end] = saved;
+    }
+    lp_vec_free(&pending);
     if (st->trace_out) fprintf(st->trace_out, "REALIZE    \"%s\"\n           %s\n", out_buf, disposition);
 
     {
@@ -1474,6 +1494,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         memcpy(out->emitted, st->emitted.v, sizeof(lp_id) * (size_t)nemit);
         out->emitted_claims = malloc(sizeof(lp_id) * (size_t)nemit);
         memcpy(out->emitted_claims, st->emitted_claims.v, sizeof(lp_id) * (size_t)nemit);
+        out->binding_claims = malloc(sizeof(lp_id) * (size_t)nemit);
+        memcpy(out->binding_claims, st->binding_claims.v, sizeof(lp_id) * (size_t)nemit);
         out->n_emitted = nemit;
         out->mean_confidence = conf_sum / nemit;
     }
@@ -1511,6 +1533,7 @@ void lp_forward_result_free(LpForwardResult *out){
     free(out->text);
     free(out->emitted);
     free(out->emitted_claims);
+    free(out->binding_claims);
     free(out->patched_code);
     memset(out, 0, sizeof *out);
 }

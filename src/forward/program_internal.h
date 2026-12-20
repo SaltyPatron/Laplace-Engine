@@ -52,6 +52,7 @@ typedef struct {
     /* The best navigation rating can belong to a different claim from the
      * edge that supported an answer. Never export it as evidence by default. */
     lp_id evidence;
+    lp_id binding_claim;
     lp_id trajectory[2];
     /* Concept origins and selected terminal proofs are independent. */
     lp_id origin_claim, origin_sense;
@@ -173,7 +174,7 @@ typedef struct {
     uint64_t refused;
     uint8_t seed[32];
     int npos;
-    Ids pass, emitted, emitted_claims, emitted_parts;
+    Ids pass, emitted, emitted_claims, binding_claims, emitted_parts;
     lp_id *lang; size_t lang_cap; int nlang;
     /* SQL bigint stays 64-bit on LLP64 hosts, including in receipts. */
     int64_t *df, df_max; int df_ready;
@@ -302,20 +303,22 @@ static inline int tuple_support(const State *st, const lp_id *target, const lp_i
 
 /* Keep coverage attached to one eligible edge. Accumulated navigation
  * votes cannot add coverage to the testimony used for attribution. */
-static inline void retain_tuple_support(const State *st, Cell *x, lp_id claim, int predicate,
+static inline int retain_tuple_support(const State *st, Cell *x, lp_id claim, int predicate,
                                         double confidence, Bits covered){
     int coverage = bit_count_and(&covered, &st->open);
     int previous = bit_count_and(&x->evidence_support, &st->open);
-    if (coverage < previous || (coverage == previous && predicate < x->evidence_predicate)) return;
+    if (coverage < previous || (coverage == previous && predicate < x->evidence_predicate)) return 0;
     if (coverage == previous && predicate == x->evidence_predicate &&
         (confidence < x->evidence_conf || (confidence == x->evidence_conf &&
-         memcmp(claim.b, x->evidence.b, sizeof claim.b) >= 0))) return;
+         memcmp(claim.b, x->evidence.b, sizeof claim.b) >= 0))) return 0;
+    x->binding_claim = (lp_id){{0}};
     x->activity_evidence = NULL;
     x->lexical_source = x->lexical_to = (lp_id){{0}};
     x->evidence = claim;
     x->evidence_support = covered;
     x->evidence_predicate = predicate;
     x->evidence_conf = confidence;
+    return 1;
 }
 
 static inline void note_run_evidence(const State *st, Cell *x, lp_id claim, lp_id via, lp_id rel,
@@ -764,6 +767,8 @@ typedef struct { bool known, matches; } WordLanguage;
 void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
 void resolve_prompt_langs(State *st, Field *fd);
 void state_free(State *st);
+void lp_program_join_claims(State *, Field *, const Hold *, int);
+int lp_program_case_key(State *, int, int, lp_id *);
 
 /* program_couple.c */
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
@@ -822,7 +827,8 @@ int lp_program_elect(const void *a, const void *b);
 int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);
-int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int rem, int owed0, double enough, int open_anchors);
+int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, int rem, int owed0, double enough, int open_anchors);
+int lp_program_continue_proposals(const State *, const Field *, Prop *, int, Bits);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors);
 int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc);

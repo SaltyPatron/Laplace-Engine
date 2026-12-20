@@ -169,6 +169,7 @@ typedef struct LpForwardResult {
     char             disposition[160];
     lp_id           *emitted;
     lp_id           *emitted_claims;
+    lp_id           *binding_claims;
     int              n_emitted;
     lp_work_counters work;
     double           top_salience;

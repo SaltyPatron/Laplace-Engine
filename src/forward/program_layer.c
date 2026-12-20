@@ -18,6 +18,7 @@ static void project_evidence(const State *st, Cell *value, const Cell *origin, l
      * to the question, only a witnessed name can be projected. */
     if (origin->activity_origin && lp_id_eq(&target_sense, &(lp_id){{0}})) return;
     value->activity_evidence = origin->activity_origin;
+    value->binding_claim = (lp_id){{0}};
     value->lexical_source = origin->origin_claim;
     value->lexical_from = origin->origin_sense;
     value->lexical_to = target_sense;

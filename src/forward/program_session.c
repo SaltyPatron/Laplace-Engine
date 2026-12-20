@@ -108,7 +108,10 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             }
             if (st->key_probed[i]) fprintf(R, ",\"claim_saturated\":%s", st->key_saturated[i] ? "true" : "false");
             if (st->df_ready) fprintf(R, ",\"exact_df\":%" PRId64, st->df_exact[i]);
-            if (st->has_occ_lower[i]) receipt_id(R, "alternative_id", &st->occ_lower[i]);
+            if (st->has_occ_lower[i]) {
+                receipt_id(R, "alternative_id", &st->occ_lower[i]);
+                fprintf(R, ",\"alternative_df\":%" PRId64, st->df[i]);
+            }
             if (st->has_occ_mask[i]) {
                 fprintf(R, ",\"mask\":\"%016llx\"", (unsigned long long)st->occ_mask[i]);
                 receipt_slots(R, st->occ_mask[i]);
@@ -242,6 +245,9 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *i
     if (navigation) receipt_id(R, "navigation_claim", navigation);
     if (claim) receipt_id(R, "attribution_input", attribution);
     else fputs(",\"attribution_input\":null", R);
+    if (claim && cell && lp_id_eq(claim, &cell->evidence) &&
+        !lp_id_eq(&cell->binding_claim, &(lp_id){{0}}))
+        receipt_id(R, "binding_claim", &cell->binding_claim);
     if (claim && cell && lp_id_eq(claim, &cell->evidence) &&
         !lp_id_eq(&cell->lexical_source, &(lp_id){{0}})) {
         receipt_id(R, "lexical_concept", &cell->lexical_concept);

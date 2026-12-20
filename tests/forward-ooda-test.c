@@ -687,6 +687,18 @@ static void test_predicate_policy(void){
         assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors) == (i==2));
     }
     assert(lp_id_eq(&candidate->evidence, &claim) && proposal.conf == 0.4);
+    /* A failed leader must neither complete the answer nor suppress a
+     * later candidate with real evidence for the outstanding position. */
+    Prop ranked[] = {
+        {.id=rel, .kind=P_CHAIN, .grounds=2},
+        {.id=v[2], .kind=P_SHAPE, .grounds=1, .conf=0.8},
+        proposal
+    };
+    assert(lp_program_continue_proposals(state,&field,ranked,3,single)==1);
+    assert(ranked[0].kind==P_CHAIN && lp_id_eq(&ranked[0].id,&v[2]));
+    candidate->direct_support=(Bits){0};
+    assert(!lp_program_continue_proposals(state,&field,ranked,1,single));
+    candidate->direct_support=anchors;
     lp_idmap_free(state->witness_positions);
     state->witness_positions=NULL;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
@@ -711,6 +723,7 @@ static void test_predicate_policy(void){
     state->composed[4] = 0;
     state->sentence[4] = 0;
     candidate->evidence_conf = 0;
+    assert(!lp_program_continue_proposals(state,&field,&proposal,1,single));
     candidate->traj_votes = 2;
     bit_set(state->pool, &candidate->trajectory_support, 0);
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
@@ -721,6 +734,7 @@ static void test_predicate_policy(void){
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     proposal.cont++;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    assert(lp_program_continue_proposals(state,&field,&proposal,1,anchors));
     /* Repeated heads beyond the old inline prefix must be visible exactly
      * once, even if the field moved while other candidates were admitted. */
     Field relations={0};

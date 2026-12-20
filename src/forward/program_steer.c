@@ -265,10 +265,32 @@ int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, con
     return echo;
 }
 
-int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int rem, int owed0, double enough, int open_anchors){
+int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, int rem, int owed0, double enough, int open_anchors){
     if (sel_is_follow) return 0;
-    if (combine_clauses && open_anchors > 0) return 0;
+    if (require_anchors && open_anchors > 0) return 0;
     return rem <= (int)(enough * owed0 + 0.5);
+}
+
+/* Preserve firmware election order among grounded continuations. A walk
+ * or a geometric nomination alone cannot close another clause. */
+int lp_program_continue_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits focus){
+    int kept = 0;
+    for (int z = 0; z < np; z++) {
+        const Prop *p = pp + z;
+        if (p->grounds <= 0 && bit_any(&st->open)) continue;
+        if (p->kind == P_FOLLOW) {
+            if (p->cont <= 0) continue;
+        } else {
+            const Cell *x = fd->m ? cell_find(fd, &p->id) : NULL;
+            if (p->kind != P_CHAIN || !x || x->lateral_hop || !(x->evidence_conf > 0.0) ||
+                lp_id_eq(&x->evidence, &(lp_id){{0}})) continue;
+            Bits support = x->evidence_support;
+            bit_intersect(st->pool, &support, &x->direct_support);
+            if (!bit_count_and(&support, &focus)) continue;
+        }
+        pp[kept++] = *p;
+    }
+    return kept;
 }
 
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap){

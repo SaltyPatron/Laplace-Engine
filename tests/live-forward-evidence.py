@@ -2,6 +2,8 @@
 
 Usage: python tests/live-forward-evidence.py ENGINE CONNINFO OUTPUT_DIR PROMPT ...
        python tests/live-forward-evidence.py --salience ENGINE CONNINFO PROMPT ...
+       python tests/live-forward-evidence.py --geonames WITNESS --engine ENGINE -d CONNINFO
+       python tests/live-forward-evidence.py --subtags WITNESS --engine ENGINE -d CONNINFO
 Use libpq authentication outside CONNINFO. Requires auto_explain preloaded and
 permission to set its session parameters except in --salience mode.
 Traces contain the supplied prompts.
@@ -106,6 +108,86 @@ def inspect(conn, entity):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
+def check_bindings(engine, conn, witness, subtags):
+    """Derive expected values from directed, in-scope claims before running the CLI."""
+    if not re.fullmatch("[0-9a-f]{32}", witness):
+        raise ValueError("Expected a witness ID")
+    if subtags:
+        bindings = [("iw", "preferred"), ("ji", "preferred")]
+        first = "description"
+    else:
+        bindings = [("FR", "capital"), ("DE", "capital"), ("IT", "capital"), ("FR", "population")]
+        first = "name"
+    subjects = ",".join(f"'{key}'" for key in sorted({k for k, _ in bindings}))
+    relations = ",".join(f"laplace_text_id('{rel}')" for rel in sorted({first, *(r for _, r in bindings)}))
+    sql = f"""
+    SELECT json_build_array(k, q.entity::text,
+        ARRAY(SELECT content FROM laplace_labels(laplace_parts(q.path)) ORDER BY i))
+    FROM unnest(ARRAY[{subjects}]) k
+    CROSS JOIN LATERAL laplace_claims_each(ARRAY[laplace_text_id(k)], NULL,
+        ARRAY[0::smallint], '{{}}', 1::smallint,
+        ARRAY[{relations}],
+        3, NULL, ARRAY['{witness}'::blake3]) q
+    WHERE q.matches>0 AND q.rating>1500 AND laplace_compose(laplace_parts(q.path))=q.entity;
+    """
+    result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
+    claims = {}
+    for line in result.stdout.splitlines():
+        key, claim, (subject, relation, value) = json.loads(line)
+        if subject != key or (key, relation) in claims:
+            raise ValueError(f"Ambiguous or reversed source for {key} {relation}")
+        claims[key, relation] = claim, value
+    if not subtags and claims["FR", "capital"][1] != "Paris":
+        raise ValueError("Selected testimony does not support the inventor's example")
+    cases = []
+    for key, rel in bindings:
+        name_id, label = claims[key, first]
+        value_id, value = claims[key, rel]
+        forms = [label, label.lower()]
+        for form in forms:
+            prompts = [f"{rel} {form}"]
+            if (key, rel) == ("FR", "capital"):
+                prompts += [f"the {rel} of {form} is", f"What is the {rel} of {form}?"]
+            for prompt in prompts:
+                cases.append((prompt, (value, value_id, name_id)))
+    unsupported = ["capital France", "preferred Zorgblax"] if subtags else [
+        "capital Zorgblax", "capital France France", "capital France Germany",
+        "capital France Zorgblax", "capital EUR",
+    ]
+    cases.extend((q, None) for q in unsupported)
+    failures = 0
+    identities = {}
+    for prompt, expected in cases:
+        result = run([engine, "turn", "-d", conn, "--read", "--witness-ids", witness,
+                      "--seed", "1", "--receipt-stdout", "--", prompt])
+        events = [json.loads(s) for s in result.stdout.splitlines()]
+        resolution, = (e for e in events if e["event"] == "resolve")
+        answer, = (e for e in events if e["event"] == "realize")
+        work, = (e for e in events if e["event"] == "work")
+        admission, = (e for e in events if e["event"] == "witness")
+        steps = [e for e in events if e["event"] == "step"]
+        raw = prompt.encode("utf-8")
+        for role in resolution["roles"]:
+            pos = role["offset"]
+            segment = raw[pos:pos+role["length"]]
+            if identities.setdefault(segment, role["id"]) != role["id"]:
+                raise ValueError(f"Input identity changed for {segment!r}")
+        ok = resolution["scoped"] and not admission["witnessed"] and not work["truncated"]
+        if expected:
+            ok = (ok and len(steps) == 1 and answer["disposition"].startswith("complete:")
+                  and (answer["text"], steps[0].get("claim_id"), steps[0].get("binding_claim")) == expected)
+        else:
+            ok = ok and not answer["text"] and answer["disposition"].startswith("abstained:")
+        print("PASS" if ok else "FAIL", repr(prompt), repr(answer["text"]),
+              answer["disposition"], work["wall_us"], flush=True)
+        failures += not ok
+    for key, _ in bindings:
+        label = claims[key, first][1]
+        if identities[label.encode()] == identities[label.lower().encode()]:
+            raise ValueError(f"Case-distinct input handles collapsed for {label}")
+    return failures
+
+
 def audit(engine, conn, folder, prompt):
     folder.mkdir(parents=True, exist_ok=False)
     receipt = folder / "receipt.jsonl"
@@ -131,7 +213,7 @@ def audit(engine, conn, folder, prompt):
             if not step.get("trajectory_first") or not step.get("trajectory_second") or (
                     step["trajectory_first"] == step["trajectory_second"]):
                 errors.append("missing or duplicate trajectory evidence")
-        for key in ("claim_id", "navigation_claim", "trajectory_first", "trajectory_second"):
+        for key in ("claim_id", "binding_claim", "navigation_claim", "trajectory_first", "trajectory_second"):
             entity = step.get(key)
             if not entity:
                 continue
@@ -140,9 +222,16 @@ def audit(engine, conn, folder, prompt):
             paths = rows[entity]
             if not paths or not all(p["recomposes"] for p in paths):
                 errors.append(f"{key} {entity} missing or failed ordered composition")
-            if key == "claim_id" and not any(p["witnesses"] and p["matches"] for p in paths):
+            if key in ("claim_id", "binding_claim") and not any(p["witnesses"] and p["matches"] for p in paths):
                 errors.append(f"no testimony or standing for {entity}")
-            if key != "navigation_claim" and not any(step["id"] in p["parts"] for p in paths):
+            if key == "binding_claim":
+                properties = rows.get(step.get("claim_id"), [])
+                if not any(len(n["parts"]) == len(p["parts"]) == 3 and
+                           n["parts"][0] == p["parts"][0] and n["parts"][1] != p["parts"][1]
+                           and p["parts"][2] == step["id"]
+                           for n in paths for p in properties):
+                    errors.append(f"{entity} does not bind the subject of the selected property")
+            elif key != "navigation_claim" and not any(step["id"] in p["parts"] for p in paths):
                 errors.append(f"{key} {entity} does not contain selected ID")
     answer = next(e for e in events if e["event"] == "realize")
     report = dict(prompt=prompt, answer=answer["text"], disposition=answer["disposition"],
@@ -188,14 +277,24 @@ if __name__ == "__main__":
     parser.add_argument("-d", "--database", default=None, help="Database name or libpq conninfo (default: active config)")
     parser.add_argument("--out", default=None, help="Output directory for evidence reports")
     parser.add_argument("--salience", action="store_true", help="Run salience-only verification")
-    parser.add_argument("prompts", nargs="+", help="One or more prompts to verify")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--geonames", metavar="WITNESS", help="Check country properties and unsupported combinations")
+    modes.add_argument("--subtags", metavar="WITNESS", help="Check language subtag properties and scope isolation")
+    parser.add_argument("prompts", nargs="*", help="One or more prompts to verify")
     args = parser.parse_args()
+    selected = args.geonames or args.subtags
+    if selected and (args.salience or args.prompts):
+        parser.error("Witness checks supply their own prompts")
+    if not selected and not args.prompts:
+        parser.error("Supply prompts, --geonames WITNESS or --subtags WITNESS")
 
     executable = args.engine or discover_engine()
     if args.database and ("=" in args.database or "://" in args.database):
         database, work = args.database, tempfile.gettempdir()
     else:
         database, work = discover_conn(executable, args.config, args.database)
+    if selected:
+        sys.exit(bool(check_bindings(executable, database, selected, bool(args.subtags))))
     if args.salience:
         sys.exit(bool(sum(salience_turn(executable, database, p) for p in args.prompts)))
     out_root = Path(args.out) if args.out else Path(work) / f"logs/live-forward-{int(time.time())}"

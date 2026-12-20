@@ -394,6 +394,8 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         for (int i = 0; i < fres.n_emitted; i++) {
             const lp_id *claim = &fres.emitted_claims[i];
             if (!lp_id_eq(claim, &(lp_id){{0}})) lp_idmap_put(claims, claim, NULL);
+            if (fres.binding_claims && !lp_id_eq(&fres.binding_claims[i], &(lp_id){{0}}))
+                lp_idmap_put(claims, &fres.binding_claims[i], NULL);
         }
         int nattr = (int)lp_idmap_count(claims);
         Attested *att = nattr ? attested(pg, lp_idmap_keys(claims), nattr, &natt, NULL) : NULL;

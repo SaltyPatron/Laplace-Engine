@@ -39,6 +39,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_history.c
     src/forward/program_couple.c
     src/forward/program_joint.c
+    src/forward/program_join.c
     src/forward/program_joint.h
     src/forward/program_endpoints.c
     src/forward/program_walk.c
@@ -493,7 +494,11 @@ if(PROJECT_IS_TOP_LEVEL)
   add_dependencies(forward_ooda_test laplace_engine_abi)
   target_compile_definitions(forward_ooda_test PRIVATE "LAPLACE_ENGINE_ABI_DLL=\"$<TARGET_FILE:laplace_engine_abi>\"")
   enable_testing()
-  add_test(NAME forward_ooda_offline COMMAND forward_ooda_test --offline)
+  # Both modes create and rewrite firmware include files. Keep the offline
+  # files separate when CTest runs the live and offline modes concurrently.
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/forward-offline")
+  add_test(NAME forward_ooda_offline COMMAND forward_ooda_test --offline
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/forward-offline")
   add_test(NAME forward_ooda_test COMMAND forward_ooda_test)
   add_test(NAME forward_export_scope COMMAND forward_ooda_test --export-scope)
   set_tests_properties(forward_ooda_test forward_export_scope PROPERTIES SKIP_RETURN_CODE 77)
