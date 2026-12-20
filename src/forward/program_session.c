@@ -113,6 +113,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
                 receipt_slots(R, st->occ_mask[i]);
             }
             if (!lp_id_eq(&st->role_read[i], &(lp_id){{0}})) receipt_id(R, "role_id", &st->role_read[i]);
+            fprintf(R, ",\"role_lower\":%.17g", st->role_lower[i]);
             if (!lp_id_eq(&st->role_claim[i], &(lp_id){{0}})) {
                 receipt_id(R, "role_claim", &st->role_claim[i]);
                 fprintf(R, ",\"role_confidence\":%.17g", st->role_confidence[i]);

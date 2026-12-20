@@ -233,6 +233,11 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
                       : ((st->df_ready && st->df[i] > st->fw->fan) ? hub_untagged_floor : 1.0);
         double spec = lp_cond_parallel(sn, lp_cond_series(base_r, non_hub_info));
         st->role[i] = lp_cond_series(base_r, spec);
+        /* Frequency measures specificity, not whether a positively
+         * witnessed grammatical role can be omitted. Preserve the minimum
+         * policy-weighted support shared by all its possible readings.
+         * The same evidence went into the role, so never add it twice. */
+        if (has_upos && st->role_lower[i] > st->role[i]) st->role[i]=st->role_lower[i];
         if (st->role[i] > 0.0) bit_set(&st->open, i);
     }
 }
@@ -308,11 +313,15 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
  * lineage. Compare it once, whether read by exact ID or encountered in
  * COUPLE. A firmware weight applies after selection. It is not evidence.
  * Equal support for different tags leaves the occurrence unresolved. */
-static void consider_role(State *st, int i, lp_id tag, lp_id claim, const lp_rating *rating){
+static void consider_role(State *st, int i, int role, lp_id claim, const lp_rating *rating){
     /* Even a refuted role has a nonzero logistic probability. */
     if (!(rating->rating > LP_GLICKO_RATING)) return;
     double confidence = lp_confidence(rating, st->fw->k);
-    if (!(confidence > 0.0) || confidence < st->role_confidence[i]) return;
+    if (!(confidence > 0.0)) return;
+    lp_id tag=st->fw->id.role[role];
+    double support=lp_cond_series(confidence,st->fw->role[role]);
+    if (st->role_confidence[i]==0.0 || support<st->role_lower[i]) st->role_lower[i]=support;
+    if (confidence < st->role_confidence[i]) return;
     if (confidence == st->role_confidence[i]) {
         if (!lp_id_eq(&tag, &st->role_read[i])) {
             st->role_read[i] = (lp_id){{0}};
@@ -366,7 +375,7 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
         if (!lp_id_eq(&word, &keys[s]) || lp_highway_slot(hw, upos_bank->list, &tag) < 0) continue;
         for (int z = 0; z < fw->nrole; z++) {
             if (!lp_id_eq(&fw->id.role[z], &tag)) continue;
-            consider_role(st, occ, tag, h[r].entity, &h[r].r);
+            consider_role(st, occ, z, h[r].entity, &h[r].r);
             break;
         }
     }
@@ -414,6 +423,7 @@ void resolve_roles(State *st){
     for (int i = 0; i < st->nocc; i++) {
         st->role_read[i] = st->role_claim[i] = (lp_id){{0}};
         st->role_confidence[i] = 0.0;
+        st->role_lower[i] = 0.0;
         if (!st->composed[i] || !upos_bank) continue;
         int masked = st->has_occ_mask[i] && (st->occ_mask[i] & lp_mask_field(upos_bank));
         if (!masked && (st->oov_occ[i] || (st->envelope && st->envelope->preset <= LP_ENVELOPE_FAST))) continue;
@@ -442,7 +452,8 @@ void resolve_roles(State *st){
         st->trips++; st->work.db_probes++;
         for (int k = 0; k < nrcands; k++) {
             if (!chas[k]) continue;
-            consider_role(st, rcands[k].occ, fw->id.role[rcands[k].role_idx], cids[k], &crats[k]);
+            st->work.rows_scanned++;
+            consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &crats[k]);
         }
         free(cids); free(crats); free(chas);
     }

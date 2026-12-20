@@ -143,6 +143,7 @@ typedef struct {
     lp_id occ[MAXOCC]; int nocc; double role[MAXOCC]; int composed[MAXOCC];
     int8_t polarity[MAXOCC];
     lp_id role_read[MAXOCC], role_claim[MAXOCC]; double role_confidence[MAXOCC];
+    double role_lower[MAXOCC];
     Ids disc;
     Ids traj; int ntraj;
     Bits open;
