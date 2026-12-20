@@ -4,7 +4,7 @@
  * (PropertyValueAliases.txt). Those lists are the enums: a property is a field, a value is its place in the standard's
  * list. Every codepoint gets one 256-bit record: a bit for each binary property in the order the standard lists them,
  * then a field for each enumerated property, as wide as its list needs. The values come from the character database in
- * XML, which covers the whole codespace. The layout is written beside the records, and the records have a fingerprint,
+ * flat XML and the binary ranges declared by the Unicode supplement recipe. The records have a layout and fingerprint,
  * so an install knows which flags it has. */
 #define _GNU_SOURCE
 #include "engine.h"
@@ -16,7 +16,7 @@
 #include <string.h>
 
 typedef struct { char name[48], say[64]; } Value;
-typedef struct { char name[32], say[64]; int binary; Value *v; int nv, bit, width; uint64_t seen, unknown, *count; } Prop;
+typedef struct { char name[32], say[64]; int binary; Value *v; int nv, bit, width; uint64_t seen, unknown, *count, supplemental; } Prop;
 static Prop *prop; static int nprop;
 
 static char *trim(char *s){ while (*s == ' ' || *s == '\t') s++; size_t l = strlen(s); while (l && (s[l - 1] == ' ' || s[l - 1] == '\t' || s[l - 1] == '\n' || s[l - 1] == '\r')) s[--l] = 0; return s; }
@@ -35,6 +35,84 @@ static int same(const char *a, const char *b, size_t bl){
     }
 }
 static void set_bits(uint8_t *rec, int bit, int width, uint32_t v){ for (int i = 0; i < width; i++) if (v >> i & 1) rec[(bit + i) >> 3] |= (uint8_t)(1u << ((bit + i) & 7)); }
+
+/* Only supplement fields absent from the flat XML. A range is one
+ * attestation in the source, but all its members need the cached bit.
+ * The property inventory fixes the slot. Mappings are not binary flags. */
+static int read_ranges(const char *root, const char *file, uint8_t *records){
+    char rel[sizeof ((Recipe *)0)->match[0] + sizeof "ucd/"];
+    snprintf(rel, sizeof rel, "ucd/%s", file);
+    FILE *f = open_in(root, rel);
+    char *line = NULL;
+    size_t cap = 0, row = 0;
+    int ok = 1;
+    while (getline(&line, &cap, f) >= 0) {
+        row++;
+        char *comment = strchr(line, '#');
+        if (comment) *comment = 0;
+        char *range = trim(line);
+        if (!*range) continue;
+        char *column = strchr(range, ';');
+        if (!column) { ok = 0; break; }
+        *column++ = 0;
+        char *value = strchr(column, ';');
+        if (value) *value++ = 0;
+        column = trim(column);
+        size_t len = strlen(column);
+        Prop *p = NULL;
+        for (int i = 0; i < nprop; i++) {
+            if (!prop[i].binary || prop[i].seen) continue;
+            if (same(prop[i].name, column, len) || same(prop[i].say, column, len)) {
+                p = prop + i;
+                break;
+            }
+        }
+        if (!p) continue;
+        if (value && *trim(value)) { ok = 0; break; }
+        char *end;
+        range = trim(range);
+        long first = strtol(range, &end, 16), last = first;
+        if (end == range) { ok = 0; break; }
+        if (end[0] == '.' && end[1] == '.') {
+            char *next = end + 2;
+            last = strtol(next, &end, 16);
+            if (end == next) { ok = 0; break; }
+        }
+        if (*end || first < 0 || last < first || last >= (long)LP_NCP) { ok = 0; break; }
+        for (long cp = first; cp <= last; cp++) set_bits(records + 32 * cp, p->bit, 1, 1);
+        p->supplemental++;
+    }
+    if (ferror(f)) ok = 0;
+    if (!ok) fprintf(stderr, "laplace flags: invalid UCD range or read error at %s:%zu\n", rel, row);
+    free(line);
+    fclose(f);
+    return ok;
+}
+
+static int complete_binary_flags(const char *root, uint8_t *records){
+    int missing = 0;
+    for (int i = 0; i < nprop; i++) missing += prop[i].binary && !prop[i].seen;
+    if (!missing) return 1;
+    Recipe *recipes = NULL;
+    int n = recipes_load_declarations(laplace_recipes(), &recipes);
+    for (int i = 0; i < n; i++) {
+        const Recipe *r = recipes + i;
+        if (strcmp(r->name, "unicode-properties-not-in-xml")) continue;
+        for (int j = 0; j < r->nmatch; j++)
+            if (!read_ranges(root, r->match[j], records)) return 0;
+    }
+    for (int i = 0; i < nprop; i++) {
+        const Prop *p = prop + i;
+        if (!p->binary || p->seen) continue;
+        if (!p->supplemental) {
+            fprintf(stderr, "laplace flags: no XML or supplemental ranges for %s\n", p->name);
+            continue;
+        }
+        printf("  %s: %llu supplemental rows\n", p->name, (unsigned long long)p->supplemental);
+        missing--;
+    }
+    return missing == 0;
+}
 
 int cmd_flags(int argc, char **argv){
     char dflt[4096], out_dflt[4096]; snprintf(dflt, sizeof dflt, "%s/Public/UCD/latest", laplace_ucd());
@@ -112,7 +190,14 @@ int cmd_flags(int argc, char **argv){
         if (first < 0 || last < first || last >= (long)LP_NCP) continue;
         for (long cp = first; cp <= last; cp++) { memcpy(rec + 32 * cp, r, 32); covered += !have[cp]; have[cp] = 1; }
     }
-    fclose(f); free(ln);
+    int read_error = ferror(f);
+    fclose(f); free(ln); free(have);
+    if (read_error || covered != LP_NCP) {
+        fprintf(stderr, "laplace flags: incomplete flat XML coverage (%llu/%u)\n", (unsigned long long)covered, LP_NCP);
+        free(rec);
+        return 1;
+    }
+    if (!complete_binary_flags(root, rec)) { free(rec); return 1; }
     printf("  %'llu elements, %'llu of %'u codepoints covered   (%.2f s)\n", (unsigned long long)elements, (unsigned long long)covered, LP_NCP, now() - T);
     for (uint32_t cp = 0; cp < LP_NCP; cp++) for (int i = 0; i < nprop; i++) if (!prop[i].binary) {
         uint32_t v = 0; for (int b = 0; b < prop[i].width; b++) v |= (uint32_t)(rec[32 * cp + ((prop[i].bit + b) >> 3)] >> ((prop[i].bit + b) & 7) & 1) << b;
