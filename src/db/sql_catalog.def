@@ -402,8 +402,9 @@ LP_SQL(ENTITIES_ORDINAL_HILBERT, 1,
     "SELECT ordinal, hilbert FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
 LP_SQL(ENTITIES_TIER_MASK, 1,
     "SELECT tier, mask FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
-LP_SQL(ENTITIES_ORDINAL_MASK, 1,
-    "SELECT ordinal, tier, mask FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
+LP_SQL(POSTING_STATS, 3,
+    "SELECT ord, mask, df, total, info_bits"
+    " FROM @extschema@.laplace_posting_stats($1::@extschema@.blake3[], $2::boolean, $3::boolean)")
 LP_SQL(PHYSICALITIES_BY_ID, 1,
     "SELECT path, tier, mask, mask::text FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
 

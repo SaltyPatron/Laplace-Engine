@@ -125,8 +125,9 @@ int resolve_salience(State *st){
     /* A shared lexical union includes evidence outside a restricted view.
      * In that view only the scoped standing probes can resolve a role. */
     if (!st->witness_scoped) {
-        entity_masks_of(st->pg, keys, nkeys, masks, masked);
+        posting_stats_of(st->pg, keys, nkeys, masks, masked, NULL);
         st->trips++; st->work.db_probes++;
+        st->work.rows_scanned+=(uint64_t)nkeys;
     }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
@@ -255,12 +256,12 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
     const Firmware *fw=st->fw;
     const lp_bank *bank=resolve_role_bank(hw,fw);
     if (n<=0) return bank;
-    memset(masks,0,(size_t)n*sizeof *masks);
     if (!bank || fw->nrole<=0) return NULL;
-    if ((!st->witness_scoped || st->nwitness_scope) && !require_probes(st,1)) return NULL;
-    if (!st->witness_scoped) {
-        entity_masks_of(st->pg,ids,n,masks,NULL);
-    } else {
+    /* The unrestricted mask arrives with the posting statistics. */
+    if (!st->witness_scoped) return bank;
+    memset(masks,0,(size_t)n*sizeof *masks);
+    if (st->nwitness_scope && !require_probes(st,1)) return NULL;
+    {
         if (!st->nwitness_scope) return bank;
         int count=n*fw->nrole;
         lp_id *claims=malloc((size_t)count*sizeof *claims);

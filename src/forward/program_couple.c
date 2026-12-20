@@ -1095,7 +1095,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
         }
         if (ntopv > 0) {
             lp_id *vids=lp_alloc((size_t)ntopv*sizeof *vids);
-            lp_mask *vmask=lp_alloc((size_t)ntopv*sizeof *vmask);
+            lp_mask *vmask=lp_zalloc((size_t)ntopv*sizeof *vmask);
             for (int vi = 0; vi < ntopv; vi++) vids[vi] = topv[vi].id;
             const lp_highway *vhw = lp_highway_map(NULL);
             const lp_bank *role_bk = lp_program_candidate_roles(st, vhw, vids, ntopv, vmask);
@@ -1104,9 +1104,14 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
                 lp_idmap_free(voted_paths); lp_idmap_free(vmap); lp_vec_free(&prn);
                 return;
             }
-            int nvsal = 0;
-            LpSalienceRow *vsal = salience_df_of(st->pg, vids, ntopv, &nvsal);
+            LpPostingStats *vsal=lp_alloc((size_t)ntopv*sizeof *vsal);
+            double posting_start=now();
+            posting_stats_of(st->pg,vids,ntopv,role_bk && !st->witness_scoped ? vmask : NULL,NULL,vsal);
             st->trips++; st->work.db_probes++;
+            st->work.rows_scanned+=(uint64_t)ntopv;
+            if (lp_program_cli_times && st->trace_out)
+                fprintf(st->trace_out,"[TIME] joint candidate statistics=%0.1fms keys=%d\n",
+                        (now()-posting_start)*1000.0,ntopv);
             double mean_fw_role = lp_clamp01(1.0 - fw->lambda);
             if (fw->nrole > 0) {
                 double rsum = 0.0;
@@ -1128,15 +1133,15 @@ void lp_program_couple_joint_anchors(State *st, Field *fd, double elect_horizon,
                     if (hits == 1) role_w = max_w;
                     else if (hits > 1) role_w = (min_w < mean_fw_role || min_w <= fw->salience_floor) ? min_w : max_w;
                 }
-                double ib = 0.0; int64_t vdf = 0;
-                if (vi<nvsal) { ib=vsal[vi].info_bits; vdf=vsal[vi].df; }
+                double ib=vsal[vi].info_bits;
+                int64_t vdf=vsal[vi].df;
                 if (role_w >= mean_fw_role && ib > 0.0 && vdf > 0 && (elect_horizon <= 0.0 || ib >= elect_horizon)) {
                     double attn_c = topv[vi].attn / (1.0 + topv[vi].attn);
                     double ib_c = st->max_info_bits > ib ? lp_clamp01(ib / st->max_info_bits) : 1.0;
                     topv[vi].score = lp_cond_series(attn_c, lp_cond_series(ib_c, role_w));
                 }
             }
-            free(vsal);
+            lp_free(vsal);
             lp_free(vids);
             lp_free(vmask);
             lp_sort(topv,(size_t)ntopv,sizeof *topv,trajectory_order);

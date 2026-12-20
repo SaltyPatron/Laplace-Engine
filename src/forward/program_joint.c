@@ -56,8 +56,12 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
         }
         if (n<2 || (st->witness_scoped && !st->nwitness_scope)) continue;
         if (!require_probes(st,1)) break;
+        double started=now();
         out->extra[kind]=joint_holders(st->pg,missing,n,1<<kind,st->witness_scope,
                                        st->nwitness_scope,st->witness_scoped,out->counts+kind,out->owner+kind);
+        if (lp_program_cli_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] joint holders=%0.1fms kind=%d keys=%d rows=%d\n",
+                    (now()-started)*1000.0,kind,n,out->counts[kind]);
         st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)out->counts[kind];
         lp_index_internal_heads(st,out->extra[kind],out->counts[kind]);
         index_paths(out,anchors,seen,out->extra[kind],out->counts[kind]);

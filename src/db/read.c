@@ -245,22 +245,34 @@ void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_ou
     }
     PQclear(rows);args_free(&args);
 }
-void entity_masks_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has){
-    if(masks && n>0)memset(masks,0,sizeof(uint64_t)*(size_t)n);
-    if(has && n>0)memset(has,0,(size_t)n);
-    if(!pg || !ids || n<=0)return;
+void posting_stats_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has,LpPostingStats *counts){
+    if(n<=0)return;
     Args args={0};
     arg_ids(&args,ids,(size_t)n);
-    PGresult *rows=db_call(pg,LP_SQL_ENTITIES_ORDINAL_MASK,&args);
-    int nr=PQntuples(rows);
-    for(int r=0;r<nr;r++){
-        int64_t ord=col_i64(rows,r,0);
-        if(ord>=1 && ord<=n){
-            if(masks)masks[ord-1]=(uint64_t)col_i64(rows,r,2);
-            if(has)has[ord-1]=1;
+    arg_bool(&args,masks || has);
+    arg_bool(&args,counts!=NULL);
+    PGresult *rows=db_call(pg,LP_SQL_POSTING_STATS,&args);
+    args_free(&args);
+    uint8_t *seen=lp_zalloc((size_t)n);
+    if(PQntuples(rows)!=n)goto invalid;
+    for(int r=0;r<n;r++){
+        int ord=col_i32(rows,r,0);
+        if(ord<1 || ord>n || seen[ord-1])goto invalid;
+        int i=ord-1;
+        seen[i]=1;
+        int present=!PQgetisnull(rows,r,1);
+        if(masks)masks[i]=present?(uint64_t)col_i64(rows,r,1):0;
+        if(has)has[i]=(uint8_t)present;
+        if(counts){
+            if(PQgetisnull(rows,r,2)||PQgetisnull(rows,r,3)||PQgetisnull(rows,r,4))goto invalid;
+            counts[i]=(LpPostingStats){col_i64(rows,r,2),col_i64(rows,r,3),col_f64(rows,r,4)};
         }
     }
-    PQclear(rows);args_free(&args);
+    lp_free(seen);PQclear(rows);return;
+invalid:
+    lp_free(seen);PQclear(rows);
+    fprintf(stderr,"laplace_posting_stats: invalid occurrence set or missing counts\n");
+    exit(1);
 }
 void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has){
     if(ratings && n>0)memset(ratings,0,sizeof(lp_rating)*(size_t)n);

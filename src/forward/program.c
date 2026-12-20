@@ -360,8 +360,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         const lp_id *bkeys = lp_idmap_keys(uniq);
 
         int *hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int)), nh = 0;
+        double t_holders=now();
         Hold *hh = nb ? holds_capped_scoped(st->pg, bkeys, nb, fw.fan, 1, 3,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
+        if (lp_program_cli_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] initial holders=%0.1fms keys=%d rows=%d\n",
+                    (now()-t_holders)*1000.0,nb,nh);
         if (nb) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
         if (st->trace_out && st->disc.n) {
             int hits = 0;
@@ -384,7 +388,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         /* The number of SQL calls depends on missing keys. Check required
          * reads where the keys are known. A cache hit costs no probe. */
+        double t_joint=now();
         if (!envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, elect_horizon, uniq, hub, hh, nh);
+        if (lp_program_cli_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] joint coupling=%0.1fms\n",(now()-t_joint)*1000.0);
         if (st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
             int *p_occ = lp_alloc((size_t)st->nocc * sizeof *p_occ); for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
             nnear = shape_near(st, st->occ, st->nocc, p_occ, hh, nh, &near);
@@ -969,7 +976,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 lp_idmap *concepts=lp_idmap_new();
                 for (size_t z=0;z<npre;z++) lp_idmap_put(concepts,&top_ids[z],NULL);
                 st->work.db_probes++;
-                LpSalienceRow *csal = salience_df_of(st->pg, lp_idmap_keys(concepts), (int)lp_idmap_count(concepts), &ncsal);
+                ncsal=(int)lp_idmap_count(concepts);
+                LpPostingStats *csal=lp_alloc((size_t)ncsal*sizeof *csal);
+                posting_stats_of(st->pg,lp_idmap_keys(concepts),ncsal,NULL,NULL,csal);
                 st->trips++;
                 st->work.rows_scanned += (uint64_t)ncsal;
                 if (want_times && st->trace_out && step == 0)
@@ -986,15 +995,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 global_hub_h = lp_fan_info_horizon(c_tot, hub_fan);
                 double stock_conf = 1.0 / (1.0 + fw.k * fw.k);
                 int any_specific = 0, any_high_info = 0;
-                for (int r=0;r<ncsal;r++) {
-                    uint32_t *row=lp_idmap_lookup(concepts,&csal[r].id);
-                    if (row) *row=(uint32_t)r+1;
-                }
                 for (size_t z=0;z<npre;z++) {
-                    uint32_t row=*(uint32_t *)lp_idmap_lookup(concepts,&top_ids[z]);
-                    if (!row) continue;
-                    pp[z].hub=(double)csal[row-1].df;
-                    pp[z].info_bits=csal[row-1].info_bits;
+                    size_t row=(size_t)lp_idmap_find(concepts,top_ids+z);
+                    pp[z].hub=(double)csal[row].df;
+                    pp[z].info_bits=csal[row].info_bits;
                     const Cell *cxz=cell_find(&fd,&pp[z].id);
                     int has_jtraj=cxz && cxz->traj_votes>=2;
                     if ((global_hub_h>0.0 && pp[z].info_bits>=global_hub_h) || has_jtraj) any_specific=1;
@@ -1015,7 +1019,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                         pp[z].grounds = (int)((double)pp[z].grounds * (ratio * ratio) + 0.5);
                     }
                 }
-                free(csal);
+                lp_free(csal);
             }
 
             lp_free(top_ids);
