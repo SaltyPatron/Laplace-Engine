@@ -164,6 +164,7 @@ typedef struct {
     Ids disc;
     size_t stored_start, stored_count;
     Ids traj; int ntraj, path_error;
+    uint64_t scan_depth_stops;
     Bits open;
     uint64_t trips;
     uint64_t admitted;

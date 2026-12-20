@@ -127,10 +127,15 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
         /* Centres can already carry the depth of earlier layers. */
         uint32_t depth=0;
         for (int i = 0; i < n; i++) {
-            if ((int)batch[i].hops >= fw->hops) continue;
             if (rounds > 1) {
                 const Cell *bc = cell_find(fd, &batch[i].id);
                 if (bc && bc->lateral_hop) continue;
+            }
+            /* This counts unexpanded frontier visits, not missing results.
+             * The terminal itself remains eligible at the declared depth. */
+            if (batch[i].hops >= (uint32_t)fw->hops) {
+                st->scan_depth_stops++;
+                continue;
             }
             if (batch[i].hops>depth) depth=batch[i].hops;
             ids[m] = batch[i].id; who[m++] = i;

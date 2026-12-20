@@ -548,13 +548,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     free(R.cand); free(R.first);
 
+    /* A structural posting overflow says nothing about the claim
+     * adjacency. Only an unresolved identity lacks a search origin. */
     if (!ncentre) {
         for (int i = 0; i < st->nocc; i++) {
-            if (bit_test(&st->open, i) && !st->ctx_hub[i] && lp_is_anchor_occ(st, i, mean_role)) centre[ncentre++] = st->occ[i];
+            if (bit_test(&st->open, i) && !st->oov_occ[i] && lp_is_anchor_occ(st, i, mean_role)) centre[ncentre++] = st->occ[i];
         }
         if (!ncentre) {
             for (int i = 0; i < st->nocc; i++) {
-                if (bit_test(&st->open, i) && !st->ctx_hub[i] && st->role[i] > 0.0) centre[ncentre++] = st->occ[i];
+                if (bit_test(&st->open, i) && !st->oov_occ[i] && st->role[i] > 0.0) centre[ncentre++] = st->occ[i];
             }
         }
     }

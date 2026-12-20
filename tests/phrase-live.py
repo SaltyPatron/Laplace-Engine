@@ -71,6 +71,7 @@ def run(args, prompt, expected, firmware, width, fan):
     print(json.dumps(dict(prompt=prompt, breadth=width, pull_fan=fan, text=answer['text'], ms=ms,
                           decision=answer['decision_id'], work=work, steps=steps,
                           roles=by_name['resolve']['roles'], grounding=by_name.get('grounding'),
+                          obligations=by_name.get('obligations'), frontier=by_name.get('frontier'),
                           scan=by_name.get('scan_plan'))), flush=True)
     # A firmware edit changes its content ID. Compare actual evidence,
     # eligibility and decisions independently of that identifier and time.

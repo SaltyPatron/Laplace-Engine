@@ -726,13 +726,13 @@ static int fork_choice(void *vc, const Claim *cl, int n){
     free(done);
 
     /* RESOLVE supplies full frequencies or fails the turn. No composed keys
-     * means no frequency evidence. A saturated context only proves a lower
-     * bound, so it cannot supply a synthetic fan + 1 denominator. */
+     * means no frequency evidence. This comparison uses postings and
+     * claim walks only, never the size of the structural context map. */
     double *hold = calloc((size_t)n, sizeof(double)), *walks = calloc((size_t)n, sizeof(double)), *score = calloc((size_t)n, sizeof(double));
     for (int k = 0; k < n; k++) {
         size_t cnt = lp_idmap_count(rec[k]); double norm = sqrt((double)(cnt ? cnt : 1));
         for (int j = 0; j < st->npos; j++) {
-            if (!st->composed[j] || st->ctx_hub[j] || st->role[j] <= 0.0 || lp_id_eq(&st->occ[j], fc->word)) continue;
+            if (!st->composed[j] || st->oov_occ[j] || st->role[j] <= 0.0 || lp_id_eq(&st->occ[j], fc->word)) continue;
             int seen = 0; for (int i = 0; i < j && !seen; i++) seen = lp_id_eq(&st->occ[i], &st->occ[j]); if (seen) continue;
             double info = st->df_ready ? log((1.0 + st->df_max) / (1.0 + st->df[j])) : 0.0;
             if (info > 0.0 && lp_idmap_find(rec[k], &st->occ[j]) >= 0) hold[k] += st->role[j] * info;

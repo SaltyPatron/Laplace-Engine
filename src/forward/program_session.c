@@ -186,6 +186,7 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
     if (!R) return;
     fputs("{\"event\":\"frontier\"", R);
     receipt_id(R, "program_id", &st->program_id);
+    fprintf(R, ",\"scan_depth_stops\":%" PRIu64, st->scan_depth_stops);
     fprintf(R, ",\"cells\":%d,\"probes\":%llu,\"rows\":%llu,\"hops\":%u,\"occurrences\":[",
             fd->n, (unsigned long long)st->work.db_probes, (unsigned long long)st->work.rows_scanned, st->work.hops);
     int comma = 0;
@@ -196,6 +197,7 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
         if (comma++) fputc(',', R);
         fprintf(R, "{\"index\":%d,\"open\":%d,\"present\":%s", i, receipt_bit(&st->open,i), x ? "true" : "false");
         receipt_id(R, "id", &st->occ[i]);
+        if (st->ctx_hub[i] && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
         if (reason) { fputs(",\"exclusion\":", R); lp_fput_json(R, reason); }
         if (x) {
             fprintf(R, ",\"open_support\":%d,\"direct_support\":%d",

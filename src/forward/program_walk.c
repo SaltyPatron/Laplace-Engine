@@ -139,13 +139,14 @@ void lp_program_walk(State *st, int from, int to){
     const Firmware *fw = st->fw; if (fw->walks <= 0 || fw->steps <= 0) return;
     if (to<=from) return;
     int *org = lp_alloc((size_t)(to-from)*sizeof *org), no = 0;
+    /* walk_seed_batch consumes witnessed claims. A missing structural
+     * context map does not invalidate those independently read edges. */
     double mean_r = lp_mean_composed_role(st);
     for (int i = from; i < to; i++) {
-        if (st->composed[i] && !st->ctx_hub[i] &&
-            (lp_is_anchor_occ(st, i, mean_r) || (fw->salience_floor > 0.0 && st->role[i] >= fw->salience_floor)))
+        if (!st->oov_occ[i] && lp_is_anchor_occ(st, i, mean_r))
             org[no++] = i;
     }
-    if (!no) for (int i = from; i < to; i++) if (st->composed[i] && !st->ctx_hub[i] && st->role[i] > 0.0) org[no++] = i;
+    if (!no) for (int i = from; i < to; i++) if (st->composed[i] && !st->oov_occ[i] && st->role[i] > 0.0) org[no++] = i;
     if (!no) { lp_free(org); return; }
     int W=fw->walks;
     if (W>INT_MAX/no) { lp_free(org); st->path_error=1; return; }
