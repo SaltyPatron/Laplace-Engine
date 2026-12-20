@@ -37,7 +37,7 @@ static const Param
     FIRMWARE = { "firmware", "--firmware", ARG_PATH, "LAPLACE_FIRMWARE", "the firmware: how a standing is read, how far a search walks, how many claims are read and what is refused" },
     FW_OPERATION = { "operation", "--operation", ARG_TEXT, "pull", "hop, search, translate, follows or pull" },
     SEED     = { "seed", "--seed", ARG_INT, "the clock", "N: the seed that breaks ties between claims taken" },
-    FAN      = { "fan", "--fan", ARG_INT, "the firmware's", "to measure against the firmware: over the firmware's fan" },
+    FAN      = { "fan", "--fan", ARG_INT, "the firmware's", "positive rank per origin. In degrees, omit for the firmware search scope" },
     K        = { "k", "--k", ARG_REAL, "the firmware's", "to measure against the firmware: over the firmware's k" },
     HOPS     = { "hops", "--hops", ARG_INT, "the firmware's", "H: to measure against the firmware" },
     PER_HOP  = { "per_hop", "--per-hop", ARG_REAL, "the firmware's", "C: to measure against the firmware" },

@@ -1,9 +1,9 @@
 #include "program_endpoints.h"
 
 /* The CLI uses the same qualified, scoped endpoint projection as WALK.
- * Search weights affect cost, never the stored standing. Fan is the
- * requested number of eligible strands per origin after that weighting.
- * A batch divides the transfer only. */
+ * Search weights affect cost, never the stored standing. A numeric fan
+ * asks about the ranked subgraph. An omitted fan in search firmware
+ * means all eligible destinations within depth. Batch is transfer only. */
 typedef struct {
     lp_id id, claim, predicate;
     double cost;
@@ -36,24 +36,43 @@ static int degree_path_order(const void *a,const void *b){
     return lp_id_cmp(&x->id,&y->id);
 }
 
+/* The remaining path costs at least one hop tax unless this is the
+ * destination. When a goal is known, a strict inequality preserves
+ * equal-cost tie choices. For the open result page the destination may
+ * be this very edge, so no extra hop may be charged. */
+static void degree_offer(lp_idmap *next,const DegreePath *from,DegreePath p,
+                         const lp_id *goal,double *bound,double tax){
+    p.cost+=from->cost;
+    int hit=goal && lp_id_eq(&p.id,goal);
+    if (p.cost>*bound || (goal && !hit && p.cost+tax>*bound)) return;
+    if (hit && p.cost<*bound) *bound=p.cost;
+    p.prior=from->index;
+    p.hops=from->hops+1;
+    bool fresh;
+    DegreePath *winner=lp_idmap_get(next,&p.id,&fresh);
+    if (fresh || p.cost<winner->cost || (p.cost==winner->cost && lp_id_cmp(&p.claim,&winner->claim)<0))
+        *winner=p;
+}
+
 static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
-                          double bound,const lp_id *goal,uint64_t *crossed,uint64_t *overflow,size_t *excluded_rank){
+                          double *bound,const lp_id *goal,uint64_t *crossed,uint64_t *overflow,size_t *excluded_rank){
     lp_id *keys=lp_alloc(sizeof(lp_id)*(size_t)n);
     for (int i=0;i<n;i++) keys[i]=wave[i].id;
     /* Every batch belongs to one hop. Earlier hops may still reach the
      * goal indirectly and therefore require all admissible destinations. */
     bool terminal=goal && wave[0].hops+1==st->fw->hops;
-    EndpointRows input=terminal ? read_goal_competitors(st,keys,n,goal) : read_endpoints(st,keys,n,false);
+    EndpointRows input=terminal ? read_goal_endpoints(st,keys,n,goal) : read_endpoints(st,keys,n,false);
     if (st->path_error) { fprintf(stderr,"degrees received an invalid endpoint row\n"); exit(1); }
     EndpointBatch batch=project_endpoints(st,keys,n,input.rows,input.n,NULL,0,"degrees");
     if (st->path_error) { fprintf(stderr,"degrees: unrepresentable claim arity\n"); exit(1); }
     const lp_highway *hw=lp_highway_map(NULL);
     if (!hw) { fprintf(stderr,"degrees requires the highway ROM for bank membership\n"); exit(1); }
     DegreeEdges edges={0};
-    GoalRank *targets=terminal ? lp_zalloc((size_t)n*sizeof *targets) : NULL;
-    double *costs=terminal && input.n ? lp_alloc((size_t)input.n*sizeof *costs) : NULL;
+    bool ranked=st->fw->fan>0;
+    GoalRank *targets=terminal && ranked ? lp_zalloc((size_t)n*sizeof *targets) : NULL;
+    double *costs=targets && input.n ? lp_alloc((size_t)input.n*sizeof *costs) : NULL;
     for (int i=0;i<input.n;i++) {
-        if (terminal) costs[i]=-1.0;
+        if (targets) costs[i]=-1.0;
         const Endpoint *e=batch.rows+i;
         if (!e->n || e->weight<=0) continue;
         /* Web 15.5. An active intrinsic mask slot cannot act as a
@@ -68,6 +87,14 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
         DegreeEdge edge={.src=h->src,.path={.id=e->to,.claim=h->entity,
             .cost=cost,.reverse=e->other==0,.triple=e->n==3}};
         if (edge.path.triple) edge.path.predicate=e->relation;
+        if (!ranked) {
+            /* No per-origin order statistic was requested. Reduce each
+             * eligible edge once, without materializing a sorted fan. */
+            if (terminal && !lp_id_eq(other,goal)) continue;
+            (*crossed)++;
+            degree_offer(next,wave+h->src,edge.path,goal,bound,st->fw->lambda);
+            continue;
+        }
         if (!terminal) { lp_push(&edges,edge); continue; }
         GoalRank *g=targets+h->src;
         costs[i]=cost;
@@ -77,7 +104,7 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
             g->rank=1;
         }
     }
-    if (terminal) {
+    if (targets) {
         for (int i=0;i<input.n;i++) {
             if (costs[i]<0) continue;
             const Hold *h=input.rows+i;
@@ -110,16 +137,7 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
             continue;
         }
         (*crossed)++;
-        const DegreePath *from=wave+e->src;
-        DegreePath p=e->path;
-        p.cost+=from->cost;
-        if (p.cost>bound) continue;
-        p.prior=from->index;
-        p.hops=from->hops+1;
-        bool fresh;
-        DegreePath *winner=lp_idmap_get(next,&p.id,&fresh);
-        if (fresh || p.cost<winner->cost || (p.cost==winner->cost && lp_id_cmp(&p.claim,&winner->claim)<0))
-            *winner=p;
+        degree_offer(next,wave+e->src,e->path,goal,bound,st->fw->lambda);
     }
     lp_vec_free(&edges);
 }
@@ -195,7 +213,8 @@ int cmd_degrees(int argc,char **argv){
         return 2;
     }
     Firmware fw=firmware_for(fwp,FW_SEARCH);
-    if (fan>=0) fw.fan=fan;
+    if (fan==0) { fprintf(stderr,"degrees --fan requires a positive rank. Omit it for the firmware policy.\n"); return 2; }
+    if (fan>0) fw.fan=fan;
     if (hops>=0) fw.hops=hops;
     if (k>=0) fw.k=k;
     if (tax>=0) fw.lambda=tax;
@@ -221,12 +240,12 @@ int cmd_degrees(int argc,char **argv){
     lp_push(&paths,((DegreePath){.id=from.id}));
     uint64_t expanded=0,crossed=0,overflow=0;
     size_t begin=0,excluded_rank=0;
-    /* The fan-capped graph is directed even for symmetric claim storage.
+    /* A caller-specified ranked graph can be directed even with symmetric storage.
      * A reverse expansion need not admit the same edge. Advance from the
      * source, finishing each hop before dominance tests. At a given hop,
      * a cheaper path to the same ID dominates. Earlier hops have already
      * propagated and their immutable back-pointers remain valid. */
-    while (begin<paths.n && fw.fan && paths.v[begin].hops<fw.hops) {
+    while (begin<paths.n && paths.v[begin].hops<fw.hops) {
         double bound=INFINITY;
         if (goal) {
             const size_t *hit=lp_idmap_lookup(best,&to.id);
@@ -246,13 +265,14 @@ int cmd_degrees(int argc,char **argv){
             if (paths.v[pos].cost+fw.lambda>bound) break;
             size_t n=0;
             while (n<(size_t)batch && pos+n<end && paths.v[pos+n].cost+fw.lambda<=bound) n++;
-            degree_expand(st,paths.v+pos,(int)n,next,bound,goal?&to.id:NULL,&crossed,&overflow,&excluded_rank);
+            degree_expand(st,paths.v+pos,(int)n,next,&bound,goal?&to.id:NULL,&crossed,&overflow,&excluded_rank);
             pos+=n;
             expanded+=n;
         }
         begin=end;
         for (size_t i=0;i<lp_idmap_count(next);i++){
             DegreePath p=*(DegreePath *)lp_idmap_at(next,i);
+            if (p.cost>bound || (goal && !lp_id_eq(&p.id,&to.id) && p.cost+fw.lambda>bound)) continue;
             const size_t *seen=lp_idmap_lookup(best,&p.id);
             if (!seen || p.cost<paths.v[*seen].cost) lp_push(&paths,p);
         }
@@ -269,7 +289,7 @@ int cmd_degrees(int argc,char **argv){
         const size_t *hit=lp_idmap_lookup(best,&to.id);
         if (hit) lp_push(&results,paths.v[*hit]);
         else {
-            printf("\nno chain within the admitted fan and hop scope\n");
+            puts(fw.fan ? "\nno chain within the admitted fan and hop scope" : "\nno chain within the requested hop scope");
             if (excluded_rank)
                 printf("best rejected final-hop rank %zu among examined origins, fan %d\n",excluded_rank,fw.fan);
         }
@@ -283,6 +303,8 @@ int cmd_degrees(int argc,char **argv){
     printf("\n%llu entities expanded in %llu round trips, %llu claims admitted, %zu entities reached, %llu expansions exceeded fan; search %.1f ms, total %.1f ms\n",
            (unsigned long long)expanded,(unsigned long long)st->trips,(unsigned long long)crossed,
            lp_idmap_count(best),(unsigned long long)overflow,search*1000,(now()-start)*1000);
+    printf("scope     depth %d, %s, endpoint rows read %llu\n",fw.hops,
+           fw.fan ? "ranked fan" : "all eligible strands", (unsigned long long)st->work.rows_scanned);
     int rc=goal && !results.n;
     lp_vec_free(&paths); lp_vec_free(&results); lp_idmap_free(best);
     reader_free(rd); PQfinish(st->pg); lp_text_free(st->c); lp_free(st);

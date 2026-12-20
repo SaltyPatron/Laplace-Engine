@@ -17,7 +17,7 @@ for hop
   fan 4096
 
 for search
-  fan 512
+  # No ranked fan. Prune by accumulated cost and the remaining depth.
 
 for pull
   fan 4096

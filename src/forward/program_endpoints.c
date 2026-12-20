@@ -28,7 +28,7 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     else if (goal || need_matches) arg_null(&args);
     /* Witness filtering always requires the scoped overload. Only LAYER's
      * activity test otherwise consumes the consensus match count. */
-    LpSqlId sql=goal ? LP_SQL_CLAIMS_EACH_TO_GOAL :
+    LpSqlId sql=goal ? (fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_CLAIMS_GOAL_EDGES) :
         (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
     const int trace=lp_program_cli_times && st->trace_out;
     double started=trace ? now() : 0.0;
@@ -56,10 +56,10 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
         release_endpoint_rows(&result);
         return result;
     }
-    /* The named final hop counts cheaper competitors per source. Its
-     * reduction is order independent and needs no intermediate sort. */
+    /* Named final hops and unrestricted degree searches reduce by
+     * minimum cost and claim ID. Neither requires ordered input. */
     double decoded=trace ? now() : 0.0;
-    if (!goal && result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
+    if (!goal && fw->fan && result.n>1) lp_sort(result.rows,(size_t)result.n,sizeof(Hold),hold_order);
     if (trace) {
         double ordered=now();
         size_t bytes=0;
@@ -74,7 +74,7 @@ EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matc
     return endpoint_query(st,keys,nk,need_matches,NULL);
 }
 
-EndpointRows read_goal_competitors(State *st, const lp_id *keys, int nk, const lp_id *goal){
+EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
     return endpoint_query(st,keys,nk,false,goal);
 }
 

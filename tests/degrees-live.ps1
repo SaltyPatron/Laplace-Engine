@@ -14,7 +14,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Hops -lt 1 -or $Fan -lt 1) { throw 'Use a positive depth and fan for the grounded route' }
 function Read-DegreeRows([int]$Width, [int]$Depth, [string]$Destination, [bool]$Expected, [int]$WidthOfFan=$Fan) {
-    $options = @('degrees','-d',$Database,'--firmware',$Firmware,'--fan',$WidthOfFan,'--hops',$Depth,'--batch',$Width,$Origin)
+    $options = @('degrees','-d',$Database,'--firmware',$Firmware,'--hops',$Depth,'--batch',$Width)
+    if ($WidthOfFan -gt 0) { $options += @('--fan',$WidthOfFan) }
+    $options += $Origin
     if ($Destination) { $options += $Destination }
     $reply = & $Executable @options
     $status = $LASTEXITCODE
@@ -34,6 +36,13 @@ function Read-DegreeRows([int]$Width, [int]$Depth, [string]$Destination, [bool]$
         if ($WidthOfFan -eq 1) {
             if ($rank -gt 2) { Read-DegreeRows 1 1 $Destination $false ($rank-1) }
             $admitted = @(Read-DegreeRows 1 1 $Destination $true $rank)
+            # On the shipped profiles, omitted fan asks for all eligible
+            # paths in scope. It must find the same direct strand even
+            # when that strand lost the per-origin rank competition.
+            $unranked = @(Read-DegreeRows 1 1 $Destination $true 0)
+            if (($unranked -join ' ') -cne ($admitted -join ' ')) {
+                throw 'Direct endpoint intersection changed the best strand'
+            }
             if ($admitted.Count -ne 1 -or !$admitted[0].TrimEnd().EndsWith($Destination,[StringComparison]::Ordinal)) {
                 throw 'The reported rank did not admit the direct goal'
             }

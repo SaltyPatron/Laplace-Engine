@@ -1,4 +1,4 @@
-# The program's own way through the records: k = 2, always the top, fan 4,096 on a hop and 512 on a search, 8 hops,
+# The program's own way through the records: k = 2, always the top, fan 4,096 on a hop and cost-bounded search, 8 hops,
 # lambda = 0.05 (Semantics: Personality firmware, "One set of decisions").
 #
 # A firmware is one human being's selection: how the records are navigated and how an answer is reached. It is a
@@ -14,7 +14,10 @@
 #   k N                        how far below its rating a standing must still hold, in deviations
 #   lambda N                   the tax on another hop
 #   fan N                      positive integer. In hop, return up to N claims after refusals and ranking.
-#                              In degrees, expand the best N eligible strands per origin. In translate,
+#                              In degrees a numeric fan explicitly defines a different, ranked subgraph.
+#                              Without one, keep every eligible edge that can improve the answer
+#                              within hops. A named final hop tests only the requested endpoint.
+#                              In translate,
 #                              select N distinct source concepts by usage, position and standing, then up
 #                              to N distinct words per concept and target by standing. Language equivalence
 #                              is transitive. The CLI reports overflow. -n can request fewer results.
@@ -120,7 +123,7 @@ for hop
   fan 4096
 
 for search
-  fan 512
+  # No ranked fan. Prune by accumulated cost and the remaining depth.
 
 for translate
   fan 4096
