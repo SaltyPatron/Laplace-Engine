@@ -345,6 +345,37 @@ static void test_predicate_policy(void){
     state->role[0]=0.0625;
     assert(!lp_is_anchor_occ(state,0,0.01));
     fw->salience_floor=original_floor;
+    /* A role with no tag keeps the firmware's neutral prior. Neither
+     * the posting count already in salience nor mere containment is a
+     * second attestation. Exercise the production weighting path. */
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,2);
+        s->fw=fw;
+        s->composed[0]=s->composed[1]=1;
+        s->nsalience=2;
+        s->max_salience=s->salience[1]=0.75;
+        s->salience[0]=0.25;
+        s->max_info_bits=s->info_bits[1]=8.0;
+        s->info_bits[0]=1.0;
+        double prior=0.0;
+        for (int r=0;r<fw->nrole;r++) prior+=fw->role[r];
+        prior/=fw->nrole;
+        lp_program_roles_fallback(s,NULL,0,NULL,NULL,0);
+        double weighted=s->role[0];
+        assert(fabs(weighted-prior/3.0)<1e-12);
+        s->info_bits[0]=s->max_info_bits;
+        lp_program_roles_fallback(s,NULL,0,NULL,NULL,0);
+        assert(s->role[0]==weighted);
+        Field f={0};
+        Cell *segment=cell(&f,&s->occ[0]);
+        segment->segment=1; segment->tier=2;
+        bit_set(s->pool,&segment->support,0);
+        bit_set(s->pool,&segment->support,1);
+        contextual_salience_lift(s,&f);
+        assert(s->role[0]==weighted);
+        field_free(&f); state_free(s);
+    }
     state->nocc=0; state->composed[0]=0; state->role[0]=0;
     lp_envelope local=lp_default_turn_envelope();
     assert(!local.max_db_probes && !local.max_rows_scanned);

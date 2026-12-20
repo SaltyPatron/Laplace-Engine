@@ -197,14 +197,12 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
             continue;
         }
         double sn = lp_clamp01(st->salience[i] / max_s);
-        /* Use the full self-information range (Pull 19.11), as in joint
-         * trajectory attention. Posting count is already in info_bits.
-         * It cannot identify a missing grammatical role (Firmware 18.8). */
-        double info = st->max_info_bits > 0.0 ? lp_clamp01(st->info_bits[i] / st->max_info_bits) : 0.0;
+        /* The server already combines posting frequency, neighbouring
+         * spans and loss contrast in salience. Its information bits come
+         * from the same postings, not an independent vote. Preserve the
+         * firmware prior assigned by weight_roles for an unresolved tag. */
         int has_upos = best_upos_score && best_upos_score[i] > 0.0;
-        double base_r = has_upos ? lp_clamp01(st->role[i]) : 1.0;
-        double spec = lp_cond_parallel(sn, lp_cond_series(base_r, info));
-        st->role[i] = lp_cond_series(base_r, spec);
+        st->role[i] = lp_cond_series(st->role[i], sn);
         /* Frequency measures specificity, not whether a positively
          * witnessed grammatical role can be omitted. Preserve the minimum
          * policy-weighted support shared by all its possible readings.
@@ -493,13 +491,16 @@ void contextual_salience_lift(State *st, const Field *fd){
     double max_s = st->max_salience > 0.0 ? st->max_salience : 1.0;
     double mean_r = lp_mean_composed_role(st);
     double lift_floor = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : st->fw->lambda;
-    /* A segment contributes its supported positions together. Avoid a
-     * separate field scan for every occurrence with no matching segment. */
+    /* A shared container already entered the span calculation. Only
+     * directly witnessed joint support supplies additional evidence. */
     Bits multi={0};
     for (int z=0;z<fd->n;z++){
         const Cell *x=fd->c+z;
-        if (x->segment && x->tier>=2 && bit_count_and(&x->support,&x->support)>=2)
-            bit_union(st->pool,&multi,&x->support);
+        if (!(x->evidence_conf>0.0) || x->lateral_hop ||
+            bit_count_and(&x->direct_support,&x->evidence_support)<2) continue;
+        Bits joint=x->direct_support;
+        bit_intersect(st->pool,&joint,&x->evidence_support);
+        bit_union(st->pool,&multi,&joint);
     }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || st->role[i] <= 0.0) continue;
