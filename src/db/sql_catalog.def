@@ -534,3 +534,8 @@ LP_SQL(READ_OPERATIONS, 2,
     " AND ($1::text IS NULL OR p.oid::regprocedure::text=$1)"
     " AND ($2::text IS NULL OR strpos(p.proname,lower($2))>0)"
     " ORDER BY p.proname COLLATE \"C\",p.oid::regprocedure::text COLLATE \"C\"")
+LP_SQL(INGEST_GENERATION, 0,
+    "SELECT d.oid::text || '/' || e.oid::text || '/' || a.oid::text"
+    " FROM pg_catalog.pg_database d, pg_catalog.pg_extension e"
+    " JOIN pg_catalog.pg_class a ON a.relnamespace=e.extnamespace AND a.relname='attestation'"
+    " WHERE d.datname=current_database() AND e.extname='laplace'")

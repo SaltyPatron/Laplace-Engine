@@ -14,6 +14,7 @@ static struct {
     double started_at;
     LoadStats *stats;
     const char *source;
+    char generation[sizeof("4294967295/4294967295/4294967295")];
     char run_id[64];
     char host[128];
     long pid;
@@ -90,6 +91,12 @@ static void progress_write(const char *event, File *file, const lp_id *source_id
     fputs(",\"run_id\":", out); lp_fput_json(out, ingest_progress.run_id);
     fprintf(out, ",\"pid\":%ld,\"host\":", ingest_progress.pid); lp_fput_json(out, ingest_progress.host);
     if (ingest_progress.source) { fputs(",\"source\":", out); lp_fput_json(out, ingest_progress.source); }
+    if (!strcmp(event, "inventory")) {
+        if (*ingest_progress.generation) {
+            fputs(",\"scope\":\"recipe\",\"substrate_generation\":", out);
+            lp_fput_json(out, ingest_progress.generation);
+        } else fputs(",\"scope\":\"input\"", out);
+    }
     fprintf(out, ",\"files_total\":%d,\"files_done\":%d,\"bytes_done\":%llu,\"bytes_total\":%llu,\"elapsed_ms\":%llu,\"entities\":%llu,\"physicalities\":%llu",
         ingest_progress.total, ingest_progress.done,
         (unsigned long long)ingest_progress.bytes,
@@ -122,8 +129,36 @@ static void ingest_progress_set_cli(const char *run_id, const char *progress_pat
     ingest_cli_progress_path = (progress_path && *progress_path) ? progress_path : NULL;
 }
 
-static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64_t *sizes, int do_load) {
+static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64_t *sizes, int do_load,
+                         PGconn **batch_pg, const char *conninfo) {
     memset(&ingest_progress, 0, sizeof ingest_progress);
+    const char *path = ingest_cli_progress_path ? ingest_cli_progress_path : getenv("LAPLACE_INGEST_PROGRESS_PATH");
+    const Source *source = NULL;
+    for (int i = 0; i < nfiles; ++i) {
+        if (files[i].skipped) continue;
+        if (!files[i].source || files[i].source->runtime || (source && files[i].source != source)) {
+            source = NULL;
+            break;
+        }
+        source = files[i].source;
+    }
+    /* A direct input has no recipe-source identity. Never turn its path or
+     * prompt into a source label. An explicit progress pipe is still usable. */
+    if (!source && (!path || !*path)) return 0;
+    if (source) ingest_progress.source = source->name;
+    if (source && do_load > 0) {
+        char err[512] = "";
+        PGconn *pg = ingest_pg_ensure(batch_pg, conninfo);
+        PGresult *r = db_call_try(pg, LP_SQL_INGEST_GENERATION, NULL, err, sizeof err);
+        if (!r || PQntuples(r) != 1 || PQgetisnull(r,0,0) ||
+            (size_t)PQgetlength(r,0,0) >= sizeof ingest_progress.generation) {
+            fprintf(stderr, "ingest progress: cannot identify the target substrate: %s\n", err);
+            PQclear(r);
+            return 1;
+        }
+        memcpy(ingest_progress.generation, col_str(r,0,0), (size_t)PQgetlength(r,0,0));
+        PQclear(r);
+    }
     const char *env_run = ingest_cli_run_id ? ingest_cli_run_id : getenv("LAPLACE_INGEST_RUN_ID");
     if (env_run && *env_run && strlen(env_run) < sizeof ingest_progress.run_id)
         snprintf(ingest_progress.run_id, sizeof ingest_progress.run_id, "%s", env_run);
@@ -143,7 +178,6 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
     ingest_progress.host[sizeof ingest_progress.host - 1] = 0;
 #endif
 
-    const char *path = ingest_cli_progress_path ? ingest_cli_progress_path : getenv("LAPLACE_INGEST_PROGRESS_PATH");
     char auto_path[4200];
     if (path && *path) {
         ingest_progress.explicit_out = 1;
@@ -172,9 +206,9 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
         snprintf(auto_path, sizeof auto_path, "%s/%s.jsonl", runs_dir, ingest_progress.run_id);
         ingest_progress.out = fopen(auto_path, "ab");
         if (!ingest_progress.out) {
-            fprintf(stderr, "ingest progress: unable to open journal %s: %s (continuing without journal)\n",
+            fprintf(stderr, "ingest progress: unable to open journal %s: %s\n",
                 auto_path, strerror(errno));
-            return 0;
+            return 1;
         }
     } else {
         return 0;
@@ -190,7 +224,6 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
     }
     int unknown = 0;
     for (int i = 0; i < nfiles; i++) if (!files[i].skipped) {
-        if (!ingest_progress.source && files[i].source) ingest_progress.source = files[i].source->name;
         ingest_progress.total++;
         /* The scheduling budget estimates gzip expansion. It is not a byte count. */
         size_t length = strlen(files[i].path);
@@ -199,7 +232,6 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
         else ingest_progress.bytes_total += sizes[i];
         if (files[i].known) { ingest_progress.state[i] = 2; ingest_progress.done++; ingest_progress.bytes += files[i].bytes; }
     }
-    if (!ingest_progress.source && nfiles > 0 && files[0].path) ingest_progress.source = files[0].path;
     if (unknown) ingest_progress.bytes_total = 0;
     progress_write("inventory", NULL, NULL, NULL);
     for (int i = 0; i < nfiles; i++) if (!files[i].skipped && files[i].known)
@@ -249,8 +281,8 @@ static void progress_file(const char *event, File *file) {
                 *state = 2; ingest_progress.done++; progress_input(file, file->bytes);
                 progress_write(event, file, NULL, NULL);
             }
-        } else {
-            if (*state != 2) progress_input(file, file->framed_bytes);
+        } else if (*state != 2) {
+            progress_input(file, file->framed_bytes);
             progress_write(event, file, NULL, NULL);
         }
     }

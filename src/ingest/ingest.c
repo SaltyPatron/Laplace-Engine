@@ -471,8 +471,8 @@ int cmd_ingest(int argc, char **argv){
     say_source_begin();
     uint64_t *size = calloc((size_t)nfiles, 8);
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
-    if (progress_open(files, nfiles, &st, size, do_load)) return 1;
     #define CLOSE_BATCH_PG() do { if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
+    if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo)) { CLOSE_BATCH_PG(); return 1; }
     if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);}   /* what of the chess perf-cache it holds: asked once, when chess first wants it */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
     /* What was read of a file is kept for its content; a file read to its end gets its trunk. */
