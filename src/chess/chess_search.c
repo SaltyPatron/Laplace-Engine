@@ -615,21 +615,16 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
     return best_score;
 }
 
-/* Unbiased game-altitude continuation probe via laplace_chess_continuations (GIN posting order, zero rating DESC bias). */
-static void probe_unbiased_continuations(
+/* The move standing requires every contributing trajectory. A failed
+ * database read cannot be interpreted as an unsupported move. */
+static bool probe_continuations(
     PGconn *pg, const lp_id *pid, int side, const lp_id *child_ids, int nm,
     double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out)
 {
-    if (!pg || !pid || !child_ids || nm <= 0) return;
-    const uint8_t *child_ptrs[256];
-    size_t child_lens[256];
-    const uint8_t **ptrs = (nm <= 256) ? child_ptrs : malloc(sizeof(const uint8_t *) * (size_t)nm);
-    size_t *lens = (nm <= 256) ? child_lens : malloc(sizeof(size_t) * (size_t)nm);
-    if (!ptrs || !lens) {
-        if (ptrs && ptrs != child_ptrs) free(ptrs);
-        if (lens && lens != child_lens) free(lens);
-        return;
-    }
+    if (!pg || !pid || !child_ids || nm<=0) return false;
+    const uint8_t **ptrs=malloc((size_t)nm*sizeof *ptrs);
+    size_t *lens=malloc((size_t)nm*sizeof *lens);
+    if (!ptrs || !lens) { free(ptrs); free(lens); return false; }
     for (int i = 0; i < nm; i++) {
         ptrs[i] = child_ids[i].b;
         lens[i] = sizeof(lp_id);
@@ -637,12 +632,12 @@ static void probe_unbiased_continuations(
     Args a = { 0 };
     arg_raw(&a, pid->b, sizeof(lp_id));
     arg_bytea_array(&a, ptrs, lens, (size_t)nm);
-    arg_i32(&a, 128);
-    if (ptrs != child_ptrs) free(ptrs);
-    if (lens != child_lens) free(lens);
+    arg_null(&a); /* no per-child evidence ceiling */
+    free(ptrs);
+    free(lens);
     PGresult *q = db_call_try(pg, LP_SQL_CHESS_CONTINUATIONS, &a, NULL, 0);
     args_free(&a);
-    if (!q) return;
+    if (!q) return false;
     double side_sign = (side == 0) ? 1.0 : -1.0;
     int nr = PQntuples(q);
     for (int r = 0; r < nr; r++) {
@@ -659,6 +654,7 @@ static void probe_unbiased_continuations(
         has_out[idx] = 1;
     }
     PQclear(q);
+    return true;
 }
 
 int lp_chess_search(PGconn *pg, const char *fen, const char *variant,
@@ -760,14 +756,19 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
             }
         }
 
-        /* Probe 1: Unbiased game-altitude continuations (Standard unscoped) or variant-scoped trajectory standings */
+        /* Probe 1: Complete game-altitude continuations (Standard unscoped) or variant-scoped trajectory standings */
         double *alt_ev = calloc((size_t)nm, sizeof(double));
         double *pov_rats = calloc((size_t)nm, sizeof(double));
         int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
         uint8_t *has = calloc((size_t)nm, 1);
         if (is_std && !scoped) {
-            probe_unbiased_continuations(pg, &out->position_id, root.side, child_ids, nm,
-                                         alt_ev, matches, pov_rats, has);
+            if (!probe_continuations(pg,&out->position_id,root.side,child_ids,nm,
+                                     alt_ev,matches,pov_rats,has)) {
+                free(child_ids); free(child_xyzm); free(child_has_c);
+                free(alt_ev); free(pov_rats); free(matches); free(has);
+                lp_traj_field_free(tf);
+                return 3;
+            }
             out->db_probes++;
             /* Also populate LpTrajField with attested game-altitude curves so multi-ply Fréchet/DTW
              * leaf evaluation runs on real trajectories for in-book standard positions too. */
