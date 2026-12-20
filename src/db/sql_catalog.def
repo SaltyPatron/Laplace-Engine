@@ -126,9 +126,7 @@ LP_SQL(POOL_SLOTS, 0,
     " pg_catalog.to_regprocedure('@extschema@.laplace_merge_stage(regclass,regclass,boolean)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_stage_partitions(regclass)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_clean_partitions(oid[])') IS NOT NULL,"
-    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer)') IS NOT NULL,"
-    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3)') IS NOT NULL,"
-    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3,integer)') IS NOT NULL")
+    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3,@extschema@.blake3,@extschema@.blake3)') IS NOT NULL")
 LP_SQL(ENSURE_STAGE, 0,
     "SELECT @extschema@.laplace_ensure_stage()")
 LP_SQL(STAGE_RETIRE, 0,
@@ -139,8 +137,6 @@ LP_SQL(STAGE_OWN, 2,
     "SELECT @extschema@.laplace_stage_own($1::bigint, $2::text[]::regclass[])")
 LP_SQL(STAGE_FLUSH_CLAIMS, 3,
     "SELECT @extschema@.laplace_stage_flush_claims($1::text::regclass, $2::text::regclass, $3::text::regclass)")
-LP_SQL(STAGE_REWRITE_WITNESS, 2,
-    "SELECT @extschema@.laplace_stage_rewrite_witness($1::text::regclass, $2::@extschema@.blake3)")
 LP_SQL(STAGE_RESTORE_PRUNED, 4,
     "SELECT @extschema@.laplace_stage_restore_pruned($1::@extschema@.blake3[], $2::text::regclass, $3::text::regclass, $4::@extschema@.blake3)")
 LP_SQL(REGISTER_WITNESSES, 1,
@@ -148,15 +144,9 @@ LP_SQL(REGISTER_WITNESSES, 1,
 LP_SQL(STAGE_PUBLISH_ATTESTATIONS, 3,
     "SELECT admitted, consensus_rows"
     " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[])")
-LP_SQL(STAGE_PUBLISH_ATTESTATIONS_BUCKETS, 4,
-    "SELECT admitted, consensus_rows"
-    " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer)")
-LP_SQL(STAGE_PUBLISH_ATTESTATIONS_FAST, 5,
-    "SELECT admitted, consensus_rows"
-    " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3)")
-LP_SQL(STAGE_PUBLISH_ATTESTATIONS_SUB, 6,
-    "SELECT admitted, consensus_rows"
-    " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3, $6::integer)")
+LP_SQL(STAGE_PUBLISH_ATTESTATIONS_RANGE, 7,
+    "SELECT admitted, consensus_rows, staged_rows"
+    " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3, $6::@extschema@.blake3, $7::@extschema@.blake3)")
 LP_SQL(MERGE_STAGE, 3,
     "SELECT * FROM @extschema@.laplace_merge_stage($1::text::regclass, $2::text::regclass, $3::boolean)")
 LP_SQL(MERGE_STAGE_DEFAULT, 2,
@@ -347,7 +337,7 @@ LP_SQL(CONTAINERS_DEFAULT, 1,
 LP_SQL(FILLS, 1,
     "SELECT entity, id, times, tier FROM @extschema@.laplace_fills($1::@extschema@.blake3[])")
 LP_SQL(FILES_KNOWN, 1,
-    "SELECT id FROM @extschema@.laplace_known_files($1::@extschema@.blake3[])")
+    "SELECT ordinal FROM @extschema@.laplace_known_files($1::@extschema@.blake3[])")
 LP_SQL(WITNESSES_EXISTING, 1,
     "SELECT witness FROM @extschema@.laplace_witness_trust($1::@extschema@.blake3[])")
 LP_SQL(PHYSICALITY_PARTS, 1,

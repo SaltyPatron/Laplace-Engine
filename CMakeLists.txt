@@ -69,6 +69,7 @@ set(ENGINE_SOURCES
     src/ingest/ingest_probe.c
     src/ingest/ingest.c
     src/db/db_metadata.c
+    src/db/db_publish.c
     src/db/db.c
     src/ingest/file.c
     src/ingest/structure_arena.c
@@ -192,13 +193,6 @@ if(NOT WIN32)
   target_include_directories(input_frame_test PRIVATE src/ingest)
   target_compile_options(input_frame_test PRIVATE ${LP_C_FLAGS} -UNDEBUG)
   target_link_libraries(input_frame_test PRIVATE Laplace::os)
-  add_executable(presence_frontier EXCLUDE_FROM_ALL tests/presence-frontier.c src/db/db_metadata.c src/db/db.c)
-  target_include_directories(presence_frontier PRIVATE src src/core src/db src/ingest src/codecs src/forward src/model src/chess
-    ${CMAKE_CURRENT_BINARY_DIR} ${LAPLACE_ICU_DIR}/include ${LAPLACE_PG_DIR}/include)
-  target_compile_options(presence_frontier PRIVATE ${LP_C_FLAGS} -UNDEBUG
-    -ffunction-sections -fdata-sections -Wno-unused-function -Wno-missing-field-initializers)
-  target_link_options(presence_frontier PRIVATE -Wl,--gc-sections)
-  target_link_libraries(presence_frontier PRIVATE laplace_engine_reader)
 endif()
 if(WIN32)
   # libpq's import library and zlib's from their installs (Laplace-Operations dependencies.tsv); the C runtime and
@@ -253,6 +247,12 @@ target_compile_options(pg_plan_lifecycle PRIVATE ${LP_C_FLAGS} -UNDEBUG)
 target_link_libraries(pg_plan_lifecycle PRIVATE laplace_engine_reader)
 
 include(GNUInstallDirs)
+add_executable(presence_frontier EXCLUDE_FROM_ALL tests/presence-frontier.c $<TARGET_OBJECTS:laplace_engine_core>)
+target_include_directories(presence_frontier PRIVATE $<TARGET_PROPERTY:laplace_engine,INCLUDE_DIRECTORIES>)
+target_compile_options(presence_frontier PRIVATE ${LP_C_FLAGS} -UNDEBUG -Wno-unused-function -Wno-missing-field-initializers)
+target_link_directories(presence_frontier PRIVATE ${LAPLACE_PG_DIR}/lib)
+target_link_libraries(presence_frontier PRIVATE $<TARGET_PROPERTY:laplace_engine,LINK_LIBRARIES>)
+set_target_properties(presence_frontier PROPERTIES LINKER_LANGUAGE CXX)
 add_executable(reader_depth EXCLUDE_FROM_ALL tests/reader-depth.c)
 laplace_utf8_executable(reader_depth)
 target_include_directories(reader_depth PRIVATE src/core src/ingest ${CMAKE_CURRENT_BINARY_DIR})

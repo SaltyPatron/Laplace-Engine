@@ -16,21 +16,18 @@ void start_loader(const char *conninfo, int requested){
         PQclear(q); PQfinish(control); exit(1);
     }
     writer.window_index = col_bool(q, 0, 2);
-    writer.bucket_publish = (PQnfields(q) > 3 && !PQgetisnull(q, 0, 3)) ? col_bool(q, 0, 3) : 0;
-    writer.direct_pending = (PQnfields(q) > 4 && !PQgetisnull(q, 0, 4)) ? col_bool(q, 0, 4) : 0;
-    writer.sub_bucket_publish = (PQnfields(q) > 5 && !PQgetisnull(q, 0, 5)) ? col_bool(q, 0, 5) : 0;
+    if (PQnfields(q) != 4 || !col_bool(q, 0, 3)) {
+        fputs("ingest requires the claim-range publisher; reconcile the PostgreSQL extension before loading\n", stderr);
+        PQclear(q); PQfinish(control); exit(1);
+    }
+    writer.direct_pending = 1;
     int available = col_i32(q, 0, 0); PQclear(q);
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
     int pool_cfg = os_config()->db_pool_size;
-    int default_cap = 8;
-    if (pool_cfg > 0) {
-        if (requested > pool_cfg) requested = pool_cfg;
-    } else if (requested > default_cap) {
-        /* Cap at 8 concurrent PG backends by default so live GiST/GIN indexes stay
-         * contention-free while serving concurrent readers. */
-        requested = default_cap;
-    }
+    /* At most one writer per canonical claim shard without a pool override. */
+    int cap = pool_cfg > 0 ? pool_cfg : (int)(sizeof writer.pending_part / sizeof writer.pending_part[0]);
+    if (requested > cap) requested = cap;
     writer.ncopy = requested < available ? requested : available;
     if (writer.ncopy < 1) writer.ncopy = 1;
     writer.copy = calloc((size_t)writer.ncopy, sizeof *writer.copy);
@@ -62,15 +59,11 @@ void start_loader(const char *conninfo, int requested){
     for (int lane=0; lane<writer.ncopy; lane++) {
         if (db_stage_create_pair(control, writer.entity[lane], writer.path[lane]) != 0) exit(1);
     }
-    if (writer.direct_pending) {
-        if (db_stage_create_series_partitioned(control, writer.pending, writer.witnesses) != 0) exit(1);
-    } else {
-        if (db_stage_create_series(control, writer.delta, writer.pending, writer.witnesses, writer.affected) != 0) exit(1);
-    }
+    if (db_stage_create_series_partitioned(control, writer.pending, writer.witnesses) != 0) exit(1);
     /* Creation and the durable ownership marker become visible together.
      * The control connection holds the session lease across all COPY/source
      * transactions. A later load may reclaim these objects only after it exits. */
-    size_t nowned = (size_t)writer.ncopy * 2u + (writer.direct_pending ? 2u : 4u);
+    size_t nowned = (size_t)writer.ncopy * 2u + 2u;
     const char **owned = malloc(nowned * sizeof *owned);
     if (!owned) { perror("stage ownership"); exit(1); }
     size_t k = 0;
@@ -78,13 +71,8 @@ void start_loader(const char *conninfo, int requested){
         owned[k++] = writer.entity[lane];
         owned[k++] = writer.path[lane];
     }
-    if (writer.direct_pending) {
-        owned[k++] = writer.pending;
-        owned[k++] = writer.witnesses;
-    } else {
-        const char *extra[] = {writer.delta, writer.pending, writer.witnesses, writer.affected};
-        for (size_t i = 0; i < sizeof extra / sizeof *extra; i++) owned[k++] = extra[i];
-    }
+    owned[k++] = writer.pending;
+    owned[k++] = writer.witnesses;
     Args ownership = {0};
     arg_i64(&ownership, xid);
     arg_text_array(&ownership, owned, nowned);
@@ -104,57 +92,65 @@ static int probe_key_cmp(const void *a, const void *b){
     return c ? c : (x->orig > y->orig) - (x->orig < y->orig);
 }
 
-/* A complete tier frontier is one Native indexed presence request; large
- * frontiers sort by ID and partition across all open pool connections so
- * PostgreSQL walks entity_pkey leaf pages sequentially in parallel. When
- * target_tier >= 0, PostgreSQL probes only that single tier partition. */
-static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,int16_t target_tier){
-    uint8_t *hit=calloc(n?(size_t)n:1,1);if(!n)return hit;
-    LpSqlId qid=target_tier>=0?LP_SQL_PRESENT_IDS_TIER:LP_SQL_PRESENT_IDS;
-    if(npg<=1 || n<4096){
-        Args input={0};arg_ids(&input,ids,(size_t)n);
-        if(target_tier>=0)arg_i16(&input,target_tier);
-        PGresult *result=db_call(pg[0],qid,&input);
-        for(int row=0;row<PQntuples(result);row++){
-            int64_t ordinal=col_i64(result,row,0);
-            if(ordinal>0 && (uint64_t)ordinal<=n)hit[(size_t)ordinal-1]=1;
-        }
-        PQclear(result);args_free(&input);return hit;
-    }
-    ProbeKey *sorted=malloc((size_t)n*sizeof *sorted);
-    if(!sorted){perror("recorded sort");exit(1);}
-    for(uint64_t i=0;i<n;i++)sorted[i]=(ProbeKey){.id=ids[i],.orig=i};
-    lp_sort(sorted,(size_t)n,sizeof *sorted,probe_key_cmp);
+/* Each presence operator returns one-based ordinals within its input array.
+ * Size transport by the configured byte budget, including PostgreSQL's
+ * one-dimensional array header and each length-prefixed binary ID. */
+static size_t probe_array_capacity(void){
+    const size_t header=5*sizeof(int32_t), element=sizeof(int32_t)+sizeof(lp_id);
+    uint64_t bytes=lp_db_publish_grain();
+    if(bytes>(UINT64_C(1)<<30)-1)bytes=(UINT64_C(1)<<30)-1; /* PostgreSQL varlena */
+    return bytes<header+element ? 1 : (size_t)((bytes-header)/element);
+}
+static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,LpSqlId qid,int16_t tier){
+    uint8_t *hit=calloc(n?(size_t)n:1,1);
+    if(!hit){perror("presence bitmap");exit(1);}
+    if(!n)return hit;
     int workers=npg;
-    if((uint64_t)workers>n/1024u)workers=(int)(n/1024u);
-    if(workers<1)workers=1;
-    #pragma omp parallel for num_threads(workers) schedule(static,1)
+    if(workers<=1 || n<4096)workers=1;
+    else if((uint64_t)workers>n/1024u)workers=(int)(n/1024u);
+    ProbeKey *sorted=NULL;
+    size_t capacity=probe_array_capacity();
+    if(workers>1){
+        if(n>SIZE_MAX/sizeof *sorted){fputs("presence frontier overflow\n",stderr);exit(1);}
+        sorted=malloc((size_t)n*sizeof *sorted);
+        if(!sorted){perror("recorded sort");exit(1);}
+        for(uint64_t i=0;i<n;i++)sorted[i]=(ProbeKey){.id=ids[i],.orig=i};
+        lp_sort(sorted,(size_t)n,sizeof *sorted,probe_key_cmp);
+    }
+    #pragma omp parallel for num_threads(workers) if(workers>1) schedule(static,1)
     for(int w=0;w<workers;w++){
         size_t lo=((size_t)n*(size_t)w)/(size_t)workers;
         size_t hi=((size_t)n*(size_t)(w+1))/(size_t)workers;
-        if(lo>=hi)continue;
-        size_t len=hi-lo;
-        lp_id *chunk=malloc(len*sizeof *chunk);
-        if(!chunk){perror("recorded chunk");exit(1);}
-        for(size_t i=0;i<len;i++)chunk[i]=sorted[lo+i].id;
-        Args input={0};arg_ids(&input,chunk,len);
-        if(target_tier>=0)arg_i16(&input,target_tier);
-        PGresult *result=db_call(pg[w],qid,&input);
-        for(int row=0;row<PQntuples(result);row++){
-            int64_t ordinal=col_i64(result,row,0);
-            if(ordinal>0 && (size_t)ordinal<=len)
-                hit[sorted[lo+(size_t)ordinal-1].orig]=1;
+        size_t cap=hi-lo>capacity?capacity:hi-lo;
+        lp_id *chunk=sorted?malloc(cap*sizeof *chunk):NULL;
+        if(sorted && !chunk){perror("presence chunk");exit(1);}
+        while(lo<hi){
+            size_t len=hi-lo>cap?cap:hi-lo;
+            if(sorted)for(size_t i=0;i<len;i++)chunk[i]=sorted[lo+i].id;
+            Args input={0};arg_ids(&input,sorted?chunk:ids+lo,len);
+            if(qid==LP_SQL_PRESENT_IDS_TIER)arg_i16(&input,tier);
+            PGresult *result=db_call(pg[w],qid,&input);
+            for(int row=0;row<PQntuples(result);row++){
+                int64_t ordinal=PQgetlength(result,row,0)==8?col_i64(result,row,0):0;
+                if(ordinal<1 || (size_t)ordinal>len){
+                    fprintf(stderr,"%s: invalid ordinal for %zu IDs\n",lp_sql_name(qid),len);
+                    exit(1);
+                }
+                size_t pos=lo+(size_t)ordinal-1;
+                hit[sorted?sorted[pos].orig:pos]=1;
+            }
+            PQclear(result);args_free(&input);lo+=len;
         }
-        PQclear(result);args_free(&input);free(chunk);
+        free(chunk);
     }
     free(sorted);
     return hit;
 }
 uint8_t *recorded(PGconn **pg,int npg,const lp_id *ids,uint64_t n){
-    return recorded_impl(pg,npg,ids,n,-1);
+    return recorded_impl(pg,npg,ids,n,LP_SQL_PRESENT_IDS,-1);
 }
 uint8_t *recorded_tier(PGconn **pg,int npg,const lp_id *ids,uint64_t n,int16_t tier){
-    return recorded_impl(pg,npg,ids,n,tier);
+    return recorded_impl(pg,npg,ids,n,tier>=0?LP_SQL_PRESENT_IDS_TIER:LP_SQL_PRESENT_IDS,tier);
 }
 uint8_t *db_recorded(const char *conninfo, const lp_id *ids, uint64_t n){
     PGconn *pg = db_connect(conninfo); uint8_t *hit = recorded(&pg, 1, ids, n); PQfinish(pg); return hit;
@@ -168,23 +164,24 @@ int db_all_recorded(const char *conninfo, const lp_id *ids, const uint8_t *tiers
 /* A file trunk is persisted only after its complete structural closure. Its
  * existence therefore prunes the file independently of source publication.
  * A new source can attest that recorded subtree without reading its bytes. */
-int files_known(PGconn **pg, int npg, File *files, int nfiles, LoadStats *st){
-    (void)npg;
+static int files_known(PGconn **pg, int npg, File *files, int nfiles, LoadStats *st){
     lp_id *ids = malloc(sizeof *ids * (size_t)(nfiles ? nfiles : 1));
     int *of = malloc(sizeof *of * (size_t)(nfiles ? nfiles : 1)), count = 0, found = 0;
+    if (!ids || !of) { perror("file presence"); exit(1); }
     for (int i = 0; i < nfiles; i++) if (!files[i].skipped && files[i].has_file) {
         ids[count] = files[i].file.id; of[count++] = i; files[i].known = 0;
     }
     if (count) {
-        Args a = {0}; arg_ids(&a, ids, (size_t)count);
-        PGresult *q = db_call(pg[0], LP_SQL_FILES_KNOWN, &a);
-        lp_idmap *recorded = lp_idmap_new();
-        for (int row = 0; row < PQntuples(q); row++) { lp_id id = *col_id(q, row, 0); bool fresh; lp_idmap_put(recorded, &id, &fresh); }
-        for (int i = 0; i < count; i++) if (lp_idmap_find(recorded, &ids[i]) >= 0) { files[of[i]].known = 1; found++; }
-        PQclear(q); args_free(&a); lp_idmap_free(recorded);
+        uint8_t *hit = recorded_impl(pg,npg,ids,(uint64_t)count,LP_SQL_FILES_KNOWN,-1);
+        for (int i = 0; i < count; i++) if (hit[i]) { files[of[i]].known = 1; found++; }
+        free(hit);
     }
     if (st) st->known += (uint64_t)found;
     free(ids); free(of); return found;
+}
+int load_files_known(File *files, int nfiles, LoadStats *st){
+    if (!writer.copy || writer.ncopy < 1) { fputs("file presence requires an open loader\n", stderr); exit(1); }
+    return files_known(writer.copy,writer.ncopy,files,nfiles,st);
 }
 int ingest_known(const char *conninfo, File *files, int nfiles){
     PGconn *pg = db_connect(conninfo); int count = files_known(&pg,1,files,nfiles,NULL); PQfinish(pg); return count;
@@ -264,9 +261,8 @@ static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const s
 void flush_series(Fold *f){
     if (!f || !f->dirty.n) return;
     if (writer.direct_pending && writer.ncopy > 0) {
-        /* Append directly into the 16 unindexed UNLOGGED bucket partitions in
-         * parallel — zero per-window B-tree probing, zero delta/affected churn;
-         * laplace_stage_publish_attestations folds duplicates in memory per bucket. */
+        /* COPY each claim to its owning pending leaf. The inherited range
+         * index permits duplicate observations across independent windows. */
         size_t counts[16] = {0};
         for (size_t i = 0; i < f->dirty.n; i++) {
             const Series *s = lp_strmap_at(f->series, f->dirty.v[i]);

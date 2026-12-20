@@ -100,6 +100,10 @@ typedef struct { Node *node; uint64_t hilbert, ann_lo, ann_hi; lp_mask lexical; 
 /* A dependency edge is about the newly admitted in-memory DAG, not domain tier.
  * Recorded descendants and perf-cache leaves need no publication dependency.
  * Repeated path vertices are visited as stored; their runs are never expanded. */
+static unsigned publication_lane(const lp_id *id,unsigned lanes){
+    /* Keep whole entity shards together even for non-power-of-two pools. */
+    return lanes<=16 ? (id->b[0]>>4)*lanes/16u : id->b[0]*lanes/256u;
+}
 static int publication_child(void *context,size_t parent,size_t *cursor,size_t *out,size_t *distance){
     unsigned lanes=*(const unsigned *)context;
     Node *node=NODE+parent;
@@ -109,7 +113,7 @@ static int publication_child(void *context,size_t parent,size_t *cursor,size_t *
         Node *child=table_find(&vertex->id);
         if(child && child->keep==1){
             *out=(size_t)(child-NODE);
-            *distance=((unsigned)node->id.b[0]*lanes/256u != (unsigned)child->id.b[0]*lanes/256u);
+            *distance=publication_lane(&node->id,lanes)!=publication_lane(&child->id,lanes);
             return 0;
         }
     }
@@ -392,11 +396,10 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     uint64_t payload=0;
     for(size_t i=0;i<count;i++) payload+=row_payload_bytes(rows+i);
     /* publish_grain_bytes / LAPLACE_PUBLISH_GRAIN_BYTES sizes that window; 4 MiB by default. */
-    uint64_t grain = os_config()->publish_grain_bytes ? os_config()->publish_grain_bytes : ((uint64_t)1 << 22);
+    uint64_t grain = lp_db_publish_grain();
     uint64_t wanted=payload/grain;
     unsigned lanes=wanted<(uint64_t)writer.ncopy?(unsigned)wanted:(unsigned)writer.ncopy;
     if(!lanes)lanes=1;
-    if(st->publish_lanes<lanes)st->publish_lanes=lanes;
     size_t nodes=(size_t)table_end();
     if(nodes>SIZE_MAX/sizeof(size_t)){fputs("publication graph exceeds addressable memory\n",stderr);exit(1);}
     size_t *levels=count?malloc(nodes*sizeof *levels):NULL;
@@ -410,7 +413,7 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         /* Prefix ownership keeps concurrent writers on disjoint canonical
          * range leaves, while every lane's actual rows are (tier, id) ordered
          * for sequential entity_pkey / physicality_pkey B-tree insertion. */
-        rows[i].lane=(uint16_t)((unsigned)rows[i].node->id.b[0]*lanes/256u);
+        rows[i].lane=(uint16_t)publication_lane(&rows[i].node->id,lanes);
     }
     free(levels);
     lp_sort(rows,count,sizeof *rows,publish_order);
@@ -424,6 +427,7 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
         uint64_t wave_bytes=0;
         for(size_t i=lo;i<hi;i++) wave_bytes+=row_payload_bytes(rows+i);
+        unsigned team=lanes;
         if(lanes>1 && wave_bytes>=grain){
             size_t at=lo;
             for(unsigned lane=0;lane<lanes;lane++){
@@ -431,14 +435,39 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
                 while(at<hi && rows[at].lane==(uint16_t)lane)at++;
             }
             bounds[lanes]=hi;
-            double phase=now();
-            #pragma omp parallel for num_threads(lanes) schedule(static,1)
-            for(unsigned lane=0;lane<lanes;lane++)if(bounds[lane]<bounds[lane+1])
+        }else{
+            /* Coalesce consecutive sparse waves into one atomic single-lane
+             * transaction: PostgreSQL commits all merged rows atomically so no
+             * parent is ever visible before its child, while eliminating deep
+             * parse-tree wave barriers and tiny COPY round-trips. */
+            uint64_t merged_bytes=wave_bytes;
+            while(hi<count && merged_bytes<grain*4u){
+                size_t next_hi=hi+1;
+                while(next_hi<count && rows[next_hi].wave==rows[hi].wave)next_hi++;
+                uint64_t next_bytes=0;
+                for(size_t i=hi;i<next_hi;i++) next_bytes+=row_payload_bytes(rows+i);
+                if(lanes>1 && next_bytes>=grain) break;
+                hi=next_hi;
+                merged_bytes+=next_bytes;
+            }
+            lp_sort(rows+lo,hi-lo,sizeof *rows,tail_tier_id_order);
+            team=1;bounds[0]=lo;bounds[1]=hi;
+        }
+        /* Only the next dependency wave needs a barrier. Each nonempty lane
+         * may merge immediately after its own paired COPY completes. */
+        uint64_t entities=0,paths=0;
+        double transfer=0,publish=0;
+        unsigned active=0;
+        #pragma omp parallel num_threads(team) if(team>1) reduction(+:entities,paths,active) reduction(max:transfer,publish)
+        {
+            unsigned used=0;
+            #pragma omp for schedule(static,1)
+            for(unsigned lane=0;lane<team;lane++)if(bounds[lane]<bounds[lane+1]){
+                used=1;
+                double phase=now();
                 copy_rows(writer.copy[lane],lane,rows,bounds[lane],bounds[lane+1]);
-            st->t_transfer+=now()-phase;phase=now();
-            uint64_t entities=0,paths=0;
-            #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:entities,paths)
-            for(unsigned lane=0;lane<lanes;lane++)if(bounds[lane]<bounds[lane+1]){
+                double copied=now();
+                if(copied-phase>transfer)transfer=copied-phase;
                 Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
                 if(writer.window_index)arg_bool(&ma,true);
                 char err[512];
@@ -457,48 +486,15 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
                 paths+=(uint64_t)col_i64(q,0,1);
                 if(writer.window_index)maintenance_partitions(maintenance+lane,q);
                 PQclear(q);
+                double elapsed=now()-copied;
+                if(elapsed>publish)publish=elapsed;
             }
-            st->ent_rows+=entities;st->phy_rows+=paths;
-            st->t_publish+=now()-phase;waves++;lo=hi;
-        }else{
-            /* Coalesce consecutive sparse waves into one atomic single-lane
-             * transaction: PostgreSQL commits all merged rows atomically so no
-             * parent is ever visible before its child, while eliminating deep
-             * parse-tree wave barriers and tiny COPY round-trips. */
-            uint64_t merged_bytes=wave_bytes;
-            while(hi<count && merged_bytes<grain*4u){
-                size_t next_hi=hi+1;
-                while(next_hi<count && rows[next_hi].wave==rows[hi].wave)next_hi++;
-                uint64_t next_bytes=0;
-                for(size_t i=hi;i<next_hi;i++) next_bytes+=row_payload_bytes(rows+i);
-                if(lanes>1 && next_bytes>=grain) break;
-                hi=next_hi;
-                merged_bytes+=next_bytes;
-            }
-            lp_sort(rows+lo,hi-lo,sizeof *rows,tail_tier_id_order);
-            double phase=now();
-            copy_rows(writer.copy[0],0,rows,lo,hi);
-            st->t_transfer+=now()-phase;phase=now();
-            Args ma={0};arg_text(&ma,writer.entity[0]);arg_text(&ma,writer.path[0]);
-            if(writer.window_index)arg_bool(&ma,true);
-            char err[512];
-            PGresult *q=db_call_try(writer.copy[0],
-                writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
-            args_free(&ma);
-            if(!q){
-                merge_failure(writer.copy[0],writer.entity[0],writer.path[0],err);
-                exit(1);
-            }
-            if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
-                || PQgetisnull(q,0,0) || PQgetisnull(q,0,1)){
-                fputs("publication: invalid Native merge result\n",stderr);PQclear(q);exit(1);
-            }
-            st->ent_rows+=(uint64_t)col_i64(q,0,0);
-            st->phy_rows+=(uint64_t)col_i64(q,0,1);
-            if(writer.window_index)maintenance_partitions(maintenance+0,q);
-            PQclear(q);
-            st->t_publish+=now()-phase;waves++;lo=hi;
+            active+=used;
         }
+        if(st->publish_lanes<active)st->publish_lanes=active;
+        st->ent_rows+=entities;st->phy_rows+=paths;
+        st->t_transfer+=transfer;st->t_publish+=publish;
+        waves++;lo=hi;
     }
     free(bounds);st->publish_waves+=waves;
     if(writer.window_index){
@@ -536,15 +532,18 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
 }
 
 /* Only callers supplying a stored file without a fresh reading need this. */
-static void restore_file(const lp_id *id,const LoadWitness *roots,size_t count){
+static void restore_files(const lp_idmap *files,const LoadWitness *roots,size_t count){
     Args args={0};
-    arg_ids(&args,id,1);
-    arg_text(&args,writer.witnesses);arg_text(&args,writer.direct_pending?writer.pending:writer.delta);
+    arg_ids(&args,lp_idmap_keys(files),lp_idmap_count(files));
+    arg_text(&args,writer.witnesses);arg_text(&args,writer.pending);
     if(count==1)arg_id(&args,&roots[0].id);else arg_null(&args);
-    db_exec_contract(writer.series,LP_SQL_STAGE_RESTORE_PRUNED,&args);
+    PGresult *result=db_call(writer.series,LP_SQL_STAGE_RESTORE_PRUNED,&args);
+    if(PQntuples(result)!=1 || PQgetlength(result,0,0)!=8 || col_i64(result,0,0)<0){
+        fputs("stored file restoration: missing observation count\n",stderr);exit(1);
+    }
+    writer.restored_pending+=(uint64_t)col_i64(result,0,0);
+    PQclear(result);
     args_free(&args);
-    if(!writer.direct_pending)series_delta_apply();
-    else writer.restored_pending=1;
     writer.series_changed=1;
 }
 int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t count,const File *files,int nfiles){
@@ -574,26 +573,18 @@ int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t c
     }
     copy_close(&copy);lp_buf_free(&copy.buf);
     if(count==1){
-        if(writer.direct_pending){
-            /* Pass final witness trunk directly to parallel bucket publication
-             * in memory instead of rewriting millions of staged rows on disk. */
-            writer.has_single_witness=1;
-            writer.single_witness=roots[0].id;
-        }else{
-            /* Rewrite provisional source/model witness ID in writer.pending to the final trunk ID. */
-            Args rw={0};arg_text(&rw,writer.pending);arg_id(&rw,&roots[0].id);
-            db_exec_contract(writer.series,LP_SQL_STAGE_REWRITE_WITNESS,&rw);
-            args_free(&rw);
-        }
+        /* Resolve the provisional witness in memory as each range is read. */
+        writer.has_single_witness=1;
+        writer.single_witness=roots[0].id;
     }
     if(nfiles && (writer.series_changed || writer.witness_changed || writer.counts_unknown)){
         /* Optional stored-only input. An ordinary ingest supplies no files
          * here because it already staged the observed claim IDs. */
         lp_idmap *reused=lp_idmap_new();
         for(int i=0;i<nfiles;i++)if(files[i].known && !files[i].skipped && files[i].has_file){
-            bool fresh=false;lp_idmap_put(reused,&files[i].file.id,&fresh);
-            if(fresh)restore_file(&files[i].file.id,roots,count);
+            lp_idmap_put(reused,&files[i].file.id,NULL);
         }
+        if(lp_idmap_count(reused))restore_files(reused,roots,count);
         lp_idmap_free(reused);
     }
     return 0;
@@ -613,129 +604,21 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
         int use_affected = (writer.series_changed || writer.witness_changed);
         size_t nnew = lp_idmap_count(writer.new_witnesses);
         const lp_id *new_ids = nnew ? lp_idmap_keys(writer.new_witnesses) : NULL;
-        int lanes = (writer.direct_pending || (writer.bucket_publish && writer.ncopy > 1)) ? (writer.ncopy < 16 ? writer.ncopy : 16) : 1;
-        if(writer.direct_pending){
-            /* Commit witness registration and restored pruned rows so all parallel
-             * bucket lanes read disjoint pending partitions and fold/publish
-             * attestation + consensus concurrently with O(1) in-memory witness override. */
-            if(PQtransactionStatus(writer.series)!=PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_COMMIT);
-            int lane_failed=0;
-            int nsub_per_bucket[16];
-            unsigned total_waves=0;
-            for(int b=0;b<16;b++){
-                uint64_t brows=writer.pending_bucket_rows[b];
-                int nsub=1;
-                if(writer.sub_bucket_publish){
-                    if(brows>200000u){
-                        uint64_t want=(brows+199999u)/200000u;
-                        nsub=want>16u?16:(int)want;
-                    }else if(!brows && writer.restored_pending){
-                        nsub=4;
-                    }
-                }
-                nsub_per_bucket[b]=nsub;
-                total_waves+=(unsigned)nsub;
-            }
-            unsigned waves_done=0;
-            uint64_t admitted_live=0;
-            /* One existing physical claim partition per lane, further split into
-             * bounded (~200k-row) committed sub-bucket waves on large ingests so
-             * peak backend memory, WAL spikes, and transaction size stay flat. */
-            #pragma omp parallel for num_threads(lanes) schedule(dynamic,1) reduction(+:admitted) reduction(|:lane_failed)
-            for(int b=0;b<16;b++){
-                int lane=omp_get_thread_num();
-                int32_t mask = 1 << b;
-                int nsub = nsub_per_bucket[b];
-                for(int s=0;s<nsub;s++){
-                    int lo=(16*s)/nsub, hi=(16*(s+1))/nsub;
-                    int32_t sub_mask=0;
-                    for(int k=lo;k<hi;k++) sub_mask|=(1<<k);
-                    if(!sub_mask) continue;
-                    Args pa={0}; arg_text(&pa,writer.pending);
-                    if(use_affected) arg_text(&pa,writer.pending); else arg_null(&pa);
-                    if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
-                    arg_i32(&pa,mask);
-                    if(writer.has_single_witness) arg_id(&pa,&writer.single_witness); else arg_null(&pa);
-                    if(writer.sub_bucket_publish) arg_i32(&pa,sub_mask);
-                    if(PQtransactionStatus(writer.copy[lane])!=PQTRANS_IDLE) db_tx(writer.copy[lane],LP_SQL_TX_COMMIT);
-                    PGresult *pub=db_call(writer.copy[lane],
-                        writer.sub_bucket_publish?LP_SQL_STAGE_PUBLISH_ATTESTATIONS_SUB:LP_SQL_STAGE_PUBLISH_ATTESTATIONS_FAST,&pa);
-                    args_free(&pa);
-                    if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
-                        fputs("attestation publication: invalid Native direct bucket result\n",stderr);
-                        if(pub)PQclear(pub);
-                        lane_failed=1;
-                        break;
-                    }
-                    uint64_t wave_admitted=(uint64_t)col_i64(pub,0,0);
-                    admitted+=wave_admitted;
-                    PQclear(pub);
-                    if(total_waves>16u){
-                        unsigned wd=__atomic_add_fetch(&waves_done,1u,__ATOMIC_RELAXED);
-                        uint64_t al=__atomic_add_fetch(&admitted_live,wave_admitted,__ATOMIC_RELAXED);
-                        if(wd==total_waves || (wd%8u)==0u)
-                            fprintf(stderr,"attestation publication: %u/%u waves (%llu rows admitted)\n",
-                                    wd,total_waves,(unsigned long long)al);
-                    }
-                }
-            }
-            if(lane_failed) return 1;
-            db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
-        }else if(lanes > 1){
-            /* Commit pending/affected visibility on writer.series so all parallel
-             * backend lanes see the finalized stage tables and fold disjoint
-             * claim.b[0]>>4 range partitions (attestation + consensus) concurrently. */
-            if(PQtransactionStatus(writer.series)!=PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_COMMIT);
-            int lane_failed=0;
-            #pragma omp parallel for num_threads(lanes) schedule(static,1) reduction(+:admitted) reduction(|:lane_failed)
-            for(int lane=0;lane<lanes;lane++){
-                int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
-                int32_t mask = 0;
-                for(int b=b_lo;b<b_hi;b++) mask |= (1 << b);
-                if(!mask) continue;
-                Args pa={0}; arg_text(&pa,writer.pending);
-                if(use_affected) arg_text(&pa,writer.affected); else arg_null(&pa);
-                if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
-                arg_i32(&pa,mask);
-                PGresult *pub=db_call(writer.copy[lane],LP_SQL_STAGE_PUBLISH_ATTESTATIONS_BUCKETS,&pa);
-                args_free(&pa);
-                if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
-                    fputs("attestation publication: invalid Native bucket result\n",stderr);
-                    if(pub)PQclear(pub);
-                    lane_failed=1;
-                }else{
-                    admitted+=(uint64_t)col_i64(pub,0,0);
-                    PQclear(pub);
-                }
-            }
-            if(lane_failed) return 1;
-            db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
-        }else{
-            Args pa={0};arg_text(&pa,writer.pending);
-            if(use_affected)arg_text(&pa,writer.affected);else arg_null(&pa);
-            if(nnew) arg_ids(&pa,new_ids,nnew); else arg_null(&pa);
-            PGresult *pub=db_call(writer.series,LP_SQL_STAGE_PUBLISH_ATTESTATIONS,&pa);
-            args_free(&pa);
-            if(PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
-                fputs("attestation publication: invalid Native result\n",stderr);PQclear(pub);return 1;
-            }
-            admitted=(uint64_t)col_i64(pub,0,0);
-            PQclear(pub);
-        }
+        /* All writers must see registration and restored testimony before publishing. */
+        db_tx(writer.series,LP_SQL_TX_COMMIT);
+        admitted=lp_db_publish_pending(use_affected,new_ids,nnew);
+        db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
     }
-    size_t ndrop=(size_t)writer.ncopy*2u+(writer.direct_pending?2u:4u);
+    size_t ndrop=(size_t)writer.ncopy*2u+2u;
     const char **drops=malloc(ndrop*sizeof *drops);
     if(!drops){perror("stage drop");return 1;}
     size_t dk=0;
     for(int lane=0;lane<writer.ncopy;lane++){drops[dk++]=writer.entity[lane];drops[dk++]=writer.path[lane];}
-    if(writer.direct_pending){
-        drops[dk++]=writer.pending;drops[dk++]=writer.witnesses;
-    }else{
-        drops[dk++]=writer.delta;drops[dk++]=writer.pending;drops[dk++]=writer.witnesses;drops[dk++]=writer.affected;
-    }
+    drops[dk++]=writer.pending;drops[dk++]=writer.witnesses;
     if(db_stage_drop(writer.series,drops,ndrop)!=0){free(drops);return 1;}
     free(drops);
     db_tx(writer.series,LP_SQL_TX_COMMIT);
+    int maintenance_failed=0;
     if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
         /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables.
          * Refresh only parent tables that have never been analyzed or grew by
@@ -748,7 +631,10 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
         char check_err[256];
         PGresult *aq=db_call_try(writer.series,LP_SQL_SUBSTRATE_ANALYZE_NEEDED,&aa,check_err,sizeof check_err);
         args_free(&aa);
-        if(aq){
+        if(!aq){
+            fprintf(stderr,"publication committed, ANALYZE planning failed: %s\n",check_err);
+            maintenance_failed=1;
+        }else{
             LpSqlId jobs[4]; int njobs=0;
             for(int r=0;r<PQntuples(aq) && njobs<4;r++){
                 if(PQgetisnull(aq,r,0))continue;
@@ -762,12 +648,14 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
             if(njobs>0){
                 int a_lanes=njobs<writer.ncopy?njobs:writer.ncopy;
                 if(a_lanes<1)a_lanes=1;
-                #pragma omp parallel for num_threads(a_lanes) schedule(static,1)
+                #pragma omp parallel for num_threads(a_lanes) schedule(static,1) reduction(|:maintenance_failed)
                 for(int j=0;j<njobs;j++){
                     int lane=omp_get_thread_num();
-                    PGconn *ac=(lane<writer.ncopy && writer.copy[lane])?writer.copy[lane]:writer.series;
                     char analyze_err[256];
-                    db_exec_contract_try(ac,jobs[j],NULL,analyze_err,sizeof analyze_err);
+                    if(db_exec_contract_try(writer.copy[lane],jobs[j],NULL,analyze_err,sizeof analyze_err)){
+                        fprintf(stderr,"publication committed, %s failed: %s\n",lp_sql_name(jobs[j]),analyze_err);
+                        maintenance_failed=1;
+                    }
                 }
             }
         }
@@ -776,7 +664,7 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     PQfinish(writer.series);for(int i=0;i<writer.ncopy;i++)PQfinish(writer.copy[i]);
     free(writer.copy);free(writer.entity);free(writer.path);lp_idmap_free(writer.known);
     lp_idmap_free(writer.registered);lp_idmap_free(writer.new_witnesses);
-    lp_vec_free(&writer.touched_partitions);writer=(Loader){0};return 0;
+    lp_vec_free(&writer.touched_partitions);writer=(Loader){0};return maintenance_failed;
 }
 /* Single-connection interactive turn publisher: reuses an idle/read-ended PGconn without spawning extra worker connections. */
 int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nroots,File *files,int nfiles,LoadStats *st){

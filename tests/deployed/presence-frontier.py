@@ -19,6 +19,8 @@ from check import Fixture, closure, connection, ids, sql  # noqa: E402
 
 def main():
     binary = Path(os.environ.get('LAPLACE_CHECK_BIN', '')) / 'presence_frontier'
+    if os.name == 'nt':
+        binary = binary.with_suffix('.exe')
     if not binary.is_file():
         raise SystemExit('LAPLACE_CHECK_BIN must hold the presence_frontier check program')
     tier0 = os.environ.get('LAPLACE_TIER0') or sys.exit('LAPLACE_TIER0 must name the installed tier-0 table')

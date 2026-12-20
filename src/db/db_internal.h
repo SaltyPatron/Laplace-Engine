@@ -18,9 +18,9 @@ struct Fold { lp_strmap *series; lp_vec(size_t) dirty; };
 typedef struct { lp_mask lexical; lp_mask256 pmask; uint64_t ann_lo, ann_hi; uint8_t tier,kind,metadata,ann_valid; } Published;
 typedef lp_vec(uint32_t) IndexPartitions;
 typedef struct {
-    PGconn **copy, *series; int ncopy, from_ingest, witness_changed, series_changed, window_index, bucket_publish, direct_pending, sub_bucket_publish, restored_pending, has_single_witness;
+    PGconn **copy, *series; int ncopy, from_ingest, witness_changed, series_changed, window_index, direct_pending, has_single_witness;
     lp_id single_witness;
-    uint64_t pending_bucket_rows[16];
+    uint64_t pending_bucket_rows[16], restored_pending;
     char (*entity)[96], (*path)[96];
     char delta[96], pending[96], pending_part[16][96], witnesses[96], affected[96];
     lp_idmap *known;
@@ -54,6 +54,8 @@ void start_loader(const char *conninfo, int requested);
 uint8_t *recorded(PGconn **pg, int npg, const lp_id *ids, uint64_t n);
 uint8_t *recorded_tier(PGconn **pg, int npg, const lp_id *ids, uint64_t n, int16_t tier);
 void flush_series(Fold *f);
+uint64_t lp_db_publish_grain(void);
+uint64_t lp_db_publish_pending(int use_affected, const lp_id *new_ids, size_t nnew);
 void series_delta_apply(void);                 /* fold writer.delta into writer.pending (laplace_accumulate_series) */
 
 #endif

@@ -15,8 +15,7 @@
 #undef main
 #include "laplace/tier0.h"
 #include <assert.h>
-#include <time.h>
-#include <unistd.h>
+#include "db_internal.h"
 
 enum { RANDOM_IDS = 4096 };
 
@@ -37,7 +36,7 @@ int main(int argc,char **argv){
     for(size_t i=0;i<LP_TIER0_COUNT;i++)ids[i]=floor[i].id;
     for(size_t i=0;i<stored.n;i++)ids[at_stored+2*i]=ids[at_stored+2*i+1]=stored.v[i];
     /* 128 random bits: an ID no composition is expected to have. */
-    srand((unsigned)time(NULL)^(unsigned)getpid());
+    srand(1);
     for(size_t i=0;i<RANDOM_IDS;i++)for(size_t b=0;b<sizeof(lp_id);b++)ids[at_random+i].b[b]=(uint8_t)(rand()>>7);
     ids[count-1]=ids[0];
 
@@ -54,6 +53,23 @@ int main(int argc,char **argv){
     PQclear(rows);args_free(&args);PQfinish(pg);
 
     uint8_t *hit=db_recorded(argv[1],ids,count);assert(hit);
+    /* Put positive controls on both sides of the former request boundary,
+     * alongside the complete floor and the absent controls. */
+    PGconn *pool[2]={db_connect(argv[1]),db_connect(argv[1])};
+    uint8_t *parallel=recorded(pool,2,ids,count);assert(parallel);
+    if(memcmp(hit,parallel,count)){fputs("presence-frontier: serial/parallel mismatch\n",stderr);return 1;}
+    free(parallel);
+    lp_id *repeated=malloc(count*sizeof *repeated);assert(repeated);
+    for(size_t i=0;i<count;i++)repeated[i]=stored.v[i%stored.n];
+    for(int workers=1;workers<=2;workers++){
+        uint8_t *found=recorded(pool,workers,repeated,count);assert(found);
+        for(size_t i=0;i<count;i++)if(!found[i]){
+            fprintf(stderr,"presence-frontier: stored ID at %zu lost with %d workers\n",i+1,workers);return 1;
+        }
+        free(found);
+    }
+    printf("presence-frontier: all %zu positive positions returned with one and two connections\n",count);
+    free(repeated);PQfinish(pool[0]);PQfinish(pool[1]);
     for(size_t i=0;i<LP_TIER0_COUNT;i++)
         if(hit[i]!=floor_stored[i]){fprintf(stderr,"presence-frontier: floor ID %zu: presence %u, stored %u\n",i,hit[i],floor_stored[i]);return 1;}
     for(size_t i=at_stored;i<at_random;i++)

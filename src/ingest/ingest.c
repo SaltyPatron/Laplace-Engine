@@ -630,11 +630,10 @@ int cmd_ingest(int argc, char **argv){
             if (streaming) {
                 if (stream_window_add(&window, &files[a0])) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window persistence failed"); return 1; }
             } else {
-                PGconn *pg = ingest_pg_ensure(&batch_pg, conninfo);
                 /* File identity prunes physicality writes only. Each verified file
                  * has its own fresh events, even after a prior interrupted load. */
                 fold_events(fold, files + a0, b0 - a0);
-                st.known += (uint64_t)files_known(&pg, 1, files + a0, b0 - a0, NULL);
+                load_files_known(files + a0, b0 - a0, &st);
                 for (int i = a0; i < b0; i++) if (!files[i].skipped && files[i].known) progress_file_known(&files[i]);
                 if (load(conninfo, threads, files + a0, b0 - a0, &st)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
             }
@@ -720,8 +719,8 @@ int cmd_ingest(int argc, char **argv){
     printf("  %-44s %8.2f s   %'llu entities, %'llu paths (%'.0f rows/s)\n", "structure persistence", st.t_copy,
            (unsigned long long)st.ent_rows, (unsigned long long)st.phy_rows, (st.ent_rows + st.phy_rows) / (st.t_copy > 0 ? st.t_copy : 1));
     printf("    %-42s %8.2f s\n", "Native selection and dependency order", st.t_prepare);
-    printf("    %-42s %8.2f s\n", "parallel staging COPY", st.t_transfer);
-    printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);
+    printf("    %-42s %8.2f s   overlaps publication\n", "parallel staging COPY (wave maxima)", st.t_transfer);
+    printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication (wave maxima)", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);
     if(st.t_index)printf("      %-40s %8.2f s   included in paired publication\n", "GIN maintenance per working window", st.t_index);
     printf("  %-44s %8.2f s\n", "private observation windows", st.t_sem);
     fflush(stdout);
