@@ -10,23 +10,22 @@ static void init_composed_words(State *st){
 
 /* Neighbouring anchors may enclose any number of UAX segments.
  * Keep every separator and intervening word in the content identity. */
-static void collect_spans(State *st, Bits anchors){
+static void collect_spans(State *st, Bits anchors, lp_idmap *seen){
     int previous = -1;
     for (int i = 0; i < st->nocc; i++) {
         if (!bit_test(&anchors, i)) continue;
         if (previous >= 0 && st->sentence[previous] == st->sentence[i]) {
             lp_id span;
             lp_id_compose(st->occ + previous, (size_t)(i - previous + 1), &span);
-            int k = 0;
-            while (k < st->nspans && !lp_id_eq(&st->spans[k].id, &span)) k++;
             if (!lp_id_eq(&span, &st->prompt)) {
-                if (k == st->nspans) {
+                bool fresh;
+                lp_idmap_put(seen,&span,&fresh);
+                if (fresh) {
+                    int k=st->nspans;
                     lp_reserve((void **)&st->spans, &st->span_cap, (size_t)k + 1, sizeof *st->spans);
                     st->spans[k].support = (Bits){0};
                     st->spans[st->nspans++].id = span;
-                }
-                /* One match is not evidence for a second occurrence. */
-                if (!bit_count_and(&st->spans[k].support, &st->spans[k].support)) {
+                    /* One span hit does not attest a second occurrence. */
                     for (int j = previous; j <= i; j++)
                         if (st->composed[j]) bit_set(st->pool, &st->spans[k].support, j);
                 }
@@ -34,6 +33,30 @@ static void collect_spans(State *st, Bits anchors){
         }
         previous = i;
     }
+}
+
+/* Preserve the exact neighbouring word trajectories independently of
+ * role confidence. Salient and grammatical anchors can additionally
+ * nominate longer spans. Hash each ordered composition once per pass
+ * and share one membership index across the three nomination sets. */
+void lp_program_collect_spans(State *st){
+    st->nspans=0;
+    if (!st->fw->multi_tier) return;
+    lp_idmap *seen=lp_idmap_new();
+    Bits salient={0}, roles={0}, words={0};
+    const double floor=st->fw->salience_floor*st->max_salience;
+    const double mean=lp_mean_composed_role(st);
+    for (int i=0;i<st->nocc;i++) {
+        if (!st->composed[i]) continue;
+        bit_set(st->pool,&words,i);
+        if (st->salience[i]>0.0 && st->salience[i]>=floor)
+            bit_set(st->pool,&salient,i);
+        if (lp_is_anchor_occ(st,i,mean)) bit_set(st->pool,&roles,i);
+    }
+    collect_spans(st,salient,seen);
+    collect_spans(st,roles,seen);
+    collect_spans(st,words,seen);
+    lp_idmap_free(seen);
 }
 
 /* Each lookup set shares exact keys. The salience input retains every
@@ -170,15 +193,6 @@ int resolve_salience(State *st){
 
     lp_free(masks); lp_free(masked); lp_free(frequencies);
     lp_free(exact); lp_free(lower); lp_idmap_free(forms);
-    if (st->fw->multi_tier && st->max_salience > 0.0) {
-        /* A declared zero floor admits every positive contribution. A prompt
-         * mean would silently raise it when an unrelated word is added. */
-        double thresh = st->fw->salience_floor * st->max_salience;
-        Bits anchors = {0};
-        for (int i = 0; i < st->nocc; i++)
-            if (st->composed[i] && st->salience[i] > 0.0 && st->salience[i] >= thresh) bit_set(st->pool, &anchors, i);
-        collect_spans(st, anchors);
-    }
     return 0;
 }
 
@@ -444,13 +458,7 @@ void resolve_roles(State *st){
     apply_salience_roles(st, mask_score);
     lp_free(mask_score);
 
-    if (st->fw->multi_tier) {
-        double mean_r = lp_mean_composed_role(st);
-        Bits anchors = {0};
-        for (int i = 0; i < st->nocc; i++)
-            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(st->pool, &anchors, i);
-        collect_spans(st, anchors);
-    }
+    lp_program_collect_spans(st);
 }
 
 void resolve_polarity(State *st){

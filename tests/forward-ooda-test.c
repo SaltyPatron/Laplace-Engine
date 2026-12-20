@@ -376,6 +376,36 @@ static void test_predicate_policy(void){
         assert(s->role[0]==weighted);
         field_free(&f); state_free(s);
     }
+    /* Derive exact spans from the ordered IDs, including intervening
+     * separators. A low-weight middle word neither erases its neighbours
+     * nor joins words across a sentence boundary. */
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,7);
+        s->fw=fw;
+        for (int i=0;i<s->nocc;i++) {
+            s->occ[i].b[0]=(uint8_t)(i+1);
+            s->composed[i]=!(i%2);
+            s->sentence[i]=i>=6;
+            if (i==0 || i==4) s->role[i]=s->salience[i]=1.0;
+        }
+        s->max_salience=1.0;
+        lp_program_collect_spans(s);
+        lp_program_index_occurrences(s);
+        assert(s->nspans==3);
+        for (int i=0;i<3;i++) {
+            Cell x={0};
+            lp_id_compose(s->occ+(i==1?2:0),i==2?5:3,&x.id);
+            const char *why=lp_program_answer_exclusion(s,hw,&x);
+            assert(why && !strcmp(why,"prompt_span"));
+        }
+        lp_id cross;
+        lp_id_compose(s->occ+4,3,&cross);
+        assert(!lp_idmap_lookup(s->witness_positions,&cross));
+        Cell exact={.id=s->occ[2]};
+        assert(!strcmp(lp_program_answer_exclusion(s,hw,&exact),"prompt_occurrence"));
+        state_free(s);
+    }
     state->nocc=0; state->composed[0]=0; state->role[0]=0;
     lp_envelope local=lp_default_turn_envelope();
     assert(!local.max_db_probes && !local.max_rows_scanned);

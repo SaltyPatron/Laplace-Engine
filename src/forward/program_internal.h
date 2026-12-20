@@ -195,7 +195,7 @@ typedef struct {
     lp_id *occ_lower; int *has_occ_lower;
     uint64_t *occ_mask; uint8_t *has_occ_mask;
     uint8_t *oov_occ;
-    /* Salience and role passes can nominate different neighbouring pairs. */
+    /* Exact neighbouring words, salient spans and role spans share IDs. */
     struct { lp_id id; Bits support; } *spans;
     size_t span_cap; int nspans;
     FILE *trace_out;
@@ -715,6 +715,7 @@ typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 
 /* program_resolve.c */
 void resolve_roles(State *st);
+void lp_program_collect_spans(State *st);
 const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
     const lp_id *ids, int n, lp_mask *masks);
 size_t lp_program_decompose(State *st, Ctx *ctx, const uint8_t *text, size_t bytes, Ref *root);

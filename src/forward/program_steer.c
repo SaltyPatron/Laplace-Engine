@@ -472,8 +472,9 @@ const char *lp_program_answer_exclusion(const State *st, const lp_highway *hw, c
     if (x->bridge || (x->has_r && is_intermediate_chain_rel(st->fw, &x->rel))) return "intermediate";
     if (x->has_r && internal_head(st, &x->rel) && lp_id_eq(&x->evidence, &(lp_id){{0}}))
         return "firmware_internal_bank";
-    for (int i = 0; i < st->nocc; i++) if (lp_id_eq(&st->occ[i], &x->id)) return "prompt_occurrence";
-    for (int k = 0; k < st->nspans; k++) if (lp_id_eq(&st->spans[k].id, &x->id)) return "prompt_span";
+    const WitnessPositions *entry=st->witness_positions ? lp_idmap_lookup(st->witness_positions,&x->id) : NULL;
+    if (entry && entry->exact) return "prompt_occurrence";
+    if (entry && bit_any(&entry->span)) return "prompt_span";
     return lp_program_is_realizable_id(st, hw, &x->id) ? NULL : "unrenderable_identifier";
 }
 
