@@ -28,6 +28,7 @@ set(ENGINE_QUERY_SOURCES
     src/core/fills.c
     src/forward/pull.c
     src/forward/pull_degrees.c
+    src/forward/degrees.c
     src/forward/firmware.c
     src/forward/forward.c
     src/forward/program_internal.h
