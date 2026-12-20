@@ -559,3 +559,8 @@ LP_SQL(CLAIMS_EACH_TO_GOAL, 9,
     " FROM origins o CROSS JOIN LATERAL @extschema@.laplace_claims_each("
     " o.ids, $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint,"
     " $6::@extschema@.blake3[], $7::bigint, NULL::@extschema@.blake3[], $9::@extschema@.blake3[]) c")
+/* The fact decision consumes witness standing only. Attribution resolves
+ * lineages separately if it needs them. Never fetch a discarded lineage. */
+LP_SQL(FACT_TESTIMONY, 2,
+    "SELECT games, score, trust FROM @extschema@.laplace_attested($1::@extschema@.blake3[])"
+    " WHERE witness AND ($2::@extschema@.blake3[] IS NULL OR trunk=ANY($2::@extschema@.blake3[]))")

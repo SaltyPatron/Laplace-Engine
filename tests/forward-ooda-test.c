@@ -1671,6 +1671,13 @@ static void test_forward_unicode_and_multiclause(void){
     assert(lp_program_should_stop_enough(1, 1, 0, 2000, 0.5, 0) == 0);
 
     /* 5. Multi-clause structured claim realization preserves [via, rel, target] without wrapping full sentences */
+    char lengthy[1501], altered[1501], joined[sizeof lengthy+sizeof altered+32];
+    memset(lengthy,'a',1500); lengthy[1500]=0;
+    memcpy(altered,lengthy,sizeof lengthy); altered[1450]='b';
+    assert(lp_program_is_prompt_echo((const uint8_t *)lengthy,1500,lengthy,1500,0));
+    assert(!lp_program_is_prompt_echo((const uint8_t *)lengthy,1500,altered,1500,0));
+    assert(lp_program_format_claim_clause(lengthy,"rel",altered,joined,sizeof joined));
+    assert(strlen(joined)==3000+strlen(" (rel): "));
     char cbuf[256] = "";
     assert(lp_program_format_claim_clause("France", "capital", "Paris", cbuf, sizeof cbuf) == 1);
     assert(strcmp(cbuf, "France (capital): Paris") == 0);

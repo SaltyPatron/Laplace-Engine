@@ -162,6 +162,8 @@ void reader_file_meta_free(ReaderFileMeta *m);
 
 /* Entities back to their text: paths fetched one level at a time for every entity at once, expanded here down to tier 0. */
 Reader *reader_new(PGconn *pg);
+/* Called once per nonempty transport window, after ROM and cache hits. */
+void reader_probe_guard(Reader *, int (*allow)(void *), void *context);
 void    reader_free(Reader *);
 void    reader_want(Reader *, const lp_id *id);                       /* queue an entity; fetched by the next reader_text */
 void    reader_prefetch(Reader *, const lp_id *ids, size_t count, size_t limit); /* selected display prefixes, one shared frontier at a time */

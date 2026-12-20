@@ -94,6 +94,8 @@ static int open_anchors_covered_in_field(const State *st, const Field *fd, const
     return bit_count_and(&cov, open_ops) >= need;
 }
 
+static int allow_reader_probe(void *context){ return require_probes((State *)context,1); }
+
 static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult *out, Firmware *fw_ptr){
     #define fw (*fw_ptr)
     int is_ooda = !req->in_ooda_probe &&
@@ -205,6 +207,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     st->read_counts=db_read_counts(pg);
     if (st->read_counts) st->read_start=*st->read_counts;
     st->rd = reader_new(pg);
+    reader_probe_guard(st->rd,allow_reader_probe,st);
     /* The decision and the returned work counter share the same clock. */
     if (fw.nrefuse_witness > 0 && st->pg) lp_program_apply_refuse_witness_scope(st);
 
@@ -1077,13 +1080,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             else if (fw.tie == FW_TIE_ASK && !nemit) {
                 reader_want(st->rd, &pp[tied[0]].id);
                 reader_want(st->rd, &pp[tied[1]].id);
-                char *t0 = reader_text(st->rd, &pp[tied[0]].id, 64);
-                char *t1 = reader_text(st->rd, &pp[tied[1]].id, 64);
-                char askbuf[256];
-                snprintf(askbuf, sizeof askbuf, "Multiple equally supported readings found (%s vs %s); which did you intend?", t0, t1);
+                char *t0 = reader_text(st->rd, &pp[tied[0]].id, 0);
+                char *t1 = reader_text(st->rd, &pp[tied[1]].id, 0);
+                const char ask[]="Multiple equally supported readings found (%s vs %s); which did you intend?";
+                size_t capacity=sizeof ask+strlen(t0)+strlen(t1);
+                char *askbuf=xrealloc(NULL,capacity);
+                snprintf(askbuf,capacity,ask,t0,t1);
                 free(t0); free(t1); lp_free(tied); lp_free(pp);
-                if (envelope_hit(st)) break;
+                if (envelope_hit(st)) { free(askbuf); break; }
                 lp_program_append_out(&out_buf, &outn, askbuf, 0, fw.combine_clauses);
+                free(askbuf);
                 disposition = "ambiguous: proposals the evidence cannot tell apart, and the firmware asks";
                 break;
             }
@@ -1136,7 +1142,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         } else {
             reader_want(st->rd, &realize_id);
-            tx = reader_text(st->rd, &realize_id, 400);
+            /* REALIZE needs the whole value. A display prefix changes both the
+             * echo decision and the content-addressed response. */
+            tx = reader_text(st->rd, &realize_id, 0);
             tl = tx ? strlen(tx) : 0;
         }
         int echo_skip = sel.kind != P_BOUND && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
@@ -1164,13 +1172,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 !lp_program_is_lexical_tuple_id(st, hw, &cx->via)) {
                 reader_want(st->rd, &cx->via);
                 reader_want(st->rd, &cx->rel);
-                char *via_tx = reader_text(st->rd, &cx->via, 64);
-                char *rel_tx = reader_text(st->rd, &cx->rel, 64);
-                char clause_buf[256];
-                if (lp_program_format_claim_clause(via_tx, rel_tx, tx, clause_buf, sizeof clause_buf)) {
+                char *via_tx = reader_text(st->rd, &cx->via, 0);
+                char *rel_tx = reader_text(st->rd, &cx->rel, 0);
+                size_t capacity=strlen(via_tx)+strlen(rel_tx)+strlen(tx)+sizeof(" (): ");
+                char *clause=xrealloc(NULL,capacity);
+                if (lp_program_format_claim_clause(via_tx,rel_tx,tx,clause,capacity)) {
                     free(tx);
-                    tx = strdup(clause_buf);
-                }
+                    tx=clause;
+                } else free(clause);
                 free(via_tx);
                 free(rel_tx);
             }
@@ -1224,21 +1233,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int curated_hit = 0;
         if (step == 0 && nt == 1 && fw.fact <= 1.0 && st->pg &&
             !lp_id_eq(&attribution, &(lp_id){{0}}) && require_probes(st,1)) {
-            int natt = 0; uint64_t arows = 0;
-            Attested *att = attested(st->pg, &attribution, 1, &natt, &arows);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += arows;
-            for (int aj = 0; aj < natt && !curated_hit; aj++) {
-                if (!att[aj].witness || att[aj].trust < fw.fact) continue;
-                if (att[aj].games > 0.0 && (att[aj].score / att[aj].games) <= 0.5) continue;
-                if (st->witness_scoped) {
-                    int ok_w = 0;
-                    for (int ws = 0; ws < st->nwitness_scope && !ok_w; ws++)
-                        ok_w = lp_id_eq(&att[aj].trunk, &st->witness_scope[ws]);
-                    if (!ok_w) continue;
-                }
-                curated_hit = 1;
+            Args fact={0};
+            arg_ids(&fact,&attribution,1);
+            if (st->witness_scoped) arg_ids(&fact,st->witness_scope,(size_t)st->nwitness_scope);
+            else arg_null(&fact);
+            PGresult *votes=call_st(st,LP_SQL_FACT_TESTIMONY,&fact);
+            for (int aj=0;aj<PQntuples(votes) && !curated_hit;aj++) {
+                if (col_f64(votes,aj,2)<fw.fact) continue;
+                double games=col_f64(votes,aj,0);
+                if (games>0.0 && col_f64(votes,aj,1)/games<=0.5) continue;
+                curated_hit=1;
             }
-            free(att);
+            PQclear(votes); args_free(&fact);
         }
 
         Bits open_before = st->open;

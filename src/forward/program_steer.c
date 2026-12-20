@@ -245,11 +245,7 @@ static size_t utf8_decode_folded_trimmed(const uint8_t *s, size_t n, UChar32 *bu
     return len;
 }
 
-int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow){
-    if (!prompt_text || !prompt_len || !tx || !tl || prompt_len >= 1024 || tl >= 1024) return 0;
-    UChar32 pcp[512], tcp[512];
-    size_t pl = utf8_decode_folded_trimmed(prompt_text, prompt_len, pcp, 512);
-    size_t ctl = utf8_decode_folded_trimmed((const uint8_t *)tx, tl, tcp, 512);
+static int prompt_echo(const UChar32 *pcp, size_t pl, const UChar32 *tcp, size_t ctl, int is_follow){
     if (!pl || !ctl) return 0;
 
     if (ctl >= pl) {
@@ -276,6 +272,19 @@ int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, con
     return 0;
 }
 
+int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow){
+    if (!prompt_text || !prompt_len || !tx || !tl) return 0;
+    /* Every decoded scalar consumes at least one byte. Longer inputs must
+     * compare their suffixes too, even when the prefixes are equal. */
+    UChar32 *pcp=xrealloc(NULL,prompt_len*sizeof *pcp);
+    UChar32 *tcp=xrealloc(NULL,tl*sizeof *tcp);
+    size_t pl=utf8_decode_folded_trimmed(prompt_text,prompt_len,pcp,prompt_len);
+    size_t ctl=utf8_decode_folded_trimmed((const uint8_t *)tx,tl,tcp,tl);
+    int echo=prompt_echo(pcp,pl,tcp,ctl,is_follow);
+    free(tcp); free(pcp);
+    return echo;
+}
+
 int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int rem, int owed0, double enough, int open_anchors){
     if (sel_is_follow) return 0;
     if (combine_clauses && open_anchors > 0) return 0;
@@ -283,9 +292,8 @@ int lp_program_should_stop_enough(int sel_is_follow, int combine_clauses, int re
 }
 
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap){
-    if (!via_tx || !*via_tx || !rel_tx || !*rel_tx || !val_tx || !*val_tx || !buf || cap < 8) return 0;
-    size_t vl = strlen(val_tx), sl = strlen(via_tx), rl = strlen(rel_tx);
-    if (vl > 64 || sl > 64 || rl > 64) return 0;
+    if (!via_tx || !*via_tx || !rel_tx || !*rel_tx || !val_tx || !*val_tx || !buf || !cap) return 0;
+    size_t vl = strlen(val_tx);
     if (strstr(val_tx, via_tx) != NULL) return 0;
     UChar32 last_cp = 0;
     if (utf8_last_cp(val_tx, vl, &last_cp) && u_hasBinaryProperty(last_cp, UCHAR_TERMINAL_PUNCTUATION)) return 0;

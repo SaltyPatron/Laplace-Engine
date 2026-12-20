@@ -10,7 +10,12 @@
 #include <string.h>
 
 typedef struct {lp_id id;size_t first,nv;uint64_t mask;uint8_t state,is_tuple;} Ent;
-struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;};
+struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;
+    int (*allow)(void *); void *guard_context; int blocked;
+};
+void reader_probe_guard(Reader *r,int (*allow)(void *),void *context){
+    r->allow=allow; r->guard_context=context;
+}
 Reader *reader_new(PGconn *pg){if(!T0)T0=lp_tier0_map(NULL);Reader *r=calloc(1,sizeof *r);r->pg=pg;r->highway=lp_highway_map(NULL);r->walk=lp_realizer_new();return r;}
 void reader_free(Reader *r){if(!r)return;free(r->e);lp_vec_free(&r->children);lp_idmap_free(r->m);lp_text_free(r->text);lp_realizer_free(r->walk);free(r);}
 uint64_t reader_trips(const Reader *r){return r->trips;}
@@ -49,6 +54,7 @@ void reader_want(Reader *r,const lp_id *id){
     ent(r,id,1);
 }
 static size_t fetch(Reader *r){
+    if (r->blocked) return 0;
     size_t begin=r->fetched,end=r->n;if(begin==end)return 0;r->fetched=end;
     lp_vec(lp_id) ids={0};Args args={0};
     for(size_t at=begin;at<end;){
@@ -59,6 +65,9 @@ static size_t fetch(Reader *r){
             lp_push(&ids,r->e[i].id);r->e[i].state=2;
         }
         if(!ids.n){at+=amount;continue;}
+        /* A lookup can require several child levels. Never submit a new
+         * window after the owner marks the request incomplete. */
+        if (r->allow && !r->allow(r->guard_context)) { r->blocked=1; break; }
         args_reset(&args);arg_ids(&args,ids.v,ids.n);
         PGresult *rows=db_call(r->pg,LP_SQL_PHYSICALITY_BATCH,&args);r->trips++;
         for(int row=0;row<PQntuples(rows);row++){
@@ -80,6 +89,7 @@ static size_t fetch(Reader *r){
 typedef struct {Reader *r;char *b;size_t n,cap,limit,wants;int missing;} Out;
 static int read_node(void *context,const lp_id *id,lp_realize_node *node){
     Out *out=context;Reader *r=out->r;Ent *x=ent(r,id,0);
+    if(r->blocked){out->missing=1;return LP_REALIZE_ABSENT;}
     if(!x){
         if(out->wants>=out->limit)return LP_REALIZE_ABSENT;
         ent(r,id,1);out->wants++;return LP_REALIZE_PENDING;
