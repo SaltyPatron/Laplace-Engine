@@ -37,7 +37,6 @@ static inline int bit_count_and(const Bits *a, const Bits *b){ int n = 0; for (i
 static inline void bit_clear(Bits *a, const Bits *b){ for (int i = 0; i < MAXOCC / 64; i++) a->w[i] &= ~b->w[i]; }
 
 enum { R_CLAIM, R_FOLLOWS, R_DISCOURSE, R_SCAN, R_CONTAIN, R_LAYER, R_KINDS };
-#define CELL_HEADS 8
 typedef struct {
     int subject, predicate, object;
     lp_id definition, description, activity, phrase;
@@ -70,8 +69,9 @@ typedef struct {
     int evidence_predicate;
     lp_rating r;
     int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes;
-    lp_id heads[CELL_HEADS];
-    int nheads, layer;
+    int layer;
+    lp_id first_head, *more_heads;
+    size_t nheads, head_capacity;
 } Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
 
@@ -126,8 +126,30 @@ static inline Cell *cell_find(const Field *f, const lp_id *id){
     int64_t i = lp_idmap_find(f->m, id);
     return i < 0 ? NULL : &f->c[i];
 }
+/* Election counts distinct predicates. Steering folds those very same
+ * IDs in first-observation order. Keep a singleton in the cell itself so
+ * adding one relation per reached ID needs no per-cell allocation. */
+static inline const lp_id *cell_head(const Cell *x, size_t i){
+    return i ? &x->more_heads[i-1] : &x->first_head;
+}
+static inline void cell_note_head(Cell *x, const lp_id *rel){
+    for (size_t i=0; i<x->nheads; i++)
+        if (lp_id_eq(cell_head(x,i),rel)) return;
+    if (!x->nheads) {
+        x->first_head=*rel;
+    } else {
+        if (!x->more_heads) {
+            x->head_capacity=1;
+            x->more_heads=lp_alloc(sizeof *x->more_heads);
+        }
+        lp_reserve((void **)&x->more_heads,&x->head_capacity,x->nheads,sizeof *x->more_heads);
+        x->more_heads[x->nheads-1]=*rel;
+    }
+    x->nheads++;
+}
 static inline void field_free(Field *f){
-    free(f->c);
+    for (int i=0;i<f->n;i++) lp_free(f->c[i].more_heads);
+    lp_free(f->c);
     lp_idmap_free(f->m);
     memset(f, 0, sizeof *f);
 }
@@ -583,7 +605,8 @@ typedef struct {
     long cooc, walk;
     Bits by[3];
     double shape;
-    int heads, tier, inlang, lexical;
+    size_t heads;
+    int tier, inlang, lexical;
 } Prop;
 
 /* A projection from an attested construction keeps the local participant

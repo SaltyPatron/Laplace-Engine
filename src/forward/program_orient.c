@@ -340,11 +340,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
                     if (new_da > cur_da || cur_da == 0) cx->direct_support = source->dsup;
                 }
             }
-            if (!sp->lat) {
-                int have_h = 0;
-                for (int hk = 0; hk < cx->nheads && hk < CELL_HEADS; hk++) have_h |= lp_id_eq(&cx->heads[hk], &sp->rel);
-                if (!have_h) { if (cx->nheads < CELL_HEADS) cx->heads[cx->nheads] = sp->rel; cx->nheads++; }
-            }
+            if (!sp->lat) cell_note_head(cx,&sp->rel);
             if (sp->linked)
                 retain_tuple_support(st,cx,sp->entity,0,lp_confidence(&sp->r,fw->k),sp->covered);
             if (improved && sp->g < cx->cost) {

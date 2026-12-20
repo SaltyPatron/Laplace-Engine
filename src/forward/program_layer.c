@@ -318,10 +318,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             x->layer = round;
             fresh_n++;
         }
-        if (!edge_lat) {
-            int have = 0; for (int k = 0; k < x->nheads && k < CELL_HEADS; k++) have |= lp_id_eq(&x->heads[k], &rel);
-            if (!have) { if (x->nheads < CELL_HEADS) x->heads[x->nheads] = rel; x->nheads++; }
-        }
+        if (!edge_lat) cell_note_head(x,&rel);
         if (heads_out) {
             bool f; HeadStat *hs = lp_idmap_at(heads_out, lp_idmap_put(heads_out, &rel, &f));
             if (f) memset(hs, 0, sizeof *hs);
@@ -558,13 +555,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                             if (is_new_lx) fresh_n++;
                             if (is_new_lx || first_claim_lx) lx_c->layer = round;
                             lx_c->lateral_hop = 0;
-                            int have_lh = 0;
-                            for (int hk = 0; hk < lx_c->nheads && hk < CELL_HEADS; hk++)
-                                have_lh |= lp_id_eq(&lx_c->heads[hk], &st->lexical.sense);
-                            if (!have_lh) {
-                                if (lx_c->nheads < CELL_HEADS) lx_c->heads[lx_c->nheads] = st->lexical.sense;
-                                lx_c->nheads++;
-                            }
+                            cell_note_head(lx_c,&st->lexical.sense);
                         }
                         lx_c->inlang = 1;
                         double share = ci_tot_uses[ci] > 0.0

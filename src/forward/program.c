@@ -1033,15 +1033,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
             if (st->trace_out && step == 0) {
-                lp_id dbg_ids[5]; size_t ndbg = (size_t)(np < 5 ? np : 5);
-                for (size_t dz = 0; dz < ndbg; dz++) dbg_ids[dz] = pp[dz].id;
-                if (ndbg) reader_prefetch(st->rd, dbg_ids, ndbg, 48);
-                for (int dz = 0; dz < np && dz < 5; dz++) {
-                    char *dt = reader_text(st->rd, &pp[dz].id, 48);
-                    fprintf(st->trace_out, "           cand %d: \"%s\" g=%d cont=%d agr=%d hds=%d cooc=%ld wk=%ld conf=%.3f hub=%.0f f=%.5f inl=%d\n",
-                            dz + 1, dt ? dt : "", pp[dz].grounds, pp[dz].cont, pp[dz].agree, pp[dz].heads,
+                /* A preview for the human trace only. Election above sees every
+                 * candidate. Report its full cardinality and use handles so
+                 * tracing cannot trigger realization probes before selection. */
+                int preview=np<5 ? np : 5;
+                fprintf(st->trace_out,"           candidates=%d showing=%d\n",np,preview);
+                for (int dz = 0; dz < preview; dz++) {
+                    char id[33]; id_text(&pp[dz].id,id);
+                    fprintf(st->trace_out, "           cand %d: %s g=%d cont=%d agr=%d hds=%zu cooc=%ld wk=%ld conf=%.3f hub=%.0f f=%.5f inl=%d\n",
+                            dz + 1, id, pp[dz].grounds, pp[dz].cont, pp[dz].agree, pp[dz].heads,
                             pp[dz].cooc, pp[dz].walk, pp[dz].conf, pp[dz].hub, pp[dz].force, pp[dz].inlang);
-                    free(dt);
                 }
             }
         }

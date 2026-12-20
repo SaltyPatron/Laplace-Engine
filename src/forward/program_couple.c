@@ -246,8 +246,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
 }
 
 static void head_note(State *st, Cell *x, const lp_id *rel, double conf, int occ){
-    int have = 0; for (int k = 0; k < x->nheads && k < CELL_HEADS; k++) have |= lp_id_eq(&x->heads[k], rel);
-    if (!have) { if (x->nheads < CELL_HEADS) x->heads[x->nheads] = *rel; x->nheads++; }
+    cell_note_head(x,rel);
     if (!st->heads) st->heads = lp_idmap_sized(sizeof(HeadStat));
     bool f; HeadStat *s = lp_idmap_at(st->heads, lp_idmap_put(st->heads, rel, &f));
     if (f) memset(s, 0, sizeof *s);

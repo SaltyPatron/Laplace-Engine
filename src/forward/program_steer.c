@@ -561,8 +561,8 @@ int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Pr
     if (x) {
         if (!lp_id_eq(&x->via, &(lp_id){{0}})) fold_id_feature(out, 48, 8, &x->via, 0.5);
         if (!lp_id_eq(&x->rel, &(lp_id){{0}})) fold_id_feature(out, 48, 8, &x->rel, 0.5);
-        for (int h = 0; h < x->nheads && h < CELL_HEADS; h++)
-            fold_id_feature(out, 48, 8, &x->heads[h], 0.25);
+        for (size_t h = 0; h < x->nheads; h++)
+            fold_id_feature(out, 48, 8, cell_head(x,h), 0.25);
     }
 
     if (st->spectral.ready && st->spectral.idx_of) {

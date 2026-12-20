@@ -96,6 +96,19 @@ static void test_session_projection(lp_text *text){
     lp_id triple[]={control,response,control};
     assert(lp_match_prompt_predicate_occ(st,triple,3,&positive,&negative,NULL));
     assert(positive.w[0]==1 && negative.w[0]==4);
+    /* Runs touching either end can also occupy the middle. A repeated
+     * predicate contributes to the numeric fold once per logical position. */
+    lp_id edge[]={response,response,response,control,control};
+    uint8_t ewkb[5*32+64];
+    size_t len=lp_ewkb_path(edge,5,ewkb,sizeof ewkb);
+    lp_path p=lp_path_of(ewkb,len);
+    assert(p.n==2);
+    for (int j=0;j<3;j++) st->role[j]=0.5;
+    double pull=0;
+    positive=negative=(Bits){0};
+    assert(lp_match_predicate_runs(st,tuple_packed(p),&positive,&negative,&pull));
+    assert(positive.w[0]==3 && negative.w[0]==4 && pull==0.96875);
+    for (int j=0;j<3;j++) st->role[j]=1;
     lp_idmap_free(st->occurrence_keys);
     lp_idmap_free(st->witness_positions);
     st->nocc=66;
@@ -386,6 +399,23 @@ static void test_predicate_policy(void){
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     proposal.cont++;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
+    /* Repeated heads beyond the old inline prefix must be visible exactly
+     * once, even if the field moved while other candidates were admitted. */
+    Field relations={0};
+    lp_id owner={{0}};
+    for (unsigned i=1;i<=37;i++) {
+        lp_id predicate={{(uint8_t)i}};
+        cell_note_head(cell(&relations,&owner),&predicate);
+        cell(&relations,&predicate);
+    }
+    Cell *entry=cell_find(&relations,&owner);
+    for (unsigned i=37;i>0;i--) {
+        lp_id predicate={{(uint8_t)i}};
+        cell_note_head(entry,&predicate);
+        assert(lp_id_eq(cell_head(entry,i-1),&predicate));
+    }
+    assert(entry->nheads==37);
+    field_free(&relations);
     field_free(&field);
     /* No corpus name, spelling rule or conventional label is required.
      * Substitute a different predicate and unrelated Unicode handles. */
