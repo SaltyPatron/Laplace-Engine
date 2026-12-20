@@ -43,6 +43,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_endpoints.c
     src/forward/program_walk.c
     src/forward/program_layer.c
+    src/forward/program_spectral.c
     src/forward/program_activity.c
     src/forward/program_orient.c
     src/forward/program_steer.c

@@ -575,7 +575,7 @@ int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Pr
     if (st->spectral.ready && st->spectral.idx_of) {
         int64_t ix = lp_idmap_find(st->spectral.idx_of, &p->id);
         if (ix >= 0 && ix < st->spectral.n) {
-            for (int m = 0; m < st->spectral.k && m < 4; m++)
+            for (int m = 0; m < st->spectral.k; m++)
                 out[56 + m] = st->spectral.Y[(size_t)ix * (size_t)st->spectral.k + (size_t)m];
         }
     }

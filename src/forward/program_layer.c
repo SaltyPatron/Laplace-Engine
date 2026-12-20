@@ -848,7 +848,7 @@ int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer
 void lp_spectral_field_free(SpectralField *sf){
     if (!sf) return;
     lp_idmap_free(sf->idx_of);
-    free(sf->Y);
+    lp_free(sf->Y);
     memset(sf, 0, sizeof *sf);
 }
 
@@ -859,27 +859,18 @@ void lp_spectral_field_build(State *st, const Field *fd){
 
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
-    lp_id raw_nodes[LP_SPEC_MAX_NODES];
-    double raw_anc_w[LP_SPEC_MAX_NODES];
-    memset(raw_anc_w, 0, sizeof raw_anc_w);
-    lp_idmap *raw_map = lp_idmap_new();
-    int nr = 0;
+    if (!fw) { st->spectral_error=-1; return; }
+    lp_idmap *raw_map=lp_idmap_sized(sizeof(double));
 
-    for (int j = 0; j < st->nocc && nr < LP_SPEC_MAX_NODES; j++) {
+    for (int j = 0; j < st->nocc; j++) {
         if (!st->composed[j] || !(st->role[j] > 0.0)) continue;
         if (!bit_test(&st->open, j)) continue;
         bool fresh = false;
-        size_t sl = lp_idmap_put(raw_map, &st->occ[j], &fresh);
-        if (fresh) {
-            raw_nodes[nr] = st->occ[j];
-            raw_anc_w[nr] = st->role[j];
-            nr++;
-        } else if (sl < (size_t)nr) {
-            raw_anc_w[sl] = lp_cond_parallel(raw_anc_w[sl], st->role[j]);
-        }
+        double *mass=lp_idmap_get(raw_map,&st->occ[j],&fresh);
+        *mass=fresh ? st->role[j] : lp_cond_parallel(*mass,st->role[j]);
     }
 
-    if (fd->n > 0 && nr < LP_SPEC_MAX_NODES) {
+    if (fd->n > 0) {
         memset(&LAYER_ANCHORS, 0, sizeof LAYER_ANCHORS);
         double mean_r = lp_mean_composed_role(st);
         for (int i = 0; i < st->nocc; i++) {
@@ -893,26 +884,26 @@ void lp_spectral_field_build(State *st, const Field *fd){
             }
         }
         LAYER_ST = st;
-        const Cell **sorted = malloc(sizeof(const Cell *) * (size_t)fd->n);
+        const Cell **sorted = lp_alloc(sizeof *sorted * (size_t)fd->n);
         for (int i = 0; i < fd->n; i++) sorted[i] = &fd->c[i];
         lp_sort(sorted, (size_t)fd->n, sizeof(const Cell *), by_force_layer);
-        for (int i = 0; i < fd->n && nr < LP_SPEC_MAX_NODES; i++) {
+        for (int i = 0; i < fd->n; i++) {
             const Cell *x = sorted[i];
             if (x->hub || !(x->force > 0.0)) continue;
             if (lp_id_eq(&x->id, &st->prompt) || lp_id_eq(&x->id, &st->handle)) continue;
             if (st->nocc > 1 && lp_tier0_codepoint(T0, &x->id) >= 0) continue;
-            bool fresh = false;
-            lp_idmap_put(raw_map, &x->id, &fresh);
-            if (fresh) raw_nodes[nr++] = x->id;
+            lp_idmap_put(raw_map,&x->id,NULL);
         }
-        free(sorted);
+        lp_free(sorted);
     }
 
-    if (nr < 4) { lp_idmap_free(raw_map); return; }
-
-    double *Wraw = calloc((size_t)nr * (size_t)nr, sizeof(double));
-    double hop_keep = fw ? lp_clamp01(1.0 - fw->lambda) : 0.95;
-    double lam = fw ? lp_clamp01(fw->lambda) : 0.05;
+    if (lp_idmap_count(raw_map)>INT_MAX) { lp_idmap_free(raw_map); st->spectral_error=-2; return; }
+    int nr=(int)lp_idmap_count(raw_map);
+    if (nr<3) { lp_idmap_free(raw_map); return; }
+    const lp_id *raw_nodes=lp_idmap_keys(raw_map);
+    lp_strmap *pairs=lp_strmap_sized(sizeof(double));
+    double hop_keep=lp_clamp01(1.0-fw->lambda);
+    double lam=lp_clamp01(fw->lambda);
 
     for (int r = 0; r < nr; r++) {
         const Cell *x = cell_find(fd, &raw_nodes[r]);
@@ -921,9 +912,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
             if (iv >= 0 && iv < nr && (int)iv != r) {
                 double edge_g = x->chain_conf > 0.0 ? x->chain_conf : (x->has_r && fw ? lp_confidence(&x->r, fw->k) : x->force);
                 if (x->lateral_hop) edge_g = lp_cond_series(edge_g, lam);
-                double p = lp_cond_parallel(Wraw[(size_t)r * (size_t)nr + (size_t)iv], edge_g);
-                Wraw[(size_t)r * (size_t)nr + (size_t)iv] = p;
-                Wraw[(size_t)iv * (size_t)nr + (size_t)r] = p;
+                lp_spectral_edge(pairs,r,(int)iv,edge_g);
             } else if (!lp_id_eq(&x->via, &(lp_id){{0}})) {
                 const Cell *vx = cell_find(fd, &x->via);
                 if (vx) {
@@ -933,9 +922,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
                         double g2 = x->chain_conf > 0.0 ? x->chain_conf : x->force;
                         double g = lp_cond_series(g1, g2);
                         if (x->lateral_hop || vx->lateral_hop) g = lp_cond_series(g, lam);
-                        double p = lp_cond_parallel(Wraw[(size_t)r * (size_t)nr + (size_t)iv2], g);
-                        Wraw[(size_t)r * (size_t)nr + (size_t)iv2] = p;
-                        Wraw[(size_t)iv2 * (size_t)nr + (size_t)r] = p;
+                        lp_spectral_edge(pairs,r,(int)iv2,g);
                     }
                 }
             }
@@ -948,9 +935,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
                 if (has_dir || has_sup) {
                     double g = lp_cond_series(st->role[j], x->force);
                     if (!has_dir || x->lateral_hop) g = lp_cond_series(g, lam);
-                    double p = lp_cond_parallel(Wraw[(size_t)r * (size_t)nr + (size_t)ij], g);
-                    Wraw[(size_t)r * (size_t)nr + (size_t)ij] = p;
-                    Wraw[(size_t)ij * (size_t)nr + (size_t)r] = p;
+                    lp_spectral_edge(pairs,r,(int)ij,g);
                 }
             }
         }
@@ -962,18 +947,14 @@ void lp_spectral_field_build(State *st, const Field *fd){
                 int v = visits(st, &raw_nodes[r], j);
                 if (v > 0) {
                     double gw = lp_cond_series(st->role[j], (double)v / (double)(fw->walks * fw->steps));
-                    double p = lp_cond_parallel(Wraw[(size_t)r * (size_t)nr + (size_t)ij], gw);
-                    Wraw[(size_t)r * (size_t)nr + (size_t)ij] = p;
-                    Wraw[(size_t)ij * (size_t)nr + (size_t)r] = p;
+                    lp_spectral_edge(pairs,r,(int)ij,gw);
                 }
             }
             if (st->ctx_n[j] > 0) {
                 int b = beside(st, j, &raw_nodes[r]);
                 if (b >= 2) {
                     double gb = lp_cond_series(st->role[j], (double)b / (double)st->ctx_n[j]);
-                    double p = lp_cond_parallel(Wraw[(size_t)r * (size_t)nr + (size_t)ij], gb);
-                    Wraw[(size_t)r * (size_t)nr + (size_t)ij] = p;
-                    Wraw[(size_t)ij * (size_t)nr + (size_t)r] = p;
+                    lp_spectral_edge(pairs,r,(int)ij,gb);
                 }
             }
         }
@@ -996,9 +977,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
                         if (!rec) continue;
                         int64_t it = lp_idmap_find(raw_map, &rec->id);
                         if (it < 0 || it >= nr || (int)it == r) continue;
-                        double p = lp_cond_parallel(Wraw[(size_t)r * (size_t)nr + (size_t)it], hop_keep);
-                        Wraw[(size_t)r * (size_t)nr + (size_t)it] = p;
-                        Wraw[(size_t)it * (size_t)nr + (size_t)r] = p;
+                        lp_spectral_edge(pairs,r,(int)it,hop_keep);
                     }
                 }
                 break;
@@ -1006,52 +985,7 @@ void lp_spectral_field_build(State *st, const Field *fd){
         }
     }
 
-    int keep_idx[LP_SPEC_MAX_NODES], n = 0;
-    for (int i = 0; i < nr; i++) {
-        double deg = 0.0;
-        for (int j = 0; j < nr; j++) if (j != i) deg += Wraw[(size_t)i * (size_t)nr + (size_t)j];
-        if (deg > 1e-12) keep_idx[n++] = i;
-    }
-    lp_idmap_free(raw_map);
-    if (n < 4) { free(Wraw); return; }
-
-    int k = (n - 2) < LP_SPEC_MAX_DIMS ? (n - 2) : LP_SPEC_MAX_DIMS;
-    double *W = calloc((size_t)n * (size_t)n, sizeof(double));
-    for (int i = 0; i < n; i++) {
-        int ri = keep_idx[i];
-        for (int j = 0; j < n; j++) W[(size_t)i * (size_t)n + (size_t)j] = Wraw[(size_t)ri * (size_t)nr + (size_t)keep_idx[j]];
-    }
-    free(Wraw);
-
-    double *Y = calloc((size_t)n * (size_t)k, sizeof(double));
-    double lambda[LP_SPEC_MAX_DIMS] = { 0 };
-    int rc = lp_eigenmap(W, (size_t)n, (size_t)k, Y, lambda);
-    free(W);
-    if (rc != 0) { free(Y); return; }
-
-    SpectralField *sf = &st->spectral;
-    sf->idx_of = lp_idmap_new();
-    for (int i = 0; i < n; i++) { bool fresh = false; lp_idmap_put(sf->idx_of, &raw_nodes[keep_idx[i]], &fresh); }
-    sf->Y = Y; sf->n = n; sf->k = k;
-    for (int m = 0; m < k; m++) sf->lambda[m] = lambda[m];
-    int f_mode = -1;
-    for (int m = 0; m < k; m++) if (lambda[m] > 1e-6) { f_mode = m; break; }
-    sf->fiedler_mode = f_mode;
-    sf->fiedler_gap = (f_mode >= 0 && lambda[f_mode] > 0.0) ? lambda[f_mode] : 0.0;
-
-    double bpos = 0.0, bneg = 0.0;
-    if (f_mode >= 0) {
-        for (int i = 0; i < n; i++) {
-            double aw = raw_anc_w[keep_idx[i]];
-            if (!(aw > 0.0)) continue;
-            double u0 = Y[(size_t)i * (size_t)k + (size_t)f_mode];
-            if (u0 > 1e-9) bpos += aw;
-            else if (u0 < -1e-9) bneg += aw;
-        }
-    }
-    sf->basin_pos = bpos; sf->basin_neg = bneg;
-    sf->dom_basin = (bpos >= bneg) ? 1.0 : -1.0;
-    sf->ready = 1;
+    lp_spectral_solve(st,raw_map,pairs);
 }
 
 double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const lp_id *b){
@@ -1059,11 +993,13 @@ double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const l
     if (lp_id_eq(a, b)) return 1.0;
     int64_t ia = lp_idmap_find(sf->idx_of, a), ib = lp_idmap_find(sf->idx_of, b);
     if (ia < 0 || ib < 0 || ia >= sf->n || ib >= sf->n) return 0.0;
+    /* The projection estimates resistance within a component. Connectivity
+     * itself is exact, even when the projection omits null modes. */
+    if (*lp_idmap_value(sf->idx_of,(size_t)ia) != *lp_idmap_value(sf->idx_of,(size_t)ib) || sf->fiedler_mode<0) return 0.0;
     double r_eff = 0.0; int used = 0;
-    for (int m = 0; m < sf->k; m++) {
+    for (int m = sf->fiedler_mode; m < sf->k; m++) {
         double d = sf->Y[(size_t)ia * (size_t)sf->k + (size_t)m] - sf->Y[(size_t)ib * (size_t)sf->k + (size_t)m];
         double d2 = d * d;
-        if (sf->lambda[m] <= 1e-6) { if (d2 > 1e-9) return 0.0; continue; }
         r_eff += d2 / sf->lambda[m];
         used++;
     }

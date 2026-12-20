@@ -236,6 +236,44 @@ static void test_occurrence_sets(void){
         occ_pool_free(pool);
     }
 }
+/* Contract of the real field builder, independent of language or ranking. */
+static void test_spectral_field(Firmware *fw){
+    State *st=calloc(1,sizeof *st);
+    assert(st);
+    st->fw=fw;
+    Field graph={0};
+    lp_id ids[140]={0};
+    for (int i=0;i<140;i++){
+        ids[i].b[0]=(uint8_t)(i+1);
+        Cell *x=cell(&graph,&ids[i]);
+        x->force=0.5;
+        if (i) x->via=ids[i-1];
+        x->chain_conf=i==139 ? 1e-14 : 0.5;
+    }
+    lp_spectral_field_build(st,&graph);
+    assert(!st->spectral_error && st->spectral.ready && st->spectral.n==140);
+    for (int i=0;i<140;i++) assert(lp_idmap_find(st->spectral.idx_of,&ids[i])>=0);
+    assert(lp_spectral_commute_cond(&st->spectral,&ids[0],&ids[139])>0.0);
+    lp_spectral_field_free(&st->spectral);
+    field_free(&graph);
+    /* A small positive gap must not be mistaken for a disconnected graph. */
+    for (int bridge=0;bridge<=1;bridge++){
+        lp_idmap *nodes=lp_idmap_sized(sizeof(double));
+        lp_strmap *pairs=lp_strmap_sized(sizeof(double));
+        for (int i=0;i<6;i++){
+            lp_idmap_put(nodes,&ids[i],NULL);
+            lp_spectral_edge(pairs,i,(i/3)*3+(i+1)%3,0.5);
+        }
+        if (bridge) lp_spectral_edge(pairs,2,3,1e-8);
+        lp_spectral_solve(st,nodes,pairs);
+        assert(!st->spectral_error && st->spectral.ready);
+        assert(lp_spectral_commute_cond(&st->spectral,&ids[0],&ids[1])>0.0);
+        assert((lp_spectral_commute_cond(&st->spectral,&ids[0],&ids[5])>0.0)==bridge);
+        if (bridge) assert(st->spectral.fiedler_gap>0.0 && st->spectral.fiedler_gap<1e-6);
+        lp_spectral_field_free(&st->spectral);
+    }
+    free(st);
+}
 static void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *text = lp_text_new(T0);
@@ -255,6 +293,7 @@ static void test_predicate_policy(void){
     char error[512] = "";
     assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
     state->fw = fw;
+    test_spectral_field(fw);
     /* The same operand must survive a change in its neighbours' mean.
      * Explicit firmware eligibility and caller work limits stay distinct. */
     double original_floor = fw->salience_floor;

@@ -1355,8 +1355,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     free(basis_raw);
     free(basis_Q);
     if (nemit >= max_emit_eff) disposition = "the emission budget is spent";
-    if (st->path_error) {
-        snprintf(out->error,sizeof out->error,"invalid observation path or run overflow");
+    if (st->path_error || st->spectral_error) {
+        if (st->spectral_error) snprintf(out->error,sizeof out->error,"spectral field failed (%d)",st->spectral_error);
+        else snprintf(out->error,sizeof out->error,"invalid observation path or run overflow");
         free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
         if (owns_pg) PQfinish(pg);
         state_free(st); lp_text_free(c);

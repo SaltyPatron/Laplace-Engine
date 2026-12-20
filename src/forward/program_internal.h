@@ -89,14 +89,15 @@ static inline double lp_fan_info_horizon(int64_t total, int fan){
     return h > 0.0 ? h : 0.0;
 }
 
-#define LP_SPEC_MAX_NODES 96
-#define LP_SPEC_MAX_DIMS  4
+/* Steering reserves features [56,60) for spectral coordinates. This
+ * fixes the projection width, never the number of nodes or edges. */
+#define LP_SPEC_FEATURES 4
 typedef struct {
     int       ready;
     int       n;
     int       k;
     double    fiedler_gap;
-    double    lambda[LP_SPEC_MAX_DIMS];
+    double    lambda[LP_SPEC_FEATURES];
     double    dom_basin;
     double    basin_pos;
     double    basin_neg;
@@ -190,6 +191,7 @@ typedef struct {
     int64_t substrate_total;
     lp_id *owned_witness_scope;
     SpectralField spectral;
+    int spectral_error;
     size_t *occ_off, *occ_len;
     unsigned *sentence;
     uint8_t *occ_tier, prompt_tier, *key_probed, *key_saturated;
@@ -368,7 +370,7 @@ static inline int envelope_hit(State *st){
         st->work.rows_scanned=st->read_counts->rows-st->read_start.rows;
     }
     st->work.wall_us = (uint64_t)((now() - st->t_start_s) * 1e6);
-    return st->path_error || st->work.truncated || (st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE);
+    return st->spectral_error || st->path_error || st->work.truncated || (st->envelope && lp_work_exceeded(st->envelope, &st->work) != LP_LIMIT_NONE);
 }
 /* A local call without an explicit resource contract uses the firmware's
  * search policy. Explicit API and tenant envelopes are passed through. */
@@ -417,7 +419,7 @@ static inline int program_coords(State *st, const lp_id *ids, int n, double *out
  * envelope, stop before the read and record why even at the exact ceiling. */
 static inline int require_probes(State *st, uint64_t need){
     if (can_spend_probes(st, need)) return 1;
-    if (st->work.truncated || st->path_error) return 0;
+    if (st->work.truncated || st->path_error || st->spectral_error) return 0;
     int reason = lp_work_exceeded(st->envelope, &st->work);
     st->work.truncated = 1;
     st->work.exhausted_reason = reason == LP_LIMIT_NONE ? LP_LIMIT_DB_PROBES : reason;
@@ -751,6 +753,8 @@ void heads_say(State *st, lp_idmap *hm, const char *label);
 void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
 void lp_program_walk(State *st, int from, int to);
 int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, ClaimStanding *last);
+void lp_spectral_edge(lp_strmap *pairs,int a,int b,double contribution);
+void lp_spectral_solve(State *st,lp_idmap *nodes,lp_strmap *pairs);
 void lp_spectral_field_build(State *st, const Field *fd);
 void lp_spectral_field_free(SpectralField *sf);
 double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const lp_id *b);
