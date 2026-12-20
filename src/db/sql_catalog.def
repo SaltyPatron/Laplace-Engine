@@ -359,8 +359,6 @@ LP_SQL(ROLE_HOLDERS, 2,
     "SELECT h.ordinal, h.path"
     " FROM @extschema@.laplace_holders($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true, -1::smallint, $2::bigint, 3::smallint) h"
     " WHERE NOT h.hub")
-LP_SQL(PATH_FIRST, 1,
-    "SELECT path FROM @extschema@.laplace_paths($1::@extschema@.blake3[]) LIMIT 1")
 LP_SQL(SHAPE_NEAREST_ENTITIES, 2,
     "SELECT id FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, false, 3::smallint)")
 LP_SQL(REPLAY_EXPORT, 1,
