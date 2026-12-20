@@ -558,14 +558,7 @@ static int decode_plain_values(const uint8_t *src, size_t slen, int ptype, int t
 }
 
 static void emit_tsv_escaped(lp_buf *out, const char *s){
-    if (!s) return;
-    for (const char *p = s; *p; p++) {
-        if (*p == '\\') lp_buf_cstr(out, "\\\\");
-        else if (*p == '\t') lp_buf_cstr(out, "\\t");
-        else if (*p == '\n') lp_buf_cstr(out, "\\n");
-        else if (*p == '\r') lp_buf_cstr(out, "\\r");
-        else lp_buf_byte(out, (uint8_t)*p);
-    }
+    if (s) codec_tsv_field(out, s, strlen(s));
 }
 
 typedef struct {

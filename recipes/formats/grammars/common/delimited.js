@@ -5,10 +5,15 @@ module.exports = function delimited(name, separator, quoted, escaped, padded = f
   const excluded = inClass(separator + remark) + '\\r\\n' + (escaped ? '\\\\' : '');
   const ordinary = new RegExp('[^' + excluded + (quoted ? '"' : '') + ']');
   const initial = new RegExp('[^' + excluded + (quoted ? '"' : '') + ']');
-  const escape = seq('\\', optional(/[\s\S]/));
+  // An escape consumes exactly one character. An optional character in
+  // this repeated token lets the lexer split a doubled backslash, swallow
+  // the following separator and shift every remaining column.
+  const escape = seq('\\', /[\s\S]/);
   const first = escaped ? choice(escape, initial) : initial;
   const rest = escaped ? choice(escape, ordinary) : ordinary;
-  const raw = seq(first, repeat(rest));
+  const body = seq(first, repeat(rest));
+  // Keep an unpaired final escape at EOF, outside the repeated pairs.
+  const raw = escaped ? choice('\\', seq(body, optional('\\'))) : body;
   const quotedCharacter = escaped ? choice(escape, '""', /[^"\\]/) : choice('""', /[^"]/);
   const quotes = seq('"', repeat(quotedCharacter), '"');
   // Padding must never consume the container's separator (notably TSV tabs).

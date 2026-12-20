@@ -466,7 +466,8 @@ int cmd_ingest(int argc, char **argv){
         if (!files[i].skipped && (say_has_keys(recipe) || say_reads_source_keys(recipe) || say_refers(recipe,0)))
             independent_preview = 0;
     }
-    int preview_streaming = show_claims && independent_preview;
+    /* Ordinary inspection and claim inspection share the streaming
+     * decomposer. Only independent records can release a completed window. */
     say_source_begin();
     uint64_t *size = calloc((size_t)nfiles, 8);
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
@@ -489,6 +490,7 @@ int cmd_ingest(int argc, char **argv){
         int streamable_a0 = !files[a0].known && !files[a0].skipped && recipe_record_streamable(files[a0].recipe);
         int whole_file_a0 = (allow_whole_file_parallel && streamable_a0 &&
                              !(files[a0].recipe && files[a0].recipe->native) && size[a0] <= stream_threshold);
+        int preview_streaming = independent_preview && (show_claims || size[a0] > stream_threshold);
         int streaming = streamable_a0 && (preview_streaming || (do_load && !whole_file_a0));
         /* Non-streaming providers retain their existing batch path. Drain any
          * earlier stream before that path loads or resets the shared table. */
@@ -503,7 +505,8 @@ int cmd_ingest(int argc, char **argv){
             uint64_t batch_cap = (do_load && streamable_a0) ? stream_threshold : batch;
             while (b0 < nfiles && (b0 == a0 || (sum + size[b0] <= batch_cap && depth[b0] == depth[a0] &&
                     !((!files[b0].known && !files[b0].skipped && recipe_record_streamable(files[b0].recipe)) &&
-                      (preview_streaming || (do_load && !(allow_whole_file_parallel &&
+                      ((independent_preview && (show_claims || size[b0] > stream_threshold)) ||
+                       (do_load && !(allow_whole_file_parallel &&
                                                           !(files[b0].recipe && files[b0].recipe->native) &&
                                                           size[b0] <= stream_threshold))))))) { sum += size[b0]; b0++; }
         }
@@ -702,7 +705,7 @@ int cmd_ingest(int argc, char **argv){
     #undef WHOLE
     fputc('\n', stderr);
     extern uint64_t table_total(void), table_hits(void);
-    printf("\n== decomposition: %d files, %.1f MB, content recomposed byte for byte or curated %d, mismatched %d%s\n", nfiles, bytes / 1e6, exact, mism, batches > 1 ? ", a batch at a time" : "");
+    printf("\n== decomposition: %d files, %.1f MB, content recomposed byte for byte or curated %d, mismatched %d%s\n", done, bytes / 1e6, exact, mism, batches > 1 ? ", a batch at a time" : "");
     if (do_load) printf("   files reusing a stored trunk with testimony from this reading: %'llu\n", (unsigned long long)st.known);
     printf("   %'llu compositions, %'llu reused; %'llu claims said by records\n",(unsigned long long)table_total(), (unsigned long long)table_hits(), (unsigned long long)nev);
     uint64_t incomplete = !aligned_inputs(files, nfiles);

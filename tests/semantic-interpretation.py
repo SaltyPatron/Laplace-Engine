@@ -72,6 +72,25 @@ def main():
             assert result.returncode == expected, (arguments, result.returncode, output)
             return output
 
+        # TSV emitted by binary decoders escapes the byte itself. In
+        # particular, an even run of backslashes leaves a real separator.
+        # Compare every column so a shift cannot hide behind a row count.
+        escaped = root / 'test-escaped.tsv'
+        labels = ('toxicity', 'severe_toxicity', 'obscene', 'threat', 'insult',
+                  'identity_attack', 'sexual_explicit')
+        scores = ('0', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6')
+        cells = [(b'a\\\\', r'a\\'), (b'b\\\tfoo', r'b\tfoo'), (b'c\\\nbar', r'c\nbar'),
+                 (b'd\\\\\\\\', r'd\\\\'), (b'e\\\\n', r'e\\n'), (b'f\\\rbar', r'f\rbar')]
+        escaped.write_bytes(('\t'.join(('text', *labels)) + '\n').encode() + b''.join(
+            raw + b'\t' + '\t'.join(scores).encode() + b'\n' for raw, _ in cells))
+        expected_fields = sorted((subject, 'sexually_explicit' if name == 'sexual_explicit' else name, score)
+                                 for _, subject in cells for name, score in zip(labels, scores))
+        for workers in (1, 4):
+            output = run('ingest', '--claims-tsv', '-j', workers, '-s', 'civil-comments', escaped)
+            actual = sorted(tuple(line.split('\t')[3:]) for line in output.splitlines() if line.startswith('claim\t'))
+            assert actual == expected_fields, (workers, actual, expected_fields)
+        print('PASS escaped text, record boundaries and all subsequent score columns')
+
         dependencies=root/'omw-dependencies.xml'
         dependencies.write_text('<LexicalResource>' + ''.join(
             f'<Lexicon id="wordnet-{version}" label="Wordnet {version}" language="en" email="owner@example.test" '

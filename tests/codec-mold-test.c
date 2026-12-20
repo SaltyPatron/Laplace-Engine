@@ -222,7 +222,7 @@ static void test_parquet_and_shapefile(void){
     put_le32(le4, (uint32_t)v0); lp_buf_put(&pg0_raw, le4, 4);
     put_le32(le4, (uint32_t)v1); lp_buf_put(&pg0_raw, le4, 4);
 
-    const char *s0 = "alpha", *s1 = "be\tta";
+    const char *s0 = "alpha", *s1 = "be\tta\r\n\\t\\";
     put_le32(le4, (uint32_t)strlen(s0)); lp_buf_put(&pg1_raw, le4, 4); lp_buf_cstr(&pg1_raw, s0);
     put_le32(le4, (uint32_t)strlen(s1)); lp_buf_put(&pg1_raw, le4, 4); lp_buf_cstr(&pg1_raw, s1);
 
@@ -300,7 +300,7 @@ static void test_parquet_and_shapefile(void){
     char tsv[1024];
     read_decoder_sample(&parquet_decoder, pd, tsv, sizeof tsv);
     assert(!parquet_decoder.error(pd));
-    assert(!strcmp(tsv, "id\ttxt\n42\talpha\n99\tbe\\tta\n"));
+    assert(!strcmp(tsv, "id\ttxt\n42\talpha\n99\tbe\\\tta\\\r\\\n\\\\t\\\\\n"));
     parquet_decoder.close(pd);
     remove(pq_path);
 

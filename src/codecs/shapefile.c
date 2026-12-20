@@ -42,17 +42,6 @@ typedef struct {
     int       failed;
 } ShpDecoder;
 
-static void emit_tsv(lp_buf *out, const char *s, size_t n){
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (c == '\\') lp_buf_cstr(out, "\\\\");
-        else if (c == '\t') lp_buf_cstr(out, "\\t");
-        else if (c == '\n') lp_buf_cstr(out, "\\n");
-        else if (c == '\r') lp_buf_cstr(out, "\\r");
-        else lp_buf_byte(out, (uint8_t)c);
-    }
-}
-
 static const char *shape_type_name(uint32_t st){
     switch (st) {
     case 0: return "Null";
@@ -207,7 +196,7 @@ static size_t shapefile_read(void *ctx, uint8_t *out, size_t capacity){
         lp_buf_cstr(&sd->out, "shape_type\twkt");
         for (size_t i = 0; i < sd->nfields; i++) {
             lp_buf_byte(&sd->out, '\t');
-            emit_tsv(&sd->out, sd->fields[i].name, strlen(sd->fields[i].name));
+            codec_tsv_field(&sd->out, sd->fields[i].name, strlen(sd->fields[i].name));
         }
         lp_buf_byte(&sd->out, '\n');
         sd->header_done = 1;
@@ -242,7 +231,7 @@ static size_t shapefile_read(void *ctx, uint8_t *out, size_t capacity){
                         const char *fp = (const char *)(rec + off);
                         while (s < e && fp[s] == ' ') s++;
                         while (e > s && (fp[e - 1] == ' ' || fp[e - 1] == '\0')) e--;
-                        emit_tsv(&sd->out, fp + s, e - s);
+                        codec_tsv_field(&sd->out, fp + s, e - s);
                     }
                     off += fl;
                 }

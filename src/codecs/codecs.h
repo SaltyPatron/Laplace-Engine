@@ -15,6 +15,19 @@ extern const NativeGrammar pdf_grammar;
 extern const InputDecoder parquet_decoder;
 extern const InputDecoder shapefile_decoder;
 
+/* G_DELIMITED quotes the next byte literally. Backslash followed by a
+ * letter would change a tab or newline into text before hashing. */
+static inline void codec_tsv_field(lp_buf *out, const char *s, size_t n){
+    size_t begin = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] != '\\' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n') continue;
+        if (i > begin) lp_buf_put(out, s + begin, i - begin);
+        lp_buf_byte(out, '\\');
+        begin = i;
+    }
+    if (n > begin) lp_buf_put(out, s + begin, n - begin);
+}
+
 /* Shared process-wide scalar table (256 u8 + lazy u16/i16 decimal compositions) */
 lp_scalars *codecs_scalars(void);
 
