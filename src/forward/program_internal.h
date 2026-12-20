@@ -177,9 +177,16 @@ typedef struct {
     lp_id occ_lower[MAXOCC]; int has_occ_lower[MAXOCC];
     uint64_t occ_mask[MAXOCC]; uint8_t has_occ_mask[MAXOCC];
     uint8_t oov_occ[MAXOCC];
-    lp_id spans[MAXOCC]; Bits span_bits[MAXOCC]; int nspans;
+    /* Salience and role passes can nominate different neighbouring pairs. */
+    struct { lp_id id; Bits support; } *spans;
+    size_t span_cap; int nspans;
     FILE *trace_out;
 } State;
+
+/* One batch indexes prompt occurrences at nonnegative positions. Negative
+ * positions encode prompt (-1), discourse (-2), spans (-3-i) and then case
+ * variants. Both ends use the finalized span count for this turn. */
+static inline int case_slot_base(const State *st){ return 3 + st->nspans; }
 
 /* Classify predicate heads once per batch, independently of traversal. */
 void lp_index_internal_heads(State *st, const Hold *holds, int count);
@@ -210,7 +217,7 @@ static inline lp_idmap *index_witness_positions(const State *st){
         if (st->has_occ_lower[i]) bit_set(&position_entry(map,&st->occ_lower[i])->positions,i);
     }
     for (int i=0; i<st->nspans; i++)
-        position_entry(map,&st->spans[i])->span = st->span_bits[i];
+        position_entry(map,&st->spans[i].id)->span = st->spans[i].support;
     return map;
 }
 
@@ -318,10 +325,9 @@ static inline int envelope_hit(State *st){
 /* A local call without an explicit resource contract uses the firmware's
  * search policy. Explicit API and tenant envelopes are passed through. */
 static inline lp_envelope lp_default_turn_envelope(void){
-    lp_envelope env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
-    env.max_db_probes = 0;
-    env.max_rows_scanned = 0;
-    return env;
+    /* No caller contract means no second hop, emission or time policy.
+     * The selected firmware still specifies the search and output scope. */
+    return lp_envelope_preset(LP_ENVELOPE_UNLIMITED);
 }
 static inline int can_spend_probes(State *st, uint64_t need){
     if (envelope_hit(st)) return 0;

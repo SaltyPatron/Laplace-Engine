@@ -458,8 +458,9 @@ int cmd_turn(int argc, char **argv){
     }
     int nwatch = 0;
     lp_id *watch = watch_ids ? turn_ids(watch_ids, &nwatch) : NULL;
-    if (watch_ids && (!watch || nwatch > MAXOCC)) {
-        fprintf(stderr,"turn: expected up to %d distinct 32-digit hexadecimal watch IDs\n",MAXOCC);
+    /* Watches are independent identity lookups, never indices into the prompt. */
+    if (watch_ids && !watch) {
+        fprintf(stderr,"turn: expected a nonempty comma-separated list of distinct 32-digit hexadecimal watch IDs\n");
         free(watch); free(scope); free(prompt_text);
         return 2;
     }
@@ -471,10 +472,6 @@ int cmd_turn(int argc, char **argv){
     int unbounded = want_unbounded || os_config()->unbounded;
     lp_envelope cli_env = unbounded ? lp_envelope_preset(LP_ENVELOPE_UNLIMITED)
                                     : lp_default_turn_envelope();
-    if (cli_env.preset == LP_ENVELOPE_STANDARD) {
-        cli_env.max_wall_us = 10000000;
-        if (fw.emit > (int)cli_env.max_tokens_out) cli_env.max_tokens_out = (uint32_t)fw.emit;
-    }
     LpForwardRequest req = {
         .conninfo = conninfo, .fw = &fw, .prompt_text = prompt_text, .prompt_len = prompt_n,
         .user = user, .session = session, .responder = "Laplace", .seed_value = seedv,

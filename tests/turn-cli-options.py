@@ -31,7 +31,13 @@ for options in ([], ["--read"], ["--receipt-stdout"], ["--read", "--receipt-stdo
     result = run("turn", *options, "--watch-ids", wid, "test")
     if result.returncode != 2 or "read-only turn with a receipt" not in result.stderr:
         raise SystemExit(f"invalid watch entered turn: {result!r}")
-for ids in ("", "z"*32, wid+","+wid.upper(), ",".join(f"{i:032x}" for i in range(257))):
+wide = ",".join(f"{i:032x}" for i in range(257))
+# Watch entries never index a prompt bitset. A valid long list reaches the
+# connection check, but a duplicate or malformed suffix still fails parsing.
+valid = run("turn", "--read", "--receipt-stdout", "--watch-ids", wide, "test")
+if valid.returncode != 1 or "invalid_connection_option" not in valid.stderr:
+    raise SystemExit(f"valid watch list did not reach the connection check: {valid.stderr}")
+for ids in ("", "z"*32, wid+","+wid.upper(), wide+","+("0"*32), wide+","+"z"*32):
     result = run("turn", "--read", "--receipt-stdout", "--watch-ids", ids, "test")
     if result.returncode != 2 or "distinct 32-digit" not in result.stderr:
         raise SystemExit(f"malformed watch entered turn: {result!r}")

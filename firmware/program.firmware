@@ -3,6 +3,9 @@
 #
 # A firmware is one human being's selection: how the records are navigated and how an answer is reached. It is a
 # file, never a record, so it does not contaminate the knowledge; the same records can be pulled under another.
+# Without a caller-supplied resource contract, a turn follows this program without an additional
+# wall deadline, hop count or output quota. An explicit exhausted contract yields a truncated receipt
+# with no answer, attribution or admission. A diagnostic step can precede the truncation event.
 # Every line is one decision. The decisions a line can make:
 #
 #   k N                        how far below its rating a standing must still hold, in deviations
@@ -48,7 +51,9 @@
 #   tie first | draw | ask     what proposals the evidence cannot tell apart get: the first by ID, a draw, or a question
 #   seed observation | session the seed is the observation and this firmware's text, or those and the session and turn too
 #   ooda N                     closed-loop OODA verification/repair rounds (0 = single pass)
-#   salience N                 minimum salience threshold for anchor weighting
+#   salience N                 minimum salience threshold for anchor weighting. For neighbouring prompt
+#                              spans this is a fraction of maximum salience. Zero admits every positive
+#                              contribution. The hop tax does not set that floor.
 #   multitier on | off         enable native arbitrary-tier entity token promotion & emission
 #   combine on | off           enable multi-clause compositional assembly across obligations
 #

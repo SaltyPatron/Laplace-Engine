@@ -127,7 +127,11 @@ static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap,
             else fw.hops = (int)nv;
         }
         else if (!strcmp(tok, "fact")) NUM(fw.fact);
-        else if (!strcmp(tok, "emit")) { NUM(nv); fw.emit = (int)nv; }
+        else if (!strcmp(tok, "emit")) {
+            NUM(nv);
+            if (nv < 1 || nv > INT_MAX || nv != (int)nv) rc = fw_fail(err, err_cap, 2, "%s:%d: emit requires a positive integer within the reader range\n", fw.path, line);
+            else fw.emit = (int)nv;
+        }
         else if (!strcmp(tok, "enough")) { NUM(fw.enough); if (fw.enough < 0 || fw.enough > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: enough is between 0 and 1\n", fw.path, line); }
         else if (!strcmp(tok, "ooda")) { NUM(nv); if (nv < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: ooda N (0 or positive)\n", fw.path, line); else fw.ooda_rounds = (int)nv; }
         else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", fw.path, line); }

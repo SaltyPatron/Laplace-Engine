@@ -33,16 +33,17 @@ static void collect_spans(State *st, Bits anchors){
             lp_id span;
             lp_id_compose(st->occ + previous, (size_t)(i - previous + 1), &span);
             int k = 0;
-            while (k < st->nspans && !lp_id_eq(&st->spans[k], &span)) k++;
-            if (k < MAXOCC && !lp_id_eq(&span, &st->prompt)) {
+            while (k < st->nspans && !lp_id_eq(&st->spans[k].id, &span)) k++;
+            if (!lp_id_eq(&span, &st->prompt)) {
                 if (k == st->nspans) {
-                    st->span_bits[k] = (Bits){0};
-                    st->spans[st->nspans++] = span;
+                    lp_reserve((void **)&st->spans, &st->span_cap, (size_t)k + 1, sizeof *st->spans);
+                    st->spans[k].support = (Bits){0};
+                    st->spans[st->nspans++].id = span;
                 }
                 /* One match is not evidence for a second occurrence. */
-                if (!bit_count_and(&st->span_bits[k], &st->span_bits[k])) {
+                if (!bit_count_and(&st->spans[k].support, &st->spans[k].support)) {
                     for (int j = previous; j <= i; j++)
-                        if (st->composed[j]) bit_set(&st->span_bits[k], j);
+                        if (st->composed[j]) bit_set(&st->spans[k].support, j);
                 }
             }
         }
@@ -192,16 +193,12 @@ int resolve_salience(State *st){
     }
 
     if (st->fw->multi_tier && st->max_salience > 0.0) {
-        double sal_sum = 0.0; int sal_cnt = 0;
-        for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && st->salience[i] > 0.0) { sal_sum += st->salience[i]; sal_cnt++; }
-        }
-        double mean_sal = sal_cnt > 0 ? (sal_sum / (double)sal_cnt) : st->max_salience;
-        double floor_sal = st->fw->salience_floor * st->max_salience;
-        double thresh = floor_sal > 0.0 ? floor_sal : mean_sal;
+        /* A declared zero floor admits every positive contribution. A prompt
+         * mean would silently raise it when an unrelated word is added. */
+        double thresh = st->fw->salience_floor * st->max_salience;
         Bits anchors = {0};
         for (int i = 0; i < st->nocc; i++)
-            if (st->composed[i] && st->salience[i] >= thresh) bit_set(&anchors, i);
+            if (st->composed[i] && st->salience[i] > 0.0 && st->salience[i] >= thresh) bit_set(&anchors, i);
         collect_spans(st, anchors);
     }
     return 0;
@@ -823,6 +820,7 @@ void resolve_prompt_langs(State *st, Field *fd){
 void state_free(State *st){
     if (!st) return;
     lp_free(st->lang);
+    lp_free(st->spans);
     lp_vec_free(&st->disc);
     lp_vec_free(&st->traj);
     lp_vec_free(&st->pass);

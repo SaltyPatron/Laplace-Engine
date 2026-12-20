@@ -103,12 +103,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     double T = now();
     if (req->temperature >= 0.0) fw.top_within = req->temperature;
     int max_emit_eff = req->max_emit > 0 ? req->max_emit : fw.emit;
-    if (max_emit_eff <= 0) max_emit_eff = 32;
-    if (req->envelope && req->envelope->max_tokens_out > 0 && (int)req->envelope->max_tokens_out < max_emit_eff)
+    if (max_emit_eff <= 0 && !is_ooda) {
+        snprintf(out->error, sizeof out->error, "turn: expected a positive firmware emission count");
+        out->exit_code = 2; return 2;
+    }
+    if (req->envelope && req->envelope->max_tokens_out > 0 && max_emit_eff > 0 && req->envelope->max_tokens_out < (uint32_t)max_emit_eff)
         max_emit_eff = (int)req->envelope->max_tokens_out;
     /* A row allowance measures actual work. It cannot imply a smaller
      * geometric neighbourhood, relation fan or walk width. */
-    if (req->envelope && req->envelope->max_hops > 0 && fw.hops > (int)req->envelope->max_hops)
+    if (req->envelope && req->envelope->max_hops > 0 && fw.hops > 0 && (uint32_t)fw.hops > req->envelope->max_hops)
         fw.hops = (int)req->envelope->max_hops;
 
     char err[512] = "";
@@ -316,7 +319,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int nb = 0;
         /* The same occurrence salience governs both passes, including
          * when the caller selects unlimited work for a scoped read. */
-        double sal_floor = (fw.salience_floor > 0.0 ? fw.salience_floor : fw.lambda) * st->max_salience;
+        double sal_floor = fw.salience_floor * st->max_salience;
         double mean_r0 = lp_mean_composed_role(st);
         int n_anchor = 0;
         for (int i = 0; i < st->nocc; i++) {
@@ -346,11 +349,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             if (st->has_occ_lower[i]) {
                 bool fresh; lp_idmap_put(uniq, &st->occ_lower[i], &fresh);
-                if (fresh) bocc[nb++] = -(1000 + i);
+                if (fresh) bocc[nb++] = -(case_slot_base(st) + i);
             }
         }
         for (int i = 0; i < st->nspans; i++) {
-            bool fresh; lp_idmap_put(uniq, &st->spans[i], &fresh);
+            bool fresh; lp_idmap_put(uniq, &st->spans[i].id, &fresh);
             if (fresh) bocc[nb++] = -3 - i;
         }
         {
@@ -1342,6 +1345,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         st->work.exhausted_reason = lp_work_exceeded(st->envelope, &st->work);
         disposition = "truncated: compute envelope exhausted";
     }
+    /* The receipt can retain diagnostic steps. A partially evaluated prefix
+     * must never become an answer, an attribution or learned testimony. */
+    if (st->work.truncated) {
+        if (st->work.exhausted_reason == LP_LIMIT_WALL_US)
+            disposition = "truncated: wall deadline exceeded";
+        else if (strncmp(disposition, "truncated:", 10))
+            disposition = "truncated: required evidence incomplete";
+        out_buf[0] = 0; outn = 0; nemit = 0;
+    }
     if (st->trace_out) fprintf(st->trace_out, "REALIZE    \"%s\"\n           %s\n", out_buf, disposition);
 
     {
@@ -1361,7 +1373,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         out->response_id=resp.id;
     }
 
-    if (!req->read_only && outn && (st->pg || conninfo)) {
+    if (st->work.truncated) {
+        if (st->trace_out) fprintf(st->trace_out, "WITNESS    incomplete turn, nothing admitted\n");
+        receipt_unwitnessed(req->receipt_out, NULL, 0, disposition);
+    } else if (!req->read_only && outn && (st->pg || conninfo)) {
         Ref lap = text_ref(CTX[0], (const uint8_t *)responder, strlen(responder));
         LoadStats ls = { 0 }; lp_id turn = { 0 };
         if (turn_witness(st->pg, conninfo, who, lap, handle, pr, resp, ordinal, &ls, &turn)) {

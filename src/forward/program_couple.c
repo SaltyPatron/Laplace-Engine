@@ -300,8 +300,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             key_to_occ[s] = -1;
             int o = of[s], occ = occ_of[o];
             if (occ >= 0 && occ < st->nocc) { key_to_occ[s] = occ; any_prompt_occ = 1; }
-            else if (occ <= -1000) {
-                int vo = -(occ + 1000);
+            else if (occ <= -case_slot_base(st)) {
+                int vo = -(occ + case_slot_base(st));
                 if (vo >= 0 && vo < st->nocc) { key_to_occ[s] = vo; any_prompt_occ = 1; }
             }
         }
@@ -355,17 +355,17 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         int s = h[i].src; if (s < 0 || s >= nk) continue;
         int o = of[s];
         int raw_occ = occ_of ? occ_of[o] : -1;
-        int is_case_var = (raw_occ <= -1000);
-        int occ = raw_occ >= 0 ? raw_occ : (is_case_var ? -(raw_occ + 1000) : -1);
+        int is_case_var = (raw_occ <= -case_slot_base(st));
+        int occ = raw_occ >= 0 ? raw_occ : (is_case_var ? -(raw_occ + case_slot_base(st)) : -1);
         if (occ >= st->nocc) occ = -1;
         int eff_kind = (raw_occ == -2) ? R_DISCOURSE : kind;
         Bits span_sup = { 0 };
         if (occ < 0 && raw_occ != -2) {
             if (raw_occ == -1 && occ_of && lp_id_eq(&keys[s], &st->prompt)) {
                 for (int j = 0; j < st->nocc; j++) if (st->composed[j]) bit_set(&span_sup, j);
-            } else if (raw_occ <= -3 && raw_occ > -1000) {
+            } else if (raw_occ <= -3 && raw_occ > -case_slot_base(st)) {
                 int si = -raw_occ - 3;
-                if (si >= 0 && si < st->nspans) span_sup = st->span_bits[si];
+                if (si >= 0 && si < st->nspans) span_sup = st->spans[si].support;
             }
         }
         double hop_keep = lp_clamp01(1.0 - fw->lambda);
@@ -576,10 +576,10 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 Bits span_sup = { 0 };
                 if (s >= hubs) {
                     span_sup = *(Bits *)lp_idmap_lookup(st->forms,&hk[s]);
-                } else if (raw_occ <= -1000) { occ = -raw_occ - 1000; is_case_var = 1; }
-                else if (raw_occ <= -3 && raw_occ > -1000) {
+                } else if (raw_occ <= -case_slot_base(st)) { occ = -raw_occ - case_slot_base(st); is_case_var = 1; }
+                else if (raw_occ <= -3 && raw_occ > -case_slot_base(st)) {
                     int si = -raw_occ - 3;
-                    if (si >= 0 && si < st->nspans) span_sup = st->span_bits[si];
+                    if (si >= 0 && si < st->nspans) span_sup = st->spans[si].support;
                     occ = -1;
                 }
                 int eff_kind = (raw_occ == -2) ? R_DISCOURSE : kind;

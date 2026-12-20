@@ -194,8 +194,12 @@ static void test_predicate_policy(void){
     state->nocc=0; state->composed[0]=0; state->role[0]=0;
     lp_envelope local=lp_default_turn_envelope();
     assert(!local.max_db_probes && !local.max_rows_scanned);
+    assert(!local.max_wall_us && !local.max_hops && !local.max_tokens_out && !local.max_bytes_alloc);
+    lp_work_counters elapsed = { .wall_us = UINT64_MAX, .hops = 5 };
+    assert(lp_work_exceeded(&local, &elapsed) == LP_LIMIT_NONE);
     lp_envelope explicit_budget=lp_envelope_preset(LP_ENVELOPE_STANDARD);
     assert(explicit_budget.max_db_probes && explicit_budget.max_rows_scanned);
+    assert(lp_work_exceeded(&explicit_budget, &elapsed) == LP_LIMIT_WALL_US);
     const char *labels[] = { "nsubj", "iobj", "obj", "Agent", "Theme", "Recipient" };
     lp_id v[3] = {
         lp_text_decompose(text, (const uint8_t *)"subject", 7, NULL, NULL).id,
@@ -839,6 +843,13 @@ static int test_abi_export_scope(const AbiVtable *abi){
     assert(strncmp(response.disposition, "truncated:", 10) == 0);
     abi->turn_free(&response);
     puts("[PASS] Deadline before first emission returns no text, steps or shares");
+    short_env = (lp_envelope){ .preset = LP_ENVELOPE_STANDARD, .max_db_probes = 1 };
+    response = (LpEngineTurnResponse){0};
+    assert(abi->turn(h, &brief, &response) == 0);
+    assert(response.work.truncated && response.work.exhausted_reason == LP_LIMIT_DB_PROBES);
+    assert(!response.text_len && !response.nsteps && !response.nshares);
+    assert(strncmp(response.disposition, "truncated:", 10) == 0);
+    abi->turn_free(&response);
     const char *label = "test-unadmitted-export-scope";
     lp_id missing = text_ref(CTX[0], (const uint8_t *)label, strlen(label)).id;
     LpEngineAuthorityScope scope = { .witnesses=&missing, .nwitnesses=1, .scoped=1,
