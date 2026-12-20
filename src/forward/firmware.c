@@ -7,6 +7,8 @@
 #include "laplace/os.h"
 #include "laplace/highway.h"
 #include <stdarg.h>
+#include <math.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,7 +63,7 @@ static int parse_number(const char *path, int line, const char *tok, double *out
     if (!v) return fw_fail(err, err_cap, 2, "%s:%d: %s N\n", path, line, tok);
     char *e_ = NULL;
     double d_ = strtod(v, &e_);
-    if (*e_) return fw_fail(err, err_cap, 2, "%s:%d: %s is not a number\n", path, line, v);
+    if (*e_ || !isfinite(d_)) return fw_fail(err, err_cap, 2, "%s:%d: %s is not a number\n", path, line, v);
     *out = d_;
     return 0;
 }
@@ -114,8 +116,16 @@ static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap,
         #define NUM(dst) do { rc = parse_number(file_path, line, tok, &nv, err, err_cap); if (rc) goto done; (dst) = nv; } while (0)
         if (!strcmp(tok, "k")) NUM(fw.k);
         else if (!strcmp(tok, "lambda")) NUM(fw.lambda);
-        else if (!strcmp(tok, "fan")) { NUM(nv); fw.fan = (int)nv; }
-        else if (!strcmp(tok, "hops")) { NUM(nv); fw.hops = (int)nv; }
+        else if (!strcmp(tok, "fan")) {
+            NUM(nv);
+            if (nv < 1 || nv > INT_MAX || nv != (int)nv) rc = fw_fail(err, err_cap, 2, "%s:%d: fan requires a positive integer within the reader range\n", fw.path, line);
+            else fw.fan = (int)nv;
+        }
+        else if (!strcmp(tok, "hops")) {
+            NUM(nv);
+            if (nv < 0 || nv > INT_MAX || nv != (int)nv) rc = fw_fail(err, err_cap, 2, "%s:%d: hops requires a nonnegative integer within the reader range\n", fw.path, line);
+            else fw.hops = (int)nv;
+        }
         else if (!strcmp(tok, "fact")) NUM(fw.fact);
         else if (!strcmp(tok, "emit")) { NUM(nv); fw.emit = (int)nv; }
         else if (!strcmp(tok, "enough")) { NUM(fw.enough); if (fw.enough < 0 || fw.enough > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: enough is between 0 and 1\n", fw.path, line); }
@@ -265,7 +275,15 @@ static int firmware_parse_file(const char *file_path, int op, Firmware *fw_heap,
             else { snprintf(fw.usages[0], 96, "%s", a_); snprintf(fw.usages[1], 96, "%s", b_); }
         } else if (!strcmp(tok, "equivalent") && (in == FW_TRANSLATE || in == FW_PULL)) {
             char *nm; int k_ = 0;
-            while (k_ < 5 && (nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') snprintf(fw.equiv[k_++], 96, "%s", nm);
+            /* Reject declarations outside the firmware representation. A prefix
+             * would change which languages resolve without an error. */
+            while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
+                if (k_ >= FW_NAMES + 1 || strlen(nm) >= sizeof fw.equiv[0]) {
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent exceeds firmware name count or width\n", fw.path, line);
+                    goto done;
+                }
+                strcpy(fw.equiv[k_++], nm);
+            }
             if (k_ < 2) rc = fw_fail(err, err_cap, 2, "%s:%d: equivalent RECIPE NAME...\n", fw.path, line);
             else fw.nequiv = k_ - 1;
         } else if ((!strcmp(tok, "up") || !strcmp(tok, "language")) && in == FW_TRANSLATE) {

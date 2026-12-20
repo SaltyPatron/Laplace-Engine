@@ -52,7 +52,7 @@ typedef struct {
     char weigh_name[FW_WEIGHS][96]; double weigh[FW_WEIGHS]; int nweigh;
     char role_by[96], role_name[FW_WEIGHS][96]; double role[FW_WEIGHS]; int nrole;      /* how hard a word pulls, by what is attested of it under role_by (its part of speech) */
     char chain[FW_ALTS][FW_CHAIN][96]; int nchain[FW_ALTS], nalt;                                             /* the relations a pull follows from the word that pulls hardest, in order */
-    char lexical[4][96], gloss[2][96], equiv[5][96], usages[2][96]; int nequiv;                                                                         /* translation: the recipe, the thing it names a lexicalization, and its parts that are the language and the concept; the recipe and the part whose relation says what is shown of a concept; the recipe and the part whose relation states how often a sense is observed (usages, pull.c) */
+    char lexical[4][96], gloss[2][96], equiv[FW_NAMES + 1][96], usages[2][96]; int nequiv;                                                                         /* translation: the recipe, the thing it names a lexicalization, and its parts that are the language and the concept; the recipe and the part whose relation says what is shown of a concept; the recipe and the part whose relation states how often a sense is observed (usages, pull.c) */
     char up[FW_CHAIN][96]; int nup; char language[2][96];
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
     char activity[FW_CHAIN][96]; int nactivity;
@@ -67,7 +67,7 @@ Firmware firmware_for(const char *path, int op);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
 const Firmware *firmware_ids(Firmware *);            /* the firmware's names as entities: computed the first time they are asked, once a pass */
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap);
-typedef struct { lp_id sense, gloss, eq[4]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
+typedef struct { lp_id sense, gloss, eq[FW_NAMES]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
 int lexicalization_of(lp_text *, const Firmware *, Lexicalization *);
 const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id);
 void firmware_say(const Firmware *, int op);

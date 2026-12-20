@@ -7,8 +7,14 @@
 #
 #   k N                        how far below its rating a standing must still hold, in deviations
 #   lambda N                   the tax on another hop
-#   fan N                      how many claims that hold an entity are read; one that holds more is reached, not crossed
-#   hops N                     how many hops a chain may run
+#   fan N                      positive integer. In hop, return up to N claims after refusals and ranking.
+#                              In degrees, expand the best N eligible strands per origin. In translate,
+#                              select N distinct source concepts by usage, position and standing, then up
+#                              to N distinct words per concept and target by standing. Language equivalence
+#                              is transitive. The CLI reports overflow. -n can request fewer results.
+#   hops N                     maximum number of edges in the search. Each step crosses a witnessed strand.
+#                              Both controls define a restricted search. A deeper or wider search can find
+#                              other paths. Neither control certifies the unrestricted optimum.
 #   top always | within N      whether the top of a set is taken every time, or how near a tie has to be before
 #                              another strand can be taken (the temperature of that choice)
 #   refuse predicate NAME...   kinds of strand refused before they are scored
