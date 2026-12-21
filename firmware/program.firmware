@@ -175,6 +175,12 @@ for pull
   property * "original language" * "named entity" * proper * "numeric value"
   property * "missing word after" * promoted * "metalinguistic mention"
   property * depictive * resultative * exclamative * "temporal adjunct"
+  # The ordered annotation axes use their own identifiers. An assignment
+  # to an axis does not link all tokens that share its value.
+  property * upos * deprel * "enhanced dependencies" * "empty nodes"
+  # Predicate Matrix records measures of the sense or concept.
+  property * "MCR base concept flag" * "WordNet sense frequency" * "WordNet synset relation count"
+  property * ontology * lexname * "thematic role"
   # Frame numbers and Unihan stroke measures can be read on their
   # subjects. Sharing their decimal spelling supplies no other claim.
   property ili "verb frame" * "radical-stroke count" * "total strokes" * "alternate total strokes"
