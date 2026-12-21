@@ -170,6 +170,11 @@ for pull
   # WN-LMF Count assigns a corpus frequency. Both kinds of value remain
   # readable without continuing through every subject with that value.
   property * "suppress script" * "used with" * language * "count of usages"
+  # Directed token annotations in conllu.recipe. Their recorded values
+  # answer questions about the token. Sharing one does not bind subjects.
+  property * "original language" * "named entity" * proper * "numeric value"
+  property * "missing word after" * promoted * "metalinguistic mention"
+  property * depictive * resultative * exclamative * "temporal adjunct"
   # Frame numbers and Unihan stroke measures can be read on their
   # subjects. Sharing their decimal spelling supplies no other claim.
   property ili "verb frame" * "radical-stroke count" * "total strokes" * "alternate total strokes"

@@ -704,14 +704,17 @@ static void json_str_list(const char *key, char (*items)[96], int n){
 
 int cmd_firmware(int argc, char **argv){
     const char *path = NULL, *operation = "pull";
+    const char *routes = NULL;
     int want_json = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag="--firmware", .kind='s', .at=&path },
         { .flag="--operation", .kind='s', .at=&operation },
+        { .flag="--routes", .kind='s', .at=&routes },
         { .flag="--json", .kind='b', .at=&want_json }, { 0 } });
     (void)want_json;
     int op = 0; while (op < FW_OPS && strcmp(OPS[op], operation)) op++;
-    if (a != argc || op == FW_OPS) { fprintf(stderr, "usage: laplace firmware [--firmware FILE] [--operation hop|search|translate|follows|pull] [--json]\n"); return 2; }
+    if (a != argc || op == FW_OPS || (routes && op != FW_PULL)) { fprintf(stderr, "usage: laplace firmware [--firmware FILE] [--operation hop|search|translate|follows|pull] [--routes FILE (pull only)] [--json]\n"); return 2; }
     Firmware fw = firmware_for(path, op); tier0_open(NULL); firmware_ids(&fw);
+    if (routes && firmware_routes(&fw,routes)) return 1;
     static const char *const SHAPES[] = { "frechet", "outliers", "dtw", "edr" };
     static const char *const TIES[] = { "first", "draw", "ask" };
     char fid[33]; lp_id_hex(&fw.id.image_id, fid);

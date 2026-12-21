@@ -1,0 +1,84 @@
+/* Compile the pull image's continuation selectors once on the client.
+ * Each section is a projection (selector, firmware) -> selector. Typed
+ * sections retain the subject domain and the logical axis ordinal. */
+#include "query.h"
+#include "laplace/perfcache.h"
+#include <stdio.h>
+#include <string.h>
+
+typedef struct { lp_section desc; lp_idmap *ids; } RouteSet;
+
+static lp_idmap *section(RouteSet *sets, size_t *n, const char *name)
+{
+    for (size_t i=0;i<*n;i++)
+        if (!strcmp(sets[i].desc.name,name)) return sets[i].ids;
+    RouteSet *set=&sets[(*n)++];
+    strcpy(set->desc.name,name);
+    set->desc.kind=LP_PERFCACHE_PAIRS;
+    return set->ids=lp_idmap_new();
+}
+
+static int compare_pair(const void *a,const void *b) { return memcmp(a,b,sizeof(lp_id)); }
+
+int firmware_routes(const Firmware *fw, const char *path)
+{
+    const lp_highway *hw=lp_highway_map(NULL);
+    if (!hw || !fw->id.ready) { fputs("routes require resolved firmware and highway\n",stderr); return 1; }
+    RouteSet sets[FW_NAMES/2+3]={0};
+    size_t n=0;
+    lp_idmap *local=section(sets,&n,"local");
+    lp_idmap *only=section(sets,&n,"only");
+    lp_idmap *internal=section(sets,&n,"internal");
+    for (int i=0;i<fw->nrefuse_predicate;i++) lp_idmap_put(local,&fw->id.refuse[i],NULL);
+    for (int i=0;i<fw->nlateral_relation;i++) lp_idmap_put(local,&fw->id.lateral[i],NULL);
+    for (int i=0;i<fw->nonly_predicate;i++) lp_idmap_put(only,&fw->id.only[i],NULL);
+    for (int i=0;i<fw->ninternal_bank;i++) {
+        const lp_bank *bank=lp_highway_bank(hw,fw->internal_bank[i]);
+        if (!bank) goto invalid;
+        for (uint32_t j=0;j<bank->list->count;j++)
+            lp_idmap_put(internal,&lp_highway_at(hw,bank->list,j)->id,NULL);
+    }
+    for (int i=0;i<fw->nproperty/2;i++) {
+        const lp_list *axis=fw->slot[i].axis;
+        const char *domain=fw->slot[i].any_subject ? "*" : fw->slot[i].subjects->name;
+        char key[sizeof(sets[0].desc.name)];
+        int len=snprintf(key,sizeof key,"%c/%zu/%s",axis?'a':fw->slot[i].binary?'b':'p',
+                         fw->slot[i].position,domain);
+        if (len<0 || (size_t)len>=sizeof key) goto invalid;
+        lp_idmap *ids=section(sets,&n,key);
+        if (!axis) lp_idmap_put(ids,&fw->slot[i].predicate,NULL);
+        else for (uint32_t j=0;j<axis->count;j++)
+            lp_idmap_put(ids,&lp_highway_at(hw,axis,j)->id,NULL);
+    }
+    lp_section sections[FW_NAMES/2+4]={0};
+    size_t count=1;
+    for (size_t k=0;k<n;k++) count+=lp_idmap_count(sets[k].ids);
+    lp_pair *pairs=lp_alloc(count*sizeof(*pairs));
+    size_t at=0;
+    for (size_t k=0;k<n;k++) {
+        sections[k]=sets[k].desc;
+        size_t start=at;
+        for (size_t j=0;j<lp_idmap_count(sets[k].ids);j++) {
+            lp_id id=*lp_idmap_key(sets[k].ids,j);
+            pairs[at++]=(lp_pair){id,fw->id.image_id,id};
+        }
+        sections[k].count=(uint32_t)(at-start);
+        lp_sort(pairs+start,at-start,sizeof(lp_pair),compare_pair);
+        lp_idmap_free(sets[k].ids);
+    }
+    uint8_t depends[32],fingerprint[32];
+    lp_tier0_fingerprint(T0,depends);
+    lp_highway_fingerprint(hw,fingerprint);
+    sections[n]=(lp_section){"binding",LP_PERFCACHE_PAIRS,0,1,0};
+    memcpy(pairs[at].a.b,fingerprint,16);
+    memcpy(pairs[at].b.b,fingerprint+16,16);
+    pairs[at].c=fw->id.image_id;
+    bool ok=lp_perfcache_write(path,"pull-routes-v1",depends,sections,n+1,NULL,0,pairs,count,NULL);
+    lp_free(pairs);
+    if (!ok) perror(path);
+    return ok?0:1;
+invalid:
+    for (size_t k=0;k<n;k++) lp_idmap_free(sets[k].ids);
+    fputs("cannot encode firmware route selector\n",stderr);
+    return 1;
+}

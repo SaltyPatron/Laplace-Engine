@@ -70,6 +70,7 @@ typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t match
 typedef struct { lp_rating r; int64_t matches; lp_id claim; } ClaimStanding;
 const char *firmware_path(void);                     /* LAPLACE_FIRMWARE, or firmware/program.firmware beside the recipes */
 Firmware firmware_for(const char *path, int op);
+int firmware_routes(const Firmware *fw, const char *path);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
 const Firmware *firmware_ids(Firmware *);            /* the firmware's names as entities: computed the first time they are asked, once a pass */
 int firmware_relation_id(lp_text *,const char *,const char *,lp_id *,char *,size_t);

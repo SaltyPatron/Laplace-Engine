@@ -30,6 +30,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/pull_degrees.c
     src/forward/degrees.c
     src/forward/firmware.c
+    src/forward/firmware_routes.c
     src/forward/internal_firmware.c
     src/forward/program_apply.c
     src/forward/forward.c
