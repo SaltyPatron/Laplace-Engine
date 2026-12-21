@@ -128,39 +128,52 @@ static void ooda_embed_ast_feature(const char *src, size_t len, const char *lang
     free(nodes); free(sb); free(eb);
 }
 
-static void collect_ts_nodes(TSNode node, const char *src, size_t src_len, int depth,
-                             uint32_t parent_sb, uint32_t parent_eb,
-                             Ref **nodes, uint32_t **starts, uint32_t **ends, size_t *n, size_t *cap){
-    if (ts_node_is_null(node) || depth > 12 || *n >= 128) return;
-    uint32_t sb = ts_node_start_byte(node), eb = ts_node_end_byte(node);
-    const char *tp = ts_node_type(node);
-    if (is_comment_node_type(tp)) return;
-    if (eb > sb && eb <= src_len && depth > 0) {
-        int is_err = ts_node_is_error(node) || ts_node_is_missing(node);
-        int same_span = (sb == parent_sb && eb == parent_eb);
-        int keep = is_err || (ts_node_is_named(node) && !same_span);
-        if (keep) {
-            if (*n == *cap) {
-                *cap = *cap ? *cap * 2 : 32;
-                *nodes = xrealloc(*nodes, *cap * sizeof(Ref));
-                *starts = xrealloc(*starts, *cap * sizeof(uint32_t));
-                *ends = xrealloc(*ends, *cap * sizeof(uint32_t));
+/* Tree-sitter addresses source spans in uint32_t bytes. The cursor carries
+ * the traversal stack, so neither nesting nor sibling count selects nodes. */
+static void collect_ts_nodes(TSNode root, const char *src, size_t len,
+                             Ref **nodes, uint32_t **starts, uint32_t **ends,
+                             size_t *n, size_t *cap){
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    typedef struct { uint32_t sb, eb; } Span;
+    lp_vec(Span) ancestors = {0};
+    for (;;) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        if (!is_comment_node_type(ts_node_type(node))) {
+            uint32_t sb = ts_node_start_byte(node), eb = ts_node_end_byte(node);
+            if (ancestors.n && eb > sb && eb <= len) {
+                Span parent = ancestors.v[ancestors.n - 1];
+                if (ts_node_is_error(node) || ts_node_is_missing(node) ||
+                    (ts_node_is_named(node) && (sb != parent.sb || eb != parent.eb))) {
+                    if (*n == *cap) {
+                        *cap = *cap ? *cap * 2 : 32;
+                        *nodes = xrealloc(*nodes, *cap * sizeof(Ref));
+                        *starts = xrealloc(*starts, *cap * sizeof(uint32_t));
+                        *ends = xrealloc(*ends, *cap * sizeof(uint32_t));
+                    }
+                    (*nodes)[*n] = text_ref(CTX[0], (const uint8_t *)(src + sb), (size_t)(eb - sb));
+                    (*starts)[*n] = sb;
+                    (*ends)[*n] = eb;
+                    (*n)++;
+                }
             }
-            (*nodes)[*n] = text_ref(CTX[0], (const uint8_t *)(src + sb), (size_t)(eb - sb));
-            (*starts)[*n] = sb;
-            (*ends)[*n] = eb;
-            (*n)++;
+            if (ts_tree_cursor_goto_first_child(&cursor)) {
+                lp_push(&ancestors, ((Span){sb, eb}));
+                continue;
+            }
+        }
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) goto done;
+            ancestors.n--;
         }
     }
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc && *n < 128; i++) {
-        collect_ts_nodes(ts_node_child(node, i), src, src_len, depth + 1, sb, eb, nodes, starts, ends, n, cap);
-    }
+done:
+    lp_vec_free(&ancestors);
+    ts_tree_cursor_delete(&cursor);
 }
 
 int lp_ooda_decompose_ast(const char *src, size_t len, const char *lang,
                           Ref *root_out, Ref **nodes_out, uint32_t **starts_out, uint32_t **ends_out, size_t *count_out){
-    if (!src || !root_out || !nodes_out || !starts_out || !ends_out || !count_out) return 1;
+    if (len > UINT32_MAX || !src || !root_out || !nodes_out || !starts_out || !ends_out || !count_out) return 1;
     tier0_open(NULL); table_init(); ctx_open(1);
 
     Ref *nodes = NULL; uint32_t *starts = NULL, *ends = NULL; size_t n = 0, cap = 0;
@@ -169,12 +182,12 @@ int lp_ooda_decompose_ast(const char *src, size_t len, const char *lang,
     TSTree *tree = ps ? ts_parser_parse_string(ps, NULL, src, (uint32_t)len) : NULL;
     if (tree) {
         TSNode root = ts_tree_root_node(tree);
-        collect_ts_nodes(root, src, len, 0, UINT32_MAX, UINT32_MAX, &nodes, &starts, &ends, &n, &cap);
+        collect_ts_nodes(root, src, len, &nodes, &starts, &ends, &n, &cap);
         ts_tree_delete(tree);
     }
     if (n == 0 && len > 0) {
         size_t pos = 0;
-        while (pos < len && n < 128) {
+        while (pos < len) {
             while (pos < len && (src[pos] == '\n' || src[pos] == '\r')) pos++;
             if (pos >= len) break;
             size_t end = pos;
@@ -203,57 +216,60 @@ int lp_ooda_decompose_ast(const char *src, size_t len, const char *lang,
     return 0;
 }
 
-static int parse_verify_argv(const char *cmd, char *buf, size_t cap, char *argv[64]){
-    if (!cmd || !*cmd) return 0;
-    snprintf(buf, cap, "%s", cmd);
-    int argc = 0; char *p = buf;
-    while (*p && argc < 63) {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+typedef lp_vec(char *) VerifyArgs;
+
+/* The verifier must see the full argument vector. An unterminated quote
+ * is an invalid invocation and cannot testify about a source program. */
+static int parse_verify_argv(char *cmd, VerifyArgs *args){
+    char *p = cmd;
+    while (*p) {
+        while (isspace((unsigned char)*p)) p++;
         if (!*p) break;
-        if (*p == '"' || *p == '\'') {
-            char q = *p++;
-            argv[argc++] = p;
-            while (*p && *p != q) p++;
-            if (*p) *p++ = 0;
-        } else {
-            argv[argc++] = p;
-            while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
-            if (*p) *p++ = 0;
+        char *word = p, *w = p, quote = 0;
+        while (*p && (quote || !isspace((unsigned char)*p))) {
+            if (quote && *p == quote) { quote = 0; p++; }
+            else if (!quote && (*p == '"' || *p == '\'')) quote = *p++;
+            else *w++ = *p++;
         }
+        if (quote) return 0;
+        if (*p) p++;
+        *w = 0;
+        lp_push(args, word);
     }
-    argv[argc] = NULL;
-    return argc;
+    lp_push(args, NULL);
+    return args->n > 1;
 }
 
-static int resolve_exe_on_path(const char *exe, char *out, size_t cap){
-    if (!exe || !*exe || !out || !cap) return 0;
+static char *resolve_exe_on_path(const char *exe){
+    if (!exe || !*exe) return NULL;
     if (strchr(exe, '/') || strchr(exe, '\\')) {
-        snprintf(out, cap, "%s", exe);
-        os_slashes(out);
-        return os_exists(out) && !os_is_dir(out);
+        if (!os_exists(exe) || os_is_dir(exe)) return NULL;
+        return strdup(exe);
     }
-    const char *path_env = getenv("PATH");
-    if (!path_env || !*path_env) return 0;
-    char sep = strchr(path_env, ';') ? ';' : ':';
-    const char *p = path_env;
+    const char *p = getenv("PATH");
+    if (!p || !*p) return NULL;
+    char separator = strchr(p, ';') ? ';' : ':';
     while (*p) {
-        const char *q = strchr(p, sep);
-        size_t dlen = q ? (size_t)(q - p) : strlen(p);
-        if (dlen > 0 && dlen + strlen(exe) + 6 < cap) {
-            memcpy(out, p, dlen);
-            if (out[dlen - 1] != '/' && out[dlen - 1] != '\\') out[dlen++] = '/';
-            snprintf(out + dlen, cap - dlen, "%s", exe);
-            os_slashes(out);
-            if (os_exists(out) && !os_is_dir(out)) return 1;
+        const char *q = strchr(p, separator);
+        size_t len = q ? (size_t)(q - p) : strlen(p);
+        if (len) {
+            char *path = malloc(len + strlen(exe) + sizeof("/.exe"));
+            if (!path) return NULL;
+            memcpy(path, p, len);
+            if (p[len-1] != '/' && p[len-1] != '\\') path[len++] = '/';
+            strcpy(path + len, exe);
+            os_slashes(path);
+            if (os_exists(path) && !os_is_dir(path)) return path;
             if (!strstr(exe, ".exe")) {
-                snprintf(out + dlen, cap - dlen, "%s.exe", exe);
-                os_slashes(out);
-                if (os_exists(out) && !os_is_dir(out)) return 1;
+                strcat(path, ".exe");
+                if (os_exists(path) && !os_is_dir(path)) return path;
             }
+            free(path);
         }
-        p = q ? q + 1 : p + dlen;
+        if (!q) break;
+        p = q + 1;
     }
-    return 0;
+    return NULL;
 }
 
 /* Parse 1-based line and optional 1-based column from compiler diagnostic log. */
@@ -369,7 +385,7 @@ static int find_first_missing_token(TSNode node, uint32_t *byte_out, const char 
     return 0;
 }
 
-static void find_unclosed_delimiter_cst(TSNode node, const char *src, size_t len, char *stack, int *sp, int cap){
+static void find_unclosed_delimiter_cst(TSNode node, const char *src, size_t len, lp_buf *stack){
     if (ts_node_is_null(node)) return;
     const char *tp = ts_node_type(node);
     if (is_string_or_comment_type(tp)) return;
@@ -379,16 +395,16 @@ static void find_unclosed_delimiter_cst(TSNode node, const char *src, size_t len
         if (eb == sb + 1 && eb <= len) {
             char ch = src[sb];
             if (ch == '(' || ch == '{' || ch == '[') {
-                if (*sp < cap) stack[(*sp)++] = ch;
+                lp_buf_byte(stack, (uint8_t)ch);
             } else if (ch == ')' || ch == '}' || ch == ']') {
                 char want = (ch == ')') ? '(' : (ch == '}') ? '{' : '[';
-                if (*sp > 0 && stack[*sp - 1] == want) (*sp)--;
+                if (stack->n && stack->b[stack->n - 1] == (uint8_t)want) stack->n--;
             }
         }
         return;
     }
     for (uint32_t i = 0; i < nc; i++) {
-        find_unclosed_delimiter_cst(ts_node_child(node, i), src, len, stack, sp, cap);
+        find_unclosed_delimiter_cst(ts_node_child(node, i), src, len, stack);
     }
 }
 
@@ -408,31 +424,27 @@ static int candidate_is_new_and_valid(const char *cand, size_t cand_len, const c
     return 1;
 }
 
-static void record_decl_ident(const char *src, size_t len, uint32_t sb, uint32_t eb, int is_fn,
-                              char decls[128][64], int decl_is_fn[128], int *ndecls){
-    if (*ndecls >= 128 || eb <= sb || eb > len) return;
-    size_t n = (size_t)(eb - sb);
-    if (n == 0 || n >= 64) return;
-    for (int i = 0; i < *ndecls; i++) {
-        if (strlen(decls[i]) == n && memcmp(decls[i], src + sb, n) == 0) {
-            if (is_fn) decl_is_fn[i] = 1;
-            return;
-        }
-    }
-    memcpy(decls[*ndecls], src + sb, n);
-    decls[*ndecls][n] = 0;
-    decl_is_fn[*ndecls] = is_fn ? 1 : 0;
-    (*ndecls)++;
+/* A declaration is indexed by its complete source bytes. A use is an
+ * occurrence and must retain its own span even when the name repeats. */
+typedef struct { char *name; uint32_t start, end; int callee; } SymbolUse;
+typedef lp_vec(SymbolUse) SymbolUses;
+
+static void record_decl_ident(const char *src, size_t len, uint32_t sb, uint32_t eb,
+                              int is_fn, lp_strmap *decls){
+    if (eb <= sb || eb > len) return;
+    bool fresh;
+    int *kind = lp_strmap_get(decls, src + sb, eb - sb, &fresh);
+    if (fresh || is_fn) *kind = is_fn;
 }
 
 static void collect_ast_declared_idents(TSNode node, const char *src, size_t len, int in_decl, int in_fn_decl,
-                                        char decls[128][64], int decl_is_fn[128], int *ndecls){
-    if (ts_node_is_null(node) || *ndecls >= 128) return;
+                                        lp_strmap *decls){
+    if (ts_node_is_null(node)) return;
     const char *tp = ts_node_type(node);
     if (!tp || is_comment_node_type(tp)) return;
     if (is_ident_node_type(tp) && in_decl) {
         if (!strcmp(tp, "type_identifier") && in_decl < 2) return;
-        record_decl_ident(src, len, ts_node_start_byte(node), ts_node_end_byte(node), in_fn_decl, decls, decl_is_fn, ndecls);
+        record_decl_ident(src, len, ts_node_start_byte(node), ts_node_end_byte(node), in_fn_decl, decls);
         return;
     }
     if (!strcmp(tp, "compound_statement") || !strcmp(tp, "block") ||
@@ -444,8 +456,8 @@ static void collect_ast_declared_idents(TSNode node, const char *src, size_t len
         TSNode d = ts_node_child_by_field_name(node, "declarator", 10);
         if (ts_node_is_null(d)) d = ts_node_child_by_field_name(node, "name", 4);
         TSNode v = ts_node_child_by_field_name(node, "value", 5);
-        if (!ts_node_is_null(d)) collect_ast_declared_idents(d, src, len, 1, in_fn_decl, decls, decl_is_fn, ndecls);
-        if (!ts_node_is_null(v)) collect_ast_declared_idents(v, src, len, 0, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(d)) collect_ast_declared_idents(d, src, len, 1, in_fn_decl, decls);
+        if (!ts_node_is_null(v)) collect_ast_declared_idents(v, src, len, 0, 0, decls);
         return;
     }
     if (!strcmp(tp, "assignment") || !strcmp(tp, "let_declaration")) {
@@ -453,28 +465,28 @@ static void collect_ast_declared_idents(TSNode node, const char *src, size_t len
         if (ts_node_is_null(lhs)) lhs = ts_node_child_by_field_name(node, "pattern", 7);
         TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
         if (ts_node_is_null(rhs)) rhs = ts_node_child_by_field_name(node, "value", 5);
-        if (!ts_node_is_null(lhs)) collect_ast_declared_idents(lhs, src, len, 1, 0, decls, decl_is_fn, ndecls);
-        if (!ts_node_is_null(rhs)) collect_ast_declared_idents(rhs, src, len, 0, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(lhs)) collect_ast_declared_idents(lhs, src, len, 1, 0, decls);
+        if (!ts_node_is_null(rhs)) collect_ast_declared_idents(rhs, src, len, 0, 0, decls);
         return;
     }
     if (!strcmp(tp, "preproc_def")) {
         TSNode nm = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 1, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 1, 0, decls);
         return;
     }
     if (!strcmp(tp, "function_definition") || !strcmp(tp, "function_item") ||
         !strcmp(tp, "function_declaration") || !strcmp(tp, "method_declaration") ||
         !strcmp(tp, "method_definition")) {
         TSNode nm = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 1, 1, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 1, 1, decls);
     }
     int next_decl = in_decl;
     int next_fn = in_fn_decl;
     if (!strcmp(tp, "function_declarator")) {
         TSNode fn = ts_node_child_by_field_name(node, "declarator", 10);
         TSNode pl = ts_node_child_by_field_name(node, "parameters", 10);
-        if (!ts_node_is_null(fn)) collect_ast_declared_idents(fn, src, len, 1, 1, decls, decl_is_fn, ndecls);
-        if (!ts_node_is_null(pl)) collect_ast_declared_idents(pl, src, len, 0, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(fn)) collect_ast_declared_idents(fn, src, len, 1, 1, decls);
+        if (!ts_node_is_null(pl)) collect_ast_declared_idents(pl, src, len, 0, 0, decls);
         return;
     }
     if (!strcmp(tp, "type_definition") || !strcmp(tp, "class_declaration") || !strcmp(tp, "interface_declaration")) {
@@ -483,16 +495,16 @@ static void collect_ast_declared_idents(TSNode node, const char *src, size_t len
     } else if ((!strcmp(tp, "struct_specifier") || !strcmp(tp, "enum_specifier") || !strcmp(tp, "union_specifier")) &&
                !ts_node_is_null(ts_node_child_by_field_name(node, "body", 4))) {
         TSNode nm = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 2, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(nm)) collect_ast_declared_idents(nm, src, len, 2, 0, decls);
         TSNode bd = ts_node_child_by_field_name(node, "body", 4);
-        if (!ts_node_is_null(bd)) collect_ast_declared_idents(bd, src, len, 0, 0, decls, decl_is_fn, ndecls);
+        if (!ts_node_is_null(bd)) collect_ast_declared_idents(bd, src, len, 0, 0, decls);
         return;
     } else if (!strcmp(tp, "parameter_declaration") || !strcmp(tp, "field_declaration") || !strcmp(tp, "declaration")) {
         uint32_t nc_d = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc_d && *ndecls < 128; i++) {
+        for (uint32_t i = 0; i < nc_d; i++) {
             const char *fnm = ts_node_field_name_for_child(node, i);
             int child_decl = (fnm && !strcmp(fnm, "type")) ? 0 : 1;
-            collect_ast_declared_idents(ts_node_child(node, i), src, len, child_decl, 0, decls, decl_is_fn, ndecls);
+            collect_ast_declared_idents(ts_node_child(node, i), src, len, child_decl, 0, decls);
         }
         return;
     } else if (!strcmp(tp, "parameter") || !strcmp(tp, "typed_parameter") ||
@@ -501,56 +513,58 @@ static void collect_ast_declared_idents(TSNode node, const char *src, size_t len
         next_fn = 0;
     }
     uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc && *ndecls < 128; i++) {
-        collect_ast_declared_idents(ts_node_child(node, i), src, len, next_decl, next_fn, decls, decl_is_fn, ndecls);
+    for (uint32_t i = 0; i < nc; i++) {
+        collect_ast_declared_idents(ts_node_child(node, i), src, len, next_decl, next_fn, decls);
     }
 }
 
 static void collect_span_idents(TSNode node, const char *src, size_t len, uint32_t sb, uint32_t eb, int is_callee,
-                                char names[32][64], uint32_t starts[32], uint32_t ends[32], int callee_flags[32], int *n){
-    if (ts_node_is_null(node) || *n >= 32) return;
+                                SymbolUses *uses){
+    if (ts_node_is_null(node)) return;
     uint32_t nsb = ts_node_start_byte(node), neb = ts_node_end_byte(node);
     if (neb <= sb || nsb >= eb) return;
     const char *tp = ts_node_type(node);
-    if (is_ident_node_type(tp) && neb > nsb && neb <= len && (neb - nsb) < 64) {
-        size_t idlen = (size_t)(neb - nsb);
-        memcpy(names[*n], src + nsb, idlen);
-        names[*n][idlen] = 0;
-        starts[*n] = nsb;
-        ends[*n] = neb;
-        callee_flags[*n] = is_callee ? 1 : 0;
-        (*n)++;
+    if (is_ident_node_type(tp) && neb > nsb && neb <= len) {
+        size_t size = neb - nsb;
+        char *name = lp_alloc(size + 1);
+        memcpy(name, src + nsb, size);
+        name[size] = 0;
+        lp_push(uses, ((SymbolUse){name, nsb, neb, is_callee}));
         return;
     }
     if (tp && (!strcmp(tp, "call_expression") || !strcmp(tp, "call") || !strcmp(tp, "invocation_expression"))) {
         TSNode fn = ts_node_child_by_field_name(node, "function", 8);
         TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-        if (!ts_node_is_null(fn)) collect_span_idents(fn, src, len, sb, eb, 1, names, starts, ends, callee_flags, n);
-        if (!ts_node_is_null(args)) collect_span_idents(args, src, len, sb, eb, 0, names, starts, ends, callee_flags, n);
+        if (!ts_node_is_null(fn)) collect_span_idents(fn, src, len, sb, eb, 1, uses);
+        if (!ts_node_is_null(args)) collect_span_idents(args, src, len, sb, eb, 0, uses);
         return;
     }
     uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc && *n < 32; i++) {
-        collect_span_idents(ts_node_child(node, i), src, len, sb, eb, 0, names, starts, ends, callee_flags, n);
+    for (uint32_t i = 0; i < nc; i++) {
+        collect_span_idents(ts_node_child(node, i), src, len, sb, eb, 0, uses);
     }
 }
 
-static int levenshtein_bounded(const char *a, const char *b){
+/* The edit metric is unchanged. Keep a single row, sized by the shorter
+ * identifier. No length sentinel doubles as an observed distance. */
+static size_t symbol_distance(const char *a, const char *b){
     size_t la = strlen(a), lb = strlen(b);
-    if (la >= 64 || lb >= 64) return 99;
-    int dp[64][64];
-    for (size_t i = 0; i <= la; i++) dp[i][0] = (int)i;
-    for (size_t j = 0; j <= lb; j++) dp[0][j] = (int)j;
+    if (la < lb) return symbol_distance(b, a);
+    size_t *dp = lp_alloc((lb + 1) * sizeof *dp);
+    for (size_t j = 0; j <= lb; j++) dp[j] = j;
     for (size_t i = 1; i <= la; i++) {
+        size_t diag = dp[0];
+        dp[0] = i;
         for (size_t j = 1; j <= lb; j++) {
-            int sub = dp[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
-            int ins = dp[i][j - 1] + 1;
-            int del = dp[i - 1][j] + 1;
-            int m = sub < ins ? sub : ins;
-            dp[i][j] = m < del ? m : del;
+            size_t change = diag + (a[i-1] != b[j-1]);
+            size_t shift = 1 + (dp[j-1] < dp[j] ? dp[j-1] : dp[j]);
+            diag = dp[j];
+            dp[j] = change < shift ? change : shift;
         }
     }
-    return dp[la][lb];
+    size_t result = dp[lb];
+    lp_free(dp);
+    return result;
 }
 
 static char *ooda_file_basename(Reader *rd, const lp_id *file){
@@ -715,10 +729,11 @@ static int synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const 
                 free(cand);
             }
         }
-        char stack[64]; int sp = 0;
-        find_unclosed_delimiter_cst(root, src, len, stack, &sp, 64);
-        if (sp > 0) {
-            char open_ch = stack[sp - 1];
+        lp_buf stack = {0};
+        find_unclosed_delimiter_cst(root, src, len, &stack);
+        char open_ch = stack.n ? (char)stack.b[stack.n - 1] : 0;
+        lp_buf_free(&stack);
+        if (open_ch) {
             const char *closer = (open_ch == '(') ? ")" : (open_ch == '[') ? "]" : "\n}\n";
             uint32_t pos = (open_ch == '{') ? (uint32_t)len : leb;
             if (open_ch != '{' && pos > lsb) {
@@ -736,97 +751,98 @@ static int synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const 
         }
     }
 
-    /* Stage B: AST Scope Resolution (in-scope symbol table + bounded edit distance) */
+    /* Stage B: rank eligible declarations by edit distance, then residual.
+     * Neither spelling length nor declaration order is a reason to drop
+     * the only possible repair. The verifier still decides acceptance. */
     if (tree) {
         TSNode root = ts_tree_root_node(tree);
-        char decls[128][64]; int decl_is_fn[128]; int ndecls = 0;
-        collect_ast_declared_idents(root, src, len, 0, 0, decls, decl_is_fn, &ndecls);
-
-        char span_names[32][64]; uint32_t s_sb[32], s_eb[32]; int callee_flags[32]; int nspan = 0;
-        collect_span_idents(root, src, len, lsb, leb, 0, span_names, s_sb, s_eb, callee_flags, &nspan);
-
-        for (int i = 0; i < nspan; i++) {
-            int declared = 0;
-            for (int d = 0; d < ndecls && !declared; d++) {
-                if (!strcmp(span_names[i], decls[d])) declared = 1;
+        lp_strmap *decls = lp_strmap_sized(sizeof(int));
+        SymbolUses uses = {0};
+        collect_ast_declared_idents(root, src, len, 0, 0, decls);
+        collect_span_idents(root, src, len, lsb, leb, 0, &uses);
+        size_t ndecls = lp_strmap_count(decls);
+        int resolved = 0;
+        lp_vec(size_t) closest = {0};
+        for (size_t i = 0; i < uses.n && !resolved; i++) {
+            SymbolUse use = uses.v[i];
+            if (lp_strmap_find(decls, use.name, strlen(use.name)) >= 0) continue;
+            size_t best = SIZE_MAX;
+            closest.n = 0;
+            for (size_t d = 0; d < ndecls; d++) {
+                if (use.callee && !*(int *)lp_strmap_at(decls, d)) continue;
+                size_t distance = symbol_distance(use.name, lp_strmap_key(decls, d, NULL));
+                if (distance > best) continue;
+                if (distance < best) { best = distance; closest.n = 0; }
+                lp_push(&closest, d);
             }
-            if (declared) continue;
-
-            int ilen = (int)strlen(span_names[i]);
-            int best_d = 99, best_idx = -1, ties = 0;
-            for (int d = 0; d < ndecls; d++) {
-                if (callee_flags[i] && !decl_is_fn[d]) continue;
-                int dist = levenshtein_bounded(span_names[i], decls[d]);
-                if (dist >= 1 && dist <= 2 && dist * 2 <= ilen) {
-                    if (dist < best_d) { best_d = dist; best_idx = d; ties = 1; }
-                    else if (dist == best_d) ties++;
-                }
-            }
-            if (best_idx >= 0) {
-                /* Rank equally close in-scope candidates by Gram-Schmidt orthogonal residual against broken source */
+            if (closest.n) {
                 double src_vec[LP_OODA_VEC_DIM];
-                ooda_embed_ast_feature(src, len, lang, src_vec);
+                if (closest.n > 1) ooda_embed_ast_feature(src, len, lang, src_vec);
                 char *best_cand = NULL; size_t best_cand_len = 0; double best_res = -1.0;
-                for (int d = 0; d < ndecls; d++) {
-                    if (callee_flags[i] && !decl_is_fn[d]) continue;
-                    int dist = levenshtein_bounded(span_names[i], decls[d]);
-                    if (dist != best_d) continue;
+                for (size_t j = 0; j < closest.n; j++) {
+                    size_t size;
+                    const char *replacement = lp_strmap_key(decls, closest.v[j], &size);
                     char *cand = NULL; size_t cand_len = 0;
-                    if (lp_ooda_splice(src, len, s_sb[i], s_eb[i], decls[d], strlen(decls[d]), &cand, &cand_len) != 0)
+                    if (lp_ooda_splice(src, len, use.start, use.end, replacement, size, &cand, &cand_len) != 0)
                         continue;
                     if (!candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
                         free(cand);
                         continue;
                     }
-                    double cvec[LP_OODA_VEC_DIM], qres = 0.0;
-                    ooda_embed_ast_feature(cand, cand_len, lang, cvec);
-                    lp_ooda_qr_residuals(src_vec, 1u, cvec, 1u, LP_OODA_VEC_DIM, &qres);
-                    if (ties == 1 || qres > best_res) {
+                    double qres = 0.0;
+                    if (closest.n > 1) {
+                        double cvec[LP_OODA_VEC_DIM];
+                        ooda_embed_ast_feature(cand, cand_len, lang, cvec);
+                        lp_ooda_qr_residuals(src_vec, 1u, cvec, 1u, LP_OODA_VEC_DIM, &qres);
+                    }
+                    if (!best_cand || qres > best_res) {
                         free(best_cand);
                         best_cand = cand;
                         best_cand_len = cand_len;
                         best_res = qres;
-                        if (ties == 1) break;
                     } else {
                         free(cand);
                     }
                 }
                 if (best_cand) {
-                    ts_tree_delete(tree);
                     *patched_out = best_cand; *patched_len_out = best_cand_len;
-                    return 0;
+                    resolved = 1;
                 }
             }
-            if (pg && substrate_ast_resolve_symbol(pg, lang, src, len, span_names[i], orig_errors,
-                                                   tried, ntried, patched_out, patched_len_out) == 0) {
-                ts_tree_delete(tree);
-                return 0;
-            }
+            if (!resolved && pg)
+                resolved = substrate_ast_resolve_symbol(pg, lang, src, len, use.name, orig_errors,
+                    tried, ntried, patched_out, patched_len_out) == 0;
         }
+        lp_vec_free(&closest);
+        for (size_t i = 0; i < uses.n; i++) lp_free(uses.v[i].name);
+        lp_vec_free(&uses);
+        lp_strmap_free(decls);
         ts_tree_delete(tree);
-        tree = NULL;
+        if (resolved) return 0;
     }
-    if (tree) ts_tree_delete(tree);
 
     /* Stage C: Substrate-Coupled Repair via lp_forward_execute */
     if (pg && fw) {
         size_t cul_n = (culprit_eb > culprit_sb && culprit_eb <= len) ? (size_t)(culprit_eb - culprit_sb) : 0;
-        if (cul_n > 96) cul_n = 96;
-        char diag_prompt[512];
-        snprintf(diag_prompt, sizeof diag_prompt, "%s %.*s %.220s",
-                 prompt ? prompt : "",
-                 (int)cul_n, cul_n ? (src + culprit_sb) : "",
-                 log);
+        /* Byte prefixes could split a Unicode scalar or remove the diagnostic. */
+        lp_buf diagnostic = {0};
+        lp_buf_cstr(&diagnostic, prompt);
+        lp_buf_byte(&diagnostic, ' ');
+        if (cul_n) lp_buf_put(&diagnostic, src + culprit_sb, cul_n);
+        lp_buf_byte(&diagnostic, ' ');
+        lp_buf_cstr(&diagnostic, log);
         lp_envelope env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
         LpForwardRequest freq = {
             .pg = pg, .fw = fw,
-            .prompt_text = (const uint8_t *)diag_prompt,
-            .prompt_len = strlen(diag_prompt),
-            .read_only = 1, .max_emit = 16, .temperature = -1.0,
+            .prompt_text = diagnostic.b,
+            .prompt_len = diagnostic.n,
+            .read_only = 1, .max_emit = 0, /* use firmware emit */ .temperature = -1.0,
             .envelope = &env
         };
         LpForwardResult fres = { 0 };
-        if (lp_forward_execute(&freq, &fres) == 0 && fres.text && fres.text_len > 0) {
+        int rc = lp_forward_execute(&freq, &fres);
+        lp_buf_free(&diagnostic);
+        if (rc == 0 && fres.text && fres.text_len > 0) {
             int prepend = (!strncmp(fres.text, "#include", 8) || !strncmp(fres.text, "import ", 7) ||
                            !strncmp(fres.text, "using ", 6));
             uint32_t sp_sb = prepend ? 0u : (culprit_eb > culprit_sb && culprit_eb <= len ? culprit_sb : 0u);
@@ -849,42 +865,51 @@ static int synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const 
     return 1;
 }
 
-static void ooda_subst_str(const char *src, const char *needle, const char *repl, char *dst, size_t cap){
-    if (!dst || !cap) return;
-    if (!src) { dst[0] = 0; return; }
-    if (!needle || !*needle || !repl) { snprintf(dst, cap, "%s", src); return; }
-    size_t nlen = strlen(needle), rlen = strlen(repl), out = 0;
-    const char *p = src;
-    while (*p && out + 1 < cap) {
-        const char *hit = strstr(p, needle);
-        if (!hit) {
-            size_t rem = strlen(p);
-            if (rem > cap - 1 - out) rem = cap - 1 - out;
-            memcpy(dst + out, p, rem);
-            out += rem;
-            break;
-        }
-        size_t pre = (size_t)(hit - p);
-        if (pre > cap - 1 - out) pre = cap - 1 - out;
-        memcpy(dst + out, p, pre);
-        out += pre;
-        size_t cp = rlen;
-        if (cp > cap - 1 - out) cp = cap - 1 - out;
-        memcpy(dst + out, repl, cp);
-        out += cp;
-        p = hit + nlen;
+static char *verify_argument(const char *src, const char *needle, const char *file){
+    lp_buf buf = {0};
+    const char *hit;
+    while ((hit = strstr(src, needle)) != NULL) {
+        lp_buf_put(&buf, src, (size_t)(hit - src));
+        lp_buf_cstr(&buf, file);
+        src = hit + strlen(needle);
     }
-    dst[out] = 0;
+    lp_buf_cstr(&buf, src);
+    return lp_buf_take(&buf);
 }
 
-static void ooda_make_tmp_path(const char *code_path, const char *lang, char out[1024]){
+static int verify_source(const LpOodaRequest *req, const char *file, char **log, int *code){
+    VerifyArgs args = {0};
+    char *cmd = strdup(req->verify_cmd);
+    int ran = 0;
+    if (cmd && parse_verify_argv(cmd, &args)) {
+        char *exe = resolve_exe_on_path(args.v[0]);
+        if (exe) {
+            args.v[0] = exe;
+            /* Substitute after parsing. A space in a file path must not
+             * turn part of that path into a separate verifier option. */
+            for (size_t i = 1; i + 1 < args.n; i++) {
+                const char *needle = file && req->code_path && *req->code_path &&
+                    strstr(args.v[i], req->code_path) ? req->code_path : "{file}";
+                args.v[i] = verify_argument(args.v[i], needle, file ? file : req->code_path);
+            }
+            ran = os_run_captured(args.v, req->verify_timeout_s, 0, log, code);
+            for (size_t i = 1; i + 1 < args.n; i++) lp_free(args.v[i]);
+            free(exe);
+        }
+    }
+    lp_vec_free(&args);
+    free(cmd);
+    return ran;
+}
+
+static char *ooda_make_tmp_path(const char *code_path, const char *lang){
     const char *ext = ".c";
     if (code_path && *code_path) {
         const char *dot = strrchr(code_path, '.');
         const char *sl = strrchr(code_path, '/');
         const char *bs = strrchr(code_path, '\\');
-        const char *sep = bs > sl ? bs : sl;
-        if (dot && (!sep || dot > sep) && strlen(dot) < 16) ext = dot;
+        const char *sep = !sl || (bs && bs > sl) ? bs : sl;
+        if (dot && (!sep || dot > sep)) ext = dot;
     } else if (lang) {
         if (!strcmp(lang, "python") || !strcmp(lang, "py")) ext = ".py";
         else if (!strcmp(lang, "csharp") || !strcmp(lang, "cs")) ext = ".cs";
@@ -897,12 +922,15 @@ static void ooda_make_tmp_path(const char *code_path, const char *lang, char out
     if (!dir || !*dir) dir = "/tmp";
     static uint64_t seq = 0;
     uint64_t id = ++seq ^ os_monotonic_ns();
-    snprintf(out, 1024, "%s/laplace_ooda_%llx%s", dir, (unsigned long long)id, ext);
+    lp_buf path = {0};
+    lp_buf_fmt(&path, "%s/laplace_ooda_%llx%s", dir, (unsigned long long)id, ext);
+    char *out = lp_buf_take(&path);
     os_slashes(out);
+    return out;
 }
 
 int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
-    if (!req || !out) return 2;
+    if (!req || !out || req->verify_timeout_s < 0 || req->max_rounds < 0) return 2;
     memset(out, 0, sizeof *out);
 
     size_t cur_len = 0, orig_len = 0; char *cur_src = NULL, *orig_src = NULL;
@@ -921,6 +949,11 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         cur_len = strlen(req->prompt);
         cur_src = malloc(cur_len + 1);
         memcpy(cur_src, req->prompt, cur_len); cur_src[cur_len] = 0;
+    }
+    if (cur_len > UINT32_MAX) {
+        free(cur_src); free(orig_src);
+        snprintf(out->disposition, sizeof out->disposition, "error: source exceeds Tree-sitter byte-offset range");
+        return 2;
     }
     if (!cur_src) {
         snprintf(out->disposition, sizeof out->disposition, "error: missing or unreadable source");
@@ -957,7 +990,8 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         return 0;
     }
 
-    int max_rounds = req->max_rounds > 0 ? req->max_rounds : (req->fw && req->fw->ooda_rounds > 0 ? req->fw->ooda_rounds : 3);
+    /* With no repair program, verify the supplied source exactly once. */
+    int max_rounds = req->max_rounds > 0 ? req->max_rounds : (req->fw && req->fw->ooda_rounds > 0 ? req->fw->ooda_rounds : 1);
     const char *witness = (req->witness_name && *req->witness_name) ? req->witness_name : "toolchain";
     int owns_pg = 0;
     PGconn *pg = req->pg;
@@ -966,11 +1000,10 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     /* Use a scratch file whenever !write_file or no code_path was supplied so user files are never overwritten in read-only mode
      * and code_text repairs are always materialized on disk for verify_cmd. */
     int use_tmp = (!req->write_file || !req->code_path || !*req->code_path);
-    char tmp_path[1024] = "";
-    if (use_tmp) ooda_make_tmp_path(req->code_path, lang, tmp_path);
+    char *tmp_path = use_tmp ? ooda_make_tmp_path(req->code_path, lang) : NULL;
 
-    lp_id tried_roots[64];
-    size_t ntried = 0;
+    /* Never forget a failed hypothesis during a long verifier run. */
+    lp_vec(lp_id) tried_roots = {0};
 
     for (int round = 0; round < max_rounds; round++) {
         out->rounds_run = round + 1;
@@ -978,31 +1011,28 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         lp_ooda_decompose_ast(cur_src, cur_len, lang, &cur_root, &ast, &as, &ae, &nast);
         out->patched_id = cur_root.id;
 
-        if (use_tmp) {
-            write_whole_file(tmp_path, cur_src, cur_len);
-        } else if (req->code_path && *req->code_path && round > 0) {
-            write_whole_file(req->code_path, cur_src, cur_len);
+        char *vlog = NULL;
+        int vcode = 127;
+        int materialized = !use_tmp && round == 0 && !req->code_text;
+        if (!materialized)
+            materialized = write_whole_file(use_tmp ? tmp_path : req->code_path, cur_src, cur_len) == 0;
+        int ran = materialized && verify_source(req, tmp_path, &vlog, &vcode);
+        if (!ran) {
+            free(vlog);
+            vlog = strdup(materialized ? "failed to run verifier or capture its output" : "failed to write verifier input");
+            vcode = 127;
         }
-
-        char eff_cmd[2048];
-        if (use_tmp && req->code_path && *req->code_path && strstr(req->verify_cmd, req->code_path)) {
-            ooda_subst_str(req->verify_cmd, req->code_path, tmp_path, eff_cmd, sizeof eff_cmd);
-        } else if (use_tmp && strstr(req->verify_cmd, "{file}")) {
-            ooda_subst_str(req->verify_cmd, "{file}", tmp_path, eff_cmd, sizeof eff_cmd);
-        } else {
-            snprintf(eff_cmd, sizeof eff_cmd, "%s", req->verify_cmd);
-        }
-
-        char cmd_buf[2048]; char *argv[64]; char exe_resolved[1024];
-        int argc = parse_verify_argv(eff_cmd, cmd_buf, sizeof cmd_buf, argv);
-        if (argc > 0 && resolve_exe_on_path(argv[0], exe_resolved, sizeof exe_resolved))
-            argv[0] = exe_resolved;
-        char *vlog = NULL; int vcode = 127;
-        int ran = argc > 0 ? os_run_captured(argv, 60, 65536, &vlog, &vcode) : 0;
-        if (!ran) { free(vlog); vlog = strdup("failed to launch verifier command"); vcode = 127; }
         free(out->verifier_log);
         out->verifier_log = vlog;
         out->exit_code = vcode;
+
+        /* A failed launch or an operational timeout is no evidence for
+         * or against this source. Never submit it as a compiler loss. */
+        if (!ran || vcode == 124 || vcode == 127) {
+            out->unverified_by_toolchain = 1;
+            free(ast); free(as); free(ae);
+            break;
+        }
 
         int passed = (ran && vcode == 0);
         if (!req->read_only && req->conninfo && *req->conninfo) {
@@ -1024,11 +1054,12 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
             out->patched_code = cur_src;
             out->patched_len = cur_len;
             snprintf(out->disposition, sizeof out->disposition, "verified: toolchain passed (WIN)");
-            if (use_tmp && tmp_path[0]) remove(tmp_path);
+            if (tmp_path) { remove(tmp_path); lp_free(tmp_path); }
             if (!use_tmp && req->write_file && req->code_path && *req->code_path)
                 write_whole_file(req->code_path, cur_src, cur_len);
             free(orig_src);
             free(ast); free(as); free(ae);
+            lp_vec_free(&tried_roots);
             if (owns_pg) PQfinish(pg);
             return 0;
         }
@@ -1080,10 +1111,12 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         if (!req->read_only && req->conninfo && *req->conninfo)
             emit_monologue_witness(req->conninfo, &cur_root, out->verifier_log ? out->verifier_log : "repair hypothesis", (uint32_t)(round + 1));
 
-        if (ntried < 64) tried_roots[ntried++] = cur_root.id;
+        /* No unverified final edit can become the returned candidate. */
+        if (round + 1 == max_rounds) { free(ast); free(as); free(ae); break; }
+        lp_push(&tried_roots, cur_root.id);
 
         char *next_src = NULL; size_t next_len = 0;
-        int patched = synthesize_delta(pg, req->fw, req->prompt, lang, cur_src, cur_len, out->verifier_log, cul_sb, cul_eb, tried_roots, ntried, &next_src, &next_len);
+        int patched = synthesize_delta(pg, req->fw, req->prompt, lang, cur_src, cur_len, out->verifier_log, cul_sb, cul_eb, tried_roots.v, tried_roots.n, &next_src, &next_len);
         free(ast); free(as); free(ae);
 
         if (patched != 0 || !next_src || (next_len == cur_len && memcmp(next_src, cur_src, cur_len) == 0)) {
@@ -1095,10 +1128,11 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         cur_len = next_len;
     }
 
-    if (use_tmp && tmp_path[0]) remove(tmp_path);
+    if (tmp_path) { remove(tmp_path); lp_free(tmp_path); }
     if (!use_tmp && orig_src && req->code_path && *req->code_path)
         write_whole_file(req->code_path, orig_src, orig_len);
     free(orig_src);
+    lp_vec_free(&tried_roots);
     if (owns_pg) PQfinish(pg);
     out->verified = 0;
     out->patched_code = cur_src;

@@ -1123,6 +1123,55 @@ static void test_ooda_ast_offline(void){
     assert(strcmp(patched, "int f(void) { return 42; }\n") == 0);
     free(patched); free(nodes); free(sb); free(eb);
 
+    /* Exercise the parser at the end of a real translation unit, after
+     * enough declarations and nesting to force the storage to grow. */
+    lp_buf unit = {0};
+    for (int i = 0; i < 180; i++) lp_buf_fmt(&unit, "int variable_%d;\n", i);
+    const char *symbol = "last_declaration_with_a_long_source_spelling_beyond_the_old_local_symbol_buffer";
+    lp_buf_fmt(&unit, "int %s;\nint lookup(void) { return ", symbol);
+    for (int i = 0; i < 24; i++) lp_buf_byte(&unit, '(');
+    size_t at = unit.n;
+    lp_buf_cstr(&unit, symbol);
+    for (int i = 0; i < 24; i++) lp_buf_byte(&unit, ')');
+    lp_buf_cstr(&unit, "; }\n");
+    size_t unit_len = unit.n;
+    char *complete = lp_buf_take(&unit);
+    Ref whole = {0};
+    assert(lp_ooda_decompose_ast(complete, unit_len, "c", &whole, &nodes, &sb, &eb, &nn) == 0);
+    int reached = 0;
+    for (size_t k = 0; k < nn; k++)
+        if (sb[k] == at && eb[k] == at + strlen(symbol)) reached++;
+    assert(reached == 1);
+    free(nodes); free(sb); free(eb);
+
+    /* Opt into a real compiler when running the toolchain checks. Both
+     * the final argument and the failing identifier must reach it intact. */
+    const char *cc = getenv("LAPLACE_OODA_TEST_CC");
+    if (cc && *cc) {
+        lp_buf command = {0};
+        lp_buf_fmt(&command, "\"%s\" -fsyntax-only", cc);
+        for (int i = 0; i < 112; i++)
+            lp_buf_fmt(&command, " -DVERIFY_ARGUMENT_POSITION_%d=1", i);
+        lp_buf_cstr(&command, " {file}");
+        char *verify = lp_buf_take(&command);
+        char *broken = strdup(complete);
+        broken[at + strlen(symbol) - 1] = 'x';
+        LpOodaRequest repair = { .code_text = broken, .code_len = unit_len, .lang = "c",
+            .verify_cmd = verify, .max_rounds = 2, .read_only = 1, .verify_timeout_s = 30 };
+        LpOodaResult checked = {0};
+        int result = lp_ooda_run(&repair, &checked);
+        if (result || !checked.verified) fprintf(stderr, "Verifier: %s\n%s\n",
+            checked.disposition, checked.verifier_log ? checked.verifier_log : "");
+        assert(result == 0 && checked.verified && checked.rounds_run == 2);
+        assert(checked.patched_len == unit_len && !memcmp(checked.patched_code, complete, unit_len));
+        assert(lp_id_eq(&checked.patched_id, &whole.id));
+        lp_ooda_result_free(&checked);
+        lp_free(verify);
+        free(broken);
+        puts("Verified late declaration and complete argument list with compiler");
+    }
+    lp_free(complete);
+
     LpOodaRequest req = {
         .code_text = src0, .code_len = strlen(src0), .lang = "c",
         .verify_cmd = NULL, .read_only = 1
