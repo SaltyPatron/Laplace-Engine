@@ -819,10 +819,17 @@ int db_hold_ingest_closure(PGconn *pg) {
 int db_ddl_begin_maintenance(PGconn *pg) {
     const DbBinding *b = db_contract_binding(pg, NULL, 0);
     if (!b) return -1;
+    /* A multi-statement simple query shares an implicit transaction. Finish
+     * the session lock request before BEGIN takes the maintenance snapshot. */
+    if (PQtransactionStatus(pg) != PQTRANS_IDLE) {
+        fputs("maintenance requires an idle database connection\n", stderr);
+        return -1;
+    }
+    if (exec_direct(pg, "SELECT pg_catalog.pg_advisory_lock(1279348803, -2)") != 0)
+        return -1;
     lp_buf sql = { 0 };
     lp_buf_fmt(&sql,
-        "SELECT pg_catalog.pg_advisory_lock(1279348803, -2);"
-        " BEGIN ISOLATION LEVEL REPEATABLE READ;"
+        "BEGIN ISOLATION LEVEL REPEATABLE READ;"
         " LOCK TABLE %s.attestation IN SHARE ROW EXCLUSIVE MODE",
         b->native_schema);
     lp_buf_byte(&sql, 0);

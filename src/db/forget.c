@@ -60,7 +60,15 @@ int forget_superseded(const char *conninfo,int connection_cap,const lp_id *trunk
     Reader *reader=reader_new(pg);lp_id first[2];size_t n=reader_parts(reader,trunk,first,2);reader_free(reader);
     if(!n){db_tx(pg,LP_SQL_TX_ROLLBACK);PQfinish(pg);return 1;}
     Args fa={0};arg_null(&fa);arg_ids(&fa,first,1);arg_bool(&fa,false);arg_id(&fa,trunk);
-    PGresult *q=db_call(pg,LP_SQL_FORGET_WITNESSES,&fa);args_free(&fa);
+    char err[512]={0};
+    PGresult *q=db_call_try(pg,LP_SQL_FORGET_WITNESSES,&fa,err,sizeof err);args_free(&fa);
+    if(!q){
+        fprintf(stderr,"prior witness retirement failed: %s\n",err);
+        /* Close the failed transaction and release the session lock. Let
+         * cmd_ingest write the terminal event to the app database. */
+        PQfinish(pg);
+        return 1;
+    }
     uint64_t wit=(uint64_t)col_i64(q,0,0),ent=(uint64_t)col_i64(q,0,1),
         standing=(uint64_t)col_i64(q,0,2),orphaned=(uint64_t)col_i64(q,0,3);
     PQclear(q);
