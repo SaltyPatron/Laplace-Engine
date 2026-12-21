@@ -30,5 +30,6 @@ typedef struct {
 } MathProgram;
 const char *math_symbol(MathOp op);
 int math_compile(MathProgram *, const char *text);
+int math_compile_expression(MathProgram *, const char *text);
 int math_run(MathProgram *, int argc, char **bindings, char result[MATH_RESULT]);
 #endif

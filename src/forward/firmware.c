@@ -507,12 +507,12 @@ Firmware firmware_for(const char *path, int op){
     return fw;
 }
 
-static int firmware_name_chk(lp_text *c, const Firmware *fw, const char *name, lp_id *out, char *err, size_t err_cap){
+int firmware_relation_id(lp_text *c,const char *path,const char *name,lp_id *out,char *err,size_t err_cap){
     const char *text = name;
     if (name[0] == '@') {
         const char *slash = strchr(name + 1, '/');
         if (!slash || slash == name + 1 || !slash[1])
-            return fw_fail(err, err_cap, 2, "%s: invalid relation reference %s; use @RECIPE/FIELD\n", fw->path, name);
+            return fw_fail(err, err_cap, 2, "%s: invalid relation reference %s; use @RECIPE/FIELD\n", path, name);
         Recipe *r; int nr = recipes_load_declarations(laplace_recipes(), &r); text = NULL;
         for (int i = 0; i < nr; i++) {
             if (!r[i].broken && strlen(r[i].name) == (size_t)(slash - name - 1)
@@ -522,10 +522,14 @@ static int firmware_name_chk(lp_text *c, const Firmware *fw, const char *name, l
             }
         }
         if (!text)
-            return fw_fail(err, err_cap, 2, "%s: %s does not name a loaded recipe's declared relation\n", fw->path, name);
+            return fw_fail(err, err_cap, 2, "%s: %s does not name a loaded recipe's declared relation\n", path, name);
     }
     *out = entity_named(c, text, NULL, 0, NULL).id;
     return 0;
+}
+
+static int firmware_name_chk(lp_text *c,const Firmware *fw,const char *name,lp_id *out,char *err,size_t err_cap){
+    return firmware_relation_id(c,fw->path,name,out,err,err_cap);
 }
 
 const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id){

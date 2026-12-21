@@ -39,7 +39,17 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
         const char *op=word(&p);
         if (!op) continue;
         const char *arg=word(&p);
-        if (!arg || word(&p)) { why="expected one operand"; break; }
+        if (!arg) { why="missing operand"; break; }
+        if (version && !strcmp(op,spec[LP_OP_APPLY].name)) {
+            const char *notation=word(&p), *definition=word(&p);
+            if (!notation || !definition || notation[0]!='@' || definition[0]!='@' ||
+                strlen(notation)>=sizeof out->notation || strlen(definition)>=sizeof out->definition) {
+                why="expected notation and definition relation references"; break;
+            }
+            strcpy(out->notation,notation);
+            strcpy(out->definition,definition);
+        }
+        if (word(&p)) { why="unexpected operand"; break; }
         if (!version) {
             if (strcmp(op,"internal") || strcmp(arg,"1")) { why="expected internal 1"; break; }
             version=1;
@@ -52,10 +62,11 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
         int cond=!strcmp(arg,"always")?ALWAYS:!strcmp(arg,"unresolved")?UNRESOLVED:
                  !strcmp(arg,"reachable")?REACHABLE:0;
         if (!(spec[k].guards & cond)) { why="invalid condition"; break; }
+        if (k==LP_OP_APPLY && seen) { why="APPLY requires the original observation"; break; }
         if (seen & (1u<<k)) { why="duplicate operation"; break; }
         if ((seen & spec[k].requires)!=spec[k].requires) { why="missing input"; break; }
         if ((seen & HAS(ATTEND)) && !(spec[k].requires & HAS(ATTEND))) { why="expired posting input"; break; }
-        if ((seen & HAS(COVER)) && (k==LP_OP_JOIN || k==LP_OP_REPLY)) { why="coverage already computed"; break; }
+        if ((seen & HAS(COVER)) && (k==LP_OP_JOIN || k==LP_OP_REPLY || k==LP_OP_APPLY)) { why="coverage already computed"; break; }
         seen|=1u<<k;
         out->code[out->count++]=(InternalInstruction){(uint8_t)k,(uint8_t)cond};
         if (k==LP_OP_ATTEND) out->split=out->count;
@@ -85,14 +96,20 @@ static int enabled(const InternalFirmware *image,int pc,int pending,int reachabl
     return run;
 }
 
-void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwardRequest *req,Field *fd,Retrieval *v){
-    const Hold *rows=v->rows;
-    int n=v->nrows;
+FrameProjection lp_internal_prepare(const InternalFirmware *image,State *st,const LpForwardRequest *req){
     if (req->receipt_out) {
         char hex[33]; lp_id_hex(&image->image,hex);
         fprintf(req->receipt_out,"{\"event\":\"internal\",\"version\":1,\"image\":\"%s\"}\n",hex);
     }
-    for (int pc=0;pc<image->split;pc++) {
+    if (image->code[0].op==LP_OP_APPLY && enabled(image,0,!envelope_hit(st),0,req->receipt_out))
+        return lp_program_apply(image,st,req);
+    return (FrameProjection){.ordinal=-1};
+}
+
+void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwardRequest *req,Field *fd,Retrieval *v){
+    const Hold *rows=v->rows;
+    int n=v->nrows;
+    for (int pc=image->code[0].op==LP_OP_APPLY;pc<image->split;pc++) {
         int pending=!v->projection.active && !envelope_hit(st);
         if (!enabled(image,pc,pending,pending && v->need_field,req->receipt_out)) continue;
         switch (image->code[pc].op) {

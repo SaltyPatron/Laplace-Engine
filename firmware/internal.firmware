@@ -1,6 +1,8 @@
 # Engine instruction set, version 1. Operands are predicates on the turn.
 # All reads use the same authorized postings and signed standings.
 internal 1
+# Evaluate a complete expression only with a witnessed spelling and definition.
+APPLY unresolved @latex-math-notation/notation @openmath-symbols/symbol
 COUPLE always
 BIND always
 REPLY unresolved

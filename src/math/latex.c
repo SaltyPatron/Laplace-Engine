@@ -180,7 +180,7 @@ static int equation_label(Parser *s){
     s->cursor++;
     return 1;
 }
-int math_compile(MathProgram *p,const char *text){
+static int compile_input(MathProgram *p,const char *text,int allow_bare){
     memset(p,0,sizeof *p);
     if(!text || strlen(text)>MATH_INPUT){p->error="missing or oversized input";return 0;}
     Parser s={p,text};
@@ -195,7 +195,11 @@ int math_compile(MathProgram *p,const char *text){
             if(take(&s,scalar[i].open)){end=scalar[i].close;environment=1;break;}
         if(!environment)reject(&s,"unsupported math environment");
     }
-    if(!end)reject(&s,"expected a delimited LaTeX formula");
+    if(!end && allow_bare && !p->error) {
+        p->result=comparison(&s);
+        if(p->result>=0 && peek(&s))reject(&s,"unconsumed expression input");
+    }
+    else if(!end)reject(&s,"expected a delimited LaTeX formula");
     else{
         int label=environment?equation_label(&s):0;
         p->result=label<0?-1:comparison(&s);
@@ -205,3 +209,5 @@ int math_compile(MathProgram *p,const char *text){
     p->offset=(size_t)(s.cursor-text);
     return !p->error;
 }
+int math_compile(MathProgram *p,const char *text){return compile_input(p,text,0);}
+int math_compile_expression(MathProgram *p,const char *text){return compile_input(p,text,1);}

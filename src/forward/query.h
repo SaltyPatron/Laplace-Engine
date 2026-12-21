@@ -70,6 +70,7 @@ const char *firmware_path(void);                     /* LAPLACE_FIRMWARE, or fir
 Firmware firmware_for(const char *path, int op);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
 const Firmware *firmware_ids(Firmware *);            /* the firmware's names as entities: computed the first time they are asked, once a pass */
+int firmware_relation_id(lp_text *,const char *,const char *,lp_id *,char *,size_t);
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap);
 typedef struct { lp_id sense, gloss, eq[FW_NAMES]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
 int lexicalization_of(lp_text *, const Firmware *, Lexicalization *);
@@ -172,6 +173,7 @@ typedef struct LpForwardResult {
     lp_id           *emitted;
     lp_id           *emitted_claims;
     lp_id           *binding_claims;
+    Ids              operation_claims;
     int              n_emitted;
     lp_work_counters work;
     double           top_salience;

@@ -31,6 +31,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/degrees.c
     src/forward/firmware.c
     src/forward/internal_firmware.c
+    src/forward/program_apply.c
     src/forward/forward.c
     src/forward/program_internal.h
     src/forward/occurrences.h

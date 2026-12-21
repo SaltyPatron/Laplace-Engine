@@ -15,6 +15,11 @@ static void check(const char *source,char *var,char *second,const char *expected
 }
 #define TEST(expr,want) check(expr,NULL,NULL,want)
 int main(void){
+    char value[MATH_RESULT];
+    if(math_compile(&program,"6 * (4 + 3)") || !math_compile_expression(&program,"6 * (4 + 3)") ||
+       !math_run(&program,0,NULL,value) || strcmp(value,"42") ||
+       math_compile_expression(&program,"6 * (4 + 3) extra") ||
+       math_compile_expression(&program,"6 * (4 + 3)$")) return 1;
     TEST("$1/100$","1/100");
     TEST("$0=0+0$","true");
     TEST("$3^2+4^2=5^2$","true");

@@ -336,10 +336,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     const char *disposition = "nothing responds";
     Field fd = { 0 }; Curve *near = NULL; int nnear = 0;
 
-    FrameProjection projection = { .ordinal = -1 };
+    FrameProjection projection=lp_internal_prepare(&internal,st,req);
     int ungrounded_oov = 0;
     int scan_coverage=INT_MAX;
-    {
+    if (projection.active) {
+        lp_program_frame_input_free(&history);
+        if (!projection.reason)
+            projection.proposal.grounds=lp_owed(st,&projection.proposal.by[CH_STRAND],&st->open);
+        receipt_resolve(req->receipt_out,&fw.id.image_id,&st->program_id,&pr.id,NULL,user,session,ordinal,nturn,st);
+    } else {
         double tc = now();
         size_t prompt_keys = 2 * (size_t)st->nocc + (size_t)st->nspans + 1;
         if (prompt_keys > (size_t)INT_MAX / 2 || st->disc.n > (size_t)INT_MAX / 2 - prompt_keys) {
@@ -1129,7 +1134,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         Prop sel = pp[pick]; lp_free(tied); lp_free(pp);
 
         lp_id realize_id = sel.id;
-        if (sel.kind != P_BOUND) {
+        int local_value=sel.kind==P_BOUND || sel.kind==P_COMPUTED;
+        if (!local_value) {
             lp_id rparts[2];
             size_t rnp=reader_parts(st->rd,&sel.id,NULL,0);
             if (rnp==2) reader_parts(st->rd,&sel.id,rparts,2);
@@ -1140,7 +1146,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         char *tx = NULL;
         size_t tl = 0;
-        if (sel.kind == P_BOUND) {
+        if (local_value) {
             /* Only the UAX occurrence that supplied the answer may echo. This
              * works for a novel name without asking the DB to render an OOV ID. */
             int i = sel.occ;
@@ -1180,12 +1186,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             tx = reader_text(st->rd, &realize_id, 0);
             tl = tx ? strlen(tx) : 0;
         }
-        int echo_skip = sel.kind != P_BOUND && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
-        if (!echo_skip && lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
+        int echo_skip = !local_value && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
+        /* A verified scalar is typed by the producing operation. Its same
+         * bytes can independently be a lexical tuple in another record. */
+        if (!echo_skip && sel.kind!=P_COMPUTED && lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
         if (!echo_skip && lp_program_is_raw_uri_artifact(tx, tl, req->prompt_text, req->prompt_len)) echo_skip = 1;
         if (echo_skip) {
             free(tx);
-            if (sel.kind == P_BOUND) {
+            if (local_value) {
                 disposition = "abstained: the bound participant is ineligible for realization";
                 break;
             }
@@ -1222,10 +1230,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (envelope_hit(st)) { free(tx); break; }
         size_t at = outn;
         lp_program_append_out(&out_buf, &outn, tx, sel.kind == P_FOLLOW, fw.combine_clauses);
-        const char *skind = sel.kind == P_BOUND ? "bound" : sel.kind == P_FOLLOW ? "follows" : sel.kind == P_SHAPE ? "like" : "answers";
+        const char *skind = sel.kind == P_COMPUTED ? "computed" : sel.kind == P_BOUND ? "bound" : sel.kind == P_FOLLOW ? "follows" : sel.kind == P_SHAPE ? "like" : "answers";
         if (st->trace_out) fprintf(st->trace_out, "STEP %-3d   %s \"%s\"   grounds %.2f, continuity %d, confidence %.3f\n",
                                    step + 1, skind, tx, sel.grounds / 1000.0, sel.cont, sel.conf);
-        const Cell *scx = sel.kind == P_BOUND ? NULL : cell_find(&fd, &sel.id);
+        const Cell *scx = local_value ? NULL : cell_find(&fd, &sel.id);
         lp_id attribution = sel.kind == P_CHAIN ? lp_answer_attribution(scx, sel.chain_claim) : (lp_id){{0}};
         if (req->receipt_out) {
             const lp_id *claim = lp_id_eq(&attribution, &(lp_id){{0}}) ? NULL : &attribution;
@@ -1249,7 +1257,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (lp_program_build_prop_novelty_vec(st, &fd, &sel, v_sel))
                 lp_program_novelty_qr_append(basis_raw, basis_Q, &n_basis, v_sel);
         }
-        size_t n_sel_sub = st->rd ? reader_parts(st->rd, &sel.id, NULL, 0) : 0;
+        size_t n_sel_sub = st->rd && sel.kind!=P_COMPUTED ? reader_parts(st->rd, &sel.id, NULL, 0) : 0;
         lp_vec_reserve(&st->emitted_parts,n_sel_sub);
         lp_id *sel_sub=st->emitted_parts.v;
         if (n_sel_sub) n_sel_sub=reader_parts(st->rd,&sel.id,sel_sub,n_sel_sub);
@@ -1311,6 +1319,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
          * A trust threshold cannot answer a missing operand. */
         answer_ready = lp_program_should_stop_enough(0, bit_any(&anchor_mask), rem, owed0, fw.enough, open_anchors);
         if (stopped) { disposition = "stopped: stop sequence reached"; break; }
+        if (sel.kind==P_COMPUTED) {
+            disposition=answer_ready?"complete: computed under witnessed operations":
+                "abstained: operation left required obligations open";
+            break;
+        }
         if (sel.kind == P_BOUND) {
             /* A projected participant is the only proposal in this branch.
              * Re-emitting it cannot discharge an independent clause. */
@@ -1359,6 +1372,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
     }
     free(projection.prior_answer);
+    out->operation_claims=projection.operation_claims;
     lp_free(early_next);
     lp_idmap_free(skipped); lp_idmap_free(distances);
     free(basis_raw);
@@ -1521,6 +1535,7 @@ void lp_forward_result_free(LpForwardResult *out){
     free(out->emitted);
     free(out->emitted_claims);
     free(out->binding_claims);
+    lp_vec_free(&out->operation_claims);
     free(out->patched_code);
     memset(out, 0, sizeof *out);
 }

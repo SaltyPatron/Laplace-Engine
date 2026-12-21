@@ -2,7 +2,7 @@
  * testimony to the manuscript, notation or dictionary witness. */
 #include "engine.h"
 #include "math_cache.h"
-#include "rational.h"
+#include "operation.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,16 +36,30 @@ static int asserted(const Attested *row,const lp_id *claim,const lp_id *authorit
     return row->witness && row->games>0 && row->score==row->games &&
         lp_id_eq(&row->claim,claim) && lp_id_eq(&row->trunk,authority);
 }
+MathBinding math_binding(lp_text *text,const MathNode *x,lp_id spells,lp_id names){
+    const char *symbol=math_symbol(x->op);
+    char uri[128];
+    snprintf(uri,sizeof uri,"http://www.openmath.org/cd/%s",symbol);
+    const char *name=strchr(symbol,'#')+1;
+    MathBinding m={0};
+    lp_text_id(text,uri,strlen(uri),&m.symbol);
+    lp_text_id(text,x->notation,strlen(x->notation),&m.token);
+    lp_text_id(text,name,strlen(name),&m.label);
+    m.spelling=triple(m.symbol,spells,m.token);
+    m.name=triple(m.symbol,names,m.label);
+    return m;
+}
+
 static size_t evidence(MathContext *ctx,const MathNode *x){
     for(size_t i=0;i<ctx->bindings.n;i++){
         Evidence *e=ctx->bindings.v+i;
         if(x->op==e->op && !strcmp(e->notation,x->notation))return i;
     }
-    char uri[128];const char *symbol=math_symbol(x->op);
-    snprintf(uri,sizeof uri,"http://www.openmath.org/cd/%s",symbol);
-    Evidence e={.op=x->op,.notation=x->notation,.symbol=handle(ctx,uri)};
-    e.spelling=triple(e.symbol,ctx->spells,handle(ctx,x->notation));
-    e.name=triple(e.symbol,ctx->names,handle(ctx,strchr(symbol,'#')+1));
+    Evidence e={.op=x->op,.notation=x->notation};
+    MathBinding ids=math_binding(ctx->text,x,ctx->spells,ctx->names);
+    e.symbol=ids.symbol;
+    e.spelling=ids.spelling;
+    e.name=ids.name;
     lp_push(&ctx->bindings,e);
     return ctx->bindings.n-1;
 }

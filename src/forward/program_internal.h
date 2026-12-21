@@ -701,7 +701,7 @@ typedef struct {
 typedef struct Adj_ { Hop_ *h; int n; size_t cap; int complete, indexed; } Adj;
 void lp_program_walk_index(Adj *);
 
-enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND };
+enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND, P_COMPUTED };
 enum { CH_STRAND, CH_WALK, CH_BESIDE };
 typedef struct {
     lp_id id;
@@ -725,6 +725,7 @@ typedef struct {
     Prop proposal;
     const char *reason;
     int prior_stored;
+    Ids operation_claims;
     char *prior_answer;
     size_t prior_length;
 } FrameProjection;

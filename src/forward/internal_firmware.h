@@ -19,7 +19,8 @@
  X(10, EXPAND,       HAS(ATTEND),       UNRESOLVED) \
  X(11, WALK,         HAS(ATTEND),       UNRESOLVED) \
  X(12, CONTEXT,      HAS(ATTEND),       UNRESOLVED) \
- X(13, SPECTRUM,     HAS(ATTEND),       UNRESOLVED)
+ X(13, SPECTRUM,     HAS(ATTEND),       UNRESOLVED) \
+ X(14, APPLY,        0,                 UNRESOLVED)
 
 #define LP_OPCODE(code,name,dep,cond) LP_OP_##name=code,
 enum { LP_INTERNAL_OPS(LP_OPCODE) };
@@ -31,6 +32,7 @@ enum { LP_INTERNAL_COUNT=0 LP_INTERNAL_OPS(LP_COUNT) };
 typedef struct { uint8_t op, guard; } InternalInstruction;
 typedef struct {
     lp_id image;
+    char notation[96], definition[96];
     InternalInstruction code[LP_INTERNAL_COUNT];
     int count, split;
 } InternalFirmware;
@@ -49,6 +51,8 @@ typedef struct {
 
 int lp_internal_decode(const uint8_t *,size_t,InternalFirmware *,char *,size_t);
 int lp_internal_load(lp_text *,InternalFirmware *,char *,size_t);
+FrameProjection lp_internal_prepare(const InternalFirmware *,State *,const LpForwardRequest *);
+FrameProjection lp_program_apply(const InternalFirmware *,State *,const LpForwardRequest *);
 void lp_internal_retrieve(const InternalFirmware *, State *, const LpForwardRequest *, Field *, Retrieval *);
 void lp_internal_expand(const InternalFirmware *, State *, const LpForwardRequest *, Field *, int, int);
 #endif
