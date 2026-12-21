@@ -93,6 +93,12 @@ module.exports = grammar(upstream, {
       field('name', $.identifier),
       field('arguments', choice($.argument_list, $.macro_initializer_arguments, $.macro_type_arguments))
     ),
+    // A macro in an expression can take a type (including an abstract pointer
+    // declarator) alongside value arguments. Prefer ordinary calls on ambiguity.
+    call_expression: $ => prec(upstream.PREC.CALL, seq(
+      field('function', $.expression),
+      field('arguments', choice($.argument_list, $.macro_type_arguments))
+    )),
     macro_type_arguments: $ => prec(-1, seq('(', upstream.commaSep1(choice(
       $.expression, $.type_descriptor, $.macro_type_tuple
     )), ')')),
