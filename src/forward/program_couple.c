@@ -123,7 +123,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
                 if (!st->composed[occ]) w = 0.0;
                 else if (st->nsalience > 0 && st->salience[occ] > 0.0) w = st->salience[occ];
                 else w = st->role[occ] > 0.0 ? st->role[occ] : fw->lambda;
-            } else if (lp_is_uax29_word_atom_id(&ids[k])) {
+            } else if (lp_program_content_id(&ids[k])) {
                 w = 1.0;
             }
             if (w > 0.0) { for (int d = 0; d < 4; d++) cen[d] += w * pc[4 * k + d]; wsum += w; }

@@ -390,7 +390,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         const int before_discourse = nb;
         for (size_t i = 0; i < st->disc.n; i++) {
             const lp_id *id = st->disc.v + i;
-            if (lp_tier0_codepoint(T0, id) >= 0 && !lp_is_uax29_word_atom_id(id)) continue;
+            if (!lp_program_content_id(id)) continue;
             bool fresh; lp_idmap_put(uniq, id, &fresh);
             if (fresh) bocc[nb++] = -2;
         }

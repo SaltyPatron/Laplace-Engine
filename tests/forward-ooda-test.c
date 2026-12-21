@@ -26,6 +26,13 @@ const char *laplace_grammars(void){ return env_or("LAPLACE_GRAMMARS", LAPLACE_GR
 const char *laplace_ucd(void){ return env_or("LAPLACE_UCD", LAPLACE_UCD_DEFAULT); }
 
 static void test_history_segments(lp_text *text){
+    const char *content[]={"<","\xe2\x88\x91","\xf0\x9f\x8c\x8d","\xc2\xa3","\xcc\x81"};
+    const char *layout[]={" ","\r\n","\n",".","\xe3\x80\x82"};
+    lp_id key;
+    for (size_t i=0;i<sizeof content/sizeof *content;i++)
+        assert(lp_text_id(text,content[i],strlen(content[i]),&key) && lp_program_content_id(&key));
+    for (size_t i=0;i<sizeof layout/sizeof *layout;i++)
+        assert(lp_text_id(text,layout[i],strlen(layout[i]),&key) && !lp_program_content_id(&key));
     FrameWords words={0};
     const char *first="Aster arrived. Beryl left.";
     Ids parents={0};

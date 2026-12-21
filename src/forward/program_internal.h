@@ -671,10 +671,29 @@ static inline int lp_is_internal_metadata_path(lp_text *c, const uint8_t *path, 
     lp_id tag=lp_metadata_tag(c);
     return lp_is_metadata_path(&tag,path,path_len);
 }
+/* Use the same layout rule as laplace_salience for observations, prior
+ * messages and recoupling. A symbol can carry information without being
+ * a lexical word. CRLF is one composite UAX segment. */
+static inline int lp_program_crlf(const lp_id *id){
+    static _Thread_local lp_id crlf;
+    static _Thread_local int ready;
+    if (!ready) {
+        lp_id pair[2];
+        lp_id_codepoint('\r',pair);
+        lp_id_codepoint('\n',pair+1);
+        lp_id_compose(pair,2,&crlf);
+        ready=1;
+    }
+    return lp_id_eq(id,&crlf);
+}
+static inline int lp_program_content_id(const lp_id *id){
+    int64_t cp=lp_tier0_codepoint(T0,id);
+    return cp<0 ? !lp_program_crlf(id) : !lp_is_separator_cp(lp_flags_map(NULL),(uint32_t)cp);
+}
 /* UAX #29 lexical word test over Tier-0 flags across all scripts. */
 static inline int lp_is_uax29_word_atom_id(const lp_id *id){
     int64_t cp = lp_tier0_codepoint(T0, id);
-    if (cp < 0) return 1;
+    if (cp < 0) return !lp_program_crlf(id);
     const lp_layout *fl = lp_flags_map(NULL);
     if (!fl) return 0;
     const lp_field *alpha = lp_flags_field(fl, "Alphabetic");
@@ -684,7 +703,7 @@ static inline int lp_is_uax29_word_atom_id(const lp_id *id){
     return (gc && nd >= 0 && lp_flags_get(fl, (uint32_t)cp, gc) == (uint32_t)nd) ? 1 : 0;
 }
 static inline void pass_add(State *st, const lp_id *id){
-    if (!lp_is_uax29_word_atom_id(id)) return;
+    if (!lp_program_content_id(id)) return;
     lp_push(&st->pass,*id);
 }
 static inline double lp_mean_composed_role(const State *st){

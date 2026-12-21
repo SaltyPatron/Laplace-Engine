@@ -16,7 +16,7 @@ int lp_program_frame_message(lp_text *text,FrameWords *out,Ids *parents,
         for (size_t i=0;i<parts.n;i++) {
             const PromptSegment *p=parts.v+i;
             out->v[out->n++]=(FrameWord){.id=p->id,.tier=p->tier,.bytes=bytes+p->offset,.len=p->length,
-                .message=message,.sentence=p->sentence,.polarity=1,.composed=lp_is_uax29_word_atom_id(&p->id)};
+                .message=message,.sentence=p->sentence,.polarity=1,.composed=lp_program_content_id(&p->id)};
         }
     }
     lp_vec_free(&nodes);
@@ -188,7 +188,7 @@ int lp_program_history_project(State *st,const LpForwardRequest *req,FrameInput 
         for (size_t i=0;i<s->parts.n;i++) {
             const Segment *p=s->parts.v+i;
             FrameWord word={.id=p->id,.tier=p->tier,.sentence=p->sentence,.message=m,
-                .polarity=1,.composed=lp_is_uax29_word_atom_id(&p->id),
+                .polarity=1,.composed=lp_program_content_id(&p->id),
                 .scalars=p->count?s->scalars.v+p->first:NULL,.nscalars=p->count};
             lp_push(&input->words,word);
         }

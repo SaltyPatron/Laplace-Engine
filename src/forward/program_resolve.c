@@ -2,9 +2,9 @@
 #include "program_internal.h"
 #include <unicode/uchar.h>
 
-static void init_composed_words(State *st){
+static void init_content_positions(State *st){
     for (int i = 0; i < st->nocc; i++) {
-        st->composed[i] = table_find(&st->occ[i]) != NULL || lp_is_uax29_word_atom_id(&st->occ[i]);
+        st->composed[i] = lp_program_content_id(&st->occ[i]);
     }
 }
 
@@ -206,7 +206,7 @@ int resolve_salience(State *st){
     memset(st->oov_occ, 0, (size_t)st->nocc * sizeof *st->oov_occ);
     if (!st->pg || st->nocc <= 0) return 0;
 
-    init_composed_words(st);
+    init_content_positions(st);
 
     lp_idmap *forms = lp_idmap_new();
     int *exact = lp_alloc((size_t)st->nocc * sizeof *exact);
@@ -523,7 +523,7 @@ void resolve_roles(State *st){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = resolve_role_bank(hw, fw);
-    init_composed_words(st);
+    if (!st->df_ready) init_content_positions(st);
     double *mask_score=lp_alloc((size_t)st->nocc * sizeof *mask_score);
     /* A stored lexical union may be partial and belongs to one exact
      * form. It cannot veto another attested reading of that form or of
