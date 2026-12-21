@@ -1,6 +1,7 @@
 # Tree-sitter declaration kinds and complete declaration bytes are content, not relation verbs.
 name workspace-cpp
 match *.cpp *.cc *.cxx *.c++ *.hpp *.hh *.hxx *.inl *.ipp
+retain syntax
 format code_cpp
 content source name referenced_identifier implementation_source parameters parameters_source implementation signature_source members_source
 thing packaging source

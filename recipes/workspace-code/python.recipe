@@ -2,6 +2,7 @@
 name workspace-python
 match *.py *.pyi
 interpreter python python3
+retain syntax
 format code_python
 content source name referenced_identifier implementation_source parameters implementation signature_source members_source
 thing packaging source

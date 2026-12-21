@@ -1,6 +1,7 @@
 # Tree-sitter declaration kinds and complete declaration bytes are content, not relation verbs.
 name workspace-c_sharp
 match *.cs *.csx
+retain syntax
 format code_c_sharp
 content source name referenced_identifier implementation_source parameters implementation signature_source members_source
 thing packaging source

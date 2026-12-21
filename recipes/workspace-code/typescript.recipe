@@ -1,6 +1,7 @@
 # Tree-sitter declaration kinds and complete declaration bytes are content, not relation verbs.
 name workspace-typescript
 match *.ts *.mts *.cts
+retain syntax
 format code_typescript
 content source name referenced_identifier implementation_source parameters implementation signature_source members_source
 thing packaging source

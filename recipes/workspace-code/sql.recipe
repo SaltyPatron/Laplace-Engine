@@ -1,6 +1,7 @@
 # Tree-sitter declaration kinds and complete declaration bytes are content, not relation verbs.
 name workspace-sql
 match *.sql
+retain syntax
 format code_sql
 content source name referenced_identifier implementation_source parameters implementation signature_source members_source code_fragment
 thing packaging source
