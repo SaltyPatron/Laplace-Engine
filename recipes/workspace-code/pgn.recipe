@@ -1,0 +1,6 @@
+name workspace-pgn
+# A repository's notation is source. Preserve comments, variations, result
+# markers and incomplete games without recording them as played outcomes.
+match *.pgn
+class UserCuratedResource
+grammar pgn

@@ -1,0 +1,6 @@
+name workspace-turtle
+# Keep prefix directives, spelling and separators in the source trajectory.
+# The corpus recipes own testimony about the underlying triples.
+match *.ttl *.nt *.n3
+class UserCuratedResource
+grammar turtle
