@@ -72,9 +72,11 @@ thing 22_MCR_LEXNAME 2
 thing 26_ESO_CLASS 2
 thing 27_ESO_ROLE 2
 
-# Predicate-only alignments have no argument. Retain a supplied role in
-# the identity without treating a missing predicate as a role-only mapping.
-thing row resolved 3_ID_PRED/2 required 4_ID_ROLE/2
+# The publisher identifies an argument by predicate and role. Without
+# a role it identifies a lexical predicate in the declared language.
+# Keep that lexicalization distinct from the roleset it can refer to.
+thing row 3_ID_PRED/2 4_ID_ROLE/2
+thing row 3_ID_PRED/2 1_ID_LANG
 relation "MCR base concept flag" 18_MCR_BC
 relation "WordNet sense frequency" 24_WN_SENSEFREC
 relation "WordNet synset relation count" 25_WN_SYNSET_REL_NUM
