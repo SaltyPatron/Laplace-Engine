@@ -58,6 +58,7 @@ typedef struct {
     lp_id origin_claim, origin_sense;
     const ActivityProof *activity_origin, *activity_evidence;
     lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
+    lp_id reading_claim, reading_concept;
     Bits lexical_support;
     double lexical_conf;
     Bits trajectory_support, evidence_support;
@@ -72,6 +73,7 @@ typedef struct {
     size_t nheads, head_capacity;
 } Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
+typedef struct { lp_id id; int begin, end; uint8_t tier, probed; } PromptParent;
 
 /* Parameter-free spider-web conductance algebra in [0, 1]:
  *   series:   a * b  (chained independent steps; costs -ln(c) add)
@@ -198,8 +200,10 @@ typedef struct {
     lp_id *occ_lower; int *has_occ_lower;
     uint64_t *occ_mask; uint8_t *has_occ_mask;
     uint8_t *oov_occ;
-    /* Exact neighbouring words, salient spans and role spans share IDs. */
-    struct { lp_id id; Bits support; } *spans;
+    /* Canonical parents retain their own nesting and half-open segment ranges. */
+    lp_vec(PromptParent) parents;
+    struct { lp_id id; Bits support, native_starts; int start, length, flat; } *spans;
+    lp_vec(Bits) span_readings;
     size_t span_cap; int nspans;
     FILE *trace_out;
 } State;
@@ -227,14 +231,19 @@ static inline lp_id lp_answer_attribution(const Cell *x, lp_id terminal){
     return terminal;
 }
 
-typedef struct { Bits positions, span; int exact; } WitnessPositions;
+typedef struct {
+    Bits positions, span;
+    size_t first, count; /* ordered operand readings in State.span_readings */
+    int exact;
+} WitnessPositions;
+void lp_index_span_readings(State *st, lp_idmap *map, int slot);
 static inline WitnessPositions *position_entry(lp_idmap *map, const lp_id *id){
     bool fresh;
     WitnessPositions *entry = lp_idmap_get(map, id, &fresh);
     if (fresh) memset(entry, 0, sizeof *entry);
     return entry;
 }
-static inline lp_idmap *index_witness_positions(const State *st){
+static inline lp_idmap *index_witness_positions(State *st){
     lp_idmap *map = lp_idmap_sized(sizeof(WitnessPositions));
     for (int i=0; i<st->nocc; i++) {
         WitnessPositions *entry = position_entry(map, &st->occ[i]);
@@ -243,8 +252,7 @@ static inline lp_idmap *index_witness_positions(const State *st){
         bit_set(st->pool, &entry->positions,i);
         if (st->has_occ_lower[i]) bit_set(st->pool, &position_entry(map,&st->occ_lower[i])->positions,i);
     }
-    for (int i=0; i<st->nspans; i++)
-        position_entry(map,&st->spans[i].id)->span = st->spans[i].support;
+    for (int i=0; i<st->nspans; i++) lp_index_span_readings(st,map,i);
     /* COUPLE probes the root independently of its interior spans. An
      * attested edge whose operand is that exact composition witnesses its
      * positive positions, including repeated words. A different container
@@ -254,6 +262,9 @@ static inline lp_idmap *index_witness_positions(const State *st){
         for (int i=0;i<st->nocc;i++)
             if (st->composed[i] && st->role[i]>0.0 && st->polarity[i]>=0)
                 bit_set(st->pool,&root->span,i);
+        root->first=st->span_readings.n;
+        root->count=1;
+        lp_push(&st->span_readings,root->span);
     }
     return map;
 }
@@ -276,10 +287,9 @@ static inline int tuple_support_runs(const State *st, const lp_id *target, const
         const WitnessPositions *entry = lp_idmap_lookup(st->witness_positions,&key);
         if (!entry) continue;
         size_t left = tuple_repeats(tuple,p);
-        /* The first occurrence also covers its span. Later repeats can
-         * only consume uncovered positions, in the original bit order. */
+        size_t next=0;
         while (left--) {
-            int taken = 0, matches = 0;
+            int taken = 0;
             for (int w=0; w<position_words(st); w++) {
                 uint64_t remaining = bit_word(&entry->positions, w) & ~bit_word(covered, w);
                 if (!taken && remaining) {
@@ -288,10 +298,15 @@ static inline int tuple_support_runs(const State *st, const lp_id *target, const
                     break;
                 }
             }
-            matches = bit_count_and(&entry->span, &entry->span) != 0;
-            if (matches) bit_union(st->pool, covered, &entry->span);
-            if ((taken || matches) && lp_id_eq(&key,via)) linked=1;
+            /* A repeated phrase consumes one eligible interval per run. */
+            while (!taken && next < entry->count) {
+                const Bits *part=&st->span_readings.v[entry->first+next++];
+                if (bit_count_and(covered,part)==bit_count_and(part,part)) continue;
+                bit_union(st->pool,covered,part);
+                taken=1;
+            }
             if (!taken) break;
+            if (lp_id_eq(&key,via)) linked=1;
         }
     }
     return linked;
@@ -467,7 +482,6 @@ static inline int is_lexical_sense_rel(const State *st, const lp_id *rel){
 /* Keep all directed readings allowed by the current firmware and
  * witness scope. No spelling transformation creates a form edge. */
 static inline void lp_program_index_occurrences(State *st){
-    st->witness_positions=index_witness_positions(st);
     st->occurrence_keys=lp_idmap_sized(sizeof(Bits));
     for (int j=0; j<st->nocc; j++) {
         for (int v=0; v<=!!st->has_occ_lower[j]; v++) {
@@ -477,6 +491,7 @@ static inline void lp_program_index_occurrences(State *st){
             if (st->composed[j]) bit_set(st->pool, positions,j);
         }
     }
+    st->witness_positions=index_witness_positions(st);
 }
 
 static inline Bits lp_open_unknowns(const State *st){
@@ -558,7 +573,7 @@ static inline int lp_property_edge(const Firmware *fw,const lp_highway *hw,
         } else if (!pos) {
             if (n!=3 || other!=2 || !lp_id_eq(&fw->slot[i].predicate,rel)) continue;
         } else if ((size_t)other<pos) continue; /* Every field after the typed axis, including interior values. */
-        if (lp_highway_slot(hw,fw->slot[i].subjects,subject)<0) continue;
+        if (!fw->slot[i].any_subject && lp_highway_slot(hw,fw->slot[i].subjects,subject)<0) continue;
         if (!pos) return i+1;
         /* Axis ordinals are logical and one-based. A repeated packed
          * vertex can span the tested position without being expanded. */
@@ -847,6 +862,7 @@ int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *
 /* program_steer.c */
 void lp_program_set_elect_ctx(const Firmware *fw);
 void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *hw, const Bits *content_mask, int multi_anc_prompt, Prop *p);
+void lp_program_prefetch_proposals(const State *, const Field *, Prop *, size_t, lp_id *);
 int lp_program_elect(const void *a, const void *b);
 int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);

@@ -402,6 +402,8 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             if (!fw.nup) rc = fw_fail(err, err_cap, 2, "%s:%d: up RELATION...\n", file_path, line);
         } else if (!strcmp(tok, "gloss_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
             rc = names_chk(fw.gloss_predicate, &fw.ngloss_predicate, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "gloss_reading") && in == FW_PULL) {
+            rc = names_chk(fw.gloss_reading, &fw.ngloss_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "sense_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
             rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "language") && in == FW_PULL) {
@@ -595,8 +597,11 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         const lp_highway *hw=lp_highway_map(NULL);
         int slot=i/2;
         const char *spec=fw->property[i+1];
-        fw->slot[slot].subjects=hw ? lp_highway_list(hw,fw->property[i]) : NULL;
-        if (!fw->slot[slot].subjects)
+        fw->slot[slot].any_subject=!strcmp(fw->property[i],"*");
+        fw->slot[slot].subjects=hw && !fw->slot[slot].any_subject ? lp_highway_list(hw,fw->property[i]) : NULL;
+        if (fw->slot[slot].any_subject && (!strncmp(spec,"axis:",5) || !strncmp(spec,"value:",6)))
+            rc=fw_fail(err,err_cap,2,"%s: untyped property requires an explicit predicate\n",fw->path);
+        else if (!fw->slot[slot].subjects && !fw->slot[slot].any_subject)
             rc=fw_fail(err,err_cap,2,"%s: unknown property subject list %s\n",fw->path,fw->property[i]);
         else if (!strncmp(spec,"axis:",5)) {
             char *end=NULL;
@@ -635,6 +640,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->up[i], &fw->id.up[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngloss_predicate; i++)
         rc = firmware_name_chk(c, fw, fw->gloss_predicate[i], &fw->id.gloss_rel[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ngloss_reading; i++)
+        rc = firmware_name_chk(c, fw, fw->gloss_reading[i], &fw->gloss_reading_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nactivity; i++)
         rc = firmware_name_chk(c, fw, fw->activity[i], &fw->id.activity[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nsense_predicate; i++)
@@ -746,6 +753,7 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("negate_relation", fw.negate_relation, fw.nnegate_relation);
     json_str_list("scope_stop", fw.scope_stop, fw.nscope_stop);
     json_str_list("gloss_predicate", fw.gloss_predicate, fw.ngloss_predicate);
+    json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
     json_str_list("sense_predicate", fw.sense_predicate, fw.nsense_predicate);
     json_str_list("activity", fw.activity, fw.nactivity);
     fputs(",\"weigh\":[", stdout);

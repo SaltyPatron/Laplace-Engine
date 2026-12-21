@@ -12,9 +12,41 @@ static void add_span(State *st,lp_id id,int start,int end){
     int k=st->nspans;
     lp_reserve((void **)&st->spans,&st->span_cap,(size_t)k+1,sizeof *st->spans);
     st->spans[k].support=(Bits){0};
+    st->spans[k].native_starts=(Bits){0};
+    st->spans[k].flat=1;
+    st->spans[k].start=start;
+    st->spans[k].length=end-start+1;
     st->spans[st->nspans++].id=id;
-    for (int j=start;j<=end;j++)
-        if (st->composed[j]) bit_set(st->pool,&st->spans[k].support,j);
+}
+
+/* Nomination identifies the bytes once. Resolve every exact occurrence
+ * against the same index for both locally composed and packed phrases.
+ * Navigation sees all positions. Evidence retains each interval separately. */
+void lp_index_span_readings(State *st, lp_idmap *map, int slot){
+    const int start=st->spans[slot].start, length=st->spans[slot].length;
+    const lp_id *pattern=st->occ+start;
+    const Bits *native=&st->spans[slot].native_starts;
+    const Bits *starts=st->spans[slot].flat ? lp_idmap_lookup(st->occurrence_keys,pattern) : NULL;
+    WitnessPositions *entry=position_entry(map,&st->spans[slot].id);
+    entry->first=st->span_readings.n;
+    for (int w=0;w<position_words(st);w++){
+        uint64_t candidates=bit_word(native,w) | (starts ? bit_word(starts,w) : 0);
+        for (uint64_t live=candidates;live;live&=live-1){
+            int a=64*w+__builtin_ctzll(live);
+            if (a>st->nocc-length) break;
+            int b=a+length-1;
+            if (!bit_test(native,a) && (!st->composed[b] || st->sentence[a]!=st->sentence[b] ||
+                (a!=start && memcmp(pattern,st->occ+a,(size_t)length*sizeof *pattern)))) continue;
+            Bits reading={0};
+            for (int i=a;i<=b;i++) if (st->composed[i]){
+                bit_set(st->pool,&entry->span,i);
+                if (st->polarity[i]>=0) bit_set(st->pool,&reading,i);
+            }
+            if (bit_any(&reading)) lp_push(&st->span_readings,reading);
+        }
+    }
+    entry->count=st->span_readings.n-entry->first;
+    st->spans[slot].support=entry->span;
 }
 
 /* Neighbouring anchors may enclose any number of UAX segments.
@@ -57,6 +89,20 @@ void lp_program_collect_spans(State *st){
     collect_spans(st,salient,seen);
     collect_spans(st,roles,seen);
     collect_spans(st,words,seen);
+    for (size_t j=0;j<st->parents.n;j++){
+        const PromptParent *parent=st->parents.v+j;
+        bool fresh;
+        size_t slot=lp_idmap_put(seen,&parent->id,&fresh);
+        if (fresh) {
+            add_span(st,parent->id,parent->begin,parent->end-1);
+            st->spans[slot].flat=0;
+        }
+        if (st->spans[slot].length!=parent->end-parent->begin) {
+            st->path_error=1;
+            continue;
+        }
+        bit_set(st->pool,&st->spans[slot].native_starts,parent->begin);
+    }
     lp_idmap_free(seen);
 }
 
@@ -108,7 +154,7 @@ int lp_program_packed_spans(State *st,lp_idmap *keys,const Hold *h,int n){
             lp_free(matches); return -1;
         }
         add_span(st,h[r].entity,matches[r].begin,matches[r].end);
-        position_entry(st->witness_positions,&h[r].entity)->span=st->spans[st->nspans-1].support;
+        lp_index_span_readings(st,st->witness_positions,st->nspans-1);
     }
     lp_free(matches);
     return st->nspans-start;
@@ -900,6 +946,7 @@ void state_free(State *st){
     if (!st) return;
     lp_free(st->lang);
     lp_free(st->spans);
+    lp_vec_free(&st->span_readings);
     lp_vec_free(&st->disc);
     lp_vec_free(&st->traj);
     lp_vec_free(&st->pass);

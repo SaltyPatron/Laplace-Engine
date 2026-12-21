@@ -213,6 +213,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         out->exit_code = 2; return 2;
     }
 
+    if (st->path_error) {
+        snprintf(out->error,sizeof out->error,"turn: prompt composition does not cover its UAX segments");
+        state_free(st); lp_text_free(c);
+        out->exit_code=2; return 2;
+    }
     if (st->trace_out) firmware_say(&fw, FW_PULL);
 
     const char *conninfo = req->conninfo ? req->conninfo : laplace_db();
@@ -460,6 +465,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             fputs("]}\n",req->receipt_out);
         }
         if (req->receipt_out) {
+            for (size_t i=0;i<st->parents.n;i++) {
+                PromptParent *p=st->parents.v+i;
+                p->probed=initial.owner && lp_idmap_find(uniq,&p->id)>=0;
+            }
             for (int i = 0; i < st->nocc; i++) {
                 int64_t k = lp_idmap_find(uniq, &st->occ[i]);
                 if (k < 0) continue;
@@ -955,13 +964,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         if (!step && !projection.active && fw.nearest<0)
             lp_program_shape_proposals(st,pp,np);
-        lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
+        if (projection.active || !st->rd) lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
         if (np > 0 && !projection.active && st->rd) {
             size_t npre = (size_t)np;
             lp_id *top_ids = lp_alloc(npre * sizeof *top_ids);
-            for (size_t z = 0; z < npre; z++) top_ids[z] = pp[z].id;
             uint64_t reader_before = reader_trips(st->rd);
-            reader_prefetch_direct(st->rd, top_ids, npre);
+            lp_program_prefetch_proposals(st,&fd,pp,npre,top_ids);
+            lp_sort(pp,npre,sizeof *pp,lp_program_elect);
+            for (size_t z = 0; z < npre; z++) top_ids[z] = pp[z].id;
 
             const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
             if (lang_list) {

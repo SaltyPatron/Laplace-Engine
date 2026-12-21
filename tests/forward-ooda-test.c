@@ -332,6 +332,12 @@ static void test_property_policy(const Firmware *fw,const lp_highway *hw,lp_text
     lp_id a=lp_text_decompose(text,(const uint8_t *)"a",1,NULL,NULL).id;
     lp_id lexical=lp_text_decompose(text,(const uint8_t *)"is lexicalized",14,NULL,NULL).id;
     lp_id parts[]={ili,a,unit,pos};
+    const char *label="programming language";
+    lp_id tag=lp_text_decompose(text,(const uint8_t *)label,strlen(label),NULL,NULL).id;
+    lp_id assignment[]={a,tag,unit,pos};
+    assert(lp_property_endpoint(fw,hw,&a,&tag,3,2,tuple_ids(assignment,3)));
+    assert(!lp_property_endpoint(fw,hw,&unit,&tag,3,0,tuple_ids(assignment,3)));
+    assert(!lp_property_endpoint(fw,hw,&a,&tag,4,3,tuple_ids(assignment,4)));
     assert(lp_property_edge(fw,hw,&ili,&a,3,2,tuple_ids(parts,3)));
     assert(!lp_property_edge(fw,hw,&unit,&a,3,0,tuple_ids(parts,3)));
     assert(!lp_property_edge(fw,hw,&ili,&a,4,3,tuple_ids(parts,4)));
@@ -397,6 +403,38 @@ static void test_predicate_policy(void){
     state->fw = fw;
     test_spectral_field(fw);
     test_property_policy(fw,hw,text);
+    /* Native sentence and paragraph operands, including punctuation and
+     * trailing spaces, must reach the same index as the smaller spans. */
+    {
+        const char *input="Aster arrived. Beryl left.\n\nAster arrived. Beryl left.";
+        State *s=calloc(1,sizeof *s);
+        s->fw=fw;
+        Ref root;
+        size_t n=lp_program_decompose(s,text,(const uint8_t *)input,strlen(input),&root);
+        assert(n>0 && !s->path_error && s->parents.n>2);
+        s->prompt=root.id; s->prompt_tier=root.tier;
+        for (int i=0;i<s->nocc;i++) {
+            s->composed[i]=s->occ_len[i]>1;
+            s->role[i]=s->composed[i];
+        }
+        lp_program_collect_spans(s);
+        lp_program_index_occurrences(s);
+        int nested=0, repeated=0;
+        for (size_t k=0;k<s->parents.n;k++){
+            const PromptParent *p=s->parents.v+k;
+            assert(p->begin>=0 && p->end<=s->nocc && p->end>p->begin);
+            const WitnessPositions *entry=lp_idmap_lookup(s->witness_positions,&p->id);
+            assert(entry);
+            for (int j=p->begin;j<p->end;j++)
+                if (s->composed[j]) assert(bit_test(&entry->span,j));
+            lp_id flat;
+            lp_id_compose(s->occ+p->begin,(size_t)(p->end-p->begin),&flat);
+            if (!eq(flat,p->id)) nested++;
+            if (entry->count>1) repeated++;
+        }
+        assert(nested && repeated && !s->path_error);
+        state_free(s);
+    }
     /* The same operand must survive a change in its neighbours' mean.
      * Explicit firmware eligibility and caller work limits stay distinct. */
     double original_floor = fw->salience_floor;
@@ -500,6 +538,49 @@ static void test_predicate_policy(void){
         assert(s->nspans==before+1 && eq(s->spans[before].id,rows[0].entity));
         assert(bit_count_and(&s->spans[before].support,&s->spans[before].support)==3);
         assert(lp_program_packed_spans(s,keys,rows,4)==0);
+        lp_idmap_free(keys); state_free(s);
+    }
+    /* Identical spans share a posting, never a witness occurrence. The
+     * second exact match crosses a bitset word beyond the inline storage. */
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,520);
+        s->fw=fw;
+        const int offsets[]={0,128,255,384,515};
+        for (int r=0;r<5;r++) for (int j=0;j<5;j++){
+            int p=offsets[r]+j;
+            s->occ[p].b[0]=(uint8_t)(j+1);
+            s->composed[p]=!(j%2);
+            s->sentence[p]=(unsigned)(2*r+(r==3 && j>=2));
+            s->role[p]=s->composed[p];
+            s->polarity[p]=r==4 ? -1 : 1;
+        }
+        s->occ[129].b[0]=99; /* different separator */
+        lp_program_collect_spans(s);
+        lp_program_index_occurrences(s);
+        lp_idmap *keys=lp_idmap_new();
+        for (int i=0;i<s->nspans;i++) lp_idmap_put(keys,&s->spans[i].id,NULL);
+        lp_id target={{77}}, pair;
+        lp_id_compose(s->occ,3,&pair);
+        Bits covered;
+        assert(tuple_support(s,&target,&pair,&pair,1,&covered));
+        assert(bit_count_and(&covered,&covered)==2 && bit_test(&covered,2));
+        lp_id twice[]={pair,pair};
+        assert(tuple_support(s,&target,&pair,twice,2,&covered));
+        assert(bit_count_and(&covered,&covered)==4 && bit_test(&covered,257));
+        uint8_t buf[256];
+        Hold row={.path=buf};
+        lp_id_compose(s->occ,5,&row.entity);
+        row.path_len=(int)lp_ewkb_path(s->occ,5,buf,sizeof buf);
+        assert(lp_program_packed_spans(s,keys,&row,1)==1);
+        assert(tuple_support(s,&target,&row.entity,&row.entity,1,&covered));
+        assert(bit_count_and(&covered,&covered)==3 && bit_test(&covered,4));
+        lp_id operands[]={row.entity,target};
+        uint64_t runs[]={3,1};
+        size_t len=lp_ewkb_runs(operands,runs,2,buf,sizeof buf);
+        assert(tuple_support_runs(s,&target,&row.entity,tuple_packed(lp_path_of(buf,len)),&covered));
+        assert(bit_count_and(&covered,&covered)==6 && bit_test(&covered,259));
+        assert(!bit_test(&covered,128) && !bit_test(&covered,384) && !bit_test(&covered,515));
         lp_idmap_free(keys); state_free(s);
     }
     state->nocc=0; state->composed[0]=0; state->role[0]=0;

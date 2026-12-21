@@ -34,6 +34,7 @@
 #                              slot. The value alone supplies no onward relation to its other uses.
 #                              Reverse reads and independent paths to the same ID remain available.
 #   property LIST value:NAME   Match exactly the binary assignment [subject, NAME] in this domain.
+#   property * PREDICATE       The predicate itself identifies an assignment on a triple.
 #   property LIST axis:N:TYPE  A typed tag at logical position N (one-based) and the values
 #                              following it belong to this subject's aligned record.
 #   refuse predicate NAME...   kinds of strand refused before they are scored
@@ -152,6 +153,9 @@ for pull
   # two senses. The binding applies only to triples on the ILI highway.
   property ili a
   property ili "is lexicalized"
+  # Algorithm catalog, predicate classifications and formal assertions.
+  # A shared classification does not link the subjects that carry it.
+  property * "programming language" * "algorithm category" * domain * typecode
   # framenet.recipe aligns lexeme, POS and flags inside a lexical unit.
   # axis:3:upos requires an actual POS at logical position three.
   # The tag can end the record or precede one or more aligned flags.
@@ -181,6 +185,9 @@ for pull
   lexicalization wn-lmf Sense language synset
   gloss wn-lmf Definition
   gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
+  # ILI readings of denotation, giving a definition, and lexical meaning.
+  # The subject and the operator each require a witnessed sense in scope.
+  gloss_reading i26268 i26267 i26382 i71937 i67944 i71150
   sense_predicate reference "words in the synset" lemma synonym
   language language language
   equivalent iso-639-3 Part1 Part2b Part2t

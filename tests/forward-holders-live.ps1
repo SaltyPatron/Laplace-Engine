@@ -35,12 +35,21 @@ paths AS MATERIALIZED (
 ), returned AS (
     SELECT ordinal,entity,tier,mask::text,ST_AsEWKB(path),rating,deviation,volatility,matches
     FROM actual WHERE kind=1 AND NOT hub
+), observations AS MATERIALIZED (
+    SELECT ordinal,entity,tier,mask::text,ST_AsEWKB(path),kind,hub
+    FROM laplace_holders_with_standings(`$1, '{}'::blake3[], true, (-1)::smallint,
+                                       `$2, 2::smallint, NULL::smallint[], 0::smallint, NULL::blake3[])
+), nominated AS (
+    SELECT ordinal,entity,tier,mask::text,ST_AsEWKB(path),kind,hub FROM actual WHERE kind<>1
 )
 SELECT json_build_object(
     'paths',(SELECT count(*) FROM expected),
     'overflow_keys',(SELECT count(*) FROM (SELECT ordinal FROM expected GROUP BY ordinal HAVING count(*)>`$2) g),
     'missing',(SELECT count(*) FROM (TABLE expected EXCEPT ALL TABLE returned) d),
     'extra',(SELECT count(*) FROM (TABLE returned EXCEPT ALL TABLE expected) d),
+    'missing_observations',(SELECT count(*) FROM (TABLE observations EXCEPT ALL TABLE nominated) d),
+    'extra_observations',(SELECT count(*) FROM (TABLE nominated EXCEPT ALL TABLE observations) d),
+    'observation_paths',(SELECT count(*) FROM nominated WHERE NOT hub),
     'testimony_markers',(SELECT count(*) FROM actual WHERE kind=1 AND hub),
     'observation_markers',(SELECT count(*) FROM actual WHERE kind<>1 AND hub)
 );
@@ -53,3 +62,4 @@ $result
 $counts = $result | ConvertFrom-Json
 if (!$counts.paths -or !$counts.overflow_keys) { throw 'No testimony group exceeded the observation fan' }
 if ($counts.missing -or $counts.extra -or $counts.testimony_markers) { throw 'Forward testimony differs from stored evidence' }
+if ($counts.missing_observations -or $counts.extra_observations) { throw 'Forward nominations differ from scoped holder semantics' }

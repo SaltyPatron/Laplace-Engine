@@ -124,7 +124,15 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             } else if (st->role_confidence[i] > 0.0) fputs(",\"role_tied\":true", R);
             fprintf(R, ",\"weight\":%.17g}", st->role[i]);
         }
-        fputc(']', R);
+        fputs("],\"parents\":[",R);
+        for (size_t j=0;j<st->parents.n;j++) {
+            const PromptParent *p=st->parents.v+j;
+            fprintf(R,"%s{\"begin\":%d,\"end\":%d,\"tier\":%u,\"exact_probed\":%s",
+                    j?",":"",p->begin,p->end,p->tier,p->probed ? "true" : "false");
+            receipt_id(R,"id",&p->id);
+            fputc('}',R);
+        }
+        fputc(']',R);
     }
     receipt_end(R);
 }
@@ -279,6 +287,10 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *i
         } else {
             receipt_id(R, "lexical_source_claim", &cell->lexical_source);
             receipt_id(R, "lexical_source_sense", &cell->lexical_from);
+            if (!lp_id_eq(&cell->reading_claim,&(lp_id){{0}})) {
+                receipt_id(R, "reading_claim", &cell->reading_claim);
+                receipt_id(R, "reading_concept", &cell->reading_concept);
+            }
         }
         if (!lp_id_eq(&cell->lexical_to, &(lp_id){{0}}))
             receipt_id(R, "lexical_target_sense", &cell->lexical_to);

@@ -2,14 +2,46 @@
 #include "program_endpoints.h"
 #include "laplace/geometry.h"
 
+/* A firmware operator may itself be expressed by an attested sense.
+ * Bind one independent reading in the subject's sentence. Navigation
+ * support, the candidate's text and other senses of that word do not vote. */
+static const Cell *gloss_operator(const State *st, const Field *fd, const Cell *origin){
+    if (!fd || !st->fw->ngloss_reading || origin->activity_origin) return NULL;
+    const Cell *best=NULL;
+    for (int j=0;j<st->fw->ngloss_reading;j++){
+        const Cell *op=cell_find(fd,&st->fw->gloss_reading_id[j]);
+        if (!op || op==origin || !op->inlang || op->activity_origin || !(op->lexical_conf>0.0) ||
+            lp_id_eq(&op->origin_claim,&(lp_id){{0}}) || lp_id_eq(&op->origin_sense,&(lp_id){{0}}) ||
+            !bit_count_and(&op->lexical_support,&st->open) ||
+            bit_count_and(&op->lexical_support,&origin->lexical_support)) continue;
+        int same=1, first=-1;
+        for (int i=0;i<st->nocc;i++){
+            if (!bit_test(&origin->lexical_support,i) && !bit_test(&op->lexical_support,i)) continue;
+            if (first<0) first=i;
+            if (st->polarity[i]<0 || st->sentence[i]!=st->sentence[first]) { same=0; break; }
+        }
+        if (same && (!best || op->lexical_conf>best->lexical_conf ||
+            (op->lexical_conf==best->lexical_conf &&
+             memcmp(op->origin_claim.b,best->origin_claim.b,sizeof(lp_id))<0))) best=op;
+    }
+    return best;
+}
+
 /* Join the prompt's witnessed sense to an independently attested
  * definition or lexicalization. Keep the actual terminal and the
  * incoming sense edge even if navigation later prefers another path. */
-static void project_evidence(const State *st, Cell *value, const Cell *origin, lp_id claim,
+static void project_evidence(const State *st, const Field *fd, Cell *value, const Cell *origin, lp_id claim,
                              lp_id target_sense, double standing){
     if (!origin || origin == value || !(origin->lexical_conf > 0.0)) return;
     double conf = lp_cond_series(origin->lexical_conf, standing);
-    int covered = bit_count_and(&origin->lexical_support, &st->open);
+    Bits support=origin->lexical_support;
+    if (!bit_count_and(&support,&st->open)) return;
+    const Cell *op=gloss_operator(st,fd,origin);
+    if (op) {
+        bit_union(st->pool,&support,&op->lexical_support);
+        conf=lp_cond_series(conf,op->lexical_conf);
+    }
+    int covered = bit_count_and(&support, &st->open);
     int prior = bit_count_and(&value->evidence_support, &st->open);
     if (!covered || !(conf > 0.0) || covered < prior) return;
     if (covered == prior && (value->evidence_predicate || conf < value->evidence_conf ||
@@ -23,14 +55,16 @@ static void project_evidence(const State *st, Cell *value, const Cell *origin, l
     value->lexical_from = origin->origin_sense;
     value->lexical_to = target_sense;
     value->lexical_concept = origin->id;
+    value->reading_claim=op ? op->origin_claim : (lp_id){{0}};
+    value->reading_concept=op ? op->id : (lp_id){{0}};
     value->evidence = claim;
-    value->evidence_support = origin->lexical_support;
+    value->evidence_support = support;
     value->evidence_conf = conf;
     value->evidence_predicate = 0;
     value->lateral_hop = 0;
     value->onward=ROUTE_OPEN;
-    bit_union(st->pool, &value->direct_support, &origin->lexical_support);
-    bit_union(st->pool, &value->support, &origin->lexical_support);
+    bit_union(st->pool, &value->direct_support, &support);
+    bit_union(st->pool, &value->support, &support);
 }
 
 static _Thread_local Bits LAYER_ANCHORS;
@@ -161,7 +195,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-    EndpointRows wave=read_endpoints(st,keys,m,fw->nactivity>0);
+    EndpointRows wave=read_endpoints(st,keys,m,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -301,9 +335,10 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int was_property=x->onward==ROUTE_PROPERTY;
         lp_note_onward(x,edge_lat,rn.property);
         note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
-        if (!edge_lat && !flip && rn.n == 3 && other == 2 &&
+        if (!edge_lat && !flip && rn.n == 3 && other == 2 && h[r].matches>0 &&
+            h[r].r.rating>LP_GLICKO_RATING && sw>0 &&
             is_gloss_rel(st, &rel) && !internal_head(st, &rel))
-            project_evidence(st, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
+            project_evidence(st, fd, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
         if (is_new || first_claim) x->lateral_hop = edge_lat;
         else if (!edge_lat) x->lateral_hop = 0;
         if (flip) {
@@ -632,7 +667,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                             st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
                             !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
                             head_read(fw, terminal, 3) && !internal_head(st, &terminal[1]))
-                            project_evidence(st, lx_c, origin, st_ids[target], hlx[r].entity,
+                            project_evidence(st, NULL, lx_c, origin, st_ids[target], hlx[r].entity,
                                              lp_confidence(&st_rat[target], fw->k));
                         if (has_best && (!lx_c->has_r || lx_step_c > lx_c->chain_conf)) {
                             lx_c->r = best_r; lx_c->has_r = 1; lx_c->via = ckeys[ci]; lx_c->rel = st->lexical.sense; lx_c->claim_id = best_cid;

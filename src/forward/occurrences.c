@@ -65,6 +65,27 @@ static void record_segment(void *sink, size_t offset, size_t length, const lp_re
     lp_push(parts, ((PromptSegment){value->id,offset,length,value->tier}));
 }
 
+/* Walk only the tree above the UAX segments. Native has already recorded
+ * the exact children, including collapsed singletons and packed runs.
+ * A paragraph ID cannot be reconstructed by hashing its words flat. */
+static int index_parents(State *st, lp_id id, int begin){
+    if (begin>=st->nocc) return -1;
+    if (lp_id_eq(&id,st->occ+begin)) return begin+1;
+    const Node *node=table_find(&id);
+    if (!node) return -1;
+    int end=begin;
+    for (uint32_t v=0;v<node->nv;v++){
+        const Vtx *child=VTX+node->voff+v;
+        for (uint32_t r=0;r<VRUN(child->m);r++){
+            end=index_parents(st,child->id,end);
+            if (end<0) return -1;
+        }
+    }
+    if (begin || end!=st->nocc)
+        lp_push(&st->parents,((PromptParent){id,begin,end,node->tier,0}));
+    return end;
+}
+
 /* Sentence boundaries belong to the current ICU decomposition. Capture
  * them before another operation on the same text context overwrites them. */
 size_t lp_program_decompose(State *st, Ctx *ctx, const uint8_t *text, size_t bytes, Ref *root){
@@ -87,11 +108,13 @@ size_t lp_program_decompose(State *st, Ctx *ctx, const uint8_t *text, size_t byt
             st->occ_tier[i] = p->tier;
         }
         lp_free(ends);
+        if (n>1 && index_parents(st,root->id,0)!=st->nocc) st->path_error=1;
     }
     lp_vec_free(&parts);
     return n;
 }
 void lp_program_positions_free(State *st){
+    lp_vec_free(&st->parents);
     lp_free(st->occ);
     lp_free(st->role);
     lp_free(st->composed);

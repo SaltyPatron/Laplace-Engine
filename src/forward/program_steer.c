@@ -8,22 +8,33 @@ void lp_program_set_elect_ctx(const Firmware *fw){
     ELECT = fw;
 }
 
-static int cell_matches_prompt_lang(const State *st, const Field *fd, const Cell *x){
-    if (!st || !x || st->nlang <= 0 || !st->rd || st->lexical.np <= 0) return 0;
+/* Language is an election input. Fetch the eligible proposal paths and
+ * their lexical bridges together, after joint and continuation checks. */
+void lp_program_prefetch_proposals(const State *st, const Field *fd, Prop *pp, size_t n, lp_id *ids){
     const Lexicalization *lx = &st->lexical;
-    if (lx->lang < 0 || lx->lang >= lx->np) return 0;
-    const Cell *via_c = (fd && !lp_id_eq(&x->via, &(lp_id){{0}})) ? cell_find(fd, &x->via) : NULL;
-    const lp_id *probe[2] = { x->bridge ? &x->id : NULL, (via_c && via_c->bridge) ? &x->via : NULL };
-    for (int p = 0; p < 2; p++) {
-        if (!probe[p]) continue;
-        lp_id language;
-        if (reader_field(st->rd,probe[p],(size_t)lx->np,(size_t)lx->lang,&language)) {
-            for (int y = 0; y < st->nlang; y++) {
-                if (lp_id_eq(&language, &st->lang[y])) return 1;
-            }
+    int languages=st->nlang>0 && lx->lang>=0 && lx->lang<lx->np;
+    typedef struct { size_t proposal; lp_id id; } Probe;
+    lp_vec(Probe) probes={0};
+    for (size_t z=0;z<n;z++){
+        ids[z]=pp[z].id;
+        if (!languages || pp[z].inlang) continue;
+        const Cell *x=cell_find(fd,&ids[z]);
+        if (!x) continue;
+        if (x->bridge) lp_push(&probes,((Probe){z,x->id}));
+        const Cell *via=lp_id_eq(&x->via,&(lp_id){{0}}) ? NULL : cell_find(fd,&x->via);
+        if (via && via->bridge){
+            reader_want(st->rd,&via->id);
+            lp_push(&probes,((Probe){z,via->id}));
         }
     }
-    return 0;
+    reader_prefetch_direct(st->rd,ids,n);
+    for (size_t i=0;i<probes.n;i++){
+        Prop *p=pp+probes.v[i].proposal;
+        lp_id language;
+        if (!p->inlang && reader_field(st->rd,&probes.v[i].id,(size_t)lx->np,(size_t)lx->lang,&language))
+            for (int y=0;y<st->nlang;y++) if (lp_id_eq(&language,&st->lang[y])) { p->inlang=1; break; }
+    }
+    lp_vec_free(&probes);
 }
 
 void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *hw, const Bits *content_mask, int multi_anc_prompt, Prop *p){
@@ -31,7 +42,7 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     const Cell *x = cell_find(fd, &p->id);
     memset(p->by, 0, sizeof p->by); p->cooc = p->walk = 0; p->heads = x ? x->nheads : 0;
     p->force = x ? x->force : 0.0;
-    p->inlang = (x && x->inlang) ? 1 : cell_matches_prompt_lang(st, fd, x);
+    p->inlang = x && x->inlang;
     int atom = lp_tier0_codepoint(T0, &p->id) >= 0;
     int is_neg_word = 0;
     for (int ni = 0; ni < st->fw->nnegate && !is_neg_word; ni++) is_neg_word = lp_id_eq(&p->id, &st->fw->id.negate[ni]);

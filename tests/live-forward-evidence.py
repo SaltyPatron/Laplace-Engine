@@ -2,6 +2,7 @@
 
 Usage: python tests/live-forward-evidence.py ENGINE CONNINFO OUTPUT_DIR PROMPT ...
        python tests/live-forward-evidence.py --salience ENGINE CONNINFO PROMPT ...
+       python tests/live-forward-evidence.py --gloss --engine ENGINE -d CONNINFO
        python tests/live-forward-evidence.py --geonames WITNESS --engine ENGINE -d CONNINFO
        python tests/live-forward-evidence.py --subtags WITNESS --engine ENGINE -d CONNINFO
 Use libpq authentication outside CONNINFO. Requires auto_explain preloaded and
@@ -68,7 +69,40 @@ def check_salience(conn, prompt, events):
             if role.get(key) != value:
                 errors.append(f"occurrence {i} {key}: expected {value}, received {role.get(key)}")
         offset += length
+    errors.extend(check_parents(conn, resolution))
     return errors
+
+
+def check_parents(conn, resolution):
+    """Recompose each nested parent and the root from the recorded child order."""
+    roles = resolution["roles"]
+    if len(roles) < 2:
+        return []
+    nodes = {i: (i + 1, r["tier"], r["id"]) for i, r in enumerate(roles)}
+    root = dict(begin=0, end=len(roles), id=resolution["prompt"], tier=resolution["prompt_tier"])
+    checks = []
+    for parent in [*resolution["parents"], root]:
+        start = i = parent["begin"]
+        end = parent["end"]
+        children = []
+        height = 0
+        while i < end:
+            i, tier, key = nodes.pop(i)
+            if not re.fullmatch("[0-9a-f]{32}", key):
+                raise ValueError("Invalid composition handle")
+            children.append(key)
+            height = max(height, tier)
+        if i != end or len(children) < 2 or height + 1 != parent["tier"]:
+            raise ValueError(f"Invalid composition interval {start}..{end}")
+        key = parent["id"]
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError("Invalid parent handle")
+        nodes[start] = (end, height + 1, key)
+        checks.append(f"('{key}'::blake3,'{{{','.join(children)}}}'::blake3[])")
+    sql = ("SELECT id FROM (VALUES " + ",".join(checks) +
+           ") v(id,parts) WHERE laplace_compose(parts) IS DISTINCT FROM id;")
+    result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
+    return [f"Parent failed recomposition: {key}" for key in result.stdout.splitlines()]
 
 
 def salience_turn(engine, conn, prompt):
@@ -101,11 +135,74 @@ def inspect(conn, entity):
         'witnesses',(SELECT json_agg(json_build_object(
           'id',a.witness::text,'games',a.games,'score',a.score))
           FROM attestation a WHERE a.claim=p.entity AND a.witness<>a.claim),
+        'rating',(SELECT rating FROM consensus WHERE claim=p.entity),
         'matches',(SELECT matches FROM consensus WHERE claim=p.entity))
     FROM physicality p WHERE p.entity='{entity}'::blake3;
     """
     result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
     return [json.loads(line) for line in result.stdout.splitlines()]
+
+
+def check_gloss(engine, conn):
+    """Build the required source and operator edges from the input senses.
+    The terminal claim must spell the returned text and have its own standing.
+    """
+    sql = """
+    WITH senses AS (
+        SELECT word, laplace_text_id(word) w, laplace_text_id(ili) concept
+        FROM (VALUES ('lightning','i75667'), ('mean','i26268'), ('signify','i26268')) v(word,ili)
+    ), keys AS (
+        SELECT *, laplace_compose(ARRAY[w,laplace_text_id('eng'),concept]) sense FROM senses
+    ), edges AS (
+        SELECT word,concept,sense,laplace_compose(ARRAY[w,laplace_text_id('lexical sense'),sense]) claim
+        FROM keys
+    )
+    SELECT json_build_array(word,concept::text,sense::text,e.claim::text)
+    FROM edges e JOIN consensus c ON e.claim=c.claim JOIN physicality p ON p.entity=e.claim
+    WHERE c.matches>0 AND c.rating>1500 AND laplace_compose(laplace_parts(p.path))=e.claim
+      AND EXISTS (SELECT 1 FROM attestation a WHERE a.claim=e.claim AND a.witness<>e.claim);
+    """
+    result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
+    edges = {word: parts for word, *parts in map(json.loads, result.stdout.splitlines())}
+    if set(edges) != {"lightning", "mean", "signify"}:
+        raise ValueError("Missing positive source or operator testimony")
+    terminal = None
+    cases = [("What is lightning?", ""), ("What does lightning mean?", "mean"),
+             ("What does lightning signify?", "signify"), ("What causes lightning?", None),
+             ("What does frobnicated zelquat mean?", None), ("What does lightning mean mean?", None)]
+    for prompt, operator in cases:
+        result = run([engine, "turn", "-d", conn, "--read", "--as", "transfer-check",
+                      "--session", "stateless", "--seed", "1", "--receipt-stdout", "--", prompt])
+        events = list(map(json.loads, result.stdout.splitlines()))
+        work, = (e for e in events if e["event"] == "work")
+        witness, = (e for e in events if e["event"] == "witness")
+        answer, = (e for e in events if e["event"] == "realize")
+        steps = [e for e in events if e["event"] == "step"]
+        if work["truncated"] or witness["witnessed"]:
+            raise ValueError(f"Truncated or mutating turn for {prompt}")
+        if operator is None:
+            if steps or answer["text"] or not answer["disposition"].startswith("abstained"):
+                raise ValueError(f"Unsupported emission for {prompt}")
+        else:
+            step, = steps
+            if [step["lexical_concept"], step["lexical_source_sense"], step["lexical_source_claim"]] != edges["lightning"]:
+                raise ValueError(f"Wrong lexical sense for {prompt}")
+            if operator and [step["reading_concept"], step["reading_claim"]] != edges[operator][::2]:
+                raise ValueError(f"Unproven reading for {prompt}")
+            if terminal is None:
+                terminal = step["claim_id"]
+                proof, = inspect(conn, terminal)
+                if not (proof["recomposes"] and proof["matches"] and proof["rating"] > 1500 and proof["witnesses"]
+                        and proof["parts"][0] == edges["lightning"][0] and proof["labels"][1] == "definition"):
+                    raise ValueError("Missing definition testimony")
+                rendered = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn],
+                               sql=f"SELECT content FROM laplace_labels(ARRAY['{proof['parts'][2]}'::blake3]);")
+                definition = rendered.stdout.rstrip("\r\n")
+            if (step["claim_id"] != terminal or step["id"] != proof["parts"][2] or not definition
+                    or step["text"] != definition or answer["text"] != definition):
+                raise ValueError(f"Definition identity or rendering mismatch for {prompt}")
+        print(json.dumps(dict(prompt=prompt, steps=len(steps), probes=work["db_probes"])), flush=True)
+    return 0
 
 
 def check_dialogue(tester, library, conn, witness, claims, first, bindings):
@@ -331,6 +428,7 @@ if __name__ == "__main__":
     parser.add_argument("--dialogue", nargs=2, metavar=("ABI_TESTER", "LIBRARY"), help="Verify replies with a selected witness through the read-only ABI")
     parser.add_argument("--salience", action="store_true", help="Run salience-only verification")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--gloss", action="store_true", help="Check glossary readings and unsupported prompts")
     modes.add_argument("--geonames", metavar="WITNESS", help="Check country properties and unsupported combinations")
     modes.add_argument("--subtags", metavar="WITNESS", help="Check language subtag properties and scope isolation")
     parser.add_argument("prompts", nargs="*", help="One or more prompts to verify")
@@ -340,7 +438,9 @@ if __name__ == "__main__":
         parser.error("Select a live witness for the dialogue test")
     if selected and (args.salience or args.prompts):
         parser.error("Witness checks supply their own prompts")
-    if not selected and not args.prompts:
+    if args.gloss and (args.salience or args.prompts):
+        parser.error("Gloss checks supply their own prompts")
+    if not selected and not args.gloss and not args.prompts:
         parser.error("Supply prompts, --geonames WITNESS or --subtags WITNESS")
 
     executable = args.engine or discover_engine()
@@ -350,6 +450,8 @@ if __name__ == "__main__":
         database, work = discover_conn(executable, args.config, args.database)
     if selected:
         sys.exit(bool(check_bindings(executable, database, selected, bool(args.subtags), args.dialogue)))
+    if args.gloss:
+        sys.exit(check_gloss(executable, database))
     if args.salience:
         sys.exit(bool(sum(salience_turn(executable, database, p) for p in args.prompts)))
     out_root = Path(args.out) if args.out else Path(work) / f"logs/live-forward-{int(time.time())}"

@@ -27,8 +27,8 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
     else if (goal || need_matches) arg_null(&args);
-    /* Witness filtering always requires the scoped overload. Only LAYER's
-     * activity test otherwise consumes the consensus match count. */
+    /* Witness filtering always requires the scoped overload. LAYER also
+     * checks positive testimony on activity and lexical projection edges. */
     LpSqlId sql=goal ? (fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_CLAIMS_GOAL_EDGES) :
         (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
     const int trace=lp_program_cli_times && st->trace_out;
