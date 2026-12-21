@@ -73,7 +73,11 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
             int value=row->other==(int)row->n-1;
             int tag=value && hw && (row->n==2 || (row->n==3 && fw->role_by[0] &&
                 lp_id_eq(&row->relation,&fw->id.role_by))) && lp_highway_bank_of(hw,to,NULL);
-            if (row->property) tag=1;
+            /* A directed membership can name a composite value with the
+             * packed TUPLE role instead of a scalar bank slot. Invert its
+             * scoped incidence just like a scalar tag. A prompt naming the
+             * tuple or a predicate-bearing arrival still reads its own edges. */
+            if (row->property || row->tuple_value) tag=1;
             if (value && !tag && languages && row->n==3 && fw->language[0][0] &&
                 lp_id_eq(&row->relation,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
             x->h[x->n++]=(Hop_){.to=*to,.entity=h[r].entity,.w=w,.tag=tag,.property=(uint32_t)row->property,
