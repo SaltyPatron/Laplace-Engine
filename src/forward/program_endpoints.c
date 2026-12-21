@@ -8,7 +8,7 @@
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
-                                   const lp_id *goal, bool incoming){
+                                   const lp_id *goal, bool incoming, const lp_id *middle, size_t nmiddle){
     EndpointRows result={0};
     if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
     if (!require_probes(st,1)) return result;
@@ -20,7 +20,8 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     arg_i16_array(&args,&claim,1);
     arg_ids(&args,fw->id.refuse,(size_t)fw->nrefuse_predicate);
     arg_i16(&args,incoming ? 2 : 3); /* reverse traversal starts at the object, navigation can start at either end */
-    if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
+    if (middle) arg_ids(&args,middle,nmiddle);
+    else if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
     arg_i64(&args,incoming ? 3 : 0);
     if (goal) arg_ids(&args,goal,1);
@@ -72,16 +73,32 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
 }
 
 EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
-    return endpoint_query(st,keys,nk,need_matches,NULL,false);
+    return endpoint_query(st,keys,nk,need_matches,NULL,false,NULL,0);
 }
 
 EndpointRows read_incoming_edges(State *st, const lp_idmap *labels){
     if (lp_idmap_count(labels)>INT_MAX) { st->path_error=1; return (EndpointRows){0}; }
-    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,true);
+    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,true,NULL,0);
+}
+
+/* The activity operator consumes descriptions whose object is a supported
+ * operand. Intersect the relation and last-position postings in the same
+ * probe. project_endpoints still checks the program's complete policy. */
+EndpointRows read_descriptions(State *st,const lp_id *keys,int n){
+    if (!n) return (EndpointRows){0};
+    lp_idmap *middle=lp_idmap_new();
+    if (st->lexical.has_gloss) lp_idmap_put(middle,&st->lexical.gloss,NULL);
+    for (int i=0;i<st->fw->ngloss_predicate;i++)
+        lp_idmap_put(middle,st->fw->id.gloss_rel+i,NULL);
+    EndpointRows result={0};
+    if (lp_idmap_count(middle))
+        result=endpoint_query(st,keys,n,true,NULL,true,lp_idmap_keys(middle),lp_idmap_count(middle));
+    lp_idmap_free(middle);
+    return result;
 }
 
 EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
-    return endpoint_query(st,keys,nk,false,goal,false);
+    return endpoint_query(st,keys,nk,false,goal,false,NULL,0);
 }
 
 void release_endpoint_rows(EndpointRows *rows){

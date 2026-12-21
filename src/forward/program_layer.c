@@ -198,41 +198,60 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
  * graph, including unexpanded sources. Do not mark their adjacency read.
  * A projected definition, a class activity and a typed lexicalization
  * each have an independent route to evidence without a predicate hit. */
-static int full_operand(const State *st,const Cell *x){
+enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS };
+static int operand_read(const State *st,const Cell *x){
     if (!st->predicate_ends || x->lexical_conf>0 || x->activity_origin ||
-        lp_idmap_find(st->witness_positions,&x->id)>=0) return 1;
-    return st->fw->nactivity && bit_count_and(&x->direct_support,&LAYER_ANCHORS)>=2;
+        lp_idmap_find(st->witness_positions,&x->id)>=0) return ALL_ENDPOINTS;
+    /* Shared support nominates a possible description. It cannot bind the
+     * same positions to every unrelated neighbour of that description. */
+    return st->fw->nactivity && bit_count_and(&x->direct_support,&LAYER_ANCHORS)>=2
+        ? DESCRIPTION_ENDPOINTS : PREDICATE_ENDPOINTS;
 }
 
 /* Scatter fresh reads back to their original force order. A predicate
  * posting may be owned by multiple occurrences, but each endpoint gets
  * the claim once. Recheck the same path filters in project_endpoints. */
-static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches){
+static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches,EndpointRows *described){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
-    int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0;
+    int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
     size_t reuse=0;
     for (int i=0;i<n;i++) {
         if (!partial[2*i]) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
+        if (partial[2*i]==DESCRIPTION_ENDPOINTS) {
+            ++nd;
+            slot[n-nd]=i;
+            fetch[n-nd]=keys[i];
+        }
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
-        for (size_t k=*head;k;k=st->predicate_hits.v[k-1].next) reuse++;
+        for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) reuse++;
     }
     EndpointRows wave=read_endpoints(st,fetch,nf,matches);
+    *described=read_descriptions(st,fetch+(n-nd),nd);
     lp_free(fetch);
     for (int r=0;r<wave.n;r++) wave.rows[r].src=slot[wave.rows[r].src];
+    for (int r=0;r<described->n;r++) described->rows[r].src=slot[n-nd+described->rows[r].src];
     lp_free(slot);
-    if (!reuse) return wave;
-    if (reuse>(size_t)(INT_MAX-wave.n)) { st->path_error=1; return wave; }
-    wave.rows=lp_realloc(wave.rows,(wave.n+reuse)*sizeof *wave.rows);
+    size_t extra=reuse+(size_t)described->n;
+    if (!extra) return wave;
+    if (extra>(size_t)(INT_MAX-wave.n)) { st->path_error=1; return wave; }
+    wave.rows=lp_realloc(wave.rows,(wave.n+extra)*sizeof *wave.rows);
+    for (int r=0;r<described->n;r++){
+        Hold *hit=described->rows+r;
+        /* The complete predicate posting below already owns this binding. */
+        if (lp_match_predicate_runs(st,tuple_packed(endpoint_path(hit)),NULL,NULL,NULL)) continue;
+        wave.rows[wave.n++]=*hit;
+    }
     for (int i=0;i<n;i++) if (partial[2*i]) {
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
-        for (size_t k=*head;k;k=st->predicate_hits.v[k-1].next) {
+        for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) {
             wave.rows[wave.n]=*st->predicate_hits.v[k-1].row;
             wave.rows[wave.n++].src=i;
         }
     }
     if (wave.n>1) lp_sort(wave.rows,(size_t)wave.n,sizeof(Hold),hold_order);
     if (lp_program_cli_times && st->trace_out)
-        fprintf(st->trace_out,"[TIME] layer indexed=%d predicate_only=%d reused_rows=%zu\n",nf,n-nf,reuse);
+        fprintf(st->trace_out,"[TIME] layer indexed=%d predicate_only=%d descriptions=%d description_rows=%d reused_rows=%zu\n",
+            nf,n-nf-nd,nd,described->n,reuse);
     return wave;
 }
 
@@ -263,7 +282,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
              (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
         if (lp_prompt_first(st,&x->id)>=0 || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
             (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
-        if (!full_operand(st,x) && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
+        if (operand_read(st,x)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
         c[m++] = x;
     }
     if (lp_program_cli_times && st->trace_out)
@@ -290,7 +309,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     uint8_t *chas_r = malloc((size_t)m);
     int *partial=lp_zalloc((size_t)m*2*sizeof *partial);
     for (int i = 0; i < m; i++) {
-        partial[2*i]=!full_operand(st,c[i]);
+        partial[2*i]=operand_read(st,c[i]);
         keys[i] = c[i]->id; vias[i] = c[i]->via; crels[i] = c[i]->rel;
         sup[i] = c[i]->support; nsup[i] = c[i]->neg_support; dsup[i] = c[i]->direct_support;
         fo[i] = c[i]->force; cconf[i] = c[i]->chain_conf; lat[i] = c[i]->lateral_hop ? 1 : 0;
@@ -299,7 +318,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-    EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
+    EndpointRows described={0};
+    EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss,&described);
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -536,6 +556,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
 
     release_endpoints(&batch);
     release_endpoint_rows(&wave);
+    release_endpoint_rows(&described);
     if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
     lp_vec_free(&descriptions);
 
@@ -806,17 +827,14 @@ void heads_say(State *st, lp_idmap *hm, const char *label){
         }
         ord[j] = v;
     }
-    printf("           %s: %zu relations respond; the strongest:", label, nhd);
-    lp_id pkeys[8]; size_t npkeys = nhd < 8 ? nhd : 8;
-    for (size_t i = 0; i < npkeys; i++) pkeys[i] = *lp_idmap_key(hm, (size_t)ord[i]);
-    if (npkeys) { uint64_t b = reader_trips(st->rd); reader_prefetch(st->rd, pkeys, npkeys, 24); st->trips += reader_trips(st->rd) - b; }
-    for (size_t i = 0; i < npkeys; i++) {
+    fprintf(st->trace_out,"           %s: %zu relations respond (descending force):", label, nhd);
+    for (size_t i = 0; i < nhd; i++) {
         const HeadStat *a = lp_idmap_at(hm, (size_t)ord[i]);
-        char *tn = reader_text(st->rd, &pkeys[i], 24);
-        printf(" %s(%ld strands, %d words, %.2f)", tn, a->strands, bit_count_and(&a->support, &a->support), a->force);
-        free(tn);
+        char tn[33];
+        id_text(lp_idmap_key(hm,(size_t)ord[i]),tn);
+        fprintf(st->trace_out," %s(%ld strands, %d words, %.2f)", tn, a->strands, bit_count_and(&a->support, &a->support), a->force);
     }
-    printf("\n"); free(ord);
+    fprintf(st->trace_out,"\n"); free(ord);
 }
 
 typedef struct { State *st; const lp_id *word; int last_hold, last_n; } ForkCtx;

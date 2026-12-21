@@ -510,9 +510,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                                 (const char *)(st->prompt_text + st->occ_off[i]),
                                 (bit_word(&st->open, i >> 6) >> (i & 63)) & 1 ? "" : "~", st->role[i]);
                     } else {
-                        char *tx = reader_text(st->rd, &st->occ[i], 32);
+                        char tx[33];
+                        id_text(&st->occ[i],tx);
                         fprintf(st->trace_out, " %s%s(%.2f)", tx, (bit_word(&st->open, i >> 6) >> (i & 63)) & 1 ? "" : "~", st->role[i]);
-                        free(tx);
                     }
                 }
             }
