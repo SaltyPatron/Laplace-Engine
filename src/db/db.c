@@ -17,6 +17,10 @@ static void add_node(Nodes *v,Node *node){
 enum { INSERT_NODE=1, STORED=2, QUEUED=3, COVERED=4 };
 static int path_annotations(const Node *node);
 static void known_tree(Nodes *todo, Node *node,int descendants){
+    /* A recovery load verifies every materialized node in tier sets. An
+     * existing parent is not proof of its descendants after interruption.
+     * The verified node itself can still skip its immutable bytes. */
+    if(load_whole){node->keep=STORED;return;}
     if(node->keep==STORED)return;
     if(node->keep==COVERED){node->keep=STORED;return;}
     node->keep=STORED;

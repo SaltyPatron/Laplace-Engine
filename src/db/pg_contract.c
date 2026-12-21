@@ -808,13 +808,21 @@ int db_stage_create_attestation(PGconn *pg, const char *tbl) {
     return rc;
 }
 
+/* A loader relies on the closures it observes across multiple commits.
+ * Keep other loaders concurrent, but exclude reclamation until the
+ * control connection closes. Maintenance takes its snapshot only after
+ * the last loader has published, even if it had to wait for that loader. */
+int db_hold_ingest_closure(PGconn *pg) {
+    return exec_direct(pg, "SELECT pg_catalog.pg_advisory_lock_shared(1279348803, -2)");
+}
+
 int db_ddl_begin_maintenance(PGconn *pg) {
     const DbBinding *b = db_contract_binding(pg, NULL, 0);
     if (!b) return -1;
     lp_buf sql = { 0 };
     lp_buf_fmt(&sql,
-        "BEGIN ISOLATION LEVEL REPEATABLE READ;"
-        " SELECT pg_catalog.pg_advisory_xact_lock(1279348803, -2);"
+        "SELECT pg_catalog.pg_advisory_lock(1279348803, -2);"
+        " BEGIN ISOLATION LEVEL REPEATABLE READ;"
         " LOCK TABLE %s.attestation IN SHARE ROW EXCLUSIVE MODE",
         b->native_schema);
     lp_buf_byte(&sql, 0);

@@ -37,6 +37,7 @@ void start_loader(const char *conninfo, int requested){
         fputs("ingest: cannot allocate bounded publication lanes\n", stderr); exit(1);
     }
     writer.copy[0] = control;
+    if(db_hold_ingest_closure(control)!=0){PQfinish(control);exit(1);}
     for (int i = 1; i < writer.ncopy; i++) writer.copy[i] = db_connect(conninfo);
     db_exec_contract(control, LP_SQL_ENSURE_STAGE, NULL);
     db_exec_contract(control, LP_SQL_STAGE_RETIRE, NULL);

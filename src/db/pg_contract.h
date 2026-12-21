@@ -64,6 +64,7 @@ int db_stage_create_series(PGconn *pg, const char *delta_tbl, const char *pendin
 int db_stage_create_series_partitioned(PGconn *pg, const char *pending_tbl, const char *wit_tbl);
 int db_stage_create_attestation(PGconn *pg, const char *tbl);
 int db_ddl_begin_maintenance(PGconn *pg);
+int db_hold_ingest_closure(PGconn *pg);
 int db_ddl_create_db(PGconn *pg, const char *dbname);
 int db_ddl_drop_db(PGconn *pg, const char *dbname);
 int db_ddl_create_schema(PGconn *pg, const char *schema);
