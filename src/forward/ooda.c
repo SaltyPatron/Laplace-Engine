@@ -7,6 +7,7 @@
 #include <tree_sitter/api.h>
 #include <ctype.h>
 #include <math.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -567,54 +568,17 @@ static size_t symbol_distance(const char *a, const char *b){
     return result;
 }
 
-static char *ooda_file_basename(Reader *rd, const lp_id *file){
-    lp_id q[32]; int qd[32]; int head = 0, tail = 0;
-    q[tail] = *file; qd[tail++] = 0;
-    lp_id fn_id = text_ref(CTX[0], (const uint8_t *)"filename", 8).id;
-    lp_id pn_id = text_ref(CTX[0], (const uint8_t *)"pathname", 8).id;
-    while (head < tail) {
-        lp_id at = q[head]; int depth = qd[head++];
-        lp_id kid[64];
-        size_t n = reader_parts(rd, &at, kid, 64);
-        if (!n) continue;
-        if (n == 2 && lp_id_eq(&kid[0], &fn_id))
-            return reader_text(rd, &kid[1], 256);
-        if (n == 2 && lp_id_eq(&kid[0], &pn_id)) {
-            lp_id segs[64];
-            size_t ns = reader_parts(rd, &kid[1], segs, 64);
-            if (ns > 0 && ns <= 64) return reader_text(rd, &segs[ns - 1], 256);
-            return reader_text(rd, &kid[1], 256);
-        }
-        for (size_t i = 0; i < n && i < 64; i++) {
-            lp_id two[4];
-            size_t tn = reader_parts(rd, &kid[i], two, 4);
-            if (tn == 2 && lp_id_eq(&two[0], &fn_id))
-                return reader_text(rd, &two[1], 256);
-            if (tn == 2 && lp_id_eq(&two[0], &pn_id)) {
-                lp_id segs[64];
-                size_t ns = reader_parts(rd, &two[1], segs, 64);
-                if (ns > 0 && ns <= 64) return reader_text(rd, &segs[ns - 1], 256);
-                return reader_text(rd, &two[1], 256);
-            }
-            if (depth < 3 && i < 4 && tail < 32 && lp_tier0_codepoint(T0, &kid[i]) < 0) {
-                q[tail] = kid[i]; qd[tail++] = depth + 1;
-            }
-        }
-    }
-    return NULL;
-}
-
-static int format_lang_import(const char *lang, const char *fname, const char *sym, char *out, size_t cap){
-    if (!lang || !fname || !*fname || !out || !cap) return 0;
+static int format_lang_import(const char *lang, const char *fname, const char *sym, lp_buf *out){
+    if (!lang || !fname || !*fname || !out) return 0;
     size_t fl = strlen(fname);
     if (!strcmp(lang, "c") || !strcmp(lang, "cpp")) {
         int is_hdr = (fl > 2 && !strcmp(fname + fl - 2, ".h")) || (fl > 4 && !strcmp(fname + fl - 4, ".hpp"));
         if (!is_hdr) return 0;
-        snprintf(out, cap, "#include \"%s\"\n", fname);
+        lp_buf_fmt(out, "#include \"%s\"\n", fname);
         return 1;
     }
     if (!strcmp(lang, "python") && fl > 3 && !strcmp(fname + fl - 3, ".py") && sym && *sym) {
-        snprintf(out, cap, "from %.*s import %s\n", (int)(fl - 3), fname, sym);
+        lp_buf_fmt(out, "from %.*s import %s\n", (int)(fl - 3), fname, sym);
         return 1;
     }
     if ((!strcmp(lang, "javascript") || !strcmp(lang, "typescript")) &&
@@ -622,10 +586,65 @@ static int format_lang_import(const char *lang, const char *fname, const char *s
          (fl > 4 && (!strcmp(fname + fl - 4, ".jsx") || !strcmp(fname + fl - 4, ".tsx")))) &&
         sym && *sym) {
         size_t stem = (fname[fl - 4] == '.') ? (fl - 4) : (fl - 3);
-        snprintf(out, cap, "import { %s } from \"./%.*s\";\n", sym, (int)stem, fname);
+        lp_buf_fmt(out, "import { %s } from \"./%.*s\";\n", sym, (int)stem, fname);
         return 1;
     }
     return 0;
+}
+
+/* The file mask is a bigint, so each bit records a distinct search key.
+ * Read every block and deduplicate files before fetching metadata. The
+ * first pass uses exact declaration claims. Only if it yields no patch
+ * do we inspect the symbol itself as in the original resolution order. */
+static int import_candidate(PGconn *pg, Reader *rd, const lp_id *keys, size_t n,
+                            const char *lang, const char *sym, const char *src, size_t len,
+                            int errors, const lp_id *tried, size_t ntried,
+                            char **patched_out, size_t *patched_len_out){
+    lp_idmap *files = lp_idmap_new();
+    const size_t width = sizeof(uint64_t) * CHAR_BIT;
+    for (size_t start = 0; start < n; start += width) {
+        size_t amount = n - start < width ? n - start : width;
+        uint64_t hubs; int levels, cut; size_t nf;
+        HeldFile *found = held_in(pg, NULL, keys + start, (int)amount, -1, INT64_MAX,
+                                  &hubs, &levels, &cut, &nf);
+        if (hubs || cut) {
+            lp_free(found);
+            lp_idmap_free(files);
+            return -1;
+        }
+        /* Preserve declaration precedence across and within transport blocks. */
+        for (size_t i = 0; i < amount; i++)
+            for (size_t j = 0; j < nf; j++)
+                if (found[j].keys & (UINT64_C(1) << i))
+                    lp_idmap_put(files, &found[j].file, NULL);
+        lp_free(found);
+    }
+    size_t nf = lp_idmap_count(files);
+    ReaderFileMeta *meta = nf ? xrealloc(NULL, nf * sizeof *meta) : NULL;
+    int result = reader_file_meta_many(rd, lp_idmap_keys(files), nf, meta) ? 1 : -1;
+    lp_idmap_free(files);
+    lp_buf inc = {0};
+    for (size_t i = 0; i < nf && result == 1; i++) {
+        const char *fname = meta[i].filename;
+        if (!fname && meta[i].pathname) {
+            fname = meta[i].pathname;
+            for (const char *p = fname; *p; p++)
+                if (*p == '/' || *p == '\\') fname = p + 1;
+        }
+        if (!fname || !*fname || strstr(src, fname)) continue;
+        lp_buf_clear(&inc);
+        if (!format_lang_import(lang, fname, sym, &inc)) continue;
+        char *cand = NULL; size_t cand_len = 0;
+        if (lp_ooda_splice(src, len, 0, 0, (const char *)inc.b, inc.n, &cand, &cand_len)) continue;
+        if (candidate_is_new_and_valid(cand, cand_len, lang, errors, tried, ntried)) {
+            *patched_out = cand; *patched_len_out = cand_len;
+            result = 0;
+        } else free(cand);
+    }
+    lp_buf_free(&inc);
+    for (size_t i = 0; i < nf; i++) reader_file_meta_free(meta + i);
+    free(meta);
+    return result;
 }
 
 /* Stage C1: Substrate Workspace AST resolution — resolve undeclared symbols directly from ingested
@@ -641,61 +660,23 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
     Hold *h = holds_both(pg, &sym_ref.id, 1, &rel_decl.id, &nh);
 
     Reader *rd = reader_new(pg);
-    int resolved = 0;
-    for (int i = 0; h && i < nh && !resolved; i++) {
+    lp_idmap *declarations = lp_idmap_new();
+    for (int i = 0; i < nh; i++) {
         if (!h[i].claim) continue;
-        lp_id parts[4];
-        size_t np = lp_path_ids(h[i].path, (size_t)h[i].path_len, parts, 4);
-        if (np != 3 || !lp_id_eq(&parts[1], &rel_decl.id) || !lp_id_eq(&parts[2], &sym_ref.id)) continue;
-
-        HeldUp up;
-        held_up(pg, &h[i].entity, 1, HELD_CONTENT, -1, INT32_MAX, &up);
-        for (size_t k = 0; k < up.n && !resolved; k++) {
-            if (!up.node[k].file) continue;
-            char *fname = ooda_file_basename(rd, &up.node[k].id);
-            if (!fname) continue;
-            char inc[320];
-            if (strstr(src, fname) == NULL && format_lang_import(lang, fname, sym, inc, sizeof inc)) {
-                char *cand = NULL; size_t cand_len = 0;
-                if (lp_ooda_splice(src, len, 0u, 0u, inc, strlen(inc), &cand, &cand_len) == 0) {
-                    if (candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
-                        *patched_out = cand; *patched_len_out = cand_len;
-                        resolved = 1;
-                    } else {
-                        free(cand);
-                    }
-                }
-            }
-            free(fname);
-        }
-        held_up_free(&up);
+        lp_claim_parts p;
+        if (lp_claim_decode(lp_path_of(h[i].path, (size_t)h[i].path_len), &p) && p.arity == 3 &&
+            lp_id_eq(&p.rel, &rel_decl.id) && lp_id_eq(&p.obj, &sym_ref.id))
+            lp_idmap_put(declarations, &h[i].entity, NULL);
     }
-    if (!resolved) {
-        HeldUp up;
-        held_up(pg, &sym_ref.id, 1, HELD_CONTENT, -1, INT32_MAX, &up);
-        for (size_t k = 0; k < up.n && !resolved; k++) {
-            if (!up.node[k].file) continue;
-            char *fname = ooda_file_basename(rd, &up.node[k].id);
-            if (!fname) continue;
-            char inc[320];
-            if (strstr(src, fname) == NULL && format_lang_import(lang, fname, sym, inc, sizeof inc)) {
-                char *cand = NULL; size_t cand_len = 0;
-                if (lp_ooda_splice(src, len, 0u, 0u, inc, strlen(inc), &cand, &cand_len) == 0) {
-                    if (candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
-                        *patched_out = cand; *patched_len_out = cand_len;
-                        resolved = 1;
-                    } else {
-                        free(cand);
-                    }
-                }
-            }
-            free(fname);
-        }
-        held_up_free(&up);
-    }
-    reader_free(rd);
     holds_free(h, nh);
-    return resolved ? 0 : 1;
+    int result = import_candidate(pg, rd, lp_idmap_keys(declarations), lp_idmap_count(declarations),
+                                  lang, sym, src, len, orig_errors, tried, ntried, patched_out, patched_len_out);
+    lp_idmap_free(declarations);
+    if (result == 1)
+        result = import_candidate(pg, rd, &sym_ref.id, 1, lang, sym, src, len,
+                                  orig_errors, tried, ntried, patched_out, patched_len_out);
+    reader_free(rd);
+    return result;
 }
 
 /* Synthesize minimal targeted AST/scope/substrate patch Δ guided by loss_contrast culprit + CST + substrate. */

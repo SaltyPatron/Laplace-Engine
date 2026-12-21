@@ -214,80 +214,57 @@ void reader_file_meta_free(ReaderFileMeta *m){
     memset(m,0,sizeof *m);
 }
 
-int reader_file_meta(Reader *r,const lp_id *id,ReaderFileMeta *out){
-    if(!out)return 0;
-    memset(out,0,sizeof *out);
-    if(!r || !id)return 0;
-    size_t nv=0;uint64_t mask=0;
-    const lp_realize_child *ch=reader_children(r,id,&nv,&mask);
-    if(!ch || nv==0)return 0;
-    int meta_idx=-1;
-    for(size_t k=0;k<nv;k++){
-        if(ch[k].said==LP_SAID_METADATA){meta_idx=(int)k;out->is_file=1;break;}
+/* The PG reader follows the metadata role and actual packaging records.
+ * Batch by distinct file, then replay occurrences in request order. Avoid
+ * reading source bodies to find names. DB_ID_WINDOW only sizes transport. */
+int reader_file_meta_many(Reader *r, const lp_id *ids, size_t n, ReaderFileMeta *out){
+    if (!n) return 1;
+    if (!out) return 0;
+    memset(out, 0, n * sizeof *out);
+    if (!r || !r->pg || !ids || r->blocked) return 0;
+    lp_idmap *distinct = lp_idmap_sized(sizeof(ReaderFileMeta));
+    for (size_t i = 0; i < n; i++) {
+        bool fresh;
+        ReaderFileMeta *m = lp_idmap_get(distinct, ids + i, &fresh);
+        if (fresh) memset(m, 0, sizeof *m);
     }
-    if(mask & (UINT64_C(1)<<LP_KIND_FILE))out->is_file=1;
-    if(meta_idx<0 && out->is_file)meta_idx=0;
-    if(meta_idx<0)return 0;
-
-    if(!r->text)r->text=lp_text_new(T0);
-    if(!r->text)return 0;
-    lp_id k_pathname,k_filename,k_syntax,k_packaging;
-    lp_text_id(r->text,"pathname",8,&k_pathname);
-    lp_text_id(r->text,"filename",8,&k_filename);
-    lp_text_id(r->text,"syntax",6,&k_syntax);
-    lp_text_id(r->text,"packaging",9,&k_packaging);
-
-    lp_id rec_id=ch[meta_idx].id;
-    lp_id p_id={0},f_id={0},s_id={0};
-    int has_p=0,has_f=0,has_s=0;
-    for(int depth=0;depth<4;depth++){
-        size_t rnv=0;
-        const lp_realize_child *rch=reader_children(r,&rec_id,&rnv,NULL);
-        if(!rch || rnv==0)break;
-        /* Copy record children locally before fetching KVs (arena may grow). */
-        lp_id *rparts=malloc(sizeof(lp_id)*rnv);
-        if(!rparts)break;
-        for(size_t k=0;k<rnv;k++)rparts[k]=rch[k].id;
-        reader_prefetch_direct(r,rparts,rnv);
-        int wrapped=0;
-        for(size_t k=0;k<rnv;k++){
-            size_t knv=0;
-            const lp_realize_child *kch=reader_children(r,&rparts[k],&knv,NULL);
-            if(!kch || knv!=2 || kch[0].run!=1 || kch[1].run!=1)continue;
-            if(lp_id_eq(&kch[0].id,&k_pathname) && !has_p){p_id=kch[1].id;has_p=1;}
-            else if(lp_id_eq(&kch[0].id,&k_filename) && !has_f){f_id=kch[1].id;has_f=1;}
-            else if(lp_id_eq(&kch[0].id,&k_syntax) && !has_s){s_id=kch[1].id;has_s=1;}
-            else if(lp_id_eq(&kch[0].id,&k_packaging)){wrapped=1;}
+    size_t count = lp_idmap_count(distinct);
+    for (size_t start = 0; start < count;) {
+        if (r->allow && !r->allow(r->guard_context)) { r->blocked = 1; break; }
+        size_t amount = count - start;
+        if (amount > DB_ID_WINDOW) amount = DB_ID_WINDOW;
+        Args args = {0};
+        arg_ids(&args, lp_idmap_keys(distinct) + start, amount);
+        PGresult *rows = db_call(r->pg, LP_SQL_FILE_METADATA, &args);
+        r->trips++;
+        for (int row = 0; row < PQntuples(rows); row++) {
+            ReaderFileMeta *m = lp_idmap_lookup(distinct, col_id(rows, row, 0));
+            if (!m) continue;
+            if (!PQgetisnull(rows, row, 1)) m->pathname = strdup(col_str(rows, row, 1));
+            if (!PQgetisnull(rows, row, 2)) m->filename = strdup(col_str(rows, row, 2));
+            if (!PQgetisnull(rows, row, 3)) m->syntax = strdup(col_str(rows, row, 3));
+            m->is_file = col_bool(rows, row, 4);
         }
-        lp_id next_rec=rparts[0];
-        free(rparts);
-        if(wrapped && !has_p && !has_f && !lp_id_eq(&next_rec,&rec_id))rec_id=next_rec;
-        else break;
+        PQclear(rows);
+        args_free(&args);
+        start += amount;
     }
-    if(has_p){
-        size_t pn=(has_f && lp_id_eq(&p_id,&f_id))?0:reader_parts(r,&p_id,NULL,0);
-        if(pn>1){
-            lp_id *pp=malloc(sizeof(lp_id)*pn);
-            if(pp){
-                reader_parts(r,&p_id,pp,pn);
-                reader_prefetch(r,pp,pn,1024);
-                lp_buf pb={0};
-                for(size_t j=0;j<pn;j++){
-                    char *seg=reader_text(r,&pp[j],1024);
-                    lp_buf_byte(&pb,'/');
-                    lp_buf_cstr(&pb,seg);
-                    free(seg);
-                }
-                lp_buf_byte(&pb,0);
-                out->pathname=(char *)pb.b;
-                free(pp);
-            }
+    if (!r->blocked) {
+        for (size_t i = 0; i < n; i++) {
+            const ReaderFileMeta *m = lp_idmap_lookup(distinct, ids + i);
+            out[i].is_file = m->is_file;
+            if (m->pathname) out[i].pathname = strdup(m->pathname);
+            if (m->filename) out[i].filename = strdup(m->filename);
+            if (m->syntax) out[i].syntax = strdup(m->syntax);
         }
-        if(!out->pathname)out->pathname=reader_text(r,&p_id,1024);
     }
-    if(has_f)out->filename=reader_text(r,&f_id,1024);
-    if(has_s)out->syntax=reader_text(r,&s_id,1024);
-    return out->is_file || has_p || has_f || has_s;
+    for (size_t i = 0; i < count; i++) reader_file_meta_free(lp_idmap_at(distinct, i));
+    lp_idmap_free(distinct);
+    return !r->blocked;
+}
+
+int reader_file_meta(Reader *r, const lp_id *id, ReaderFileMeta *out){
+    return reader_file_meta_many(r,id,1,out) && (out->is_file || out->pathname || out->filename || out->syntax);
 }
 
 int reader_field(Reader *r,const lp_id *id,size_t arity,size_t ordinal,lp_id *out){

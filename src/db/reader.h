@@ -187,6 +187,7 @@ static inline int reader_part_visible(const lp_realize_child *c){
 }
 int reader_field(Reader *,const lp_id *,size_t arity,size_t ordinal,lp_id *out);
 size_t  reader_parts(Reader *, const lp_id *id, lp_id *out, size_t cap); /* an entity's constituents, runs written out; 0 for an atom or nothing recorded */
+int     reader_file_meta_many(Reader *, const lp_id *ids, size_t count, ReaderFileMeta *out);
 int     reader_file_meta(Reader *, const lp_id *id, ReaderFileMeta *out); /* unwrap file -> metadata -> packaging -> pathname/filename/syntax */
 
 #endif

@@ -590,3 +590,5 @@ LP_SQL(CLAIMS_EACH_TO_GOAL, 9,
 LP_SQL(FACT_TESTIMONY, 2,
     "SELECT games, score, trust FROM @extschema@.laplace_attested($1::@extschema@.blake3[])"
     " WHERE witness AND ($2::@extschema@.blake3[] IS NULL OR trunk=ANY($2::@extschema@.blake3[]))")
+LP_SQL(FILE_METADATA, 1,
+    "SELECT entity, pathname, filename, syntax, is_file FROM @extschema@.laplace_file_metadata($1::@extschema@.blake3[])")
