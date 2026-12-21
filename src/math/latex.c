@@ -210,4 +210,10 @@ static int compile_input(MathProgram *p,const char *text,int allow_bare){
     return !p->error;
 }
 int math_compile(MathProgram *p,const char *text){return compile_input(p,text,0);}
-int math_compile_expression(MathProgram *p,const char *text){return compile_input(p,text,1);}
+int math_compile_expression(MathProgram *p,const char *text){
+    if(!compile_input(p,text,1))return 0;
+    /* An observation has no external binding environment. Adjacent words
+     * cannot be accepted as a product of unbound variables. */
+    if(p->name_count){p->error="unbound expression input";return 0;}
+    return p->result>=0 && p->result<p->count;
+}

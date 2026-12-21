@@ -13,7 +13,7 @@ FrameProjection lp_program_apply(const InternalFirmware *image,State *st,const L
     MathProgram *p=lp_alloc(sizeof *p);
     int parsed=math_compile_expression(p,text);
     lp_free(text);
-    if (!parsed || p->name_count || p->count<2 || !p->nodes[p->result].notation) {
+    if (!parsed || p->count<2 || !p->nodes[p->result].notation) {
         lp_free(p); return out;
     }
     out.active=1;
