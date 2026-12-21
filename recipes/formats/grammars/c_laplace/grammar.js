@@ -7,6 +7,8 @@ const workspaceConflicts = $ => [
     [$.declaration, $._declaration_modifiers],
     [$.expression, $.macro_declaration],
     [$.argument_list, $.macro_type_arguments],
+    [$.concatenated_string, $.macro_invocation],
+    [$.enumerator],
     ...['preproc_if', 'preproc_ifdef', 'preproc_else', 'preproc_elif', 'preproc_elifdef'].flatMap(name => [
       [$[name], $[name + '_in_function']],
       [$._top_level_item, $[name + '_in_function']],
@@ -98,6 +100,16 @@ module.exports = grammar(upstream, {
     call_expression: $ => prec(upstream.PREC.CALL, seq(
       field('function', $.expression),
       field('arguments', choice($.argument_list, $.macro_type_arguments))
+    )),
+    // Function-like macros can expand to a list of enumerators, arithmetic
+    // terms following a value, or a string adjacent to literal fragments.
+    macro_invocation: $ => seq(field('name', $.identifier), field('arguments', $.argument_list)),
+    enumerator: ($, original) => choice(original, $.macro_invocation,
+      seq(field('name', $.identifier), '=', field('value', $.expression), repeat1($.macro_invocation))),
+    concatenated_string: $ => prec.right(seq(
+      choice(seq($.identifier, $.string_literal),
+        seq($.string_literal, choice($.string_literal, $.identifier, $.macro_invocation))),
+      repeat(choice($.string_literal, $.identifier, $.macro_invocation))
     )),
     macro_type_arguments: $ => prec(-1, seq('(', upstream.commaSep1(choice(
       $.expression, $.type_descriptor, $.macro_type_tuple
