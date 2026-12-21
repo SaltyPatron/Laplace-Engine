@@ -11,6 +11,7 @@ converges on the same IDs. A check asserts only on what is under its own witness
 and `laplace forget` takes its witnesses back out before it starts and after it ends. Every program invocation goes
 through Fixture.run, which refuses an operation that could reach anything but the check's own sources.
 """
+import json
 import os
 import re
 import shutil
@@ -23,6 +24,24 @@ WITNESS_PREFIX = 'Laplace check '
 SOURCE_PREFIX = 'check-'
 # Operations that change what the database holds beyond a named fixture source, or its schema and settings.
 REFUSED = {'deploy', 'sweep', 'merge', 'projection', 'replay'}
+
+
+def check_reuse(journal, expected, *, unchanged):
+    """Verify completed file identities and publication from one native run."""
+    frames = [json.loads(line) for line in journal.read_text(encoding='utf-8-sig').splitlines()]
+    if not frames or len({f['run_id'] for f in frames}) != 1 or frames[-1]['event'] != 'complete':
+        raise AssertionError(f'Expected one completed ingest in {journal}')
+    terminal = frames[-1]
+    if (terminal['files_done'] != terminal['files_total'] or terminal['bytes_done'] != terminal['bytes_total']
+            or not terminal['attestations_measured']):
+        raise AssertionError(f'Incomplete source publication {terminal}')
+    known = [f for f in frames if f['event'] == 'file-known']
+    if (len(known) != expected or len({f['file'] for f in known}) != expected
+            or any(not re.fullmatch('[0-9a-f]{32}', f.get('file_id', '')) for f in known)):
+        raise AssertionError(f'Expected {expected} distinct file hits in {journal}, found {len(known)}')
+    if unchanged and (terminal['entities'] or terminal['physicalities'] or terminal['attestations']):
+        raise AssertionError(f'Unchanged replay wrote canonical rows {terminal}')
+    return {f['file_id'] for f in known}
 
 
 def connection():

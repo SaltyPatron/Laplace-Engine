@@ -9,12 +9,11 @@ original ingested as a bare directory. Every query is constrained by the IDs und
 metadata vertex is found by laplace_path_has_roles (role 4, METADATA, selected by bit 4) rather than by decoding the
 path vertex M field by hand.
 """
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check import Fixture, closure, fingerprint, ids, sql  # noqa: E402
+from check import Fixture, check_reuse, closure, fingerprint, ids, sql  # noqa: E402
 
 FILES = {'plain.txt': 'mississippi', 'bold.html': '<b>mississippi</b>', 'split.html': 'mi<b>ss</b>issippi',
          'escaped.html': 'mis&#115;issippi', 'script-only.html': '<script>not visible</script>'}
@@ -49,11 +48,11 @@ SELECT string_agg(laplace_text(v.id),E'\\n' ORDER BY laplace_text(v.id) COLLATE 
         if result.splitlines() != EXPECTED:
             raise SystemExit('rich-text-db: unexpected readback\n' + result)
         before = fingerprint(trunks)
-        again = fixture.run('ingest', '-j', '2', name, env=env).stdout
+        journal = fixture.scratch / 'replay.jsonl'
+        fixture.run('ingest', '-j', '2', name, env={**env, 'LAPLACE_INGEST_PROGRESS_PATH': str(journal)})
+        check_reuse(journal, len(FILES), unchanged=True)
         if fingerprint(fixture.trunks(name)) != before:
             raise SystemExit('rich-text-db: an unchanged source changed stored canonical state')
-        if not re.search(r'files whose trunk was already recorded, which say nothing again: 5$', again, re.M):
-            raise SystemExit('rich-text-db: the unchanged files were not all found recorded by their trunks\n' + again)
     print('rich-text-db: one shared content ID, four file trunks, exact PostgreSQL packaging readback, zero altitude'
           ' violations and unchanged-source pruning passed under the check\'s trunk')
     return 0

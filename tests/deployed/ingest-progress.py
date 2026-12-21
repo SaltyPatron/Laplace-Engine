@@ -20,7 +20,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check import Fixture, ids, sql  # noqa: E402
+from check import Fixture, check_reuse, ids, sql  # noqa: E402
 
 CHECK = 'ingest-progress'
 
@@ -100,8 +100,10 @@ def main():
 
         # An unchanged reading: every file found recorded, nothing under the trunk or of its standings changed.
         before, standing_before = reference(trunk), standings([trunk])
-        text = ingest()
-        assert re.search(r'which say nothing again: [1-9]', text), text
+        replay = fx.scratch / 'replay.jsonl'
+        ingest(replay)
+        reused = check_reuse(replay, len(named), unchanged=True)
+        assert reused == set(named), 'unchanged input changed file identities'
         assert fx.trunks(source) == [trunk] and reference(trunk) == before, 'an unchanged precheck changed the source reference'
         assert standings([trunk]) == standing_before, 'an unchanged reading changed the standings'
 
@@ -116,10 +118,12 @@ SELECT count(*) FROM (
                          variables={'t': trunk})
         assert difference == '0', f'stored attestations differ from the testimony that measures them: {difference} rows'
 
-        # Reuse unread recorded files while adding a new one; the new release's reference must be a cold reading's.
+        # Reuse the stored trunks while adding a file. Compare the new release with a cold reading.
         (root / 'ReadMe.txt').write_text('Laplace check ingest-progress fixture description\n', encoding='utf-8', newline='\n')
-        text = ingest()
-        assert re.search(r'which say nothing again: [1-9]', text), text
+        partial = fx.scratch / 'partial.jsonl'
+        ingest(partial)
+        reused = check_reuse(partial, len(named), unchanged=False)
+        assert reused == set(named), 'adding a file changed earlier file identities'
         releases = fx.trunks(source)
         new = [t for t in releases if t != trunk]
         assert trunk in releases and len(new) == 1, f'the partial reading did not add one release beside the first: {releases}'

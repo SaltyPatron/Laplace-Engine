@@ -12,11 +12,10 @@ backend session counts (pg_stat_database) between the two provider counts is dro
 and the deployed service's own connections to the same database move it.
 """
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check import Fixture, sql  # noqa: E402
+from check import Fixture, check_reuse, sql  # noqa: E402
 
 CHECK = 'cached-key-reader'
 
@@ -58,10 +57,11 @@ def main():
             assert len(providers) == 1, f'the providers\' reading did not record one witness: {providers}'
             (root / 'links.tsv').write_text(''.join(f'{i}\t{(i + 1) % count}\n' for i in range(count)),
                                             encoding='utf-8', newline='\n')
-            report = run()
+            journal = fx.scratch / f'providers-{count}.jsonl'
+            fx.run('ingest', '-j', '2', name, env={'LAPLACE_INGEST_PROGRESS_PATH': str(journal)})
             # The unchanged providers (and the anchor) are read and found recorded by their content trunks; nothing is
             # restored from metadata.
-            assert re.search(rf'which say nothing again: {count + 1}\b', report), report
+            check_reuse(journal, count + 1, unchanged=False)
             release = [t for t in fx.trunks(name) if t not in providers]
             assert len(release) == 1, f'the reading with the consumer is not one new release: {providers} {fx.trunks(name)}'
             warm = reference(release[0])

@@ -8,12 +8,11 @@ DISTINCT witness over the whole attestation table, the check counts the trunks r
 alone. Each source is ingested alone (LAPLACE_INGEST_ONE=1, as the original did; neither names `after`), so the
 rejection's diagnostic and exit status are the ingest's own.
 """
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check import Fixture, ids, sql  # noqa: E402
+from check import Fixture, check_reuse, ids, sql  # noqa: E402
 
 CASES = [
     ('pgn', 'twic-invalid.pgn', 'grammar pgn\nrecords played\n',
@@ -35,8 +34,8 @@ def main():
             sources.append((name, root / filename, rejected, corrected, diagnostic))
         fixture.forget()
 
-        def ingest(name, expected):
-            result = fixture.run('ingest', '-j', '4', name, check=False, timeout=300, env={'LAPLACE_INGEST_ONE': '1'})
+        def ingest(name, expected, **env):
+            result = fixture.run('ingest', '-j', '4', name, check=False, timeout=300, env={'LAPLACE_INGEST_ONE': '1', **env})
             output = result.stdout + result.stderr
             if result.returncode != expected:
                 raise SystemExit(f'failed-file-replay: ingest {name} exited {result.returncode}, not {expected}\n{output}')
@@ -60,8 +59,10 @@ def main():
             before = sql(query)
             if before in ('', 'null'):
                 raise SystemExit(f'failed-file-replay: {name}: the corrected reading published no testimony')
-            replay = ingest(name, 0)
-            if not re.search(r'which say nothing again: 1\b', replay) or sql(query) != before:
+            journal = fixture.scratch / f'{name}-replay.jsonl'
+            replay = ingest(name, 0, LAPLACE_INGEST_PROGRESS_PATH=str(journal))
+            check_reuse(journal, 1, unchanged=True)
+            if fixture.trunks(name) != trunks or sql(query) != before:
                 raise SystemExit(f'failed-file-replay: {name}: the accepted file lost its exact cached replay\n{replay}')
     print('failed-file-replay: rejected replays failed twice without a witness; corrected readings published and replayed exactly (2 cases)')
     return 0
