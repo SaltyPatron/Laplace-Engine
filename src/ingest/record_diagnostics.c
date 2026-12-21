@@ -144,10 +144,14 @@ void record_collect_diagnostics(const char *recipe, const RecordWorker *k){
 static int obl_cmp(const void *x, const void *y){ const char *a = (const char *)x, *b = (const char *)y; int c = strcmp(a, b); return c ? c : strcmp(a + 64, b + 64); }
 
 uint64_t say_obligations(FILE *o){
-    uint64_t n = OBL_MORE + UNKNOWN, m = 0, sd = 0; for (size_t i = 0; i < NOBL; i++) { if (OBL[i].what == 'o') n += OBL[i].n; else if (OBL[i].what == 'm') m += OBL[i].n; else sd += OBL[i].n; }
+    uint64_t n = OBL_MORE + UNKNOWN, m = 0, sd = 0; for (size_t i = 0; i < NOBL; i++) { if (OBL[i].what == 'o') n += OBL[i].n; else if (OBL[i].what == 'm') m += OBL[i].n; else if (OBL[i].what == 's') sd += OBL[i].n; }
     if (NOBL) lp_sort(OBL, NOBL, sizeof *OBL, obl_cmp);
     if (sd) { fprintf(o, "\n== statements, by the meaning the recipe gives each part (value LIST NAME, relation \"TEXT\" NAME): %'llu\n", (unsigned long long)sd);
         for (size_t i = 0; i < NOBL; i++) if (OBL[i].what == 's') fprintf(o, "   %-22s %-80s %'14llu\n", OBL[i].recipe, OBL[i].name, (unsigned long long)OBL[i].n); }
+    /* The recipe explicitly calls for intact text when the field is not
+     * one prefix tree. It still supplies a value to the same claim. */
+    for (size_t i=0;i<NOBL;i++) if (OBL[i].what=='t')
+        fprintf(o,"   %-22s %-80s %'14llu\n",OBL[i].recipe,OBL[i].name,(unsigned long long)OBL[i].n);
     fprintf(o, "\n== unresolved obligations: %'llu parts a claim would name have no meaning the recipe gives, so no claim is made of them (Laplace-Engine#32)\n", (unsigned long long)n);
     for (size_t i = 0; i < NOBL; i++) if (OBL[i].what == 'o') fprintf(o, "   %-22s %-80s %'14llu\n", OBL[i].recipe, OBL[i].name, (unsigned long long)OBL[i].n);
     if (OBL_MORE) fprintf(o, "   of them %'llu under names past the 256 a part keeps\n", (unsigned long long)OBL_MORE);

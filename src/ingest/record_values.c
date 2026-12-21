@@ -371,7 +371,7 @@ int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned
     if (d->what == D_PREFIX) {
         if (product) return 0;
         if (prefix_value(d,x->val,x->vlen,out)) return 1;
-        if (record_value_once(k,t,c)) record_obligation_note(k,'o',&record_diagnostic_labels[DIAG_PREFIX_TEXT],named->name,named->nlen,x->val,x->vlen);
+        if (record_value_once(k,t,c)) record_obligation_note(k,'t',&record_diagnostic_labels[DIAG_PREFIX_TEXT],named->name,named->nlen,NULL,0);
         *out=record_text(x->val,x->vlen);
         return 1;
     }
