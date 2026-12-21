@@ -57,6 +57,9 @@
 @@ -4790 +4789 @@
 -    _ident: $ => choice($.identifier, $.quoted_identifier),
 +    _ident: $ => choice($.identifier, $.quoted_identifier, $.psql_identifier_variable),
+@@ -4800 +4799 @@
+-      /[0-9](_?[0-9])*\.[0-9](_?[0-9])*([eE][+-]?[0-9](_?[0-9])*)?/,
++      /[0-9](_?[0-9])*\.([0-9](_?[0-9])*)?([eE][+-]?[0-9](_?[0-9])*)?/,
 --- a/postgres/src/scanner.c
 +++ b/postgres/src/scanner.c
 @@ -20,3 +20,3 @@

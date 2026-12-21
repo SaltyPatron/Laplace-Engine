@@ -26,3 +26,6 @@
 @@ -4790 +4792 @@
 -    _ident: $ => choice($.identifier, $.quoted_identifier),
 +    _ident: $ => choice($.identifier, $.quoted_identifier, $.psql_identifier_variable),
+@@ -4800 +4802 @@
+-      /[0-9](_?[0-9])*\.[0-9](_?[0-9])*([eE][+-]?[0-9](_?[0-9])*)?/,
++      /[0-9](_?[0-9])*\.([0-9](_?[0-9])*)?([eE][+-]?[0-9](_?[0-9])*)?/,
