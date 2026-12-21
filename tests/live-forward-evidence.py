@@ -167,7 +167,8 @@ def check_gloss(engine, conn):
     if set(edges) != {"lightning", "mean", "signify"}:
         raise ValueError("Missing positive source or operator testimony")
     terminal = None
-    cases = [("What is lightning?", ""), ("What does lightning mean?", "mean"),
+    mixed = "What is the frobnicated zelquat of lightning?"
+    cases = [(mixed, None), ("What is lightning?", ""), ("What does lightning mean?", "mean"),
              ("What does lightning signify?", "signify"), ("What causes lightning?", None),
              ("What does frobnicated zelquat mean?", None), ("What does lightning mean mean?", None)]
     for prompt, operator in cases:
@@ -183,6 +184,24 @@ def check_gloss(engine, conn):
         if operator is None:
             if steps or answer["text"] or not answer["disposition"].startswith("abstained"):
                 raise ValueError(f"Unsupported emission for {prompt}")
+            if prompt == mixed:
+                errors = check_salience(conn, prompt, events)
+                if errors:
+                    raise ValueError("\n".join(errors))
+                resolution, = (e for e in events if e["event"] == "resolve")
+                frontier, = (e for e in events if e["event"] == "frontier")
+                missing, = (e for e in events if e["event"] == "unresolved_occurrences")
+                raw = prompt.encode("utf-8")
+                positions = {raw[r["offset"]:r["offset"] + r["length"]]: r["index"]
+                             for r in resolution["roles"]}
+                unknown = [positions[w] for w in (b"frobnicated", b"zelquat")]
+                field = {r["index"]: r for r in frontier["occurrences"]}
+                if missing["indices"] != unknown or any(
+                        not field[i]["open"] or field[i]["readings"] or "reading" in field[i] for i in unknown):
+                    raise ValueError("Unresolved positions lost or assigned readings")
+                known = field[positions[b"lightning"]]
+                if not known["readings"] or not known.get("reading"):
+                    raise ValueError("Missing terms suppressed a supported reading elsewhere in the prompt")
         else:
             step, = steps
             if [step["lexical_concept"], step["lexical_source_sense"], step["lexical_source_claim"]] != edges["lightning"]:

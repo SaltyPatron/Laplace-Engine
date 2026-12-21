@@ -22,7 +22,7 @@ typedef struct {
 typedef lp_vec(FrameWord) FrameWords;
 typedef struct FrameInput {
     FrameWords words;
-    Ids roots;
+    Ids roots, parents;
     struct LpHistoryIndex *local_index;
     size_t reused, rebuilt;
     int current;
@@ -44,7 +44,7 @@ typedef struct {
     lp_vec(RolePath) roles;
     int exhausted, saturated;
 } Evidence;
-lp_id lp_program_frame_message(lp_text *,FrameWords *,const uint8_t *,size_t,size_t);
+int lp_program_frame_message(lp_text *,FrameWords *,Ids *,const uint8_t *,size_t,size_t,lp_id *);
 int lp_program_history_project(State *,const LpForwardRequest *,FrameInput *);
 lp_id lp_program_dialogue_id(State *,const LpForwardRequest *,const FrameInput *);
 int lp_program_history_input(State *,const LpForwardRequest *,FrameInput *);

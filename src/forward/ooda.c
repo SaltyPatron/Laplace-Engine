@@ -873,7 +873,7 @@ static int verify_source(const LpOodaRequest *req, const char *file, char **log,
                     strstr(args.v[i], req->code_path) ? req->code_path : "{file}";
                 args.v[i] = verify_argument(args.v[i], needle, file ? file : req->code_path);
             }
-            ran = os_run_captured(args.v, req->verify_timeout_s, 0, log, code);
+            ran = os_run_captured(args.v, req->verify_timeout_s, LP_CAPTURE_ALL, log, code);
             for (size_t i = 1; i + 1 < args.n; i++) lp_free(args.v[i]);
             free(exe);
         }

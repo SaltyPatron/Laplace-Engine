@@ -2,33 +2,26 @@
  * occurrences stay ordered. Only the indexed evidence operands are unique. */
 #include "program_evidence.h"
 
-typedef struct {
-    FrameWords *out;
-    const uint8_t *base;
-    size_t message;
-} SegmentSink;
-
-static void segment(void *ctx,size_t offset,size_t len,const lp_ref *value){
-    SegmentSink *s=ctx;
-    FrameWord word={.id=value->id,.tier=value->tier,.bytes=s->base+offset,.len=len,
-                    .message=s->message,.polarity=1,.composed=lp_is_uax29_word_atom_id(&value->id)};
-    lp_push(s->out,word);
-}
-
-lp_id lp_program_frame_message(lp_text *text,FrameWords *out,const uint8_t *bytes,size_t len,size_t message){
-    SegmentSink sink={out,bytes,message};
-    size_t first=out->n;
-    lp_ref root=lp_text_segments(text,bytes,len,segment,&sink);
-    size_t n=lp_text_sentence_ends(text,NULL,0), sentence=0;
-    size_t *ends=n ? lp_alloc(n*sizeof *ends) : NULL;
-    lp_text_sentence_ends(text,ends,n);
-    for (size_t i=first;i<out->n;i++) {
-        FrameWord *w=out->v+i;
-        while (sentence<n && (size_t)(w->bytes-bytes)>=ends[sentence]) sentence++;
-        w->sentence=sentence;
+int lp_program_frame_message(lp_text *text,FrameWords *out,Ids *parents,
+                             const uint8_t *bytes,size_t len,size_t message,lp_id *id){
+    PromptSegments parts={0};
+    PromptParents nodes={0};
+    Ref root;
+    int valid=lp_program_text_parts(text,bytes,len,0,&root,&parts,&nodes);
+    if (parts.n>(size_t)INT_MAX-out->n) valid=-1;
+    if (valid>0) {
+        *id=root.id;
+        for (size_t i=0;i<nodes.n;i++) lp_push(parents,nodes.v[i].id);
+        lp_vec_reserve(out,out->n+parts.n);
+        for (size_t i=0;i<parts.n;i++) {
+            const PromptSegment *p=parts.v+i;
+            out->v[out->n++]=(FrameWord){.id=p->id,.tier=p->tier,.bytes=bytes+p->offset,.len=p->length,
+                .message=message,.sentence=p->sentence,.polarity=1,.composed=lp_is_uax29_word_atom_id(&p->id)};
+        }
     }
-    lp_free(ends);
-    return root.id;
+    lp_vec_free(&nodes);
+    lp_vec_free(&parts);
+    return valid;
 }
 
 /* Reuse the prompt's scoped positive-role reduction. A prior question
@@ -90,7 +83,7 @@ typedef struct {
     size_t sentence, first, count;
     int tier;
 } Segment;
-typedef struct { lp_vec(Segment) parts; Ids scalars; } Segments;
+typedef struct { lp_vec(Segment) parts; Ids scalars,parents; } Segments;
 typedef struct LpHistoryIndex {
     lp_id session;
     lp_idmap *by_root;
@@ -101,6 +94,7 @@ void lp_program_history_free(HistoryIndex *index){
     for (size_t i=0;i<lp_idmap_count(index->by_root);i++) {
         Segments *s=lp_idmap_at(index->by_root,i);
         lp_vec_free(&s->parts);
+        lp_vec_free(&s->parents);
         lp_vec_free(&s->scalars);
     }
     lp_idmap_free(index->by_root);
@@ -126,9 +120,11 @@ static HistoryIndex *index_for(HistoryIndex **slot,lp_id session){
 static int index_message(HistoryIndex *index,lp_text *text,lp_id root,const uint8_t *bytes,size_t length){
     if (lp_idmap_find(index->by_root,&root)>=0) return 1;
     FrameWords words={0};
-    lp_id id=lp_program_frame_message(text,&words,bytes,length,0);
-    if (!eq(id,root)) { lp_vec_free(&words); return 0; }
     Segments value={0};
+    lp_id id;
+    if (lp_program_frame_message(text,&words,&value.parents,bytes,length,0,&id)<=0 || !eq(id,root)) {
+        lp_vec_free(&words); lp_vec_free(&value.parents); return 0;
+    }
     lp_vec_reserve(&value.parts,words.n);
     for (size_t i=0;i<words.n;i++) {
         const FrameWord *w=words.v+i;
@@ -187,6 +183,7 @@ int lp_program_history_project(State *st,const LpForwardRequest *req,FrameInput 
         if (!s) return 0;
         if (s->parts.n>(size_t)INT_MAX-input->words.n) return -1;
         lp_push(&input->roots,roots[m]);
+        for (size_t i=0;i<s->parents.n;i++) lp_push(&input->parents,s->parents.v[i]);
         lp_vec_reserve(&input->words,input->words.n+s->parts.n);
         for (size_t i=0;i<s->parts.n;i++) {
             const Segment *p=s->parts.v+i;
@@ -233,8 +230,14 @@ int lp_program_history_input(State *st,const LpForwardRequest *req,FrameInput *i
     int valid=stored ? lp_program_history_project(st,req,input) : 1;
     if (!stored) for (size_t m=0;m<messages;m++) {
         const char *s=req->prior_messages[m].text;
-        lp_id id=lp_program_frame_message(st->c,&input->words,(const uint8_t *)s,strlen(s),m);
+        lp_id id;
+        valid=lp_program_frame_message(st->c,&input->words,&input->parents,(const uint8_t *)s,strlen(s),m,&id);
+        if (valid<=0) return valid;
         lp_push(&input->roots,id);
+        /* The session reader already placed the ordered roots after
+         * framing and before the segments. Supply the same operands for
+         * explicit messages. Only the holder query deduplicates them. */
+        lp_push(&st->disc,id);
     }
     uint64_t trips=reader_trips(st->rd)-before;
     st->trips+=trips; st->work.db_probes+=trips;
@@ -244,6 +247,8 @@ int lp_program_history_input(State *st,const LpForwardRequest *req,FrameInput *i
     if (valid<=0) return valid;
     if (input->words.n>(size_t)INT_MAX-(size_t)st->nocc) return -1;
     input->current=(int)input->words.n;
+    if (st->fw->multi_tier)
+        for (size_t i=0;i<input->parents.n;i++) lp_push(&st->disc,input->parents.v[i]);
     for (size_t i=0;i<input->words.n;i++) {
         FrameWord *w=input->words.v+i;
         w->assistant=stored ? (int)(w->message%2) : req->prior_messages[w->message].assistant;
@@ -271,5 +276,5 @@ int lp_program_frame_input(Evidence *e,FrameInput *input){
 }
 void lp_program_frame_input_free(FrameInput *input){
     lp_program_history_free(input->local_index);
-    lp_vec_free(&input->words); lp_vec_free(&input->roots);
+    lp_vec_free(&input->words); lp_vec_free(&input->roots); lp_vec_free(&input->parents);
 }

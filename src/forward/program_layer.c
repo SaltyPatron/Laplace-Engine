@@ -162,8 +162,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             (!x->segment && x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
             (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
              (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
-        const WitnessPositions *own=lp_idmap_lookup(st->witness_positions,&x->id);
-        if ((own && own->exact) || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
+        if (lp_prompt_first(st,&x->id)>=0 || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
             (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
         c[m++] = x;
     }
@@ -788,7 +787,7 @@ static int fork_choice(void *vc, const Claim *cl, int n){
         size_t cnt = lp_idmap_count(rec[k]); double norm = sqrt((double)(cnt ? cnt : 1));
         for (int j = 0; j < st->npos; j++) {
             if (!st->composed[j] || st->oov_occ[j] || st->role[j] <= 0.0 || lp_id_eq(&st->occ[j], fc->word)) continue;
-            int seen = 0; for (int i = 0; i < j && !seen; i++) seen = lp_id_eq(&st->occ[i], &st->occ[j]); if (seen) continue;
+            if (lp_prompt_first(st,&st->occ[j])!=j) continue;
             double info = st->df_ready ? log((1.0 + st->df_max) / (1.0 + st->df[j])) : 0.0;
             if (info > 0.0 && lp_idmap_find(rec[k], &st->occ[j]) >= 0) hold[k] += st->role[j] * info;
             for (size_t i = 0; i < cnt; i++) walks[k] += st->role[j] * visits(st, lp_idmap_key(rec[k], i), j);

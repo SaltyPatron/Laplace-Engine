@@ -193,7 +193,7 @@ void lp_program_receipt_watch(const LpForwardRequest *req, const State *st, cons
     receipt_end(R);
 }
 
-void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, const lp_highway *hw){
+void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, const lp_highway *hw, const Bind *bind){
     if (!R) return;
     fputs("{\"event\":\"frontier\"", R);
     receipt_id(R, "program_id", &st->program_id);
@@ -208,6 +208,11 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
         if (comma++) fputc(',', R);
         fprintf(R, "{\"index\":%d,\"open\":%d,\"present\":%s", i, receipt_bit(&st->open,i), x ? "true" : "false");
         receipt_id(R, "id", &st->occ[i]);
+        fprintf(R,",\"readings\":%d",bind[i].ncand);
+        if (bind[i].choice>=0) {
+            receipt_id(R,"reading",&fd->c[bind[i].choice].id);
+            fprintf(R,",\"ambiguous\":%s",bind[i].level?"true":"false");
+        }
         if (st->ctx_hub[i] && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
         if (reason) { fputs(",\"exclusion\":", R); lp_fput_json(R, reason); }
         if (x) {

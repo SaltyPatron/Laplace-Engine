@@ -287,7 +287,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     FrameInput history={0};
     int valid=lp_program_history_input(st,req,&history);
     if (valid<=0) {
-        snprintf(out->error,sizeof out->error,"turn: %s",valid<0?"conversation occurrence index overflow":"stored message failed identity verification");
+        snprintf(out->error,sizeof out->error,"turn: %s",valid<0?"conversation occurrence index overflow":
+                 st->stored_count?"stored message failed identity verification":"prior message composition does not cover its UAX segments");
         lp_program_frame_input_free(&history);
         reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
         out->exit_code=2; return 2;
@@ -559,30 +560,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     Readings R = { 0 };
     /* Resolving the field is local. A denied DB probe must never change
      * binding order or turn it into an all-pairs comparison. */
-    if (projection.active || ungrounded_oov || envelope_hit(st)) {
+    if (projection.active || envelope_hit(st)) {
         for (int i = 0; i < st->nocc; i++) bind[i].choice = -1;
     } else {
         lp_program_readings_build(st, &fd, bind, &R);
     }
     lp_idmap *skipped = lp_idmap_new();
-
-    if (R.h && st->nocc > 0) {
-        for (int p = 0; p < st->nocc; p++) {
-            if (bind[p].ncand) {
-                double sc; int lv; int pick = lp_program_reading_for(st, &fd, bind, &R, p, p, &sc, &lv);
-                bind[p].choice = pick; bind[p].level = lv;
-            }
-            if (!ungrounded_oov && !(st->witness_scoped && st->nwitness_scope <= 0)) {
-                pass_add(st, &st->occ[p]);
-                if (bind[p].choice >= 0) pass_add(st, &fd.c[R.cand[bind[p].choice].cell].id);
-            }
-            for (int j = 0; j < p; j++) {
-                if (!bind[j].ncand) continue;
-                double sc; int lv; int np_ = lp_program_reading_for(st, &fd, bind, &R, j, p + 1, &sc, &lv);
-                if (np_ >= 0 && np_ != bind[j].choice) { bind[j].choice = np_; bind[j].level = lv; }
-            }
-        }
-    }
 
     double mean_role = lp_mean_composed_role(st);
     /* Form can rank an independently grounded proposal. Containment in a
@@ -684,7 +667,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     lp_free(centre);
     double t_sc1 = now();
-    lp_program_receipt_frontier(req->receipt_out, st, &fd, hw);
+    lp_program_receipt_frontier(req->receipt_out, st, &fd, hw, bind);
     if (want_times && st->trace_out)
         fprintf(st->trace_out, "[TIME] follows+orient=%.1fms scan=%.1fms\n",
                 (t_sc0 - t_fol0) * 1000.0, (t_sc1 - t_sc0) * 1000.0);
@@ -840,7 +823,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     int already = 0;
                     for (int k = 0; k < nemit && !already; k++) already = lp_id_eq(&st->emitted.v[k], &ans);
                     already |= lp_idmap_find(skipped,&ans)>=0;
-                    for (int k = 0; k < st->nocc && !already; k++) already = lp_id_eq(&st->occ[k], &ans);
+                    already |= lp_prompt_first(st,&ans)>=0;
                     for (int k = 0; k < np && !already; k++) already = lp_id_eq(&pp[k].id, &ans);
                     if (already) continue;
                     Prop cp; memset(&cp, 0, sizeof cp); cp.id = ans; cp.kind = P_CHAIN; cp.occ = idx; cp.shape = INFINITY;

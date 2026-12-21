@@ -245,8 +245,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc){
             int other=endpoints.rows[r].other;
             if (rn.n == 2 && (lp_id_eq(&at->id, &st->handle) || lp_id_eq(&at->id, &st->prompt))) continue;
             if (lp_id_eq(&rn.to, &st->prompt) || lp_id_eq(&rn.to, &st->handle) || (hw && lp_highway_bank_of(hw, &rn.to, NULL))) continue;
-            const WitnessPositions *own=lp_idmap_lookup(st->witness_positions,&rn.to);
-            if (own && own->exact) continue;
+            if (lp_prompt_first(st,&rn.to)>=0) continue;
             lp_rating rt = hh[r].r;
             double sw=endpoints.rows[r].weight; if (sw <= 0.0) continue;
             double cost = at->cost + lp_cost(&rt, fw->k, fw->lambda) - log(sw);
@@ -413,14 +412,6 @@ static double reading_compat(const State *st, const Field *fd, const Readings *R
 static int cand_by_id(const void *a, const void *b){
     return memcmp(&CAND_FD->c[((const Cand *)a)->cell].id, &CAND_FD->c[((const Cand *)b)->cell].id, 16);
 }
-static void reach_of(const State *st, const Cell *x, int i, int upto, double *walks, int *strands){
-    *walks = 0; *strands = 0;
-    for (int j = 0; j < upto; j++) {
-        if (j == i || !st->composed[j] || st->role[j] <= 0.0) continue;
-        *walks += st->role[j] * visits(st, &x->id, j);
-        *strands += (int)bit_test(&x->support, j);
-    }
-}
 
 void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
     R->h = lp_highway_map(NULL); R->cand = NULL; R->nc = 0; R->first = calloc((size_t)st->nocc + 1, sizeof(int));
@@ -462,25 +453,73 @@ void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
     R->first[st->nocc] = R->nc;
 }
 
-int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, const Readings *R, int i, int upto, double *score, int *level){
+/* Each candidate belongs to one occurrence. Visits and strand support
+ * are fixed during orientation. Compatibility also depends on the
+ * selected readings. When a choice changes, replay that fold in its
+ * original order instead of subtracting rounded floating-point terms. */
+typedef struct {
+    double walks, compatibility;
+    int strands;
+} ReadingFold;
+
+typedef struct { uint64_t pairs, replays; int workers; } ReadingWork;
+
+/* A new or revised reading is a column of the compatibility calculation.
+ * Advance every candidate, including candidates for later occurrences.
+ * Each worker owns complete accumulators. No candidate-pair matrix and no
+ * concurrent mutation of choices or shared occurrence sets. */
+static void update_readings(const State *st,const Field *fd,const Bind *bind,const Readings *R,
+                            ReadingFold *fold,int p,int previous,const int *active,int count,ReadingWork *work){
+    if (!R->nc || !st->composed[p] || st->role[p]<=0.0) return;
+    int chosen=bind[p].choice,workers=0;
+    uint64_t pairs=0,replays=0;
+    int lanes=omp_get_max_threads();
+    if (lanes>R->nc) lanes=R->nc;
+    #pragma omp parallel for schedule(static) num_threads(lanes) reduction(+:pairs,replays) reduction(max:workers)
+    for (int a=0;a<R->nc;a++){
+        const Cand *c=R->cand+a;
+        if (c->occ==p) continue;
+        workers=omp_get_num_threads();
+        ReadingFold *f=fold+a;
+        const Cell *x=fd->c+c->cell;
+        if (previous<0) {
+            f->walks+=st->role[p]*visits(st,&x->id,p);
+            f->strands+=(int)bit_test(&x->support,p);
+        }
+        if (chosen<0) continue;
+        double term=reading_compat(st,fd,R,c,R->cand+chosen)*st->role[p];
+        pairs++;
+        if (previous<0) { f->compatibility+=term; continue; }
+        pairs++;
+        if (term==reading_compat(st,fd,R,c,R->cand+previous)*st->role[p]) continue;
+        replays++;
+        double s=0.0;
+        for (int at=0;at<count;at++){
+            int j=active[at];
+            if (j==c->occ) continue;
+            if (j==p) s+=term;
+            else {
+                s+=reading_compat(st,fd,R,c,R->cand+bind[j].choice)*st->role[j];
+                pairs++;
+            }
+        }
+        f->compatibility=s;
+    }
+    work->pairs+=pairs; work->replays+=replays;
+    if (work->workers<workers) work->workers=workers;
+}
+
+static int reading_for(const State *st, const Field *fd, const Bind *bind, const Readings *R,
+                       const ReadingFold *fold, int i, double *score, int *level){
     double best = -1.0, bw = 0.0; int pick = -1, lvl = 0, bs = 0;
     for (int a = R->first[i]; a < R->first[i] + bind[i].ncand; a++) {
         const Cell *ca = &fd->c[R->cand[a].cell];
-        double s = 0.0;
-        for (int j = 0; j < upto; j++) {
-            if (j == i || !bind[j].ncand) continue;
-            double hold = 0.0;
-            if (bind[j].choice >= 0) hold = reading_compat(st, fd, R, &R->cand[a], &R->cand[bind[j].choice]);
-            else for (int c = R->first[j]; c < R->first[j] + bind[j].ncand; c++) {
-                double h = reading_compat(st, fd, R, &R->cand[a], &R->cand[c]);
-                if (h > hold) { hold = h; if (hold >= 1.0) break; }
-            }
-            s += hold * st->role[j];
-        }
+        const ReadingFold *f=fold+a;
+        double s=f->compatibility;
         double align_a = lp_spectral_basin_align(&st->spectral, &ca->id);
         double prior_a = lp_cond_series(ca->force, align_a);
         double eff_s = s > 0.0 ? (s * align_a) : prior_a;
-        double w; int sn; reach_of(st, ca, i, upto, &w, &sn);
+        double w=f->walks; int sn=f->strands;
         if (pick < 0 || eff_s > best + 1e-9) { best = eff_s; pick = a; lvl = 0; bw = w; bs = sn; }
         else if (fabs(eff_s - best) <= 1e-9 && best >= 0.0) {
             double tol = st->fw->sure * sqrt(w + bw);
@@ -506,16 +545,48 @@ int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, c
 
 int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *nambig){
     *nambig = 0; if (!R->h) return 0;
+    ReadingFold *fold=lp_zalloc((size_t)R->nc*sizeof *fold);
+    ReadingWork work={0};
+    int record=!(st->witness_scoped && st->nwitness_scope<=0);
+    /* Re-elect only positions which have candidates. Advance reach for
+     * every composed position, even when it has no reading of its own. */
+    int *active=lp_alloc((size_t)st->nocc*sizeof *active),count=0;
+    for (int p=0;p<st->nocc;p++) {
+        int prior=count;
+        if (bind[p].ncand) {
+            bind[p].choice=reading_for(st,fd,bind,R,fold,p,&bind[p].score,&bind[p].level);
+            active[count++]=p;
+        }
+        if (record) {
+            pass_add(st,&st->occ[p]);
+            if (bind[p].choice>=0) pass_add(st,&fd->c[R->cand[bind[p].choice].cell].id);
+        }
+        update_readings(st,fd,bind,R,fold,p,-1,active,count,&work);
+        for (int at=0;at<prior;at++) {
+            int j=active[at];
+            int before=bind[j].choice;
+            bind[j].choice=reading_for(st,fd,bind,R,fold,j,&bind[j].score,&bind[j].level);
+            if (bind[j].choice!=before) update_readings(st,fd,bind,R,fold,j,before,active,count,&work);
+        }
+    }
     for (int round = 0; round < 8; round++) {
         int changed = 0;
-        for (int i = 0; i < st->nocc; i++) {
-            if (!bind[i].ncand) continue;
-            double sc; int lv; int pick = lp_program_reading_for(st, fd, bind, R, i, st->nocc, &sc, &lv);
-            if (pick != bind[i].choice) { bind[i].choice = pick; changed = 1; }
-            bind[i].score = sc; bind[i].level = lv;
+        for (int at=0;at<count;at++) {
+            int i=active[at];
+            int before=bind[i].choice;
+            bind[i].choice=reading_for(st,fd,bind,R,fold,i,&bind[i].score,&bind[i].level);
+            if (bind[i].choice!=before) {
+                update_readings(st,fd,bind,R,fold,i,before,active,count,&work);
+                changed=1;
+            }
         }
         if (!changed) break;
     }
+    lp_free(active);
+    lp_free(fold);
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out,"[TIME] orient candidates=%d pairs=%llu replays=%llu workers=%d\n",
+                R->nc,(unsigned long long)work.pairs,(unsigned long long)work.replays,work.workers);
     int bound = 0;
     for (int i = 0; i < st->nocc; i++) {
         int owes = (bit_word(&st->open, i >> 6) >> (i & 63)) & 1;

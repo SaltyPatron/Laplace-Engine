@@ -28,7 +28,9 @@ const char *laplace_ucd(void){ return env_or("LAPLACE_UCD", LAPLACE_UCD_DEFAULT)
 static void test_history_segments(lp_text *text){
     FrameWords words={0};
     const char *first="Aster arrived. Beryl left.";
-    lp_id id,root=lp_program_frame_message(text,&words,(const uint8_t *)first,strlen(first),0);
+    Ids parents={0};
+    lp_id id,root;
+    assert(lp_program_frame_message(text,&words,&parents,(const uint8_t *)first,strlen(first),0,&root)==1);
     assert(lp_text_id(text,first,strlen(first),&id) && eq(id,root));
     assert(words.n && words.v[0].sentence==0 && words.v[words.n-1].sentence==1);
     size_t before=words.n;
@@ -36,13 +38,18 @@ static void test_history_segments(lp_text *text){
     char repeated[6*repetitions+1];
     for (size_t i=0;i<repetitions;i++) memcpy(repeated+6*i,"Aster ",6);
     repeated[sizeof repeated-1]=0;
-    root=lp_program_frame_message(text,&words,(const uint8_t *)repeated,strlen(repeated),1);
+    size_t previous_parents=parents.n;
+    assert(lp_program_frame_message(text,&words,&parents,(const uint8_t *)repeated,strlen(repeated),1,&root)==1);
     assert(lp_text_id(text,repeated,strlen(repeated),&id) && eq(id,root));
     assert(words.n==before+2*(repetitions));
     State *current=calloc(1,sizeof *current);
     Ref turn;
     assert(lp_program_decompose(current,text,(const uint8_t *)repeated,strlen(repeated),&turn)==words.n-before);
     assert(eq(turn.id,root));
+    assert(current->parents.n && current->parents.n==parents.n-previous_parents);
+    for (size_t i=0;i<current->parents.n;i++)
+        assert(eq(current->parents.v[i].id,parents.v[previous_parents+i]));
+    lp_vec_free(&parents);
     for (int i=0;i<current->nocc;i++){
         const FrameWord *w=&words.v[before+(size_t)i];
         assert(eq(current->occ[i],w->id) && current->occ_len[i]==w->len);
@@ -65,7 +72,7 @@ static void test_history_segments(lp_text *text){
  * membership are exercised separately against the populated database. */
 static void test_session_projection(lp_text *text){
     State *st=calloc(1,sizeof *st);
-    const char *question="  Aster arrived. Beryl left.  ";
+    const char *question="  Aster arrived. Beryl left.  \n\nAster Aster Aster Aster ";
     const char *answer="Beryl";
     struct LpHistoryIndex *cache=NULL;
     LpForwardRequest req={.history_index=&cache,.prompt_text=(const uint8_t *)question,.prompt_len=strlen(question)};
@@ -86,9 +93,17 @@ static void test_session_projection(lp_text *text){
     assert(lp_program_history_project(st,&req,&projected)==1);
     assert(projected.reused==3 && !projected.rebuilt && projected.roots.n==3);
     FrameWords explicit={0};
-    lp_program_frame_message(text,&explicit,(const uint8_t *)question,strlen(question),0);
-    lp_program_frame_message(text,&explicit,(const uint8_t *)answer,strlen(answer),1);
-    lp_program_frame_message(text,&explicit,(const uint8_t *)question,strlen(question),2);
+    Ids parents={0};
+    const char *messages[]={question,answer,question};
+    for (size_t i=0;i<3;i++) {
+        lp_id id;
+        const char *s=messages[i];
+        assert(lp_program_frame_message(text,&explicit,&parents,(const uint8_t *)s,strlen(s),i,&id)==1);
+        assert(eq(id,projected.roots.v[i]));
+    }
+    assert(parents.n && parents.n==projected.parents.n);
+    assert(!memcmp(parents.v,projected.parents.v,parents.n*sizeof(lp_id)));
+    lp_vec_free(&parents);
     assert(projected.words.n==explicit.n);
     for (size_t i=0;i<explicit.n;i++) {
         FrameWord *a=&projected.words.v[i],*b=&explicit.v[i];
@@ -97,6 +112,68 @@ static void test_session_projection(lp_text *text){
     }
     lp_vec_free(&explicit);
     lp_program_frame_input_free(&projected);
+    /* Both transports describe this exact dialogue. Compare the ordered
+     * operands sent to COUPLE as well as the dialogue identity. */
+    const LpPriorMessage prior[]={{question,0},{answer,1},{question,0}};
+    req.discourse=&control;
+    req.ndiscourse=1;
+    Firmware *policy=calloc(1,sizeof *policy);
+    policy->multi_tier=1;
+    st->fw=policy;
+    st->rd=reader_new(NULL);
+    assert(lp_program_history_input(st,&req,&projected)==1);
+    lp_id from_store=lp_program_dialogue_id(st,&req,&projected);
+    assert(!projected.rebuilt && !st->work.db_probes);
+    State *sent=calloc(1,sizeof *sent);
+    sent->fw=policy;
+    sent->rd=st->rd;
+    sent->c=text;
+    sent->handle=control;
+    lp_push(&sent->disc,control);
+    req.prior_messages=prior;
+    req.nprior_messages=sizeof prior/sizeof *prior;
+    FrameInput supplied={0};
+    assert(lp_program_history_input(sent,&req,&supplied)==1);
+    assert(eq(from_store,lp_program_dialogue_id(sent,&req,&supplied)));
+    assert(st->disc.n==sent->disc.n);
+    assert(!memcmp(st->disc.v,sent->disc.v,st->disc.n*sizeof(lp_id)));
+    /* A prior occurrence has the same nested operands it had as the
+     * current observation, even across paragraph breaks and runs. */
+    State *current=calloc(1,sizeof *current);
+    Ref root;
+    lp_program_decompose(current,text,(const uint8_t *)question,strlen(question),&root);
+    assert(!current->path_error && eq(root.id,st->prompt) && current->parents.n>1);
+    size_t offset=req.ndiscourse+supplied.roots.n;
+    assert(st->disc.n==offset+2*current->parents.n+projected.words.n);
+    for (int repeat=0;repeat<2;repeat++)
+        for (size_t i=0;i<current->parents.n;i++)
+            assert(eq(st->disc.v[offset++],current->parents.v[i].id));
+    lp_program_positions_free(current);
+    free(current);
+    assert(supplied.current==projected.current && supplied.roots.n==3);
+    for (int i=0;i<supplied.current;i++) {
+        const FrameWord *a=supplied.words.v+i,*b=projected.words.v+i;
+        assert(a->assistant==b->assistant && a->message==b->message && eq(a->id,b->id));
+    }
+    lp_program_frame_input_free(&supplied);
+    lp_program_frame_input_free(&projected);
+    /* Disabling multi-tier probes must leave dialogue identity, roots
+     * and ordered word operands intact. */
+    policy->multi_tier=0;
+    sent->disc.n=req.ndiscourse;
+    assert(lp_program_history_input(sent,&req,&supplied)==1);
+    assert(eq(from_store,lp_program_dialogue_id(sent,&req,&supplied)));
+    size_t head=req.ndiscourse+supplied.roots.n;
+    assert(sent->disc.n==head+supplied.words.n);
+    assert(!memcmp(st->disc.v,sent->disc.v,head*sizeof(lp_id)));
+    assert(!memcmp(st->disc.v+offset,sent->disc.v+head,supplied.words.n*sizeof(lp_id)));
+    lp_program_frame_input_free(&supplied);
+    lp_vec_free(&sent->disc);
+    free(sent);
+    st->fw=NULL;
+    free(policy);
+    reader_free(st->rd);
+    st->rd=NULL;
     lp_program_history_free(cache);
     lp_vec_free(&st->disc);
     lp_program_positions(st,66);
@@ -952,7 +1029,15 @@ static void test_predicate_policy(void){
         repeated->occ[257]=rel;
         repeated->df[257]=1;
         repeated->polarity[256]=-1;
+        repeated->has_occ_lower[257]=1;
+        repeated->occ_lower[257]=word;
+        repeated->role[257]=1;
         lp_program_index_occurrences(repeated);
+        const WitnessPositions *post=lp_idmap_lookup(repeated->witness_positions,&word);
+        assert(lp_prompt_first(repeated,&word)==0 && lp_prompt_first(repeated,&rel)==257);
+        assert(post && bit_count_and(&post->exact_positions,&post->exact_positions)==3);
+        for (int i=0;i<3;i++) assert(bit_test(&post->exact_positions,at[i]));
+        assert(!bit_test(&post->exact_positions,257) && bit_test(&post->positions,257));
         lp_program_roles_fallback(repeated,tags,1,&word,&first,1);
         for (int i=0;i<3;i++){
             assert(eq(repeated->role_claim[at[i]],tags[0].entity));

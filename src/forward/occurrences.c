@@ -58,57 +58,97 @@ void lp_program_positions(State *st, int count){
     st->oov_occ = lp_zalloc(n * sizeof *st->oov_occ);
 }
 
-typedef struct { lp_id id; size_t offset, length; uint8_t tier; } PromptSegment;
-typedef lp_vec(PromptSegment) PromptSegments;
 static void record_segment(void *sink, size_t offset, size_t length, const lp_ref *value){
     PromptSegments *parts = sink;
-    lp_push(parts, ((PromptSegment){value->id,offset,length,value->tier}));
+    lp_push(parts, ((PromptSegment){value->id,offset,length,value->tier,0}));
+}
+
+/* Earlier messages are read operands. Keep their children private during
+ * decomposition so they cannot enter the current observation's write set. */
+typedef struct { size_t first; uint32_t count; uint8_t tier; } Children;
+typedef struct { lp_idmap *nodes; Ids children; } MessageTree;
+
+static lp_ref message_node(void *ctx,const lp_ref *children,uint32_t n,uint8_t tier){
+    MessageTree *tree=ctx;
+    lp_ref parent=lp_ref_compose(children,n,tier);
+    bool fresh;
+    Children *links=lp_idmap_get(tree->nodes,&parent.id,&fresh);
+    if (fresh) {
+        *links=(Children){tree->children.n,n,tier};
+        lp_vec_reserve(&tree->children,tree->children.n+n);
+        for (uint32_t i=0;i<n;i++) tree->children.v[tree->children.n++]=children[i].id;
+    }
+    return parent;
 }
 
 /* Walk only the tree above the UAX segments. Native has already recorded
  * the exact children, including collapsed singletons and packed runs.
  * A paragraph ID cannot be reconstructed by hashing its words flat. */
-static int index_parents(State *st, lp_id id, int begin){
-    if (begin>=st->nocc) return -1;
-    if (lp_id_eq(&id,st->occ+begin)) return begin+1;
-    const Node *node=table_find(&id);
-    if (!node) return -1;
+static int index_parents(const MessageTree *tree,const PromptSegments *parts,PromptParents *parents,
+                         lp_id id,int begin){
+    if ((size_t)begin>=parts->n) return -1;
+    if (lp_id_eq(&id,&parts->v[begin].id)) return begin+1;
+    const Children *links=tree->nodes ? lp_idmap_lookup(tree->nodes,&id) : NULL;
+    const Node *node=tree->nodes ? NULL : table_find(&id);
+    if (!links && !node) return -1;
+    uint32_t count=links ? links->count : node->nv;
+    uint8_t tier=links ? links->tier : node->tier;
     int end=begin;
-    for (uint32_t v=0;v<node->nv;v++){
-        const Vtx *child=VTX+node->voff+v;
-        for (uint32_t r=0;r<VRUN(child->m);r++){
-            end=index_parents(st,child->id,end);
+    for (uint32_t v=0;v<count;v++){
+        const Vtx *vertex=node ? VTX+node->voff+v : NULL;
+        lp_id child=vertex ? vertex->id : tree->children.v[links->first+v];
+        uint32_t runs=vertex ? VRUN(vertex->m) : 1;
+        for (uint32_t r=0;r<runs;r++){
+            end=index_parents(tree,parts,parents,child,end);
             if (end<0) return -1;
         }
     }
-    if (begin || end!=st->nocc)
-        lp_push(&st->parents,((PromptParent){id,begin,end,node->tier,0}));
+    if (begin || (size_t)end!=parts->n)
+        lp_push(parents,((PromptParent){id,begin,end,tier,0}));
     return end;
 }
 
 /* Sentence boundaries belong to the current ICU decomposition. Capture
  * them before another operation on the same text context overwrites them. */
+int lp_program_text_parts(Ctx *ctx,const uint8_t *text,size_t bytes,int record,Ref *root,
+                          PromptSegments *parts,PromptParents *parents){
+    MessageTree tree={0};
+    if (record) *root=text_visit(ctx,text,bytes,record_segment,parts);
+    else {
+        tree.nodes=lp_idmap_sized(sizeof(Children));
+        *root=lp_text_decompose_segments(ctx,text,bytes,message_node,&tree,record_segment,parts);
+    }
+    int valid=parts->n<=INT_MAX && (parts->n<2 ||
+        index_parents(&tree,parts,parents,root->id,0)==(int)parts->n);
+    if (tree.nodes) lp_idmap_free(tree.nodes);
+    lp_vec_free(&tree.children);
+    if (!valid) return 0;
+    size_t count=lp_text_sentence_ends(ctx,NULL,0);
+    size_t *ends=count ? lp_alloc(count*sizeof *ends) : NULL;
+    if (count) lp_text_sentence_ends(ctx,ends,count);
+    size_t sentence=0;
+    for (size_t i=0;i<parts->n;i++) {
+        while (sentence<count && parts->v[i].offset>=ends[sentence]) sentence++;
+        parts->v[i].sentence=(unsigned)sentence;
+    }
+    lp_free(ends);
+    return 1;
+}
+
 size_t lp_program_decompose(State *st, Ctx *ctx, const uint8_t *text, size_t bytes, Ref *root){
     PromptSegments parts = {0};
-    *root = text_visit(ctx,text,bytes,record_segment,&parts);
+    if (!lp_program_text_parts(ctx,text,bytes,1,root,&parts,&st->parents)) st->path_error=1;
     size_t n = parts.n;
     if (n <= INT_MAX) {
         lp_program_positions(st,(int)n);
-        size_t count = lp_text_sentence_ends(ctx,NULL,0);
-        size_t *ends = count ? lp_alloc(count*sizeof *ends) : NULL;
-        if (count) lp_text_sentence_ends(ctx,ends,count);
-        size_t sentence = 0;
         for (size_t i=0;i<n;i++) {
             const PromptSegment *p = parts.v+i;
-            while (sentence<count && p->offset>=ends[sentence]) sentence++;
-            st->sentence[i] = (unsigned)sentence;
+            st->sentence[i] = p->sentence;
             st->occ[i] = p->id;
             st->occ_off[i] = p->offset;
             st->occ_len[i] = p->length;
             st->occ_tier[i] = p->tier;
         }
-        lp_free(ends);
-        if (n>1 && index_parents(st,root->id,0)!=st->nocc) st->path_error=1;
     }
     lp_vec_free(&parts);
     return n;

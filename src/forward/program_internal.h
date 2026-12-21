@@ -74,6 +74,10 @@ typedef struct {
 } Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
 typedef struct { lp_id id; int begin, end; uint8_t tier, probed; } PromptParent;
+typedef lp_vec(PromptParent) PromptParents;
+typedef struct { lp_id id; size_t offset, length; uint8_t tier; unsigned sentence; } PromptSegment;
+typedef lp_vec(PromptSegment) PromptSegments;
+int lp_program_text_parts(Ctx *,const uint8_t *,size_t,int,Ref *,PromptSegments *,PromptParents *);
 
 /* Parameter-free spider-web conductance algebra in [0, 1]:
  *   series:   a * b  (chained independent steps; costs -ln(c) add)
@@ -201,7 +205,7 @@ typedef struct {
     uint64_t *occ_mask; uint8_t *has_occ_mask;
     uint8_t *oov_occ;
     /* Canonical parents retain their own nesting and half-open segment ranges. */
-    lp_vec(PromptParent) parents;
+    PromptParents parents;
     struct { lp_id id; Bits support, native_starts; int start, length, flat; } *spans;
     lp_vec(Bits) span_readings;
     size_t span_cap; int nspans;
@@ -232,9 +236,9 @@ static inline lp_id lp_answer_attribution(const Cell *x, lp_id terminal){
 }
 
 typedef struct {
-    Bits positions, span;
+    Bits positions, span, exact_positions;
     size_t first, count; /* ordered operand readings in State.span_readings */
-    int exact;
+    int first_exact; /* one-based, zero when only a span or alternate form */
 } WitnessPositions;
 void lp_index_span_readings(State *st, lp_idmap *map, int slot);
 static inline WitnessPositions *position_entry(lp_idmap *map, const lp_id *id){
@@ -247,7 +251,8 @@ static inline lp_idmap *index_witness_positions(State *st){
     lp_idmap *map = lp_idmap_sized(sizeof(WitnessPositions));
     for (int i=0; i<st->nocc; i++) {
         WitnessPositions *entry = position_entry(map, &st->occ[i]);
-        entry->exact = 1;
+        if (!entry->first_exact) entry->first_exact=i+1;
+        bit_set(st->pool,&entry->exact_positions,i);
         if (!st->composed[i] || !(st->role[i] > 0.0) || st->polarity[i] < 0) continue;
         bit_set(st->pool, &entry->positions,i);
         if (st->has_occ_lower[i]) bit_set(st->pool, &position_entry(map,&st->occ_lower[i])->positions,i);
@@ -624,9 +629,13 @@ static inline void lp_note_onward(Cell *cell,int lateral,int property){
     if (!lateral && cell->onward!=ROUTE_OPEN)
         cell->onward=property ? ROUTE_PROPERTY : ROUTE_OPEN;
 }
+static inline int lp_prompt_first(const State *st, const lp_id *id){
+    const WitnessPositions *entry=lp_idmap_lookup(st->witness_positions,id);
+    return entry ? entry->first_exact-1 : -1;
+}
 static inline int is_lateral_hop_rel(const State *st, const lp_id *rel){
     if (!st || !rel || !st->fw) return 0;
-    for (int i = 0; i < st->nocc; i++) if (lp_id_eq(&st->occ[i], rel)) return 0;
+    if (lp_prompt_first(st,rel)>=0) return 0;
     if (st->fw->nlateral_relation > 0) {
         for (int i = 0; i < st->fw->nlateral_relation; i++) {
             if (lp_id_eq(rel, &st->fw->id.lateral[i])) return 1;
@@ -873,7 +882,6 @@ double lp_spectral_basin_align(const SpectralField *sf, const lp_id *id);
 void lp_program_apply_refuse_witness_scope(State *st);
 void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc);
 void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R);
-int lp_program_reading_for(const State *st, const Field *fd, const Bind *bind, const Readings *R, int i, int upto, double *score, int *level);
 int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *nambig);
 
 /* program_steer.c */
@@ -895,7 +903,7 @@ int lp_program_is_raw_uri_artifact(const char *tx, size_t tl, const uint8_t *pro
 const char *lp_program_answer_exclusion(const State *, const lp_highway *, const Cell *);
 void lp_program_receipt_watch(const LpForwardRequest *, const State *, const Field *,
                               const char *, int, const Hold *, int, const Prop *, int);
-void lp_program_receipt_frontier(FILE *, const State *, const Field *, const lp_highway *);
+void lp_program_receipt_frontier(FILE *, const State *, const Field *, const lp_highway *, const Bind *);
 int lp_program_is_realizable_answer_cell(const State *st, const lp_highway *hw, const Cell *x);
 int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const lp_id *id);
 int lp_program_build_prop_novelty_vec(const State *st, const Field *fd, const Prop *p, double out[LP_NOVELTY_DIM]);

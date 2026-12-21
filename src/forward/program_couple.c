@@ -118,9 +118,7 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
             for (int d = 0; d < 4; d++) raw_cen[d] += pc[4 * k + d];
             double w = 0.0;
             int occ = occ_of ? occ_of[k] : -1;
-            if (occ < 0) {
-                for (int j = 0; j < st->nocc; j++) if (lp_id_eq(&ids[k], &st->occ[j])) { occ = j; break; }
-            }
+            if (occ < 0) occ=lp_prompt_first(st,&ids[k]);
             if (occ >= 0 && occ < st->nocc) {
                 if (!st->composed[occ]) w = 0.0;
                 else if (st->nsalience > 0 && st->salience[occ] > 0.0) w = st->salience[occ];
@@ -438,20 +436,16 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             if (raw_occ == -2) {
                 for (size_t p = 0; p < rn.n; p++) {
                     if (lp_id_eq(&rn.v[p], &keys[s])) continue;
-                    for (int j = 0; j < st->nocc; j++) {
-                        if (bit_test(&st->open, j) && lp_id_eq(&rn.v[p], &st->occ[j])) {
-                            bit_set(st->pool, &span_sup, j);
-                            recouple_direct = 1;
-                        }
-                    }
+                    /* History can point to a repeated or negated occurrence.
+                     * Intersect the exact posting independently of alternate
+                     * forms and positive-only evidence. */
+                    const WitnessPositions *entry=lp_idmap_lookup(st->witness_positions,rn.v+p);
+                    if (entry) bit_union(st->pool,&span_sup,&entry->exact_positions);
                     const Cell *pc = cell_find(fd, &rn.v[p]);
-                    if (pc) {
-                        for (int w=0; w<position_words(st); w++) {
-                            uint64_t m = bit_word(&pc->support, w) & bit_word(&st->open, w);
-                            if (m) { bit_write(st->pool, &span_sup, w, bit_word(&span_sup, w) | (m)); recouple_direct = 1; }
-                        }
-                    }
+                    if (pc) bit_union(st->pool,&span_sup,&pc->support);
                 }
+                bit_intersect(st->pool,&span_sup,&st->open);
+                recouple_direct=bit_any(&span_sup);
                 /* A recoupled edge with no prompt intersection is still
                  * navigable. Salience cannot supply the missing occurrence. */
             }
