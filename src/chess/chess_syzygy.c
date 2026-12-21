@@ -118,18 +118,31 @@ static void positions_are(PGconn *pg, const Decode *d, const lp_id *ids, size_t 
 }
 /* The witnesses' trunks of the sources whose recipes read chess, but this one (whose recipe decodes its input). */
 static void chess_trunks(PGconn *pg, IdList *trunks){
-    int nsrc, nrec; Source *src = sources_loaded(&nsrc); Recipe *rec = NULL; nrec = recipes_load(recipes_directory(), &rec);
-    const NativeGrammar *pgn = native_grammar("pgn"); lp_vec(const char *) names = { 0 };
+    int nsrc; Recipe *rec=NULL;
+    int nrec=recipes_load(recipes_directory(),&rec);
+    Source *src=sources_loaded(&nsrc);
+    const NativeGrammar *pgn=native_grammar("pgn");
+    lp_text *tx=lp_text_new(T0);
+    lp_idmap *names=lp_idmap_sized(sizeof(const char *));
     for (int i = 0; i < nsrc; i++) { int chess = 0;
         for (int k = 0; k < nrec; k++) if (rec[k].source == i && !rec[k].decoder && !rec[k].broken && ((rec[k].native == pgn) || say_part_native(&rec[k], pgn))) chess = 1;
-        const char *w = chess ? source_called(&src[i]) : NULL; if (w) lp_push(&names, w); }
-    char err[512]; PGresult *q = db_call_try(pg, LP_SQL_WITNESS_TRUST_ALL, NULL, err, sizeof err);
-    if (!q) return;
-    Reader *rd = reader_new(pg);
-    for (int r = 0; r < PQntuples(q); r++) { const lp_id *w = col_id(q, r, 0); lp_id first[2]; char *nm = reader_parts(rd, w, first, 2) ? reader_text(rd, &first[0], 256) : NULL;
-        for (size_t i = 0; nm && i < names.n; i++) if (!strcmp(nm, names.v[i])) { lp_push(trunks, *w); fprintf(stderr, "  syzygy: the lines recorded under %s\n", nm); break; }
-        free(nm); }
-    reader_free(rd); PQclear(q); lp_vec_free(&names);
+        const char *w=chess ? source_called(&src[i]) : NULL;
+        if (!w) continue;
+        lp_id label=lp_text_decompose(tx,(const uint8_t *)w,strlen(w),NULL,NULL).id;
+        *(const char **)lp_idmap_get(names,&label,NULL)=w;
+    }
+    lp_text_free(tx);
+    PGresult *q=db_call(pg,LP_SQL_WITNESS_TRUST_ALL,NULL);
+    Reader *rd=reader_new(pg);
+    RegisteredWitness *reg=reader_witness_records(rd,q);
+    for (int r=0;r<PQntuples(q);r++){
+        if (!reg[r].has_record) continue;
+        const char *const *name=lp_idmap_lookup(names,&reg[r].record);
+        if (!name) continue;
+        lp_push(trunks,reg[r].trunk);
+        fprintf(stderr,"  syzygy: the lines recorded under %s\n",*name);
+    }
+    lp_free(reg); reader_free(rd); PQclear(q); lp_idmap_free(names);
 }
 /* Down each trunk to its records, a level a round trip (Laplace-MCP's chess games read walks the same): below a trunk
  * its files' trunks, below them a vertex said HOLDS holds records, one said RECORD is a record as its file holds it. */

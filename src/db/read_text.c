@@ -120,6 +120,19 @@ void reader_prefetch_direct(Reader *r,const lp_id *ids,size_t count){
     for(size_t i=0;i<count;i++)reader_want(r,ids+i);
     fetch(r);
 }
+RegisteredWitness *reader_witness_records(Reader *r,const PGresult *rows){
+    int n=PQntuples(rows);
+    if (!n) return NULL;
+    RegisteredWitness *out=lp_zalloc((size_t)n*sizeof *out);
+    for (int i=0;i<n;i++){
+        out[i].trunk=*col_id(rows,i,0);
+        reader_want(r,&out[i].trunk);
+    }
+    fetch(r);
+    for (int i=0;i<n;i++)
+        out[i].has_record=reader_parts(r,&out[i].trunk,&out[i].record,1)==1;
+    return out;
+}
 void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
     if(!count)return;
     Out out={.limit=limit?limit:SIZE_MAX,.cap=64};out.b=malloc(out.cap);

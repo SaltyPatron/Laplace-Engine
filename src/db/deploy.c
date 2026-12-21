@@ -347,9 +347,14 @@ int cmd_sources(int argc, char **argv){
     printf("%-4s %-28s %-8s %-9s %s\n", "", "source", "recipes", "in", "kept at");
     /* a source is in when a witness is its trunk: [its record, its files' trunks], its record the source's name */
     lp_idmap *records = lp_idmap_new();
-    { char cerr[512]; PGresult *r = db_call_try(pg, LP_SQL_WITNESS_TRUST_ALL, NULL, cerr, sizeof cerr); Reader *rd = reader_new(pg);
-      for (int j = 0; r && j < PQntuples(r); j++) { lp_id first[2]; if (reader_parts(rd, col_id(r, j, 0), first, 2)) lp_idmap_put(records, &first[0], NULL); }
-      PQclear(r); reader_free(rd); }
+    PGresult *rows=db_call(pg,LP_SQL_WITNESS_TRUST_ALL,NULL);
+    Reader *rd=reader_new(pg);
+    RegisteredWitness *registered=reader_witness_records(rd,rows);
+    for (int j=0;j<PQntuples(rows);j++)
+        if (registered[j].has_record) lp_idmap_put(records,&registered[j].record,NULL);
+    lp_free(registered);
+    PQclear(rows);
+    reader_free(rd);
     for (int i = 0; i < n; i++) {
         int mine = 0, in = 0;
         for (int k = 0; k < nrec; k++) mine += rec[k].source == i;
@@ -359,6 +364,6 @@ int cmd_sources(int argc, char **argv){
         printf("%-4d %-28s %-8d %-9s %s\n", i + 1, s[i].name, mine, in ? "yes" : "no", where);
         if (s[i].nafter) { printf("     %-28s after", ""); for (int a = 0; a < s[i].nafter; a++) printf(" %s", s[i].after[a]); printf("\n"); }
     }
-    lp_idmap_free(records); PQfinish(pg);
+    lp_idmap_free(records); lp_text_free(tx); PQfinish(pg);
     return 0;
 }

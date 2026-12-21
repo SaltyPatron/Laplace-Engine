@@ -173,6 +173,9 @@ void    reader_free(Reader *);
 void    reader_want(Reader *, const lp_id *id);                       /* queue an entity; fetched by the next reader_text */
 void    reader_prefetch(Reader *, const lp_id *ids, size_t count, size_t limit); /* selected display prefixes, one shared frontier at a time */
 void    reader_prefetch_direct(Reader *, const lp_id *ids, size_t count); /* fetch 1-level direct path children only (zero recursive text expansion) */
+typedef struct { lp_id trunk, record; int has_record; } RegisteredWitness;
+/* One entry per registration, in query order. The caller frees the array. */
+RegisteredWitness *reader_witness_records(Reader *, const PGresult *);
 void    reader_prefetch_closure(Reader *, const lp_id *ids, size_t count, int max_depth, uint32_t said_skip_mask); /* BFS prefetch of child subtrees skipping said bits */
 char   *reader_full_text(Reader *,const lp_id *,size_t *length);     /* raw byte length, NULL on a missing path */
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */

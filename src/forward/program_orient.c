@@ -20,24 +20,13 @@ void lp_program_apply_refuse_witness_scope(State *st){
         PQclear(wq);
         return;
     }
-    lp_id *reg = malloc(sizeof(lp_id) * (size_t)nw);
-    for (int i = 0; i < nw; i++) reg[i] = *col_id(wq, i, 0);
+    RegisteredWitness *reg=reader_witness_records(st->rd,wq);
     PQclear(wq);
 
-    reader_prefetch_direct(st->rd, reg, (size_t)nw);
-    lp_id *rec0 = calloc((size_t)nw, sizeof(lp_id));
-    uint8_t *has_rec0 = calloc((size_t)nw, 1);
     lp_id *need_sub = malloc(sizeof(lp_id) * (size_t)nw);
     int nsub = 0;
-    for (int i = 0; i < nw; i++) {
-        lp_id pts[4];
-        size_t np = reader_parts(st->rd, &reg[i], pts, 4);
-        if (np > 0) {
-            rec0[i] = pts[0];
-            has_rec0[i] = 1;
-            if (lp_tier0_codepoint(T0, &pts[0]) < 0) need_sub[nsub++] = pts[0];
-        }
-    }
+    for (int i=0;i<nw;i++)
+        if (reg[i].has_record) need_sub[nsub++]=reg[i].record;
     if (nsub > 0) reader_prefetch_direct(st->rd, need_sub, (size_t)nsub);
     free(need_sub);
 
@@ -47,26 +36,26 @@ void lp_program_apply_refuse_witness_scope(State *st){
         if (st->witness_scoped) {
             int in_caller_scope = 0;
             for (int s = 0; s < st->nwitness_scope && !in_caller_scope; s++)
-                in_caller_scope = lp_id_eq(&reg[i], &st->witness_scope[s]);
+                in_caller_scope = lp_id_eq(&reg[i].trunk, &st->witness_scope[s]);
             if (!in_caller_scope) continue;
         }
         int is_refused = 0;
         for (int z = 0; z < fw->nrefuse_witness && !is_refused; z++) {
-            if (lp_id_eq(&reg[i], &fw->id.refuse_witness[z])) is_refused = 1;
-            else if (has_rec0[i] && lp_id_eq(&rec0[i], &fw->id.refuse_witness[z])) is_refused = 1;
+            if (lp_id_eq(&reg[i].trunk, &fw->id.refuse_witness[z])) is_refused = 1;
+            else if (reg[i].has_record && lp_id_eq(&reg[i].record, &fw->id.refuse_witness[z])) is_refused = 1;
         }
-        if (!is_refused && has_rec0[i]) {
-            lp_id sub[4];
-            size_t snp = reader_parts(st->rd, &rec0[i], sub, 4);
+        if (!is_refused && reg[i].has_record) {
+            lp_id sub[1];
+            size_t snp = reader_parts(st->rd, &reg[i].record, sub, 1);
             if (snp > 0) {
                 for (int z = 0; z < fw->nrefuse_witness && !is_refused; z++)
                     if (lp_id_eq(&sub[0], &fw->id.refuse_witness[z])) is_refused = 1;
             }
         }
         if (is_refused) nref++;
-        else kept[nkept++] = reg[i];
+        else kept[nkept++] = reg[i].trunk;
     }
-    free(reg); free(rec0); free(has_rec0);
+    lp_free(reg);
 
     if (nref > 0) {
         st->refused += (uint64_t)nref;
