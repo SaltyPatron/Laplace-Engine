@@ -801,7 +801,7 @@ int cmd_ingest(int argc, char **argv){
     }
     #undef CLOSE_BATCH_PG
     printf("\n== total %.1f s\n", now() - T);
-    progress_end("complete",has_witness_trunk ? &witness_trunk : NULL, NULL);
+    int journal_failed = progress_end("complete",has_witness_trunk ? &witness_trunk : NULL, NULL);
     release_inputs(files, nfiles);
-    return mism ? 1 : 0;
+    return mism || journal_failed ? 1 : 0;
 }
