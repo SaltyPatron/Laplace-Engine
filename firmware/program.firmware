@@ -123,13 +123,13 @@ role 0.10 AUX
 # accuracy (the same measurement), so every kind of strand pulls as its standing says.
 
 for hop
-  fan 4096
+  # A single edge fixes the depth. Show every eligible claim unless a page is requested.
 
 for search
   # No ranked fan. Prune by accumulated cost and the remaining depth.
 
 for translate
-  fan 4096
+  # Return every distinct word of each selected concept in the requested languages.
   # a word up to its concept through its senses, as the WN-LMF recipe declares them: a sense is the lexicalization
   # [lemma, language, ILI], its language its lexicon's, its concept its synset's ILI; and back down to the senses of
   # that ILI in another language, and their words. What is shown of a concept is its synset's definition. Each name is

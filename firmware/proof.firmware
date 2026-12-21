@@ -16,7 +16,7 @@ role 0.15 SCONJ
 role 0.10 AUX
 
 for hop
-  fan 4096
+  # A single edge fixes the depth. Show every eligible claim unless a page is requested.
 
 for search
   # No ranked fan. Prune by accumulated cost and the remaining depth.

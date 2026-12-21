@@ -301,7 +301,7 @@ int cmd_hop(int argc, char **argv){
         else { fprintf(stderr, "hop: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
     Firmware fw = firmware_for(fwp, FW_HOP); if (fan < 0) fan = fw.fan; if (k < 0) k = fw.k;
-    if (fan <= 0) { fprintf(stderr, "hop: firmware fan must be positive\n"); return 2; }
+    fw.fan = fan; fw.k = k;  /* Report effective command-line overrides. */
     if (a >= argc || (argc - a != 1 && argc - a != 3)) {
         fprintf(stderr, "usage: laplace hop [-d conninfo] [-n N] [--firmware FILE] text\n"
                         "       laplace hop [...] first middle last             with ? for a part left open: laplace hop was UPOS ?\n"); return 2; }
@@ -317,8 +317,8 @@ int cmd_hop(int argc, char **argv){
     double t_claims = (now() - t) * 1000;
     n = refused(pg, c, &fw, cl, n); weighed(c, &fw, cl, n);
     /* Refusal, reweighting and witness order can all change the winning prefix. */
-    capped = n > fan;
-    if (limit > fan) limit = fan;
+    capped = fan > 0 && n > fan;
+    if (fan > 0 && limit > fan) limit = fan;
     if (!whole && fw.order_witness) { positions_of(pg, cl, n); lp_sort(cl, (size_t)n, sizeof(Claim), claim_by_position); }
     else positions_of(pg, cl, n < limit ? n : limit);
     Reader *rd = reader_new(pg);
@@ -465,8 +465,7 @@ static Codes codes_of(PGconn *pg, const Lexicalization *lx, const lp_id *code, d
     return codes;
 }
 typedef struct { lp_id *id; int *of, n, cap; } Found;                      /* entities found, each with what it is found for */
-int lexicalization_counts(PGconn *pg, Reader *rd, const Lexicalization *lx, const lp_id *ids, int n, int fan, double k, long long *uses){
-    (void)rd; (void)fan; (void)k;
+static int lexicalization_counts(PGconn *pg, const Lexicalization *lx, const lp_id *ids, int n, long long *uses){
     if (!lx->has_usage || !n) return 0;
     /* the games of each lexicalization: the times a source observed it (a count the source states is the games of the sense
      * it attests, never a claim's value), one set */
@@ -492,7 +491,6 @@ int cmd_translate(int argc, char **argv){
         else { fprintf(stderr, "translate: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
     Firmware fw = firmware_for(fwp, FW_TRANSLATE); int fan = fw.fan;
-    if (fan < 1) { fprintf(stderr, "translate: firmware fan must be positive\n"); return 2; }
     if (argc - a < 3) { fprintf(stderr, "usage: laplace translate [-d conninfo] [-n concepts] word from to...\n       languages as the resources write them: en de fr ja\n"); return 2; }
     double T = now(); tier0_open(NULL); Ctx *c = lp_text_new(T0);
     Lexicalization lx; if (!lexicalization_of(c, &fw, &lx)) { lp_text_free(c); return 2; }
@@ -517,7 +515,7 @@ int cmd_translate(int argc, char **argv){
     /* by observed usages, most first; then as above, the witness's order, then standing (Laplace-Wiki Sequence/Web.md
      * 15.6): the number the usage relation states of each lexicalization, one set */
     long long *uses = calloc((size_t)(n ? n : 1), sizeof(long long));
-    if (lx.has_usage && n) { steps += lexicalization_counts(pg, rd, &lx, ls, n, fan, fw.k, uses);
+    if (lx.has_usage && n) { steps += lexicalization_counts(pg, &lx, ls, n, uses);
         int *ord = malloc(sizeof(int) * (size_t)n); for (int i = 0; i < n; i++) ord[i] = i;
         for (int i = 1; i < n; i++) { int v = ord[i], j = i; while (j > 0 && uses[ord[j - 1]] < uses[v]) { ord[j] = ord[j - 1]; j--; } ord[j] = v; }      /* stable: ties keep the order above */
         Claim *f2 = malloc(sizeof(Claim) * (size_t)n); lp_id *l2 = malloc(sizeof(lp_id) * (size_t)n); long long *u2 = malloc(sizeof(long long) * (size_t)n);
@@ -532,7 +530,8 @@ int cmd_translate(int argc, char **argv){
         free(pr[i].id); }
     free(pr); free(ls);
     int requested = nc < limit ? nc : limit;
-    nc = requested < fan ? requested : fan;
+    if (requested < nc) fprintf(stderr, "translate: -n selected %d of %d concepts\n", requested, nc);
+    nc = fan > 0 && fan < requested ? fan : requested;
     if (nc < requested) fprintf(stderr, "translate: firmware fan selected %d of %d requested concepts\n", nc, requested);
     if (!nc) printf("%s: no lexicalization of it is attested in a language written %s\n", argv[a], argv[a + 1]);
 
@@ -575,9 +574,9 @@ int cmd_translate(int argc, char **argv){
                 int i = dn[j].from;
                 if (lex.of[i] != z || !codes_has(toc[g], &language[i])) continue;
                 bool fresh; lp_idmap_put(shown, &dn[j].to, &fresh); if (!fresh) continue;
-                if (any >= fan) continue;
+                if (fan > 0 && any >= fan) continue;
                 char *tx = reader_text(rd, &dn[j].to, 0); printf("%s%s", any ? ", " : " ", tx); free(tx); any++; }
-            if (lp_idmap_count(shown) > (size_t)fan) fprintf(stderr, "translate: firmware fan selected %d of %zu words for %s (concept %d)\n", fan, lp_idmap_count(shown), argv[a + 2 + g], z + 1);
+            if (fan > 0 && lp_idmap_count(shown) > (size_t)fan) fprintf(stderr, "translate: firmware fan selected %d of %zu words for %s (concept %d)\n", fan, lp_idmap_count(shown), argv[a + 2 + g], z + 1);
             lp_idmap_free(shown); if (!any) printf(" (nothing attested)"); printf("\n"); }
     }
     printf("\n%d steps, each one set   total %.1f ms\n", steps, (now() - T) * 1000);

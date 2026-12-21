@@ -461,7 +461,11 @@ done:
 static int firmware_parse(const char *path, int op, Firmware *out, char *err, size_t err_cap){
     Firmware *fw_heap = calloc(1, sizeof *fw_heap);
     if (!fw_heap) return fw_fail(err, err_cap, 1, "out of memory loading firmware\n");
-    fw_heap->k = 2.0; fw_heap->lambda = 0.05; fw_heap->fan = op == FW_SEARCH ? 0 : 4096; fw_heap->hops = 8; fw_heap->emit = 32;
+    fw_heap->k = 2.0; fw_heap->lambda = 0.05;
+    /* Hop and translation rank complete sets. Only an explicit positive fan
+     * projects a page. Pull and follows use a separate observation protocol. */
+    fw_heap->fan = (op == FW_PULL || op == FW_FOLLOWS) ? 4096 : 0;
+    fw_heap->hops = 8; fw_heap->emit = 32;
     fw_heap->top_within = 0; fw_heap->fact = 2.0; fw_heap->order_witness = 1; fw_heap->shape = FW_FRECHET;
     fw_heap->walks = 64; fw_heap->steps = 4; fw_heap->walk_fan = 0; fw_heap->nearest = -1; fw_heap->rounds = 2; fw_heap->breadth = 64;
     fw_heap->restart = 0.25; fw_heap->sure = 2.0; fw_heap->lift = 2.0; fw_heap->tie = FW_TIE_FIRST;
@@ -698,7 +702,7 @@ int cmd_firmware(int argc, char **argv){
     if (want_json) { fputs(",\"path\":", stdout); lp_fput_json(stdout, fw.path); }
     fputs(",\"operation\":", stdout); lp_fput_json(stdout, operation);
     printf(",\"k\":%.17g,\"lambda\":%.17g,\"fan\":",fw.k,fw.lambda);
-    if (op==FW_SEARCH && !fw.fan) fputs("null",stdout);
+    if (!fw.fan) fputs("null",stdout);
     else printf("%d",fw.fan);
     printf(",\"hops\":%d,\"fact\":%.17g,\"emit\":%d,\"enough\":%.17g",fw.hops,fw.fact,fw.emit,fw.enough);
     printf(",\"top_within\":%.17g,\"order\":\"%s\",\"shape\":\"%s\",\"shape_n\":%.17g",
@@ -780,6 +784,7 @@ const char *const lp_election_key[FW_E_KEYS] = {
 void firmware_say(const Firmware *fw, int op){
     printf("firmware   %s   for %s: k %g, lambda %g, fan ",fw->path,OPS[op],fw->k,fw->lambda);
     if (op==FW_SEARCH && !fw->fan) fputs("cost-bounded",stdout);
+    else if (!fw->fan) fputs("all",stdout);
     else printf("%d",fw->fan);
     printf(", hops %d, top %s",fw->hops,fw->top_within > 0 ? "within" : "always");
     if (fw->top_within > 0) printf(" %g", fw->top_within);

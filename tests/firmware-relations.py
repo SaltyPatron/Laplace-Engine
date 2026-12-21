@@ -28,6 +28,15 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
     shutil.copytree(root / "recipes", recipes)
     env["LAPLACE_RECIPES"] = str(recipes)
     fw = Path(scratch) / "query.firmware"
+    for op in ("hop", "translate"):
+        def fan(source):
+            return json.loads(run("firmware", "--operation", op, "--firmware", str(source)))["fan"]
+
+        assert fan(root / "firmware" / "program.firmware") is None
+        fw.write_text(f"for {op}\n", encoding="utf-8")
+        assert fan(fw) is None
+        fw.write_text(f"for {op}\nfan 17\n", encoding="utf-8")
+        assert fan(fw) == 17
     fw.write_text("for pull\nup @wn-lmf/Sense\ntake chain 1 @wn-lmf/Sense @wn-lmf/Definition | @conllu/LEMMA\n", encoding="utf-8")
 
     def policy():
