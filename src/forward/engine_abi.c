@@ -314,14 +314,14 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
 
     pthread_mutex_lock(&h->mu);
     Ids disc = {0};
-    lp_vec(const char *) prior={0};
+    lp_vec(LpPriorMessage) prior={0};
     /* Each segment consumes at least one byte. Reserve enough for a full
      * message, keeping order and duplicates until the indexed lookup. */
     size_t messages = req->messages ? req->nmessages : 0;
     for (size_t i = 0; i <= messages; i++) {
         const char *text = req->system_prompt;
         if (i < messages) {
-            if (last_user_idx >= 0 && i == (size_t)last_user_idx) continue;
+            if (last_user_idx >= 0 && i >= (size_t)last_user_idx) continue;
             const LpEngineChatMessage *m = &req->messages[i];
             if (!m->role) continue;
             text = m->content;
@@ -329,7 +329,10 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         if (!text || !*text) continue;
         if (i<messages && last_user_idx>=0 && i<(size_t)last_user_idx &&
             (!strcmp(req->messages[i].role,"user") || !strcmp(req->messages[i].role,"assistant")))
-            lp_push(&prior,text);
+        {
+            lp_push(&prior,((LpPriorMessage){text,!strcmp(req->messages[i].role,"assistant")}));
+            continue; /* Dialogue enters through the ordered history reader. */
+        }
         size_t bytes = strlen(text), got = 0;
         lp_vec_reserve(&disc, disc.n + bytes);
         text_occurrences(CTX[0], (const uint8_t *)text, bytes, disc.v + disc.n, bytes, &got);

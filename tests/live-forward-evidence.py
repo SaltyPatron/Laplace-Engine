@@ -108,7 +108,55 @@ def inspect(conn, entity):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
-def check_bindings(engine, conn, witness, subtags):
+def check_dialogue(tester, library, conn, witness, claims, first, bindings):
+    """Send the same observation after different genuine answers, with a false-answer control."""
+    import itertools
+    keys = list(dict.fromkeys(k for k, _ in bindings))
+    a, b = keys[:2]
+    relations = [r for k, r in bindings if k == a]
+    names = {k: claims[k, first][1] for k in keys}
+    values = {v for _, v in claims.values()}
+    sql = "SELECT json_build_array(s,laplace_text_id(s)::text) FROM unnest(ARRAY[" + ",".join(
+        "convert_from(decode('" + v.encode().hex() + "','hex'),'UTF8')" for v in sorted(values)) + "]) s;"
+    raw = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
+    handles = dict(json.loads(line) for line in raw.stdout.splitlines())
+    programs = set()
+    failures = 0
+
+    def check(messages, expected):
+        nonlocal failures
+        result = run([tester, "--abi-dialogue", library, witness, "--", *itertools.chain(*messages)])
+        record, = (json.loads(line[11:]) for line in result.stdout.splitlines() if line.startswith("ABI_RESULT "))
+        before = sum(role == "user" for role, _ in messages[:-1])
+        ok = (not record["truncated"] and record["ordinal"] == before + 1 and
+              record["turns_before"] == before and record["program"] not in programs)
+        programs.add(record["program"])
+        if expected is None:
+            ok = ok and not record["steps"] and not record["shares"] and record["response"] == "0"*32
+        else:
+            ok = (ok and record["response"] == handles[expected] and record["steps"] == [handles[expected]]
+                  and record["shares"] == {witness: 10000})
+        print("PASS" if ok else "FAIL", messages, "expected", expected, record["response"], flush=True)
+        failures += not ok
+        return ok
+
+    history = []
+    for rel in relations:
+        question = ("user", f"{rel} {names[a]}")
+        answer = claims[a, rel][1]
+        if not check([question], answer):
+            continue
+        pair = [question, ("assistant", answer)]
+        check(pair + [("user", names[b])], claims[b, rel][1])
+        history += pair
+        if len(history) > 2:
+            check(history + [("user", names[b])], claims[b, rel][1])
+        if claims[b, rel][1] != answer:
+            check([question, ("assistant", claims[b, rel][1]), ("user", names[b])], None)
+    return failures
+
+
+def check_bindings(engine, conn, witness, subtags, dialogue=None):
     """Derive expected values from directed, in-scope claims before running the CLI."""
     if not re.fullmatch("[0-9a-f]{32}", witness):
         raise ValueError("Expected a witness ID")
@@ -118,6 +166,8 @@ def check_bindings(engine, conn, witness, subtags):
     else:
         bindings = [("FR", "capital"), ("DE", "capital"), ("IT", "capital"), ("FR", "population")]
         first = "name"
+    if dialogue and not subtags:
+        bindings.append(("DE", "population"))
     subjects = ",".join(f"'{key}'" for key in sorted({k for k, _ in bindings}))
     relations = ",".join(f"laplace_text_id('{rel}')" for rel in sorted({first, *(r for _, r in bindings)}))
     sql = f"""
@@ -139,6 +189,8 @@ def check_bindings(engine, conn, witness, subtags):
         claims[key, relation] = claim, value
     if not subtags and claims["FR", "capital"][1] != "Paris":
         raise ValueError("Selected testimony does not support the inventor's example")
+    if dialogue:
+        return check_dialogue(*dialogue, conn, witness, claims, first, bindings)
     cases = []
     for key, rel in bindings:
         name_id, label = claims[key, first]
@@ -276,6 +328,7 @@ if __name__ == "__main__":
     parser.add_argument("--config", "-C", default=None, help="Explicit configuration file")
     parser.add_argument("-d", "--database", default=None, help="Database name or libpq conninfo (default: active config)")
     parser.add_argument("--out", default=None, help="Output directory for evidence reports")
+    parser.add_argument("--dialogue", nargs=2, metavar=("ABI_TESTER", "LIBRARY"), help="Verify replies with a selected witness through the read-only ABI")
     parser.add_argument("--salience", action="store_true", help="Run salience-only verification")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--geonames", metavar="WITNESS", help="Check country properties and unsupported combinations")
@@ -283,6 +336,8 @@ if __name__ == "__main__":
     parser.add_argument("prompts", nargs="*", help="One or more prompts to verify")
     args = parser.parse_args()
     selected = args.geonames or args.subtags
+    if args.dialogue and not selected:
+        parser.error("Select a live witness for the dialogue test")
     if selected and (args.salience or args.prompts):
         parser.error("Witness checks supply their own prompts")
     if not selected and not args.prompts:
@@ -294,7 +349,7 @@ if __name__ == "__main__":
     else:
         database, work = discover_conn(executable, args.config, args.database)
     if selected:
-        sys.exit(bool(check_bindings(executable, database, selected, bool(args.subtags))))
+        sys.exit(bool(check_bindings(executable, database, selected, bool(args.subtags), args.dialogue)))
     if args.salience:
         sys.exit(bool(sum(salience_turn(executable, database, p) for p in args.prompts)))
     out_root = Path(args.out) if args.out else Path(work) / f"logs/live-forward-{int(time.time())}"

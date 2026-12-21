@@ -112,6 +112,8 @@ int cmd_firmware(int argc, char **argv);
 int cmd_uci(int argc, char **argv);
 void   refuse_named(const Firmware *fw);                                 /* the predicates this pass's firmware refuses */
 
+typedef struct { const char *text; int assistant; } LpPriorMessage;
+
 typedef struct LpForwardRequest {
     PGconn            *pg;
     const char        *conninfo;
@@ -133,7 +135,7 @@ typedef struct LpForwardRequest {
     const lp_envelope *envelope;
     const lp_id       *discourse;
     size_t             ndiscourse;
-    const char *const *prior_messages; /* borrowed, one intact message per entry */
+    const LpPriorMessage *prior_messages; /* borrowed, one intact message per entry */
     size_t             nprior_messages;
     struct LpHistoryIndex **history_index; /* optional immutable segment cache, owned by the ABI handle */
     FILE              *trace_out;

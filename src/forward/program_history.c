@@ -200,13 +200,39 @@ int lp_program_history_project(State *st,const LpForwardRequest *req,FrameInput 
     return 1;
 }
 
-int lp_program_frame_input(Evidence *e,const LpForwardRequest *req,int stored,FrameInput *input){
-    State *st=e->st;
+/* The same role and content order identifies the same dialogue whether
+ * supplied as messages or recovered from admitted turn pairs. */
+lp_id lp_program_dialogue_id(State *st,const LpForwardRequest *req,const FrameInput *history){
+    lp_id result=st->handle;
+    if (req->ndiscourse) {
+        lp_id framing;
+        lp_id_compose(req->discourse,req->ndiscourse,&framing);
+        result=pair_id(result,framing);
+    }
+    if (history->roots.n) {
+        lp_id roles[2];
+        lp_text_id(st->c,"user",4,&roles[0]);
+        lp_text_id(st->c,"assistant",9,&roles[1]);
+        Ids utterances={0};
+        for (size_t m=0;m<history->roots.n;m++) {
+            int speaker=st->stored_count ? (int)(m%2) : req->prior_messages[m].assistant;
+            lp_push(&utterances,pair_id(roles[speaker],history->roots.v[m]));
+        }
+        lp_id sequence;
+        lp_id_compose(utterances.v,utterances.n,&sequence);
+        result=pair_id(result,sequence);
+        lp_vec_free(&utterances);
+    }
+    return result;
+}
+
+int lp_program_history_input(State *st,const LpForwardRequest *req,FrameInput *input){
+    int stored=st->stored_count!=0;
     size_t messages=stored ? st->stored_count : req->nprior_messages;
     uint64_t before=reader_trips(st->rd);
     int valid=stored ? lp_program_history_project(st,req,input) : 1;
     if (!stored) for (size_t m=0;m<messages;m++) {
-        const char *s=req->prior_messages[m];
+        const char *s=req->prior_messages[m].text;
         lp_id id=lp_program_frame_message(st->c,&input->words,(const uint8_t *)s,strlen(s),m);
         lp_push(&input->roots,id);
     }
@@ -218,6 +244,17 @@ int lp_program_frame_input(Evidence *e,const LpForwardRequest *req,int stored,Fr
     if (valid<=0) return valid;
     if (input->words.n>(size_t)INT_MAX-(size_t)st->nocc) return -1;
     input->current=(int)input->words.n;
+    for (size_t i=0;i<input->words.n;i++) {
+        FrameWord *w=input->words.v+i;
+        w->assistant=stored ? (int)(w->message%2) : req->prior_messages[w->message].assistant;
+        lp_push(&st->disc,w->id);
+    }
+    return 1;
+}
+
+int lp_program_frame_input(Evidence *e,FrameInput *input){
+    State *st=e->st;
+    size_t messages=input->roots.n;
     if (input->current) historical_roles(e,&input->words);
     for (int i=0;i<st->nocc;i++) {
         FrameWord w={.id=st->occ[i],.role=st->role_read[i],.role_claim=st->role_claim[i],

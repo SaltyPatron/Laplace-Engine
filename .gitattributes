@@ -1,3 +1,4 @@
 # prepare_grammar.py applies each diff to the pinned LF source bytes.
 # CRLF in the patch changes the context lines and breaks Windows builds.
 recipes/formats/grammars/**/*.patch text eol=lf
+firmware/internal.firmware text eol=lf

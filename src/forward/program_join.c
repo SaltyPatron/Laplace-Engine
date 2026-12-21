@@ -14,7 +14,7 @@ typedef struct {
 
 typedef struct {
     const Property *property;
-    lp_id edge, subject;
+    lp_id edge, subject, previous_edge, previous_value;
     int operand, predicate;
     double confidence;
     int supported;
@@ -32,6 +32,10 @@ static void support_joins(State *st, Join *pairs, size_t n){
     for (size_t i=0;i<n;i++) {
         lp_idmap_put(claims,&pairs[i].edge,NULL);
         lp_idmap_put(claims,&pairs[i].property->row->entity,NULL);
+        if (!missing(pairs[i].previous_edge)) {
+            lp_idmap_put(claims,&pairs[i].previous_edge,NULL);
+            lp_idmap_put(claims,&pairs[i].previous_value,NULL);
+        }
     }
     for (int i=0;i<st->nwitness_scope;i++) lp_idmap_put(scope,st->witness_scope+i,NULL);
     Args args={0};
@@ -55,12 +59,19 @@ static void support_joins(State *st, Join *pairs, size_t n){
     }
     PQclear(q);
     for (size_t i=0;i<n;i++) {
-        const Range *a=lp_idmap_lookup(claims,&pairs[i].edge);
-        const Range *b=lp_idmap_lookup(claims,&pairs[i].property->row->entity);
-        for (int j=a->begin,k=b->begin;j<a->end && k<b->end;) {
-            int cmp=lp_id_cmp(&witness[j],&witness[k]);
-            if (!cmp) { pairs[i].supported=1; break; }
-            if (cmp<0) j++; else k++;
+        const Join *p=pairs+i;
+        const lp_id ids[]={p->edge,p->property->row->entity,p->previous_edge,p->previous_value};
+        size_t count=missing(p->previous_edge)?2:4;
+        Range ranges[4];
+        for (size_t k=0;k<count;k++) ranges[k]=*(const Range *)lp_idmap_lookup(claims,ids+k);
+        for (int j=ranges[0].begin;j<ranges[0].end;j++) {
+            size_t k=1;
+            for (;k<count;k++) {
+                Range *r=ranges+k;
+                while (r->begin<r->end && lp_id_cmp(&witness[r->begin],&witness[j])<0) r->begin++;
+                if (r->begin==r->end || !eq(witness[r->begin],witness[j])) break;
+            }
+            if (k==count) { pairs[i].supported=1; break; }
         }
     }
     lp_free(witness);
@@ -97,9 +108,57 @@ static int positions(const State *st, const Bits *labels, const Bits *predicates
     return 0;
 }
 
-void lp_program_join_claims(State *st, Field *fd, const Hold *rows, int n){
+typedef struct {
+    lp_id relation, key, edge, value;
+    int ambiguous, contradicted;
+} Focus;
+
+/* Recover a relation only when its operand and the observed reply both
+ * match a witnessed subject. A prior utterance is never testimony. */
+static Focus prior_focus(State *st,const FrameInput *in,const Hold *rows,int n){
+    Focus f={0};
+    if (!in->current) return f;
+    const FrameWord *last=in->words.v+in->current-1;
+    if (!last->assistant || !last->message) return f;
+    size_t ask=last->message-1;
+    lp_id answer=in->roots.v[last->message];
+    lp_idmap *keys=lp_idmap_new(), *values=lp_idmap_sized(sizeof(lp_claim_parts));
+    for (int i=in->current-1;i>=0;i--) {
+        const FrameWord *w=in->words.v+i;
+        if (w->message<ask) break;
+        if (w->message!=ask || w->assistant || !w->composed) continue;
+        if (w->polarity<0) goto done;
+        lp_idmap_put(keys,&w->id,NULL);
+    }
+    if (lp_idmap_count(keys)<2) goto done;
+    for (int i=0;i<n;i++) {
+        lp_claim_parts p; double confidence;
+        if (!positive(st,rows+i,&p,&confidence) || lp_idmap_find(keys,&p.rel)<0) continue;
+        const lp_claim_parts *old=lp_idmap_lookup(values,&p.subj);
+        if (old && eq(old->obj,answer)) {
+            if (eq(p.obj,answer) && !eq(old->rel,p.rel)) { f.ambiguous=1; goto done; }
+            continue;
+        }
+        *(lp_claim_parts *)lp_idmap_get(values,&p.subj,NULL)=p;
+    }
+    if (!lp_idmap_count(values)) goto done;
+    for (int i=0;i<n;i++) {
+        lp_claim_parts p; double confidence;
+        if (!positive(st,rows+i,&p,&confidence) || lp_idmap_find(keys,&p.obj)<0) continue;
+        const lp_claim_parts *v=lp_idmap_lookup(values,&p.subj);
+        if (!v || eq(v->rel,p.obj) || eq(v->rel,p.rel) || eq(p.obj,answer)) continue;
+        if (!eq(v->obj,answer)) { if (missing(f.edge)) f.contradicted=1; continue; }
+        if (!missing(f.edge) && !eq(f.edge,rows[i].entity)) { f.ambiguous=1; break; }
+        f=(Focus){.relation=v->rel,.key=p.rel,.edge=rows[i].entity,.value=triple_id(v->subj,v->rel,v->obj)};
+    }
+done:
+    lp_idmap_free(keys); lp_idmap_free(values);
+    return f;
+}
+
+static void join_claims(State *st, Field *fd, const Hold *rows,int n,const Focus *focus,FrameProjection *out){
     const Firmware *fw=st->fw;
-    if (fw->hops<2 || fw->rounds<2 || bit_count_and(&st->open,&st->open)<2) return;
+    if (fw->hops<2 || fw->rounds<2 || bit_count_and(&st->open,&st->open)<(focus?1:2)) return;
     lp_idmap *subjects=lp_idmap_sized(sizeof(size_t)), *seen=lp_idmap_new();
     lp_vec(Property) props={0};
     /* COUPLE already read all incident claims, including predicates. */
@@ -108,7 +167,7 @@ void lp_program_join_claims(State *st, Field *fd, const Hold *rows, int n){
         double confidence;
         if (!positive(st,rows+i,&p,&confidence)) continue;
         const WitnessPositions *pred=lp_idmap_lookup(st->witness_positions,&p.rel);
-        if (!pred || !bit_any(&pred->positions)) continue;
+        if (focus ? !eq(focus->relation,p.rel) : (!pred || !bit_any(&pred->positions))) continue;
         bool fresh;
         lp_idmap_put(seen,&rows[i].entity,&fresh);
         if (!fresh) continue;
@@ -146,7 +205,15 @@ void lp_program_join_claims(State *st, Field *fd, const Hold *rows, int n){
             k=prop->next;
             if (eq(prop->rel,p.rel) || eq(prop->value,p.obj) || eq(prop->value,prop->rel)) continue;
             Join pair={.edge=edge->entity,.subject=p.subj,.property=prop};
-            if (!positions(st,&label->positions,&prop->predicate->positions,&pair)) continue;
+            if (focus) {
+                if (!eq(focus->key,p.rel)) continue;
+                pair.operand=-1;
+                for (int j=0;j<st->nocc;j++) if (bit_test(&label->positions,j)) { pair.operand=j; break; }
+                if (pair.operand<0) continue;
+                pair.predicate=-1;
+                pair.previous_edge=focus->edge;
+                pair.previous_value=focus->value;
+            } else if (!positions(st,&label->positions,&prop->predicate->positions,&pair)) continue;
             pair.confidence=lp_cond_series(lp_cond_series(strength,prop->confidence),1.0-fw->lambda);
             if (pair.confidence>0.0) lp_push(&pairs,pair);
         }
@@ -170,11 +237,18 @@ void lp_program_join_claims(State *st, Field *fd, const Hold *rows, int n){
         if (!p->supported) continue;
         int key[]={p->operand,p->predicate};
         const Binding *b=lp_strmap_lookup(bindings,(const uint8_t *)key,sizeof key);
-        if (b->ambiguous) continue;
+        if (b->ambiguous) {
+            if (focus) { out->active=1; out->reason="abstained: ambiguous reply operand"; }
+            continue;
+        }
         const Property *prop=p->property;
         Bits covered={0};
         bit_set(st->pool,&covered,p->operand);
-        bit_set(st->pool,&covered,p->predicate);
+        if (!focus) bit_set(st->pool,&covered,p->predicate);
+        if (focus && out->active && !eq(out->proposal.id,prop->value)) {
+            out->reason="abstained: competing witnessed replies";
+            continue;
+        }
         if (st->work.hops<2) st->work.hops=2;
         Cell *x=cell(fd,&prop->value);
         if (!retain_tuple_support(st,x,prop->row->entity,1,p->confidence,covered)) continue;
@@ -187,9 +261,45 @@ void lp_program_join_claims(State *st, Field *fd, const Hold *rows, int n){
         bit_union(st->pool,&x->direct_support,&covered);
         bit_union(st->pool,&x->support,&covered);
         cell_note_head(x,&prop->rel);
+        if (focus) {
+            out->active=1;
+            out->proposal=(Prop){.kind=P_CHAIN,.id=prop->value,.chain_claim=prop->row->entity,
+                .conf=p->confidence,.occ=p->operand,.agree=1};
+            out->proposal.by[CH_STRAND]=covered;
+        }
     }
     lp_strmap_free(bindings);
     lp_vec_free(&pairs);
     lp_idmap_free(labels); lp_idmap_free(subjects);
     lp_vec_free(&props);
+}
+
+void lp_program_join_claims(State *st,Field *fd,const Hold *rows,int n){
+    join_claims(st,fd,rows,n,NULL,NULL);
+}
+
+FrameProjection lp_program_reply(State *st,const FrameInput *in,Field *fd,const Hold *rows,int n,FILE *receipt){
+    FrameProjection out={.ordinal=-1};
+    /* A new explicit relation has its own operands. Never fill its slots
+     * with the relation from an earlier turn. */
+    if (!in->current || bit_count_and(&st->open,&st->open)!=1) return out;
+    Focus f=prior_focus(st,in,rows,n);
+    if (f.ambiguous) {
+        out.active=1; out.reason="abstained: ambiguous previous relation";
+    } else if (f.contradicted) {
+        out.active=1; out.reason="abstained: previous reply lacks matching evidence";
+    } else if (!missing(f.edge)) {
+        join_claims(st,fd,rows,n,&f,&out);
+        if (!out.active) {
+            out.active=1;
+            out.reason="abstained: no supported value for the previous relation";
+        }
+    }
+    if (out.active && receipt) {
+        char edge[33],value[33];
+        lp_id_hex(&f.edge,edge); lp_id_hex(&f.value,value);
+        fprintf(receipt,"{\"event\":\"reply\",\"previous_binding\":\"%s\",\"previous_claim\":\"%s\",\"supported\":%s}\n",
+                edge,value,out.reason?"false":"true");
+    }
+    return out;
 }

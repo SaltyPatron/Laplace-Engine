@@ -1,5 +1,6 @@
 /* The forward program: one stateful program answers a turn of a session (Sequence: Forward, Sessions). */
-#include "program_joint.h"
+#include "internal_firmware.h"
+#include "program_evidence.h"
 #include "ooda.h"
 #include "chess/chess_ooda.h"
 
@@ -187,6 +188,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     lp_text *c = lp_text_new(T0);
     if (!c) { snprintf(out->error, sizeof out->error, "cannot open ICU's break iterators\n"); out->exit_code = 1; return 1; }
 
+    InternalFirmware internal;
+    int irc=lp_internal_load(c,&internal,out->error,sizeof out->error);
+    if (irc) { lp_text_free(c); out->exit_code=irc; return irc; }
     State *st = calloc(1, sizeof(State));
     #undef fw
     st->fw = fw_ptr; st->c = c; st->t_start_s = T; st->trace_out = req->trace_out;
@@ -265,12 +269,27 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         free(tc);
     }
-    if (nturn == 0 && req->nprior_messages > 0) {
-        nturn = 1;
-        ordinal = 2;
+    if (nturn==0 && req->nprior_messages>0) {
+        size_t turns=0;
+        for (size_t i=0;i<req->nprior_messages;i++) turns+=!req->prior_messages[i].assistant;
+        if (turns>=INT_MAX) {
+            snprintf(out->error,sizeof out->error,"turn: too many prior observations");
+            reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+            out->exit_code=2; return 2;
+        }
+        nturn=(int)turns; ordinal=nturn+1;
     }
-
-    st->program_id = compute_program_id(st->c, &pr.id, &fw.id.image_id, &handle.id, ordinal);
+    FrameInput history={0};
+    int valid=lp_program_history_input(st,req,&history);
+    if (valid<=0) {
+        snprintf(out->error,sizeof out->error,"turn: %s",valid<0?"conversation occurrence index overflow":"stored message failed identity verification");
+        lp_program_frame_input_free(&history);
+        reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+        out->exit_code=2; return 2;
+    }
+    lp_id image=pair_id(internal.image,fw.id.image_id);
+    lp_id dialogue=lp_program_dialogue_id(st,req,&history);
+    st->program_id=compute_program_id(st->c,&pr.id,&image,&dialogue,ordinal);
     out->program_id = st->program_id;
     out->ordinal = ordinal;
     out->turns_before = nturn;
@@ -289,6 +308,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     st->prompt_text = req->prompt_text;
     st->prompt_len = req->prompt_len;
     if (resolve_salience(st)) {
+        lp_program_frame_input_free(&history);
         snprintf(out->error, sizeof out->error, "turn: invalid or incomplete occurrence salience result");
         reader_free(st->rd);
         if (owns_pg) PQfinish(pg);
@@ -323,6 +343,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         double tc = now();
         size_t prompt_keys = 2 * (size_t)st->nocc + (size_t)st->nspans + 1;
         if (prompt_keys > (size_t)INT_MAX / 2 || st->disc.n > (size_t)INT_MAX / 2 - prompt_keys) {
+            lp_program_frame_input_free(&history);
             snprintf(out->error, sizeof out->error, "turn: discourse exceeds indexed ordinal capacity");
             free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
             out->exit_code = 2; return 2;
@@ -415,6 +436,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (added>0) nb+=added;
         }
         if (added<0) {
+            lp_program_frame_input_free(&history);
             snprintf(out->error,sizeof out->error,"turn: packed span result exceeds indexed ordinal capacity");
             forward_holders_free(&phrases); forward_holders_free(&initial);
             lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
@@ -442,35 +464,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         int *seq_of = lp_alloc(sizeof(int) * (size_t)(nb ? nb : 1));
         for (int i = 0; i < nb; i++) seq_of[i] = i;
-        couple_ingest_holds(st, &fd, hh, nh, hub, bkeys, seq_of, nb, bocc, R_CLAIM);
-        lp_program_join_claims(st, &fd, hh, nh);
-
-        /* First resolve local participants against witnessed constructions.
-         * Only the general proposal path consumes joint votes and curves.
-         * Eligibility and realization still run through the common stages. */
-        projection=lp_program_frames(st,req,st->stored_count!=0,req->receipt_out);
-        Bits unreachable=lp_unreachable_by_joint(st,&fd);
-        int need_field=!projection.active && !bit_any(&unreachable);
-        /* The number of SQL calls depends on missing keys. Check required
-         * reads where the keys are known. A cache hit costs no probe. */
-        double t_joint=now();
-        if (need_field && !envelope_hit(st)) lp_program_couple_joint_anchors(st, &fd, uniq, hub, hh, nh);
-        if (lp_program_cli_times && st->trace_out)
-            fprintf(st->trace_out,"[TIME] joint coupling=%0.1fms\n",(now()-t_joint)*1000.0);
-        if (need_field && st->nocc >= 2 && fw.nearest > 0 && !envelope_hit(st)) {
-            int *p_occ = lp_alloc((size_t)st->nocc * sizeof *p_occ); for (int i = 0; i < st->nocc; i++) p_occ[i] = i;
-            nnear = shape_near(st, st->occ, st->nocc, p_occ, hh, nh, &near);
-            lp_free(p_occ);
-        }
-        if (need_field && st->nocc>1 && !envelope_hit(st))
-            scan_coverage=lp_scan_claim_coverage(st,uniq,hub,hh,nh);
-        lp_program_receipt_watch(req, st, &fd, "couple", 0, hh, nh, NULL, 0);
+        Retrieval retrieval={.history=&history,.keys=uniq,.hub=hub,.sequence=seq_of,
+            .positions=bocc,.rows=hh,.nrows=nh,.nkeys=nb,.scan_coverage=INT_MAX};
+        lp_internal_retrieve(&internal,st,req,&fd,&retrieval);
+        lp_program_frame_input_free(&history);
+        projection=retrieval.projection;
+        Bits unreachable=retrieval.unreachable;
+        int need_field=retrieval.need_field;
+        scan_coverage=retrieval.scan_coverage;
+        near=retrieval.near;
+        nnear=retrieval.nnear;
         lp_free(seq_of); forward_holders_free(&phrases); forward_holders_free(&initial);
         lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
-        for (int i = 0; i < st->nocc; i++) { Cell *x = cell_find(&fd, &st->occ[i]); if (x) x->force = 0.0; }
-        contextual_salience_lift(st, &fd);
-        if (!envelope_hit(st))
-            resolve_prompt_langs(st, &fd);
 
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st);
         if (req->receipt_out) {
@@ -532,28 +537,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 fprintf(req->receipt_out,"%s%d",comma++?",":"",i);
             fputs("]}\n",req->receipt_out);
         }
-        double t_lay0 = now();
-        for (int round = 1; !projection.active && !ungrounded_oov && round < fw.rounds && !envelope_hit(st); round++) {
-            lp_idmap *hm = lp_idmap_sized(sizeof(HeadStat));
-            int fresh_n = layer_round(st, &fd, round, hm);
-            lp_program_receipt_watch(req, st, &fd, "layer", round, NULL, 0, NULL, 0);
-            if (st->trace_out) heads_say(st, hm, "heads");
-            lp_idmap_free(hm);
-            if (!fresh_n) break;
-        }
-        double t_lay1 = now();
-        st->npos = st->nocc;
-        if (!projection.active && !ungrounded_oov && fw.walks > 0 && fw.steps > 0 && !envelope_hit(st))
-            lp_program_walk(st, 0, st->nocc);
-        double t_wk1 = now();
-        if (!projection.active && !ungrounded_oov && !envelope_hit(st))
-            context(st, 0, st->nocc);
-        double t_ctx1 = now();
-        if (!projection.active && !ungrounded_oov)
-            lp_spectral_field_build(st, &fd);
-        if (want_times && st->trace_out)
-            fprintf(st->trace_out, "[TIME] layers=%.1fms walk=%.1fms context=%.1fms\n",
-                    (t_lay1 - t_lay0) * 1000.0, (t_wk1 - t_lay1) * 1000.0, (t_ctx1 - t_wk1) * 1000.0);
+        lp_internal_expand(&internal,st,req,&fd,!projection.active && !ungrounded_oov,want_times);
     }
 
     double t_fol0 = now();

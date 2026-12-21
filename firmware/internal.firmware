@@ -1,0 +1,16 @@
+# Engine instruction set, version 1. Operands are predicates on the turn.
+# All reads use the same authorized postings and signed standings.
+internal 1
+COUPLE always
+BIND always
+REPLY unresolved
+JOIN unresolved
+COVER always
+INTERSECT reachable
+CURVE reachable
+SCAN_COVERAGE reachable
+ATTEND always
+EXPAND unresolved
+WALK unresolved
+CONTEXT unresolved
+SPECTRUM unresolved

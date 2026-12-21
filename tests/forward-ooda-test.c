@@ -1,6 +1,6 @@
 #include "forward/query.h"
 #include "db/publication_masks.h"
-#include "forward/program_joint.h"
+#include "forward/internal_firmware.h"
 #include "forward/program_evidence.h"
 #include "forward/ooda.h"
 #include "forward/engine_abi.h"
@@ -895,6 +895,28 @@ static void test_predicate_policy(void){
 }
 
 static void test_firmware_suite(void){
+    InternalFirmware image;
+    char error[192];
+    assert(!lp_internal_load(CTX[0],&image,error,sizeof error));
+    assert(image.count==LP_INTERNAL_COUNT && image.split>0);
+    const char *cases[]={
+        "internal 1\nCOUPLE always\nBIND always\nCOVER always\nATTEND always\nCONTEXT unresolved\nWALK unresolved\n",
+        "internal 1\nATTEND always\n",
+        "internal 1\nCOUPLE always\nCOUPLE always\n",
+        "internal 1\nCOUPLE maybe\n",
+        "internal 1\nCOUPLE always extra\n",
+        "internal 1\nCOUPLE always\nBIND always\nCOVER always\nATTEND always\nJOIN unresolved\n",
+        "internal 2\nCOUPLE always\n",
+        "internal 1\nUNKNOWN always\n",
+        "internal 1\nCOUPLE always\nBIND always\nCOVER always\n",
+        "for pull\ntake segment\n"
+    };
+    for (size_t i=0;i<sizeof cases/sizeof *cases;i++) {
+        int rc=lp_internal_decode((const uint8_t *)cases[i],strlen(cases[i]),&image,error,sizeof error);
+        if (!i) assert(!rc && image.code[4].op==LP_OP_CONTEXT && image.code[5].op==LP_OP_WALK);
+        else assert(rc && error[0] && !image.count);
+    }
+
     const char *root = laplace_recipes();
     char fdir[4200];
     snprintf(fdir, sizeof fdir, "%s/../firmware", root);
@@ -1203,7 +1225,7 @@ static int abi_read(const char *library, const char *session, const char *prompt
     for (int i = 0; i < (witness && !dialogue ? 2 : 1); i++) {
         if (i) { abi.turn_free(&out); memset(&out, 0, sizeof out); }
         rc = abi.turn(h, &req, &out);
-        if (rc) break;
+        if (rc) { fprintf(stderr,"ABI failed: %s\n",out.error); break; }
         if (witness && !i) fprintf(stderr, "first scoped call wall_us=%llu truncated=%u\n",
             (unsigned long long)out.work.wall_us, (unsigned)out.work.truncated);
     }

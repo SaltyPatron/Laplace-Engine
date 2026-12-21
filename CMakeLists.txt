@@ -30,6 +30,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/pull_degrees.c
     src/forward/degrees.c
     src/forward/firmware.c
+    src/forward/internal_firmware.c
     src/forward/forward.c
     src/forward/program_internal.h
     src/forward/occurrences.h
@@ -152,6 +153,13 @@ endif()
 if(WIN32)
   find_library(LAPLACE_ZLIB NAMES z zlib HINTS ENV LAPLACE_ZLIB_DIR PATH_SUFFIXES lib REQUIRED)
 endif()
+# Compile the shipped internal program into this Engine revision. A client
+# may point its personality and recipes at a separate installation.
+set(internal_image "${CMAKE_CURRENT_SOURCE_DIR}/firmware/internal.firmware")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${internal_image}")
+file(READ "${internal_image}" internal_bytes HEX)
+string(REGEX REPLACE "(..)" "0x\\1," internal_bytes "${internal_bytes}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/internal_image.inc" CONTENT "@internal_bytes@" @ONLY)
 add_library(laplace_engine_core OBJECT ${ENGINE_SOURCES} ${ENGINE_QUERY_SOURCES})
 set_target_properties(laplace_engine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(laplace_engine_core PRIVATE ${LP_C_FLAGS} -Wno-missing-field-initializers)

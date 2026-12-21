@@ -17,10 +17,10 @@ typedef struct {
     const lp_id *scalars;
     size_t nscalars;
     size_t len, message, sentence;
-    int composed, polarity, tier, interrogative;
+    int composed, polarity, tier, interrogative, assistant;
 } FrameWord;
 typedef lp_vec(FrameWord) FrameWords;
-typedef struct {
+typedef struct FrameInput {
     FrameWords words;
     Ids roots;
     struct LpHistoryIndex *local_index;
@@ -46,7 +46,9 @@ typedef struct {
 } Evidence;
 lp_id lp_program_frame_message(lp_text *,FrameWords *,const uint8_t *,size_t,size_t);
 int lp_program_history_project(State *,const LpForwardRequest *,FrameInput *);
-int lp_program_frame_input(Evidence *,const LpForwardRequest *,int,FrameInput *);
+lp_id lp_program_dialogue_id(State *,const LpForwardRequest *,const FrameInput *);
+int lp_program_history_input(State *,const LpForwardRequest *,FrameInput *);
+int lp_program_frame_input(Evidence *,FrameInput *);
 void lp_program_frame_input_free(FrameInput *);
 
 static inline int eq(lp_id a, lp_id b){ return lp_id_eq(&a, &b); }

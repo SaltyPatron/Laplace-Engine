@@ -730,7 +730,9 @@ typedef struct {
 } FrameProjection;
 void lp_program_history_admit(State *,const LpForwardRequest *,lp_id,const char *,size_t);
 void lp_program_history_free(struct LpHistoryIndex *);
-FrameProjection lp_program_frames(State *, const LpForwardRequest *, int stored, FILE *);
+struct FrameInput;
+FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE *);
+FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, FILE *);
 void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;

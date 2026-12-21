@@ -980,7 +980,7 @@ static int resolve_pronoun_antecedent(Evidence *e, const Clause *cs, int nc,
     return best_occ;
 }
 
-FrameProjection lp_program_frames(State *st, const LpForwardRequest *req, int stored, FILE *r){
+FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FILE *r){
     FrameProjection out={ .ordinal=-1 };
     const Firmware *fw=st->fw;
     if (!fw->nframe || !st->pg || !st->rd || st->nocc<=0) return out;
@@ -988,15 +988,14 @@ FrameProjection lp_program_frames(State *st, const LpForwardRequest *req, int st
     const lp_bank *upos=hw?lp_highway_bank(hw,"upos"):NULL;
     if (!upos || (st->witness_scoped && !st->nwitness_scope)) return out;
     Evidence e={.st=st,.schema=fw->id.frame,.hw=hw,.upos=upos};
-    FrameInput input={0};
-    int valid=lp_program_frame_input(&e,req,stored,&input);
+    int valid=lp_program_frame_input(&e,history);
+    FrameInput input=*history;
     if (valid<=0 || e.exhausted) {
         out.active=1;
         if (valid<0 || e.exhausted) st->work.truncated=1;
         out.reason=!valid ? "abstained: stored message failed identity verification" :
                    valid<0 ? "truncated: conversation occurrence index overflow" :
                    "truncated: historical evidence budget exhausted";
-        lp_program_frame_input_free(&input);
         return out;
     }
     int total=(int)input.words.n, base=input.current, n=0, start=1;
@@ -1015,7 +1014,6 @@ FrameProjection lp_program_frames(State *st, const LpForwardRequest *req, int st
     }
     if (n<2 || offsets[n-1]<base) {
         lp_free(offsets); lp_free(is_boundary);
-        lp_program_frame_input_free(&input);
         return out;
     }
     /* Interrogative evidence belongs to an occurrence. Its position in the
@@ -1277,6 +1275,5 @@ cleanup:
     lp_free(positions); lp_free(dets); lp_free(at); lp_free(cs);
     lp_free(candidates); lp_free(seen); lp_free(tests); lp_free(offsets); lp_free(is_boundary);
     lp_vec_free(&e.annotations);
-    lp_program_frame_input_free(&input);
     return out;
 }
