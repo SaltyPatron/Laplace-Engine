@@ -6,6 +6,7 @@
 #include "publication_masks.h"
 #include "chess_cache.h"
 #include <blake3.h>
+#include <threads.h>
 typedef struct { Node **item; size_t n,cap; } Nodes;
 static void add_node(Nodes *v,Node *node){
     if(v->n==v->cap){v->cap=v->cap?v->cap*2:256;v->item=xrealloc(v->item,v->cap*sizeof *v->item);}
@@ -23,7 +24,7 @@ static void known_tree(Nodes *todo, Node *node,int descendants){
     while(todo->n){
         Node *x=todo->item[--todo->n];
         for(uint32_t i=0;i<x->nv;i++){
-            Node *child=table_find(&VTX[x->voff+i].id);
+            Node *child=table_find_active(&VTX[x->voff+i].id);
             if(child && child->keep!=STORED && child->keep!=COVERED){
                 child->keep=child->keep?STORED:descendants;
                 if(child->nv)add_node(todo,child);
@@ -37,7 +38,7 @@ static void queue_node(Nodes *frontier,Node *node){
     if(!node->keep){node->keep=QUEUED;add_node(&frontier[node->tier],node);}
 }
 static void queue_root(Nodes *frontier,const lp_id *id){
-    queue_node(frontier,table_find(id));
+    queue_node(frontier,table_find_active(id));
 }
 static int record_root(const Node *node){
     return node->spine || (node->kind & (1u<<LP_KIND_RECORD));
@@ -62,7 +63,7 @@ static void file_frontier(Nodes *frontier,Nodes *todo,File *files,File *const *c
     uint8_t *hit=recorded_files(ids,count);
     st->checked+=count;st->rounds+=count!=0;
     for(size_t i=0;i<count;i++){
-        Node *x=table_find(ids+i);
+        Node *x=table_find_active(ids+i);
         of[i]->known=hit[i];
         if(hit[i]){
             st->known++;st->found++;
@@ -82,17 +83,6 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
     Nodes todo={0};
     TABLE_EACH(x) x->keep=0;
     if(ncomplete)file_frontier(frontier,&todo,files,completed,ncomplete,st);
-    TABLE_EACH(x) {
-        /* Tier-0 is the database realizer's storage-free leaf floor. Highway
-         * membership supplies an identity/coordinate, not proof that its path
-         * is readable from PostgreSQL. Persist its canonical logical closure
-         * on first admission; only a recorded trunk can prune that closure.
-         * A chess perf-cache record is likewise no proof by membership: it is
-         * known here only when this load's database was found to hold it. */
-        if(x->keep!=STORED && x->keep!=COVERED && (lp_idmap_find(writer.known,&x->id)>=0 ||
-                          lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id)))
-            known_tree(&todo,x,STORED);
-    }
     TABLE_EACH(x) if(x->pin || pmask_any(&x->mask) || path_annotations(x))queue_node(frontier,x);
     for(int i=0;i<nfiles;i++){
         File *f=&files[i]; if(f->skipped) continue;
@@ -103,38 +93,45 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
         if(f->has_lineage) queue_root(frontier,&f->lineage.id);
     }
     if(load_whole) TABLE_EACH(x) queue_node(frontier,x);
-    for(int tier=UINT8_MAX;tier>0;tier--){
+    for(int tier=UINT8_MAX;tier>=0;tier--){
         Nodes *candidates=&frontier[tier];
         while(candidates->n){
-        /* A stream can close a record or a block before it knows the file
-         * identity. Check those paths together. Keep both probe sets in
-         * frontier order when applying the results to shared children. */
+        /* Only resolve the current demand. Higher hits have already
+         * covered their children. The local publication cache is bound to
+         * this loader and database, unlike the form-only highway ROM. */
         size_t count=0;
         for(size_t i=0;i<candidates->n;i++){
             Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
-            candidates->item[count++]=x;
+            const Published *seen=lp_idmap_lookup(writer.known,&x->id);
+            if((seen && seen->metadata && seen->tier<=x->tier) ||
+                lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id)){
+                known_tree(&todo,x,record_root(x)?COVERED:STORED);
+                st->cached++;
+            }else if(!tier){
+                fputs("unresolved tier-zero composition in publication frontier\n",stderr);exit(1);
+            }else candidates->item[count++]=x;
         }
-        candidates->n=count;
+        /* Equal-tier edges can occur at saturation. Compact once more
+         * before submitting the set if a sibling's closure covered one. */
+        size_t needed=0;
+        for(size_t i=0;i<count;i++)if(candidates->item[i]->keep==QUEUED)
+            candidates->item[needed++]=candidates->item[i];
+        candidates->n=count=needed;
         if(count){
             lp_id *ids=malloc(count*sizeof *ids);
-            size_t blocks=0,end=count;
+            if(!ids){perror("tier frontier");exit(1);}
+            for(size_t i=0;i<count;i++)ids[i]=candidates->item[i]->id;
+            /* physicality(entity,tier) has a foreign key to entity. Its
+             * composite index proves both for records and ordinary nodes. */
+            uint8_t *hit=recorded_tier(writer.copy,writer.ncopy,ids,count,(int16_t)tier);
+            st->rounds++;st->checked+=count;
             for(size_t i=0;i<count;i++){
                 Node *x=candidates->item[i];
-                ids[record_root(x)?blocks++:--end]=x->id;
-            }
-            uint8_t *closed=blocks?recorded_files(ids,blocks):NULL;
-            uint8_t *hit=blocks<count?recorded_tier(writer.copy,writer.ncopy,ids+blocks,count-blocks,(int16_t)tier):NULL;
-            st->rounds++;st->checked+=(uint64_t)count;
-            size_t block=0,other=count-blocks;
-            for(size_t i=0;i<count;i++){
-                Node *x=candidates->item[i];
-                int body=record_root(x);
-                int present=body?closed[block++]:hit[--other];
-                if(x->keep==STORED || x->keep==COVERED)continue;
-                if(present){known_tree(&todo,x,body?COVERED:STORED);st->found++;}
+                if(x->keep!=QUEUED)continue;
+                if(hit[i]){known_tree(&todo,x,record_root(x)?COVERED:STORED);st->found++;}
                 else{x->keep=INSERT_NODE;st->new_nodes++;for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);}
             }
-            free(closed);free(hit);free(ids);
+            free(hit);free(ids);
         }
         /* Saturated tiers may have same-tier logical children as well. Keep
          * their frontier rather than losing it after the parent's probe. */
@@ -161,7 +158,7 @@ static int publication_child(void *context,size_t parent,size_t *cursor,size_t *
     if(!node->live || node->keep!=INSERT_NODE)return 1;
     while(*cursor<node->nv){
         const Vtx *vertex=VTX+node->voff+(*cursor)++;
-        Node *child=table_find(&vertex->id);
+        Node *child=table_find_active(&vertex->id);
         if(child && child->keep==INSERT_NODE){
             *out=(size_t)(child-NODE);
             *distance=publication_lane(&node->id,lanes)!=publication_lane(&child->id,lanes);
@@ -247,18 +244,19 @@ static uint64_t row_payload_bytes(const Row *row){
  * without weakening validation or dumping the batch/content into the log.
  * This set query runs only after a failed merge, outside its rolled-back
  * statement; it never changes either the caller's staging or public rows. */
-static void coordinate_failure_chain(PGconn *pg,const Node *node,unsigned depth){
+static void coordinate_failure_chain(PGconn *pg,const Node *node,unsigned depth,const TableImage *image){
+    const Vtx *vertices=image?image->vertices:VTX;
     char id[33];id_text(&node->id,id);
     fprintf(stderr,"    coordinate trace depth=%u id=%s tier=%u parts=%u vertices=%u\n",depth,id,node->tier,node->len,node->nv);
                 lp_id *ids=malloc((size_t)node->nv*sizeof *ids);
                 if(ids){
-                    for(uint32_t i=0;i<node->nv;i++)ids[i]=VTX[node->voff+i].id;
+                    for(uint32_t i=0;i<node->nv;i++)ids[i]=vertices[node->voff+i].id;
                     Args input={0};arg_ids(&input,ids,node->nv);free(ids);
                     PGresult *children=db_call(pg,LP_SQL_ENTITY_POINTS,&input);
                     const Node *next=NULL;unsigned changed=0;lp_coord_sum local_sum={{0},0},recorded_sum={{0},0};
                     for(int i=0;i<PQntuples(children);i++){
                         uint64_t ordinal=(uint64_t)col_i64(children,i,0);if(!ordinal || ordinal>node->nv)continue;
-                        int known=0;Ref local=ref_of_id(col_id(children,i,1),&known);lp_coord recorded;
+                        int known=0;Ref local=table_image_ref(image,col_id(children,i,1),&known);lp_coord recorded;
                         if(!known || PQgetisnull(children,i,2) || PQgetisnull(children,i,3) || PQgetisnull(children,i,4) || PQgetisnull(children,i,5))continue;
                         int valid_pt=1;
                         for(int d=0;d<4;d++){
@@ -267,11 +265,11 @@ static void coordinate_failure_chain(PGconn *pg,const Node *node,unsigned depth)
                             recorded.m[d]=(int64_t)llround(v*LP_FIXED_ONE);
                         }
                         if(!valid_pt)continue;
-                        uint64_t run=VRUN(VTX[node->voff+ordinal-1].m);
+                        uint64_t run=VRUN(vertices[node->voff+ordinal-1].m);
                         for(int d=0;d<4;d++){local_sum.s[d]+=(__int128)local.c.m[d]*run;recorded_sum.s[d]+=(__int128)recorded.m[d]*run;}
                         local_sum.n+=run;recorded_sum.n+=run;
                         if(memcmp(local.c.m,recorded.m,sizeof recorded.m) && changed++<8){
-                            if(!next)next=table_find(&local.id);
+                            if(!next)next=table_image_find(image,&local.id);
                             char child[33];id_text(&local.id,child);
                             fprintf(stderr,"    child coordinate conflict id=%s local_tier=%u local=(%.17g %.17g %.17g %.17g) recorded=(%.17g %.17g %.17g %.17g)\n",child,local.tier,
                                 local.c.m[0]/LP_FIXED_ONE,local.c.m[1]/LP_FIXED_ONE,local.c.m[2]/LP_FIXED_ONE,local.c.m[3]/LP_FIXED_ONE,
@@ -283,10 +281,11 @@ static void coordinate_failure_chain(PGconn *pg,const Node *node,unsigned depth)
                         local.m[0]/LP_FIXED_ONE,local.m[1]/LP_FIXED_ONE,local.m[2]/LP_FIXED_ONE,local.m[3]/LP_FIXED_ONE,
                         recorded.m[0]/LP_FIXED_ONE,recorded.m[1]/LP_FIXED_ONE,recorded.m[2]/LP_FIXED_ONE,recorded.m[3]/LP_FIXED_ONE);
                     PQclear(children);args_free(&input);
-                    if(next && depth<12)coordinate_failure_chain(pg,next,depth+1);
+                    if(next && depth<12)coordinate_failure_chain(pg,next,depth+1,image);
                 }
 }
-static void merge_failure(PGconn *pg, const char *entities, const char *paths, const char *error){
+static void merge_failure(PGconn *pg, const char *entities, const char *paths, const char *error,const TableImage *image){
+    const Vtx *vertices=image?image->vertices:VTX;
     fprintf(stderr,"stage merge: %s",error);
     Args args={0};arg_text(&args,entities);arg_text(&args,paths);
     char err[512];PGresult *detail=db_call_try(pg,LP_SQL_MERGE_DIAGNOSTICS,&args,err,sizeof err);
@@ -300,13 +299,13 @@ static void merge_failure(PGconn *pg, const char *entities, const char *paths, c
             if(has_id){id=*col_id(detail,row,1);id_text(&id,idhex);}
             fprintf(stderr,"  stage rejection: %s id=%s %s\n",reason,idhex,msg);
             if(!has_id)continue;
-            const Node *node=table_find(&id);if(!node)continue;
+            const Node *node=table_image_find(image,&id);if(!node)continue;
             fprintf(stderr,"    staged decomposition: tier=%u parts=%u vertices=%u\n",node->tier,node->len,node->nv);
             for(uint32_t i=0;i<node->nv && i<8;i++){
-                const Vtx *v=&VTX[node->voff+i];char child[33];id_text(&v->id,child);
+                const Vtx *v=&vertices[node->voff+i];char child[33];id_text(&v->id,child);
                 fprintf(stderr,"    child=%s run=%u\n",child,VRUN(v->m));
             }
-            if(!strcmp(reason,"entity identity conflict") && node->nv)coordinate_failure_chain(pg,node,0);
+            if(!strcmp(reason,"entity identity conflict") && node->nv)coordinate_failure_chain(pg,node,0,image);
             if(!PQgetisnull(detail,row,3)){
                 size_t len=(size_t)PQgetlength(detail,row,3);
                 if(len>161)len=161;
@@ -318,10 +317,10 @@ static void merge_failure(PGconn *pg, const char *entities, const char *paths, c
     }else fprintf(stderr,"stage rejection diagnostic: %s\n",err);
 }
 typedef struct { lp_id *ids;uint64_t *runs;uint32_t *spare;uint8_t *bytes;size_t capacity,byte_capacity; } PathEncoding;
-static size_t encode_node_path(const Node *x,PathEncoding *path){
+static size_t encode_node_path(const Node *x,PathEncoding *path,const Vtx *vertices){
     if(x->nv>path->capacity){path->capacity=x->nv;path->ids=xrealloc(path->ids,path->capacity*sizeof *path->ids);
         path->runs=xrealloc(path->runs,path->capacity*sizeof *path->runs);path->spare=xrealloc(path->spare,path->capacity*sizeof *path->spare);}
-    for(uint32_t j=0;j<x->nv;j++){const Vtx *v=&VTX[x->voff+j];path->ids[j]=v->id;path->runs[j]=v->m;path->spare[j]=v->spare;}
+    for(uint32_t j=0;j<x->nv;j++){const Vtx *v=&vertices[x->voff+j];path->ids[j]=v->id;path->runs[j]=v->m;path->spare[j]=v->spare;}
     size_t size=lp_ewkb_runs_spare(path->ids,path->runs,path->spare,x->nv,NULL,0);
     if(!size){
         char id[33];id_text(&x->id,id);fprintf(stderr,"invalid native path before COPY: entity=%s vertices=%u\n",id,x->nv);
@@ -333,7 +332,7 @@ static size_t encode_node_path(const Node *x,PathEncoding *path){
     if(lp_ewkb_runs_spare(path->ids,path->runs,path->spare,x->nv,path->bytes,size)!=size){fputs("native path size changed during COPY\n",stderr);exit(1);}
     return size;
 }
-static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi){
+static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi,const Vtx *vertices){
     lp_copy copy={0}; uint8_t geometry[128];
     db_copy_open_stage_pair(&copy,pg,writer.entity[lane],writer.path[lane]);
     for(size_t i=lo;i<hi;i++){
@@ -354,7 +353,7 @@ static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi){
         const Node *x=rows[i].node;uint8_t present=x->keep==STORED;
         lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);lp_copy_i16(&copy,x->tier);
         if(present && !rows[i].annotations)lp_copy_null(&copy);
-        else{size_t size=encode_node_path(x,&path);lp_copy_field(&copy,path.bytes,(uint32_t)size);}
+        else{size_t size=encode_node_path(x,&path,vertices);lp_copy_field(&copy,path.bytes,(uint32_t)size);}
         lp_copy_field(&copy,rows[i].pmask.w,sizeof rows[i].pmask.w);lp_copy_field(&copy,&present,1);
     }
     copy_close(&copy);lp_buf_free(&copy.buf);
@@ -417,19 +416,67 @@ static void flush_touched_partitions(LoadStats *stats){
     fprintf(stderr,"GIN maintenance: %llu pending pages, %zu partitions, %u workers, %.3f s\n",
             (unsigned long long)pages,total,workers,elapsed);
 }
-int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
-    return load_window(conninfo,npg,files,nfiles,NULL,0,st);
+/* Ownership moves once. Only the consumer uses the loader connections
+ * and committed-ID map until join, only the producer touches NODE/VTX. */
+typedef struct {
+    TableImage image;
+    Fold observations;
+    Row *rows;
+    size_t count;
+    unsigned lanes;
+    uint64_t grain,rounds;
+    DbTraffic before;
+    LoadStats delta;
+    double started,ended;
+} Publication;
+static int apply_window(void *context);
+static Publication pending;
+static thrd_t publisher;
+static int publishing;
+static void collect_window(LoadStats *st,Publication *job){
+    LoadStats *d=&job->delta;
+    if(st->publish_lanes<d->publish_lanes)st->publish_lanes=d->publish_lanes;
+    st->publish_waves+=d->publish_waves;
+    st->ent_rows+=d->ent_rows;st->phy_rows+=d->phy_rows;
+    st->t_transfer+=d->t_transfer;st->t_publish+=d->t_publish;
+    st->t_copy+=d->t_copy;st->t_sem+=d->t_sem;
+    st->staged+=d->staged;
 }
-int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st){
+void load_finish(LoadStats *st){
+    if(!publishing)return;
+    double wait=now();
+    int status=0;
+    if(thrd_join(publisher,&status)!=thrd_success || status){
+        fputs("publication worker failed\n",stderr);exit(1);
+    }
+    st->t_wait+=now()-wait;
+    double end=pending.ended<wait?pending.ended:wait;
+    if(end>pending.started)st->t_overlap+=end-pending.started;
+    collect_window(st,&pending);
+    table_release_image(&pending.image);
+    publishing=0;
+}
+int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
+    return load_window(conninfo,npg,files,nfiles,NULL,0,st,0);
+}
+int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st,int handoff){
+    load_finish(st);
     if(!table_masks_valid())return 1;
     start_loader(conninfo,npg);table_kinds();
     DbTraffic before=db_traffic();uint64_t tier_rounds=st->rounds;
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
-        const Event *event=&files[i].ev.e[j];Node *node=table_find(&event->claim);
+        const Event *event=&files[i].ev.e[j];Node *node=table_find_active(&event->claim);
         if(node)node->kind|=(uint8_t)(1u<<(event->kind==EV_RECORD?LP_KIND_RECORD:node->len>=2?LP_KIND_CLAIM:LP_KIND_TUPLE));
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
-    double begin=now();prune(files,nfiles,completed,ncomplete,st);st->t_dedup+=now()-begin;begin=now();
+    double begin=now();uint64_t cached_before=st->cached, ids_before=st->checked;
+    prune(files,nfiles,completed,ncomplete,st);
+    uint64_t queries=db_traffic().commands-before.commands;
+    st->presence_calls+=queries;
+    fprintf(stderr,"presence: %llu rounds, %llu SQL commands, %llu IDs sent, %llu cached roots\n",
+        (unsigned long long)(st->rounds-tier_rounds),(unsigned long long)queries,
+        (unsigned long long)(st->checked-ids_before),(unsigned long long)(st->cached-cached_before));
+    st->t_dedup+=now()-begin;begin=now();
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==INSERT_NODE || x->keep==STORED){
@@ -455,7 +502,6 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.ann_lo=ann_lo,.ann_hi=ann_hi,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
-    double persistence_begin=begin;
     size_t complete=0,metadata=0,overlays=0;
     for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
         else{metadata++;overlays+=rows[i].annotations!=0;}
@@ -474,6 +520,43 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
         fprintf(stderr,"invalid Native publication DAG: %s\n",strerror(errno));exit(1);
     }
     st->t_prepare+=now()-begin;
+    Publication job={.rows=rows,.count=count,.lanes=lanes,.grain=grain,.before=before,.rounds=st->rounds-tier_rounds};
+    if(active_fold && active_fold->dirty.n){
+        job.observations=*active_fold;
+        *active_fold=(Fold){.series=lp_strmap_sized(sizeof(Series))};
+    }
+    if(handoff){
+        table_handoff(&job.image);
+        pending=job;
+        if(thrd_create(&publisher,apply_window,&pending)!=thrd_success){
+            fputs("unable to start publication worker\n",stderr);exit(1);
+        }
+        publishing=1;st->queued_windows++;
+        return 0;
+    }
+    if(apply_window(&job))return 1;
+    collect_window(st,&job);
+    return writer.from_ingest?0:merge(conninfo,npg,st);
+}
+static int apply_window(void *context){
+    Publication *job=context;
+    job->started=now();
+    const TableImage *image=job->image.nodes?&job->image:NULL;
+    const Vtx *vertices=image?image->vertices:VTX;
+    LoadStats *st=&job->delta;
+    unsigned lanes=job->lanes;
+    Row *rows=job->rows;size_t count=job->count;
+    uint64_t grain=job->grain;
+    /* The private observation partitions have no structural dependency.
+     * Stage them immediately. Public admission still requires the verified
+     * witness and all underlying structural commits. */
+    if(job->observations.series){
+        st->staged=job->observations.dirty.n;
+        flush_series(&job->observations);
+        lp_strmap_free(job->observations.series);
+        lp_vec_free(&job->observations.dirty);
+    }
+    double persistence_begin=now();st->t_sem=persistence_begin-job->started;
     size_t *bounds=malloc(((size_t)lanes+1)*sizeof *bounds);
     if(!bounds){perror("publication lane bounds");exit(1);}
     IndexPartitions *maintenance=calloc(lanes,sizeof *maintenance);
@@ -521,7 +604,7 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
             for(unsigned lane=0;lane<team;lane++)if(bounds[lane]<bounds[lane+1]){
                 used=1;
                 double phase=now();
-                copy_rows(writer.copy[lane],lane,rows,bounds[lane],bounds[lane+1]);
+                copy_rows(writer.copy[lane],lane,rows,bounds[lane],bounds[lane+1],vertices);
                 double copied=now();
                 if(copied-phase>transfer)transfer=copied-phase;
                 Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
@@ -531,7 +614,7 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
                     writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
                 args_free(&ma);
                 if(!q){
-                    merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err);
+                    merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err,image);
                     exit(1);
                 }
                 if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
@@ -569,13 +652,12 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
         if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
         seen->kind|=row->node->kind;seen->metadata=1;
     }
-    lp_vec_free(&selected);
-    st->t_copy+=now()-persistence_begin;begin=now();flush_series(active_fold);st->t_sem+=now()-begin;
+    lp_free(rows);
+    job->ended=now();st->t_copy=job->ended-persistence_begin;
     DbTraffic after=db_traffic();
     fprintf(stderr,"batch database: %llu tier rounds, %llu SQL commands, %llu COPY streams; startup and source registration separate\n",
-        (unsigned long long)(st->rounds-tier_rounds),(unsigned long long)(after.commands-before.commands),
-        (unsigned long long)(after.copy_streams-before.copy_streams));
-    if(!writer.from_ingest)return merge(conninfo,npg,st);
+        (unsigned long long)job->rounds,(unsigned long long)(after.commands-job->before.commands),
+        (unsigned long long)(after.copy_streams-job->before.copy_streams));
     return 0;
 }
 
@@ -755,7 +837,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
 
     table_kinds();
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
-        const Event *event=&files[i].ev.e[j];Node *node=table_find(&event->claim);
+        const Event *event=&files[i].ev.e[j];Node *node=table_find_active(&event->claim);
         if(node)node->kind|=(uint8_t)(1u<<(event->kind==EV_RECORD?LP_KIND_RECORD:node->len>=2?LP_KIND_CLAIM:LP_KIND_TUPLE));
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
@@ -777,10 +859,10 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         }
         for(size_t lo=0;lo<count;){
             size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
-            copy_rows(pg,0,rows,lo,hi);
+            copy_rows(pg,0,rows,lo,hi,VTX);
             Args ma={0};arg_text(&ma,ent_tbl);arg_text(&ma,path_tbl);
             char err[512];PGresult *q=db_call_try(pg,LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);args_free(&ma);
-            if(!q){merge_failure(pg,ent_tbl,path_tbl,err);lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;}
+            if(!q){merge_failure(pg,ent_tbl,path_tbl,err,NULL);lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;}
             st->ent_rows+=(uint64_t)col_i64(q,0,0);st->phy_rows+=(uint64_t)col_i64(q,0,1);
             PQclear(q);lo=hi;
         }
@@ -846,7 +928,7 @@ int cmd_merge(int argc,char **argv){
     PGconn *pg=db_connect(conninfo);db_exec_contract(pg,LP_SQL_ENSURE_STAGE,NULL);
     Args ma={0};arg_text(&ma,"stage.entity");arg_text(&ma,"stage.physicality");
     char err[512];PGresult *q=db_call_try(pg,LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);args_free(&ma);
-    if(!q){merge_failure(pg,"stage.entity","stage.physicality",err);PQfinish(pg);return 1;}
+    if(!q){merge_failure(pg,"stage.entity","stage.physicality",err,NULL);PQfinish(pg);return 1;}
     printf("merged %lld entities, %lld paths, %lld existing rows updated\n",
         (long long)col_i64(q,0,0),(long long)col_i64(q,0,1),(long long)col_i64(q,0,2));
     PQclear(q);PQfinish(pg);return 0;

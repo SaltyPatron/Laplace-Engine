@@ -93,13 +93,14 @@ static int probe_key_cmp(const void *a, const void *b){
 }
 
 /* Each presence operator returns one-based ordinals within its input array.
- * Size transport by the configured byte budget, including PostgreSQL's
+ * Split only at PostgreSQL's varlena limit, allowing for the
  * one-dimensional array header and each length-prefixed binary ID. */
 static size_t probe_array_capacity(void){
     const size_t header=5*sizeof(int32_t), element=sizeof(int32_t)+sizeof(lp_id);
-    uint64_t bytes=lp_db_publish_grain();
-    if(bytes>(UINT64_C(1)<<30)-1)bytes=(UINT64_C(1)<<30)-1; /* PostgreSQL varlena */
-    return bytes<header+element ? 1 : (size_t)((bytes-header)/element);
+    /* COPY grain is not a lookup budget. Each active lane sends its
+     * complete tier slice in a single parameter wherever representable. */
+    const size_t bytes=(1u<<30)-1;
+    return (bytes-header)/element;
 }
 static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,LpSqlId qid,int16_t tier){
     uint8_t *hit=calloc(n?(size_t)n:1,1);
@@ -199,7 +200,9 @@ void fold_events(Fold *f, const File *files, int nfiles){
             bool fresh; size_t index=lp_strmap_put(f->series,key,sizeof key,&fresh);
             Series *s=lp_strmap_at(f->series,index);
             if (fresh) *s=(Series){.claim=event->claim,.witness=source.id,.lineage=lineage,
-                .trust=observation_trust,.has_lineage=has_lineage};
+                .trust=observation_trust,.has_lineage=has_lineage,.claim_tier=node->tier};
+            if(s->claim_tier!=node->tier && node->tier<s->claim_tier)s->claim_tier=node->tier;
+            if(s->trust!=observation_trust){fputs("inconsistent trust for one claim, witness and lineage\n",stderr);exit(1);}
             uint64_t run = event->run ? event->run : 1, played = event->games ? run : 1;   /* a stated count is games; a record's repeat, tokens */
             if (s->t.tokens > 9007199254740992.0 - (double)run) { fprintf(stderr,"series exceeds exact Native game range\n"); exit(1); }
             /* Map slots are stable while a window grows. The database retains
@@ -226,13 +229,14 @@ static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const s
     else db_copy_open_stage_delta(&copy, pg, tbl);
     for (size_t i = 0; i < n; i++) {
         const Series *s = lp_strmap_at(f->series, indices[i]);
-        lp_copy_row(&copy, 9); lp_copy_id(&copy, &s->claim); lp_copy_id(&copy, &s->witness);
+        lp_copy_row(&copy, commit ? 10 : 9); lp_copy_id(&copy, &s->claim); lp_copy_id(&copy, &s->witness);
         if (s->has_lineage) lp_copy_id(&copy, &s->lineage); else lp_copy_null(&copy);
         lp_copy_i64(&copy, (int64_t)s->t.games); lp_copy_i64(&copy, (int64_t)(s->t.tokens >= s->t.games ? s->t.tokens : s->t.games));
         lp_copy_f64(&copy, s->t.wins / s->t.games);
         if (s->t.position) lp_copy_i32(&copy, (int32_t)s->t.position); else lp_copy_null(&copy);
         lp_copy_f64(&copy, s->trust);
         lp_copy_f64(&copy, s->t.wins);
+        if(commit)lp_copy_i16(&copy,s->claim_tier);
     }
     copy_close(&copy); lp_buf_free(&copy.buf);
 }

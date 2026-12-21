@@ -104,6 +104,12 @@ static void progress_write(const char *event, File *file, const lp_id *source_id
         (unsigned long long)elapsed_ms,
         (unsigned long long)ingest_progress.stats->ent_rows,
         (unsigned long long)ingest_progress.stats->phy_rows);
+    fprintf(out, ",\"presence_rounds\":%llu,\"presence_calls\":%llu,\"presence_ids\":%llu,\"cached_roots\":%llu,\"staged_observations\":%llu",
+        (unsigned long long)ingest_progress.stats->rounds,
+        (unsigned long long)ingest_progress.stats->presence_calls,
+        (unsigned long long)ingest_progress.stats->checked,
+        (unsigned long long)ingest_progress.stats->cached,
+        (unsigned long long)ingest_progress.stats->staged);
     fprintf(out, ",\"attestations\":%llu,\"attestations_measured\":%s",
         (unsigned long long)ingest_progress.stats->attestations,
         ingest_progress.stats->attestations_measured ? "true" : "false");

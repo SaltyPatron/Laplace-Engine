@@ -37,14 +37,27 @@ typedef struct {
     Ref *roots; size_t nroots, croots;
     Events events;
     File **complete; size_t ncomplete, ccomplete;
+    File **submitted; size_t nsubmitted;
 } StreamWindow;
+static void finish_window(StreamWindow *window){
+    load_finish(window->stats);
+    for(size_t i=0;i<window->nsubmitted;i++)progress_file("file-composed",window->submitted[i]);
+    free(window->submitted);window->submitted=NULL;window->nsubmitted=0;
+}
+static void submit_files(StreamWindow *window,File *files,File *const *pointers,size_t count){
+    if(!count)return;
+    window->submitted=xrealloc(NULL,count*sizeof *window->submitted);
+    for(size_t i=0;i<count;i++)window->submitted[i]=pointers?pointers[i]:files+i;
+    window->nsubmitted=count;
+}
 static int stream_window_flush(StreamWindow *window){
     if (!window->nroots && !window->events.n && !window->ncomplete) return 0;
     File batch = {.said=window->roots, .nsaid=window->nroots, .ev=window->events};
-    if (load_window(window->conninfo, window->threads, &batch, 1, window->complete, window->ncomplete, window->stats)) return 1;
+    finish_window(window);
+    if (load_window(window->conninfo, window->threads, &batch, 1, window->complete, window->ncomplete, window->stats, 1)) return 1;
     /* A composed-file receipt means its Native closure has been committed,
      * even when other files shared that apply. Never report it early. */
-    for (size_t i=0; i<window->ncomplete; i++) progress_file("file-composed", window->complete[i]);
+    submit_files(window,NULL,window->complete,window->ncomplete);
     window->nroots=window->events.n=window->ncomplete=0;
     uint64_t buffered=window->croots*sizeof *window->roots + window->events.cap*sizeof *window->events.e
         + window->ccomplete*sizeof *window->complete;
@@ -52,7 +65,7 @@ static int stream_window_flush(StreamWindow *window){
         free(window->roots); free(window->events.e); free(window->complete);
         window->roots=NULL; window->croots=0; window->events=(Events){0}; window->complete=NULL; window->ccomplete=0;
     }
-    window->flushes++; table_reset(); return 0;
+    window->flushes++; return 0;
 }
 static void stream_window_root(StreamWindow *window, const Ref *root){
     static const lp_id absent={{0}};
@@ -460,7 +473,7 @@ int cmd_ingest(int argc, char **argv){
     say_source_begin();
     uint64_t *size = calloc((size_t)nfiles, 8);
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
-    #define CLOSE_BATCH_PG() do { if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
+    #define CLOSE_BATCH_PG() do { finish_window(&window); if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
     if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo)) { CLOSE_BATCH_PG(); return 1; }
     if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);}   /* what of the chess perf-cache it holds: asked once, when chess first wants it */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
@@ -475,6 +488,7 @@ int cmd_ingest(int argc, char **argv){
     int allow_whole_file_parallel = (do_load && nfiles >= 2 &&
                                      !os_config()->record_window_bytes && !os_config()->stream_budget_bytes);
     for (int a0 = 0; a0 < nfiles; ) {
+        int handed_off=0;
         int b0 = a0; uint64_t sum = 0;
         int streamable_a0 = !files[a0].known && !files[a0].skipped && recipe_record_streamable(files[a0].recipe);
         int whole_file_a0 = (allow_whole_file_parallel && streamable_a0 &&
@@ -484,6 +498,7 @@ int cmd_ingest(int argc, char **argv){
         /* Non-streaming providers retain their existing batch path. Drain any
          * earlier stream before that path loads or resets the shared table. */
         if (!streaming && do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
+        if(do_load && a0 && (depth[a0]!=depth[a0-1] || say_reads_source_keys(files[a0].recipe)))finish_window(&window);
         if (streaming) {
             b0 = a0 + 1;
             sum = os_config()->record_window_bytes ? os_config()->record_window_bytes : (UINT64_C(32) << 20);
@@ -632,10 +647,17 @@ int cmd_ingest(int argc, char **argv){
                 /* File identity prunes physicality writes only. Each verified file
                  * has its own fresh events, even after a prior interrupted load. */
                 fold_events(fold, files + a0, b0 - a0);
-                if (load_window(conninfo, threads, files + a0, b0 - a0, NULL, (size_t)(b0 - a0), &st)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
+                finish_window(&window);
+                /* Unresolved source continuations can still need this table
+                 * during say_source_poll. Only hand off a closed reading. */
+                handed_off=b0<nfiles;
+                for(int i=a0;i<b0;i++)if(files[i].partial || say_has_keys(files[i].recipe) ||
+                    say_reads_source_keys(files[i].recipe) || say_refers(files[i].recipe,0))handed_off=0;
+                if (load_window(conninfo, threads, files + a0, b0 - a0, NULL, (size_t)(b0 - a0), &st,handed_off)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
+                if(handed_off)submit_files(&window,files+a0,NULL,(size_t)(b0-a0));
             }
         }
-        if (!do_load || !streaming) for (int i = a0; i < b0; i++) progress_file("file-composed", &files[i]);
+        if (!do_load || (!streaming && !handed_off)) for (int i = a0; i < b0; i++) progress_file("file-composed", &files[i]);
         progress_file("progress", &files[a0]);
         for (int i = a0; i < b0; i++) if (files[i].partial) { free(files[i].ev.e); files[i].ev = (Events){0}; }
         td = now(); double database_before = completion.database_seconds;
@@ -674,7 +696,7 @@ int cmd_ingest(int argc, char **argv){
                 for (int i=a0; i<b0; i++) if (files[i].partial) independent_preview = 0;
                 if (independent_preview) table_reset();
             }
-            if (do_load && !streaming) { if (stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; } table_reset(); }
+            if (do_load && !streaming) { if (stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; } if(!handed_off)table_reset(); }
         }
         a0 = b0;
     }
@@ -718,7 +740,9 @@ int cmd_ingest(int argc, char **argv){
     printf("    %-42s %8.2f s\n", "Native selection and dependency order", st.t_prepare);
     printf("    %-42s %8.2f s   overlaps publication\n", "parallel staging COPY (wave maxima)", st.t_transfer);
     printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication (wave maxima)", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);
-    printf("  %-44s %8.2f s\n", "private observation windows", st.t_sem);
+    printf("  %-44s %8.2f s   %'llu staged rows\n", "private observation windows", st.t_sem,(unsigned long long)st.staged);
+    printf("    %llu presence calls, %llu cached roots, %llu handed-off windows, %.3f s before join, %.3f s waiting\n",
+        (unsigned long long)st.presence_calls,(unsigned long long)st.cached,(unsigned long long)st.queued_windows,st.t_overlap,st.t_wait);
     fflush(stdout);
     { const Source *one = NULL; int many = 0; Ref trunk;                    /* one source, every file of it recorded: its trunk, last of all */
       for (int i = 0; i < nfiles; i++) { if (files[i].skipped) continue; if (!files[i].source) { many = 1; break; } if (!one) one = files[i].source; else if (one != files[i].source) many = 1; }

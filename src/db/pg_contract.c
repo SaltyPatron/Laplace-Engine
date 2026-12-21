@@ -764,7 +764,7 @@ int db_stage_create_series_partitioned(PGconn *pg, const char *pending_tbl, cons
     lp_buf sql = { 0 };
     char head[1024];
     int n = snprintf(head, sizeof head,
-        "CREATE TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS INCLUDING INDEXES, wins double precision NOT NULL,"
+        "CREATE TABLE %s (LIKE stage.attestation INCLUDING DEFAULTS INCLUDING INDEXES, wins double precision NOT NULL, claim_tier smallint,"
         " CHECK(games > 0 AND games <= 9007199254740992 AND wins >= 0 AND wins <= games)) PARTITION BY RANGE (claim);"
         "CREATE UNLOGGED TABLE %s (id %s.blake3 PRIMARY KEY, lineage %s.blake3, trust double precision NOT NULL) WITH (autovacuum_enabled = false);",
         qp, qw, b->native_schema, b->native_schema);
@@ -970,7 +970,7 @@ void db_copy_open_stage_pending(lp_copy *c, PGconn *pg, const char *pending_tbl)
         exit(1);
     }
     snprintf(sql, sizeof sql,
-        "BEGIN;COPY %s (claim,witness,lineage,games,tokens,score,\"position\",trust,wins) FROM STDIN (FORMAT binary);COMMIT",
+        "BEGIN;COPY %s (claim,witness,lineage,games,tokens,score,\"position\",trust,wins,claim_tier) FROM STDIN (FORMAT binary);COMMIT",
         qp);
     copy_open(c, pg, sql);
 }

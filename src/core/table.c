@@ -331,16 +331,23 @@ Ref compose(const Ref *ch, uint32_t n, uint8_t tier){
         k = (k + 1) & smask;
     }
 }
-/* Caller holds an active table guard, so its slot area cannot be resized. */
-static Node *table_find_active(const lp_id *id){
+/* The caller holds a table guard, or has joined all composers and owns
+ * the frozen table until the end of the current publication plan. */
+static inline Node *lookup_node(Node *nodes,uint64_t *slots,uint64_t mask,const lp_id *id){
     Node *found = NULL;
-    uint64_t tag = tag_of(id), k = hkey(id) & smask, w;
-    while ((w = __atomic_load_n(&slot[k], __ATOMIC_ACQUIRE))) {
-        if ((w & ~IDX_MASK) == tag) { if ((w & IDX_MASK) == BUSY) w = published(&slot[k]);
-            Node *x = &NODE[(w & IDX_MASK) - 1]; if (!memcmp(&x->id, id, 16)) { found = x; break; } }
-        k = (k + 1) & smask;
+    uint64_t tag = tag_of(id), k = hkey(id) & mask, w;
+    while ((w = __atomic_load_n(&slots[k], __ATOMIC_ACQUIRE))) {
+        if ((w & ~IDX_MASK) == tag) { if ((w & IDX_MASK) == BUSY) w = published(&slots[k]);
+            Node *x = &nodes[(w & IDX_MASK) - 1]; if (!memcmp(&x->id, id, 16)) { found = x; break; } }
+        k = (k + 1) & mask;
     }
     return found;
+}
+Node *table_find_active(const lp_id *id){
+    return lookup_node(NODE,slot,smask,id);
+}
+Node *table_image_find(const TableImage *image,const lp_id *id){
+    return image ? lookup_node(image->nodes,image->slots,image->mask,id) : table_find(id);
 }
 /* A node by its ID; safe while others insert (a slot being written is waited for). */
 Node *table_find(const lp_id *id){
@@ -499,23 +506,45 @@ uint64_t table_resident_bytes(void){
 void strings_forget(void);
 /* Emptied between batches: the pages handed back are zero when touched again, so the slots are empty and the nodes'
  * live marks clear without a pass over them. */
-void table_reset(void){
+static TableImage spare;
+static void discard_image(const TableImage *image){
+    os_discard(image->slots,(image->mask+1)*sizeof *image->slots);
+    os_discard(image->nodes,image->node_count*sizeof *image->nodes);
+    os_discard(image->vertices,image->vertex_count*sizeof *image->vertices);
+}
+void table_release_image(TableImage *image){
+    discard_image(image);
+    spare=*image;
+    *image=(TableImage){0};
+}
+void table_handoff(TableImage *image){
     __atomic_store_n(&mask_error,0,__ATOMIC_RELEASE);
     strings_forget();
     nodes_before += seen_sum(2); seen_sum(3); hits_before += seen_sum(0); seen_sum(1);
-    uint64_t ne = table_end(), nv = __atomic_load_n(&vtx_top, __ATOMIC_ACQUIRE);
-    os_discard(slot, (smask + 1) * sizeof *slot);
-    os_discard(NODE, ne * sizeof(Node));
-    os_discard(VTX, (nv < vtx_cap ? nv : vtx_cap) * sizeof(Vtx));
-    node_top = vtx_top = 0;
-    __atomic_fetch_add(&epoch, 1, __ATOMIC_RELEASE);                    /* every thread's cache and chunks are of a table that is gone */
+    uint64_t nv=__atomic_load_n(&vtx_top,__ATOMIC_ACQUIRE);
+    TableImage old={NODE,VTX,slot,smask,table_end(),nv<vtx_cap?nv:vtx_cap};
+    if(image){
+        if(!spare.nodes){
+            spare.nodes=reserve(SLOTS_MAX*sizeof(Node));
+            spare.vertices=reserve(vtx_cap*sizeof(Vtx));
+            spare.slots=reserve(SLOTS_MAX*sizeof *slot);
+        }
+        *image=old;
+        NODE=spare.nodes; VTX=spare.vertices;
+        area[side]=slot=spare.slots;
+        spare=(TableImage){0};
+    }else discard_image(&old);
+    node_top=vtx_top=0;
+    __atomic_fetch_add(&epoch,1,__ATOMIC_RELEASE);
 }
+void table_reset(void){ table_handoff(NULL); }
 uint64_t table_total(void){ return nodes_before + table_count(); }
 uint64_t table_hits(void){ return hits_before + seen_sum(0); }
 /* The active node table and immutable caches own canonical reference geometry. */
-Ref ref_of_id(const lp_id *id, int *ok){
+Ref ref_of_id(const lp_id *id, int *ok){return table_image_ref(NULL,id,ok);}
+Ref table_image_ref(const TableImage *image,const lp_id *id,int *ok){
     Ref r; memset(&r, 0, sizeof r); *ok = 1;
-    Node *x = table_find(id); if (x) { r.id = *id; memcpy(r.c.m, x->m, 32); r.tier = x->tier; return r; }
+    Node *x = table_image_find(image,id); if (x) { r.id = *id; memcpy(r.c.m, x->m, 32); r.tier = x->tier; return r; }
     int64_t cp = lp_tier0_codepoint(T0, id); if (cp >= 0) return atom((uint32_t)cp);
     const lp_tier0_record *cached=lp_highway_find(HW,id);
     if (cached) { r.id=*id; memcpy(r.c.m,cached->m,sizeof r.c.m); r.tier=(uint8_t)cached->pad; return r; }

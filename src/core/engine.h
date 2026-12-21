@@ -71,6 +71,15 @@ typedef struct { lp_id id; int64_t m[4]; uint64_t voff; lp_mask256 mask; uint32_
 extern Node *NODE;                                                    /* every node of the table: NODE[0, table_end()), each with live set */
 extern Vtx *VTX;                                                      /* a node's vertices: VTX[voff, voff + nv) */
 uint64_t table_end(void);
+/* One immutable publication can own the previous arena while the next
+ * reading composes against the same source keys and ROMs. */
+typedef struct {
+    Node *nodes; Vtx *vertices; uint64_t *slots, mask, node_count, vertex_count;
+} TableImage;
+void table_handoff(TableImage *image);
+void table_release_image(TableImage *image);
+Node *table_image_find(const TableImage *image,const lp_id *id);
+Ref table_image_ref(const TableImage *image,const lp_id *id,int *ok);
 #define TABLE_EACH(x) for (Node *x = NODE, *x##_end = NODE + table_end(); x < x##_end; x++) if (x->live)
 extern const lp_tier0_record *T0;
 extern const lp_highway *HW;                                          /* the highway, when it is there: types and their mask bits */
@@ -84,6 +93,7 @@ Ref    atom(uint32_t cp);
 Ref    compose(const Ref *ch, uint32_t n, uint8_t tier);             /* one child is that child */
 uint8_t ref_above(const Ref *r, size_t n);                            /* the tier above the highest of them (255 stays 255) */
 Node  *table_find(const lp_id *id);                                   /* NULL for atoms and unknown IDs */
+Node  *table_find_active(const lp_id *id);                            /* guarded or frozen table only */
 int    table_masks_valid(void);                                    /* reject contradictory carrier values before COPY */
 void   table_mark_bank(const lp_id *id, const lp_bank *bank, uint32_t slot);   /* atomically record a typed highway bank flag/slot on a node */
 void   table_mark_mask256(const lp_id *id, const lp_mask256 *m);              /* atomically merge a precomputed 256-bit mask onto a node */
@@ -307,14 +317,15 @@ void table_reset(void);                                                      /* 
 Ref  string_ref(const uint8_t *s, size_t n);                          /* text as its entity, remembered per thread */
 void ev_push(Events *, const Event *);
 
-typedef struct { uint64_t checked, found, rounds, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, attestations; int attestations_measured; double t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
+typedef struct { uint64_t checked, found, rounds, cached, presence_calls, staged, queued_windows, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
 typedef struct { uint64_t commands, copy_streams; } DbTraffic;
 DbTraffic db_traffic(void);
 int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
 typedef struct { lp_id id, lineage; double trust; int has_lineage; } LoadWitness;
 void load_begin(const char *conninfo, int npg);
 int load_register(const char *conninfo, int npg, const LoadWitness *, size_t count, const File *, int nfiles);
-int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st);
+int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st, int handoff);
+void load_finish(LoadStats *st);
 /* Window-local observations; PostgreSQL retains private cumulative series.
  * Publish authoritative standings atomically with the source witness (db.c). */
 typedef struct Fold Fold;
