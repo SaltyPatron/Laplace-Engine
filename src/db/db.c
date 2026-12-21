@@ -39,6 +39,9 @@ static void queue_node(Nodes *frontier,Node *node){
 static void queue_root(Nodes *frontier,const lp_id *id){
     queue_node(frontier,table_find(id));
 }
+static int record_root(const Node *node){
+    return node->spine || (node->kind & (1u<<LP_KIND_RECORD));
+}
 static inline int pmask_any(const lp_mask256 *m){ return (m->w[0] | m->w[1] | m->w[2] | m->w[3]) != 0; }
 static inline void pmask_or(lp_mask256 *dst, const lp_mask256 *src){
     for (int i = 0; i < LP_MASK256_WORDS; i++) dst->w[i] |= src->w[i];
@@ -90,8 +93,7 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
                           lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id)))
             known_tree(&todo,x,STORED);
     }
-    TABLE_EACH(x) if(x->pin || pmask_any(&x->mask) || (x->keep==COVERED && path_annotations(x)))
-        queue_node(frontier,x);
+    TABLE_EACH(x) if(x->pin || pmask_any(&x->mask) || path_annotations(x))queue_node(frontier,x);
     for(int i=0;i<nfiles;i++){
         File *f=&files[i]; if(f->skipped) continue;
         if(f->has_file) queue_root(frontier,&f->file.id); else {
@@ -104,29 +106,35 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
     for(int tier=UINT8_MAX;tier>0;tier--){
         Nodes *candidates=&frontier[tier];
         while(candidates->n){
-        /* Logical paths already bypass Native's binary hash spines. Explicit
-         * record-block spines are traversed immediately, never queried. New
-         * same-tier children append to this queue and join the same pass. */
+        /* A stream can close a record or a block before it knows the file
+         * identity. Check those paths together. Keep both probe sets in
+         * frontier order when applying the results to shared children. */
         size_t count=0;
         for(size_t i=0;i<candidates->n;i++){
             Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
-            if(x->spine && !x->kind){
-                x->keep=INSERT_NODE;st->new_nodes++;
-                for(uint32_t j=0;j<x->nv;j++) queue_root(frontier,&VTX[x->voff+j].id);
-            }else candidates->item[count++]=x;
+            candidates->item[count++]=x;
         }
         candidates->n=count;
         if(count){
             lp_id *ids=malloc(count*sizeof *ids);
-            for(size_t i=0;i<count;i++) ids[i]=candidates->item[i]->id;
-            uint8_t *hit=recorded_tier(writer.copy,writer.ncopy,ids,(uint64_t)count,(int16_t)tier);
-            st->rounds++;st->checked+=(uint64_t)count;
+            size_t blocks=0,end=count;
             for(size_t i=0;i<count;i++){
-                Node *x=candidates->item[i]; if(x->keep==STORED) continue;
-                if(hit[i]){known_tree(&todo,x,STORED);st->found++;}
+                Node *x=candidates->item[i];
+                ids[record_root(x)?blocks++:--end]=x->id;
+            }
+            uint8_t *closed=blocks?recorded_files(ids,blocks):NULL;
+            uint8_t *hit=blocks<count?recorded_tier(writer.copy,writer.ncopy,ids+blocks,count-blocks,(int16_t)tier):NULL;
+            st->rounds++;st->checked+=(uint64_t)count;
+            size_t block=0,other=count-blocks;
+            for(size_t i=0;i<count;i++){
+                Node *x=candidates->item[i];
+                int body=record_root(x);
+                int present=body?closed[block++]:hit[--other];
+                if(x->keep==STORED || x->keep==COVERED)continue;
+                if(present){known_tree(&todo,x,body?COVERED:STORED);st->found++;}
                 else{x->keep=INSERT_NODE;st->new_nodes++;for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);}
             }
-            free(hit);free(ids);
+            free(closed);free(hit);free(ids);
         }
         /* Saturated tiers may have same-tier logical children as well. Keep
          * their frontier rather than losing it after the parent's probe. */
