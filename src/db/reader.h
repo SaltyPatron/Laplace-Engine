@@ -87,11 +87,16 @@ void posting_stats_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t 
 void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has);
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,
                       lp_rating *out_r,int64_t *out_matches,uint8_t *has);
+void standings_into_reader(PGconn *,Reader *,const lp_id *,int,const lp_id *,int,int,
+                           lp_rating *,int64_t *,uint8_t *);
+int reader_needs_path(Reader *,const lp_id *);
 void coords_of(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has);
 /* Negative if the complete miss set cannot fit. No partial SQL fetch. */
 int coords_bounded(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has,uint64_t budget,uint64_t *returned);
 void tiers_of(PGconn *pg,const lp_id *ids,int n,int *tiers); /* -1 for absent IDs */
 Hold *paths_of(PGconn *pg,const lp_id *ids,int n,int *nout);
+Hold *paths_into_reader(PGconn *,Reader *,const lp_id *,int,int *);
+void reader_store_path(Reader *,const lp_id *,lp_path,uint64_t);
 /* Each recorded ID's first and last constituents and its length (runs written out), without its path: src its place in
  * ids. The caller frees the rows. */
 typedef struct { lp_id entity, first, last; int64_t length; size_t src; } Ends;

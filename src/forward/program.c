@@ -1506,8 +1506,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     if (st->trace_out) {
         uint64_t rendered=reader_render_trips(st->rd);
-        fprintf(st->trace_out, "\n%llu round trips, %llu for paths, %llu for rendering   total %.1f ms\n",
-                (unsigned long long)st->trips, (unsigned long long)(reader_trips(st->rd)-rendered),
+        uint64_t total=st->read_counts ? st->read_counts->probes-st->read_start.probes : st->work.db_probes;
+        fprintf(st->trace_out, "\n%llu database probes, including %llu for paths and %llu for rendering   total %.1f ms\n",
+                (unsigned long long)total, (unsigned long long)(reader_trips(st->rd)-rendered),
                 (unsigned long long)rendered, (now() - T) * 1000);
     }
 

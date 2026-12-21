@@ -645,3 +645,38 @@ LP_SQL(FACT_TESTIMONY, 2,
     " WHERE witness AND ($2::@extschema@.blake3[] IS NULL OR trunk=ANY($2::@extschema@.blake3[]))")
 LP_SQL(FILE_METADATA, 1,
     "SELECT entity, pathname, filename, syntax, is_file FROM @extschema@.laplace_file_metadata($1::@extschema@.blake3[])")
+/* Keep each language ordinal. The client derives the other two standing
+ * keys only after checking the logical positions in the packed path.
+ * With a scope, authorization precedes returning even a structural path. */
+LP_SQL(LEXICAL_HOLDERS, 5,
+    "SELECT l.i, h.ordinal, h.entity, h.path, h.kind"
+    " FROM unnest($2::@extschema@.blake3[]) WITH ORDINALITY l(id,i)"
+    " CROSS JOIN LATERAL ("
+    " SELECT ordinal, entity, path, kind FROM @extschema@.laplace_holders("
+    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[], 0::smallint)"
+    " WHERE $3::@extschema@.blake3[] IS NULL AND NOT hub"
+    " UNION ALL"
+    " SELECT ordinal, entity, path, kind FROM @extschema@.laplace_holders_with_standings("
+    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])"
+    " WHERE $3 IS NOT NULL AND NOT hub) h"
+    " WHERE @extschema@.laplace_path_length(h.path)=$4::bigint"
+    " AND ($5::bigint<>$4 OR @extschema@.laplace_path_ends(h.path, ($1::@extschema@.blake3[])[h.ordinal::int]))")
+/* The two operand sets share the layer snapshot and scope. Offset the
+ * second set's ordinals so unpacking never depends on execution order. */
+LP_SQL(LAYER_ENDPOINTS, 11,
+    "SELECT i, entity, path, rating, deviation, volatility, matches"
+    " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
+    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
+    " UNION ALL SELECT i+cardinality($1), entity, path, rating, deviation, volatility, matches"
+    " FROM @extschema@.laplace_claims_each($10::@extschema@.blake3[], $2, $3, $4, 2::smallint,"
+    " $11::@extschema@.blake3[], 3::bigint, $8, $9)")
+/* A bridge may lack either a rating or a physicality. Keep the two sets
+ * independent, in one snapshot, without multiplying the paths by joins. */
+LP_SQL(BRIDGE_EVIDENCE, 3,
+    "SELECT ordinal, rating, deviation, volatility, matches, NULL::@extschema@.blake3 AS entity,"
+    " NULL::@postgis@.geometry AS path, NULL::bigint AS mask"
+    " FROM @extschema@.laplace_standings($1::@extschema@.blake3[]) WHERE $2::@extschema@.blake3[] IS NULL"
+    " UNION ALL SELECT ordinal, rating, deviation, volatility, matches, NULL, NULL, NULL"
+    " FROM @extschema@.laplace_standings_scoped($1,$2) WHERE $2 IS NOT NULL"
+    " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, entity, path, mask"
+    " FROM @extschema@.laplace_physicalities($3::@extschema@.blake3[])")

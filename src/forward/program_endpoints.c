@@ -3,14 +3,69 @@
 #include <omp.h>
 #include <limits.h>
 
+/* The old per-language reduction visited each language in firmware order
+ * and the rows of each language in holder order. SQL plan order is free. */
+static int lexical_order(const void *a,const void *b){
+    const LexicalRow *x=a,*y=b;
+    if (x->language!=y->language) return x->language<y->language ? -1 : 1;
+    int c=memcmp(&x->entity,&y->entity,sizeof(lp_id));
+    return c ? c : (x->src>y->src)-(x->src<y->src);
+}
+
+LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
+    LexicalRows result={0};
+    if (!count || !st->nlang || (st->witness_scoped && !st->nwitness_scope) ||
+        !require_probes(st,1)) return result;
+    Args args={0};
+    arg_ids(&args,concepts,(size_t)count);
+    arg_ids(&args,st->lang,(size_t)st->nlang);
+    if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
+    else arg_null(&args);
+    arg_i64(&args,st->lexical.np);
+    arg_i64(&args,(int64_t)st->lexical.concept+1);
+    PGresult *q=db_call(st->pg,LP_SQL_LEXICAL_HOLDERS,&args);
+    args_free(&args);
+    int n=PQntuples(q),invalid=0;
+    st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)n;
+    if (!n) { PQclear(q); return result; }
+    LexicalRow *rows=lp_alloc((size_t)n*sizeof *rows);
+    #pragma omp parallel reduction(|:invalid) if(n>1)
+    {
+        Ids tuple={0};
+        #pragma omp for schedule(static)
+        for (int r=0;r<n;r++){
+            rows[r].src=-1;
+            int64_t y=col_i64(q,r,0),ci=col_i64(q,r,1);
+            if (y<1 || y>st->nlang || ci<1 || ci>count || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
+                invalid=1; continue;
+            }
+            lp_path p=lp_path_of((const uint8_t *)PQgetvalue(q,r,3),(size_t)PQgetlength(q,r,3));
+            if (lp_path_len(p)!=(size_t)st->lexical.np){ invalid=1; continue; }
+            path_into(&tuple,p);
+            if (!lp_id_eq(tuple.v+st->lexical.concept,concepts+ci-1) ||
+                !lp_id_eq(tuple.v+st->lexical.lang,st->lang+y-1)) continue;
+            rows[r]=(LexicalRow){.word=tuple.v[0],.entity=*col_id(q,r,2),
+                .language=(int)y-1,.src=(int)ci-1,.claim=col_i16(q,r,4)};
+        }
+        lp_vec_free(&tuple);
+    }
+    PQclear(q);
+    if (invalid){ lp_free(rows); st->path_error=1; return result; }
+    for (int r=0;r<n;r++) if (rows[r].src>=0) rows[result.n++]=rows[r];
+    if (result.n>1) lp_sort(rows,(size_t)result.n,sizeof *rows,lexical_order);
+    result.rows=rows;
+    return result;
+}
+
 /* Let the endpoint operator qualify the claim bit and requested end(s),
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
+typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER } EndpointMode;
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
-                                   const lp_id *goal, bool incoming, const lp_id *middle, size_t nmiddle){
+                                   const lp_id *goal, EndpointMode mode, const lp_id *objects, int nd){
     EndpointRows result={0};
-    if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
+    if ((!nk && !nd) || (st->witness_scoped && !st->nwitness_scope)) return result;
     if (!require_probes(st,1)) return result;
     const Firmware *fw=st->fw;
     int16_t claim=LP_KIND_CLAIM;
@@ -18,20 +73,31 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     arg_ids(&args,keys,(size_t)nk);
     arg_null(&args);
     arg_i16_array(&args,&claim,1);
-    arg_ids(&args,fw->id.refuse,(size_t)fw->nrefuse_predicate);
-    arg_i16(&args,incoming ? 2 : 3); /* reverse traversal starts at the object, navigation can start at either end */
-    if (middle) arg_ids(&args,middle,nmiddle);
+    const bool equiv=mode==EQUIVALENCES;
+    arg_ids(&args,fw->id.refuse,equiv ? 0 : (size_t)fw->nrefuse_predicate);
+    arg_i16(&args,mode==INCOMING ? 2 : 3);
+    if (equiv) arg_ids(&args,st->lexical.eq,(size_t)st->lexical.neq);
     else if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
-    arg_i64(&args,incoming ? 3 : 0);
+    arg_i64(&args,mode==INCOMING ? 3 : 0);
     if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
-    else if (goal || need_matches) arg_null(&args);
+    else if (goal || need_matches || nd) arg_null(&args);
     /* Witness filtering always requires the scoped overload. LAYER also
      * checks positive testimony on activity and lexical projection edges. */
     LpSqlId sql=goal ? (fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_CLAIMS_GOAL_EDGES) :
         (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
+    if (nd) {
+        lp_idmap *middle=lp_idmap_new();
+        if (st->lexical.has_gloss) lp_idmap_put(middle,&st->lexical.gloss,NULL);
+        for (int i=0;i<fw->ngloss_predicate;i++)
+            lp_idmap_put(middle,fw->id.gloss_rel+i,NULL);
+        arg_ids(&args,objects,(size_t)nd);
+        arg_ids(&args,lp_idmap_keys(middle),lp_idmap_count(middle));
+        lp_idmap_free(middle);
+        sql=LP_SQL_LAYER_ENDPOINTS;
+    }
     const int trace=lp_program_cli_times && st->trace_out;
     double started=trace ? now() : 0.0;
     PGresult *q=db_call(st->pg,sql,&args);
@@ -46,7 +112,7 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     #pragma omp parallel for schedule(static) reduction(|:invalid)
     for (int r=0;r<result.n;r++){
         int64_t ordinal=col_i64(q,r,0);
-        if (ordinal<1 || ordinal>nk || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
+        if (ordinal<1 || ordinal>nk+nd || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
             invalid=1; continue;
         }
         result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=-1,.claim=1,.stood=1,
@@ -67,38 +133,35 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
         size_t bytes=0;
         for (int i=0;i<result.n;i++) bytes+=(size_t)result.rows[i].path_len;
         fprintf(st->trace_out,"[TIME] endpoint_read keys=%d rows=%d path_bytes=%zu query=%.1fms decode=%.1fms order=%.1fms\n",
-                nk,result.n,bytes,(received-started)*1000,(decoded-received)*1000,(ordered-decoded)*1000);
+                nk+nd,result.n,bytes,(received-started)*1000,(decoded-received)*1000,(ordered-decoded)*1000);
     }
     return result;
 }
 
 EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
-    return endpoint_query(st,keys,nk,need_matches,NULL,false,NULL,0);
+    return endpoint_query(st,keys,nk,need_matches,NULL,BOTH_ENDS,NULL,0);
 }
 
 EndpointRows read_incoming_edges(State *st, const lp_idmap *labels){
     if (lp_idmap_count(labels)>INT_MAX) { st->path_error=1; return (EndpointRows){0}; }
-    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,true,NULL,0);
+    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,INCOMING,NULL,0);
+}
+
+EndpointRows read_equivalences(State *st,const lp_id *keys,int n){
+    if (!st->lexical.neq) return (EndpointRows){0};
+    return endpoint_query(st,keys,n,true,NULL,EQUIVALENCES,NULL,0);
 }
 
 /* The activity operator consumes descriptions whose object is a supported
  * operand. Intersect the relation and last-position postings in the same
  * probe. project_endpoints still checks the program's complete policy. */
-EndpointRows read_descriptions(State *st,const lp_id *keys,int n){
-    if (!n) return (EndpointRows){0};
-    lp_idmap *middle=lp_idmap_new();
-    if (st->lexical.has_gloss) lp_idmap_put(middle,&st->lexical.gloss,NULL);
-    for (int i=0;i<st->fw->ngloss_predicate;i++)
-        lp_idmap_put(middle,st->fw->id.gloss_rel+i,NULL);
-    EndpointRows result={0};
-    if (lp_idmap_count(middle))
-        result=endpoint_query(st,keys,n,true,NULL,true,lp_idmap_keys(middle),lp_idmap_count(middle));
-    lp_idmap_free(middle);
-    return result;
+EndpointRows read_layer_endpoints(State *st,const lp_id *keys,int n,const lp_id *objects,int nd,bool matches){
+    if (!st->lexical.has_gloss && !st->fw->ngloss_predicate) nd=0;
+    return endpoint_query(st,keys,n,matches,NULL,LAYER,objects,nd);
 }
 
 EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
-    return endpoint_query(st,keys,nk,false,goal,false,NULL,0);
+    return endpoint_query(st,keys,nk,false,goal,BOTH_ENDS,NULL,0);
 }
 
 void release_endpoint_rows(EndpointRows *rows){

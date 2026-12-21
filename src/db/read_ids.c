@@ -38,6 +38,9 @@ int tier_max(PGconn *pg,const lp_id *ids,int n){
  * export and managed consumers. The ordinal maps every duplicate occurrence
  * back to the caller; storage partition names never cross this boundary. */
 Hold *paths_of(PGconn *pg,const lp_id *ids,int n,int *nout){
+    return paths_into_reader(pg,NULL,ids,n,nout);
+}
+Hold *paths_into_reader(PGconn *pg,Reader *reader,const lp_id *ids,int n,int *nout){
     lp_vec(Hold) bag={0};Args args={0};
     for(int at=0;at<n;){
         int amount=n-at;if(amount>DB_ID_WINDOW)amount=DB_ID_WINDOW;
@@ -46,6 +49,7 @@ Hold *paths_of(PGconn *pg,const lp_id *ids,int n,int *nout){
         for(int row=0;row<PQntuples(rows);row++){
             Hold x={0};x.src=at+(int)col_i64(rows,row,0)-1;x.entity=*col_id(rows,row,1);
             x.tier=(int)col_i16(rows,row,2);x.path_len=PQgetlength(rows,row,3);
+            if(reader)reader_store_path(reader,&x.entity,col_path(rows,row,3),(uint64_t)col_i64(rows,row,4));
             x.path=malloc((size_t)(x.path_len?x.path_len:1));memcpy(x.path,PQgetvalue(rows,row,3),(size_t)x.path_len);
             x.claim=(uint8_t)col_is_claim(rows,row,4);lp_push(&bag,x);
         }
@@ -121,6 +125,11 @@ int coords_bounded(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has,ui
 
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,
                       lp_rating *out_r,int64_t *out_matches,uint8_t *has){
+    standings_into_reader(pg,NULL,ids,n,witnesses,nwitnesses,scoped,out_r,out_matches,has);
+}
+void standings_into_reader(PGconn *pg,Reader *reader,const lp_id *ids,int n,
+                           const lp_id *witnesses,int nwitnesses,int scoped,
+                           lp_rating *out_r,int64_t *out_matches,uint8_t *has){
     if(n<=0)return;
     lp_rating stock=lp_rating_stock();
     for(int i=0;i<n;i++){
@@ -141,8 +150,26 @@ void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,i
         size_t amount=total-begin;if(amount>DB_ID_WINDOW)amount=DB_ID_WINDOW;
         args_reset(&args);arg_ids(&args,lp_idmap_keys(wanted)+begin,amount);
         if(scoped)arg_ids(&args,witnesses,(size_t)nwitnesses);
-        PGresult *rows=db_call(pg,scoped?LP_SQL_STANDINGS_SCOPED:LP_SQL_STANDINGS,&args);
+        LpSqlId sql=scoped?LP_SQL_STANDINGS_SCOPED:LP_SQL_STANDINGS;
+        if(reader){
+            lp_vec(lp_id) missing={0};
+            for(size_t i=begin;i<begin+amount;i++){
+                const lp_id *id=lp_idmap_key(wanted,i);
+                if(reader_needs_path(reader,id))lp_push(&missing,*id);
+            }
+            if(missing.n){
+                if(!scoped)arg_null(&args);
+                arg_ids(&args,missing.v,missing.n);
+                sql=LP_SQL_BRIDGE_EVIDENCE;
+            }
+            lp_vec_free(&missing);
+        }
+        PGresult *rows=db_call(pg,sql,&args);
         for(int row=0;row<PQntuples(rows);row++){
+            if(sql==LP_SQL_BRIDGE_EVIDENCE && PQgetisnull(rows,row,0)){
+                reader_store_path(reader,col_id(rows,row,5),col_path(rows,row,6),(uint64_t)col_i64(rows,row,7));
+                continue;
+            }
             size_t at=begin+(size_t)col_i64(rows,row,0)-1;
             if(at>=total)continue;
             lp_rating r=col_rating(rows,row,1);

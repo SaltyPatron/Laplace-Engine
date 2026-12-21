@@ -863,7 +863,7 @@ void lp_program_shape_proposals(State *st,Prop *pp,int np){
         if (n>DB_ID_WINDOW) n=DB_ID_WINDOW;
         if (!require_probes(st,1)) break;
         int nh=0;
-        Hold *paths=paths_of(st->pg,lp_idmap_keys(keys)+at,(int)n,&nh);
+        Hold *paths=paths_into_reader(st->pg,st->rd,lp_idmap_keys(keys)+at,(int)n,&nh);
         st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
         Curve *curves=NULL;
         int measured=shape_measured(st,st->occ,st->nocc,NULL,paths,nh,&curves);

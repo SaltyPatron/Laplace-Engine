@@ -55,6 +55,25 @@ void reader_want(Reader *r,const lp_id *id){
     if(lp_tier0_codepoint(T0,id)>=0)return;
     ent(r,id,1);
 }
+/* A shape projection already has the exact path and mask. Use the same
+ * child arena as fetch(), preserving canonical Highway decompositions. */
+static void store_path(Reader *r,Ent *node,lp_path path,uint64_t mask){
+    node->mask=mask;
+    node->is_tuple=(mask & (UINT64_C(1)<<LP_KIND_TUPLE))!=0;
+    node->first=r->children.n;node->nv=path.n;node->state=1;
+    if(path.n>SIZE_MAX-r->children.n){fputs("reader: child arena overflow\n",stderr);exit(1);}
+    lp_vec_reserve(&r->children,r->children.n+path.n);
+    for(size_t i=0;i<path.n;i++)
+        lp_push(&r->children,((lp_realize_child){lp_path_id(path,i),lp_path_run(path,i),lp_path_said(path,i)}));
+}
+int reader_needs_path(Reader *r,const lp_id *id){
+    if(!r || r->blocked || lp_tier0_codepoint(T0,id)>=0 || lp_highway_contains(r->highway,id))return 0;
+    Ent *node=ent(r,id,0);
+    return !node || !node->state;
+}
+void reader_store_path(Reader *r,const lp_id *id,lp_path path,uint64_t mask){
+    if(reader_needs_path(r,id))store_path(r,ent(r,id,1),path,mask);
+}
 static size_t fetch(Reader *r){
     if (r->blocked) return 0;
     size_t begin=r->fetched,end=r->n;if(begin==end)return 0;r->fetched=end;
@@ -74,14 +93,7 @@ static size_t fetch(Reader *r){
         PGresult *rows=db_call(r->pg,LP_SQL_PHYSICALITY_BATCH,&args);r->trips++;
         for(int row=0;row<PQntuples(rows);row++){
             Ent *node=ent(r,col_id(rows,row,0),0);if(!node || node->state==1)continue;
-            uint64_t m0=(uint64_t)col_i64(rows,row,2);
-            node->mask=m0;
-            node->is_tuple=(m0 & (UINT64_C(1)<<LP_KIND_TUPLE))!=0;
-            lp_path path=col_path(rows,row,1);node->first=r->children.n;node->nv=path.n;node->state=1;
-            if(path.n>SIZE_MAX-r->children.n){fputs("reader: child arena overflow\n",stderr);exit(1);}
-            lp_vec_reserve(&r->children,r->children.n+path.n);
-            for(size_t i=0;i<path.n;i++)
-                lp_push(&r->children,((lp_realize_child){lp_path_id(path,i),lp_path_run(path,i),lp_path_said(path,i)}));
+            store_path(r,node,col_path(rows,row,1),(uint64_t)col_i64(rows,row,2));
         }
         PQclear(rows);at+=amount;
     }

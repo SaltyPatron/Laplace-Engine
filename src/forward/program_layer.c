@@ -211,7 +211,7 @@ static int operand_read(const State *st,const Cell *x){
 /* Scatter fresh reads back to their original force order. A predicate
  * posting may be owned by multiple occurrences, but each endpoint gets
  * the claim once. Recheck the same path filters in project_endpoints. */
-static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches,EndpointRows *described){
+static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
     int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
     size_t reuse=0;
@@ -225,22 +225,25 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
         for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) reuse++;
     }
-    EndpointRows wave=read_endpoints(st,fetch,nf,matches);
-    *described=read_descriptions(st,fetch+(n-nd),nd);
+    EndpointRows wave=read_layer_endpoints(st,fetch,nf,fetch+(n-nd),nd,matches);
     lp_free(fetch);
-    for (int r=0;r<wave.n;r++) wave.rows[r].src=slot[wave.rows[r].src];
-    for (int r=0;r<described->n;r++) described->rows[r].src=slot[n-nd+described->rows[r].src];
-    lp_free(slot);
-    size_t extra=reuse+(size_t)described->n;
-    if (!extra) return wave;
-    if (extra>(size_t)(INT_MAX-wave.n)) { st->path_error=1; return wave; }
-    wave.rows=lp_realloc(wave.rows,(wave.n+extra)*sizeof *wave.rows);
-    for (int r=0;r<described->n;r++){
-        Hold *hit=described->rows+r;
-        /* The complete predicate posting below already owns this binding. */
-        if (lp_match_predicate_runs(st,tuple_packed(endpoint_path(hit)),NULL,NULL,NULL)) continue;
-        wave.rows[wave.n++]=*hit;
+    int kept=0,described=0;
+    for (int r=0;r<wave.n;r++){
+        Hold hit=wave.rows[r];
+        if (hit.src>=nf) {
+            described++;
+            /* The complete predicate posting below already owns this binding. */
+            if (lp_match_predicate_runs(st,tuple_packed(endpoint_path(&hit)),NULL,NULL,NULL)) continue;
+            hit.src+=n-nd-nf;
+        }
+        hit.src=slot[hit.src];
+        wave.rows[kept++]=hit;
     }
+    lp_free(slot);
+    wave.n=kept;
+    if (!reuse && !described) return wave;
+    if (reuse>(size_t)(INT_MAX-wave.n)) { st->path_error=1; return wave; }
+    if (reuse) wave.rows=lp_realloc(wave.rows,(wave.n+reuse)*sizeof *wave.rows);
     for (int i=0;i<n;i++) if (partial[2*i]) {
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
         for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) {
@@ -251,7 +254,7 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
     if (wave.n>1) lp_sort(wave.rows,(size_t)wave.n,sizeof(Hold),hold_order);
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] layer indexed=%d predicate_only=%d descriptions=%d description_rows=%d reused_rows=%zu\n",
-            nf,n-nf-nd,nd,described->n,reuse);
+            nf,n-nf-nd,nd,described,reuse);
     return wave;
 }
 
@@ -318,8 +321,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-    EndpointRows described={0};
-    EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss,&described);
+    EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -556,7 +558,6 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
 
     release_endpoints(&batch);
     release_endpoint_rows(&wave);
-    release_endpoint_rows(&described);
     if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
     lp_vec_free(&descriptions);
 
@@ -640,171 +641,141 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         if (nc > 0) {
             const lp_id *synset_words_rel = (fw->nsense_predicate > 1) ? &fw->id.sense_rel[1] : NULL;
             const lp_id *synonym_rel = (fw->nsense_predicate > 3) ? &fw->id.sense_rel[3] : NULL;
-            for (int y = 0; y < st->nlang && require_probes(st,1); y++) {
-                double t_lx0 = now();
-                int nh_lx = 0;
-                Hold *hlx = holds_both_scoped(st->pg, ckeys, nc, &st->lang[y],
-                    st->witness_scope, st->nwitness_scope, st->witness_scoped, &nh_lx);
-                if (want_times && st->trace_out)
-                    fprintf(st->trace_out, "[TIME] layer[%d] lx_proj(nc=%d)=%.1fms nh=%d\n", round, nc, (now() - t_lx0) * 1000.0, nh_lx);
-                st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh_lx;
-                if (nh_lx > 0) {
-                    /* Intersect arity, concept ordinal and language ordinal
-                     * before requesting standings. Keep the exact lexical
-                     * identity even when a word has several readings. */
-                    typedef struct { lp_id word; int matched; } LexicalHit;
-                    LexicalHit *lex=lp_zalloc((size_t)nh_lx*sizeof *lex);
-                    #pragma omp parallel if(nh_lx>1)
-                    {
-                        Ids tuple={0};
-                        #pragma omp for schedule(static)
-                        for (int r=0;r<nh_lx;r++){
-                            int ci=hlx[r].src;
-                            if (ci<0 || ci>=nc) continue;
-                            lp_path path=lp_path_of(hlx[r].path,(size_t)hlx[r].path_len);
-                            if (lp_path_len(path)!=(size_t)st->lexical.np) continue;
-                            path_into(&tuple,path);
-                            if (!lp_id_eq(tuple.v+st->lexical.concept,ckeys+ci) ||
-                                !lp_id_eq(tuple.v+st->lexical.lang,st->lang+y)) continue;
-                            lex[r]=(LexicalHit){tuple.v[0],1};
-                        }
-                        lp_vec_free(&tuple);
-                    }
-                    size_t nmatch=0;
-                    for (int r=0;r<nh_lx;r++) nmatch+=lex[r].matched;
-                    if (nmatch>INT_MAX/3) {
-                        lp_free(lex); holds_free(hlx,nh_lx); st->path_error=1; break;
-                    }
-                    size_t n_cand_st=nmatch*3u;
-                    lp_id *st_ids = calloc(n_cand_st, sizeof(lp_id));
-                    lp_rating *st_rat = calloc(n_cand_st, sizeof(lp_rating));
-                    int64_t *st_mat = calloc(n_cand_st, sizeof(int64_t));
-                    uint8_t *st_has = calloc(n_cand_st, 1);
-                    long long *lx_uses = calloc((size_t)nh_lx, sizeof(long long));
-                    double *ci_tot_uses = calloc((size_t)nc, sizeof(double));
-                    int *ci_cnt = calloc((size_t)nc, sizeof(int));
-                    size_t at=0;
-                    for (int r=0;r<nh_lx;r++) if (lex[r].matched){
-                        int ci=hlx[r].src;
-                        lex[r].matched=(int)at+1;
-                        st_ids[at]=hlx[r].entity;
-                        lp_id w1[3]={lex[r].word,st->lexical.sense,hlx[r].entity};
-                        lp_id_compose(w1,3,st_ids+at+1);
-                        if (synset_words_rel){
-                            lp_id w2[3]={ckeys[ci],*synset_words_rel,hlx[r].entity};
-                            lp_id_compose(w2,3,st_ids+at+2);
-                        } else st_ids[at+2]=hlx[r].entity;
-                        ci_cnt[ci]++;
-                        at+=3;
-                    }
-                    if (at && require_probes(st,1)) {
-                        standings_of_ids(st->pg,st_ids,(int)at,
-                            st->witness_scope,st->nwitness_scope,st->witness_scoped,st_rat,st_mat,st_has);
-                        st->trips++; st->work.db_probes++;
-                    }
-                    if (st->lexical.has_usage) {
-                        for (int r=0;r<nh_lx;r++) if (lex[r].matched){
-                            lx_uses[r]=st_mat[lex[r].matched-1];
-                            if (lx_uses[r]>0) ci_tot_uses[hlx[r].src]+=(double)lx_uses[r];
-                        }
-                    }
-                    for (int r=0;r<nh_lx;r++){
-                        if (!lex[r].matched) continue;
-                        int ci=hlx[r].src;
-                        size_t base=(size_t)(lex[r].matched-1);
-                        const lp_id *word=&lex[r].word;
-                        if (lp_id_eq(word,&st->prompt) || lp_id_eq(word,&st->handle) ||
-                            lp_idmap_find(st->occurrence_keys,word)>=0) continue;
-                        int before_lx = fd->n;
-                        Cell *lx_c = cell(fd, word);
-                        int first_claim_lx = (!lx_c->has_r && !lx_c->routes[R_CLAIM] && !lx_c->routes[R_LAYER] && !lx_c->routes[R_SCAN] && !lx_c->routes[R_DISCOURSE]);
-                        int is_new_lx = (fd->n > before_lx);
-                        int single_anc_synonym = (round >= 1 && bit_count_and(&csup[ci], &LAYER_ANCHORS) < 2 &&
-                                                  (!synonym_rel || is_lateral_hop_rel(st, synonym_rel)));
-                        if (single_anc_synonym) {
-                            if (is_new_lx) fresh_n++;
-                            if (is_new_lx || first_claim_lx) lx_c->layer = round;
-                            if (!lx_c->has_r || !is_gloss_rel(st, &lx_c->rel)) lx_c->lateral_hop = 1;
-                        } else {
-                            if (is_new_lx) fresh_n++;
-                            if (is_new_lx || first_claim_lx) lx_c->layer = round;
-                            lx_c->lateral_hop = 0;
-                            cell_note_head(lx_c,&st->lexical.sense);
-                        }
-                        lx_c->inlang = 1;
-                        double share = ci_tot_uses[ci] > 0.0
-                            ? (((double)lx_uses[r] + 1.0) / (ci_tot_uses[ci] + (double)(ci_cnt[ci] > 0 ? ci_cnt[ci] : 1)))
-                            : (1.0 / (double)(ci_cnt[ci] > 0 ? ci_cnt[ci] : 1));
-                        double step_fo = lp_cond_series(single_anc_synonym ? fw->lambda : 1.0, lp_cond_series(cfo[ci], share));
-                        lx_c->force = lp_cond_parallel(lx_c->force, step_fo);
-                        if (lx_uses[r] > lx_c->best_uses) lx_c->best_uses = (int64_t)lx_uses[r];
-                        lx_c->routes[R_LAYER]++;
-                        if (is_new_lx || first_claim_lx || !single_anc_synonym || lx_c->lateral_hop) {
-                            Bits selected = csup[ci];
-                            bit_intersect(st->pool, &selected, &LAYER_ANCHORS);
-                            bit_union(st->pool, &lx_c->support, &selected);
-                        }
-                        if (!single_anc_synonym) {
-                            Bits cand_ds = cdsup[ci];
-                            bit_intersect(st->pool, &cand_ds, &LAYER_ANCHORS);
-                            int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
-                            int cur_da = bit_count_and(&lx_c->direct_support, &LAYER_ANCHORS);
-                            if (new_da > cur_da || cur_da == 0) lx_c->direct_support = cand_ds;
-                        }
-                        int has_best = cchr[ci];
-                        lp_rating best_r = ccr[ci];
-                        lp_id best_cid = (cchr[ci] && !lp_id_eq(&ccid[ci], &(lp_id){{0}}))
-                            ? ccid[ci]
-                            : ((hlx[r].claim && hlx[r].stood) ? hlx[r].entity : (lp_id){{0}});
-                        double lx_step_c = cccf[ci];
-                        double row_hc = 0.0;
-                        int row_has = 0;
-                        for (size_t v = 0; v < 3u; v++) {
-                            size_t si = base + v;
-                            if (!st_has[si]) continue;
-                            if (v > 0 && lp_id_eq(&st_ids[si], &st_ids[base])) continue;
-                            double vc = lp_confidence(&st_rat[si], fw->k);
-                            row_hc = row_has ? lp_cond_parallel(row_hc, vc) : vc;
-                            row_has = 1;
-                            if (!has_best || vc > lp_confidence(&best_r, fw->k) || lp_id_eq(&best_cid, &(lp_id){{0}})) {
-                                if (!has_best || vc > lp_confidence(&best_r, fw->k)) best_r = st_rat[si];
-                                best_cid = st_ids[si];
-                                has_best = 1;
-                            }
-                        }
-                        if (row_has) {
-                            lx_step_c = cccf[ci] > 0.0 ? lp_cond_series(cccf[ci], row_hc) : row_hc;
-                        } else if (hlx[r].claim && hlx[r].stood) {
-                            double hc = lp_confidence(&hlx[r].r, fw->k);
-                            lx_step_c = cccf[ci] > 0.0 ? lp_cond_series(cccf[ci], hc) : hc;
-                            if (!has_best || hc > lp_confidence(&best_r, fw->k) || lp_id_eq(&best_cid, &(lp_id){{0}})) {
-                                if (!has_best || hc > lp_confidence(&best_r, fw->k)) best_r = hlx[r].r;
-                                best_cid = hlx[r].entity;
-                                has_best = 1;
-                            }
-                        }
-                        /* Only the target's own attested sense licenses the
-                         * surface. Concept membership or a route rating alone
-                         * cannot supply an answer claim. */
-                        const Cell *origin = cell_find(fd, &ckeys[ci]);
-                        size_t target = base + 1u;
-                        lp_id terminal[3] = {*word, st->lexical.sense, hlx[r].entity};
-                        if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
-                            st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
-                            !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
-                            head_read(fw, terminal, 3) && !internal_head(st, &terminal[1]))
-                            project_evidence(st, NULL, lx_c, origin, st_ids[target], hlx[r].entity,
-                                             lp_confidence(&st_rat[target], fw->k));
-                        if (has_best && (!lx_c->has_r || lx_step_c > lx_c->chain_conf)) {
-                            lx_c->r = best_r; lx_c->has_r = 1; lx_c->via = ckeys[ci]; lx_c->rel = st->lexical.sense; lx_c->claim_id = best_cid;
-                        }
-                        if (lx_step_c > lx_c->chain_conf) lx_c->chain_conf = lx_step_c;
-                    }
-                    lp_free(lex);
-                    free(st_ids); free(st_rat); free(st_mat); free(st_has); free(lx_uses); free(ci_tot_uses); free(ci_cnt);
+            double t_lx0=now();
+            LexicalRows batch_lx=read_lexical_rows(st,ckeys,nc);
+            LexicalRow *hlx=batch_lx.rows;
+            int n=batch_lx.n;
+            if (want_times && st->trace_out)
+                fprintf(st->trace_out,"[TIME] layer[%d] lx_proj(nc=%d languages=%d)=%.1fms matched=%d\n",
+                        round,nc,st->nlang,(now()-t_lx0)*1000.0,n);
+            if (n>INT_MAX/3) { st->path_error=1; n=0; }
+            if (n && require_probes(st,1)) {
+                /* The three standings for every binding share the same
+                 * scope. Resolve distinct claim IDs once for all languages. */
+                size_t count=3u*(size_t)n;
+                lp_id *st_ids=lp_alloc(count*sizeof *st_ids);
+                lp_rating *st_rat=lp_alloc(count*sizeof *st_rat);
+                int64_t *st_mat=lp_alloc(count*sizeof *st_mat);
+                uint8_t *st_has=lp_alloc(count);
+                for (int r=0;r<n;r++){
+                    size_t at=(size_t)r*3;
+                    st_ids[at]=hlx[r].entity;
+                    lp_id w1[3]={hlx[r].word,st->lexical.sense,hlx[r].entity};
+                    lp_id_compose(w1,3,st_ids+at+1);
+                    if (synset_words_rel){
+                        lp_id w2[3]={ckeys[hlx[r].src],*synset_words_rel,hlx[r].entity};
+                        lp_id_compose(w2,3,st_ids+at+2);
+                    } else st_ids[at+2]=hlx[r].entity;
                 }
-                holds_free(hlx, nh_lx);
+                standings_of_ids(st->pg,st_ids,(int)count,st->witness_scope,st->nwitness_scope,
+                                 st->witness_scoped,st_rat,st_mat,st_has);
+                st->trips++; st->work.db_probes++;
+                /* Preserve per-language usage denominators and the former
+                 * language/holder order for deterministic accumulation. */
+                double *ci_tot_uses=lp_zalloc((size_t)nc*sizeof *ci_tot_uses);
+                int *ci_cnt=lp_zalloc((size_t)nc*sizeof *ci_cnt);
+                int start=0,end=0;
+                for (int r=0;r<n;r++){
+                    if (r==end) {
+                        for (;start<r;start++) {
+                            ci_cnt[hlx[start].src]=0;
+                            ci_tot_uses[hlx[start].src]=0.0;
+                        }
+                        while (end<n && hlx[end].language==hlx[r].language){
+                            int ci=hlx[end].src;
+                            ci_cnt[ci]++;
+                            if (st->lexical.has_usage && st_mat[3*end]>0)
+                                ci_tot_uses[ci]+=(double)st_mat[3*end];
+                            end++;
+                        }
+                    }
+                    int ci=hlx[r].src;
+                    size_t base=(size_t)r*3;
+                    int64_t uses=st->lexical.has_usage ? st_mat[base] : 0;
+                    const lp_id *word=&hlx[r].word;
+                    if (lp_id_eq(word,&st->prompt) || lp_id_eq(word,&st->handle) ||
+                        lp_idmap_find(st->occurrence_keys,word)>=0) continue;
+                    int before_lx = fd->n;
+                    Cell *lx_c = cell(fd, word);
+                    int first_claim_lx = (!lx_c->has_r && !lx_c->routes[R_CLAIM] && !lx_c->routes[R_LAYER] && !lx_c->routes[R_SCAN] && !lx_c->routes[R_DISCOURSE]);
+                    int is_new_lx = (fd->n > before_lx);
+                    int single_anc_synonym = (round >= 1 && bit_count_and(&csup[ci], &LAYER_ANCHORS) < 2 &&
+                                              (!synonym_rel || is_lateral_hop_rel(st, synonym_rel)));
+                    if (single_anc_synonym) {
+                        if (is_new_lx) fresh_n++;
+                        if (is_new_lx || first_claim_lx) lx_c->layer = round;
+                        if (!lx_c->has_r || !is_gloss_rel(st, &lx_c->rel)) lx_c->lateral_hop = 1;
+                    } else {
+                        if (is_new_lx) fresh_n++;
+                        if (is_new_lx || first_claim_lx) lx_c->layer = round;
+                        lx_c->lateral_hop = 0;
+                        cell_note_head(lx_c,&st->lexical.sense);
+                    }
+                    lx_c->inlang = 1;
+                    double share = ci_tot_uses[ci] > 0.0
+                        ? (((double)uses + 1.0) / (ci_tot_uses[ci] + (double)(ci_cnt[ci] > 0 ? ci_cnt[ci] : 1)))
+                        : (1.0 / (double)(ci_cnt[ci] > 0 ? ci_cnt[ci] : 1));
+                    double step_fo = lp_cond_series(single_anc_synonym ? fw->lambda : 1.0, lp_cond_series(cfo[ci], share));
+                    lx_c->force = lp_cond_parallel(lx_c->force, step_fo);
+                    if (uses > lx_c->best_uses) lx_c->best_uses = (int64_t)uses;
+                    lx_c->routes[R_LAYER]++;
+                    if (is_new_lx || first_claim_lx || !single_anc_synonym || lx_c->lateral_hop) {
+                        Bits selected = csup[ci];
+                        bit_intersect(st->pool, &selected, &LAYER_ANCHORS);
+                        bit_union(st->pool, &lx_c->support, &selected);
+                    }
+                    if (!single_anc_synonym) {
+                        Bits cand_ds = cdsup[ci];
+                        bit_intersect(st->pool, &cand_ds, &LAYER_ANCHORS);
+                        int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
+                        int cur_da = bit_count_and(&lx_c->direct_support, &LAYER_ANCHORS);
+                        if (new_da > cur_da || cur_da == 0) lx_c->direct_support = cand_ds;
+                    }
+                    int has_best = cchr[ci];
+                    lp_rating best_r = ccr[ci];
+                    lp_id best_cid = (cchr[ci] && !lp_id_eq(&ccid[ci], &(lp_id){{0}}))
+                        ? ccid[ci]
+                        : ((hlx[r].claim && st_has[base]) ? hlx[r].entity : (lp_id){{0}});
+                    double lx_step_c = cccf[ci];
+                    double row_hc = 0.0;
+                    int row_has = 0;
+                    for (size_t v = 0; v < 3u; v++) {
+                        size_t si = base + v;
+                        if (!st_has[si]) continue;
+                        if (v > 0 && lp_id_eq(&st_ids[si], &st_ids[base])) continue;
+                        double vc = lp_confidence(&st_rat[si], fw->k);
+                        row_hc = row_has ? lp_cond_parallel(row_hc, vc) : vc;
+                        row_has = 1;
+                        if (!has_best || vc > lp_confidence(&best_r, fw->k) || lp_id_eq(&best_cid, &(lp_id){{0}})) {
+                            if (!has_best || vc > lp_confidence(&best_r, fw->k)) best_r = st_rat[si];
+                            best_cid = st_ids[si];
+                            has_best = 1;
+                        }
+                    }
+                    if (row_has) {
+                        lx_step_c = cccf[ci] > 0.0 ? lp_cond_series(cccf[ci], row_hc) : row_hc;
+                    }
+                    /* Only the target's own attested sense licenses the
+                     * surface. Concept membership or a route rating alone
+                     * cannot supply an answer claim. */
+                    const Cell *origin = cell_find(fd, &ckeys[ci]);
+                    size_t target = base + 1u;
+                    lp_id terminal[3] = {*word, st->lexical.sense, hlx[r].entity};
+                    if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
+                        st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
+                        !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
+                        head_read(fw, terminal, 3) && !internal_head(st, &terminal[1]))
+                        project_evidence(st, NULL, lx_c, origin, st_ids[target], hlx[r].entity,
+                                         lp_confidence(&st_rat[target], fw->k));
+                    if (has_best && (!lx_c->has_r || lx_step_c > lx_c->chain_conf)) {
+                        lx_c->r = best_r; lx_c->has_r = 1; lx_c->via = ckeys[ci]; lx_c->rel = st->lexical.sense; lx_c->claim_id = best_cid;
+                    }
+                    if (lx_step_c > lx_c->chain_conf) lx_c->chain_conf = lx_step_c;
+                }
+                lp_free(st_ids); lp_free(st_rat); lp_free(st_mat); lp_free(st_has);
+                lp_free(ci_tot_uses); lp_free(ci_cnt);
             }
+            lp_free(hlx);
         }
         lp_idmap_free(concepts);
         free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(ccid); free(cchr);

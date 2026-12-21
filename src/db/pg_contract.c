@@ -513,6 +513,8 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
         }
     }
 
+    const int timed = os_config()->times;
+    double started = timed ? now() : 0.0;
     PGresult *r = PQexecPrepared(pg, stmt_name, n, vals, lens, fmts, 1);
     db_traffic_count_command();
     ExecStatusType est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
@@ -535,6 +537,9 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
         return NULL;
     }
     count_data_result(st,r);
+    if (timed && est == PGRES_TUPLES_OK)
+        fprintf(stderr,"[TIME] probe=%" PRIu64 " contract=%s rows=%d elapsed=%.3fms\n",
+                st->reads.probes, SQL_META[id].name, PQntuples(r), (now()-started)*1000.0);
     return r;
 }
 

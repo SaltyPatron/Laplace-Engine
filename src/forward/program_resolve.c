@@ -1,5 +1,5 @@
 /* Forward stage RESOLVE: salience, UPOS mask roles, polarity, multi-tier spans, and language resolution. */
-#include "program_internal.h"
+#include "program_endpoints.h"
 #include <unicode/uchar.h>
 
 static void init_content_positions(State *st){
@@ -732,14 +732,13 @@ void resolve_prompt_langs(State *st, Field *fd){
     }
     if (!ns) { lp_free(sense_ids); lp_free(sense); return; }
 
-    reader_prefetch_direct(st->rd, sense_ids, (size_t)ns);
     lp_id *parts=lp_alloc((size_t)lx->np*sizeof *parts);
 
     if (ns > 0 && st->pg && require_probes(st,1)) {
         lp_rating *lex_r = calloc((size_t)ns, sizeof(lp_rating));
         int64_t *lex_m = calloc((size_t)ns, sizeof(int64_t));
         uint8_t *lex_has = calloc((size_t)ns, 1);
-        standings_of_ids(st->pg, sense_ids, ns,
+        standings_into_reader(st->pg, st->rd, sense_ids, ns,
             st->witness_scope, st->nwitness_scope, st->witness_scoped, lex_r, lex_m, lex_has);
         st->trips++; st->work.db_probes++;
         for (int i = 0; i < ns; i++) {
@@ -765,6 +764,8 @@ void resolve_prompt_langs(State *st, Field *fd){
         }
         free(lex_r); free(lex_m); free(lex_has);
     }
+    /* Resolve ROM entries locally and group any missing paths in one read. */
+    reader_prefetch_direct(st->rd, sense_ids, (size_t)ns);
     if (lx->has_usage && ns > 0 && st->pg) {
         typedef struct { double tot; int cnt; } LemmaUsage;
         lp_idmap *lu = lp_idmap_sized(sizeof(LemmaUsage));
@@ -837,17 +838,19 @@ void resolve_prompt_langs(State *st, Field *fd){
 
     if (st->nlang > 0 && lx->neq > 0 && st->pg) {
         int base_nl = st->nlang;
+        /* A firmware equivalence is an interior predicate on a witnessed
+         * claim. Intersect all the declared heads with the original language
+         * endpoints once. Retain declaration order when appending aliases. */
+        EndpointRows aliases=read_equivalences(st,st->lang,base_nl);
+        Hold *eh=aliases.rows;
+        if (!st->fw->fan && aliases.n>1) lp_sort(eh,(size_t)aliases.n,sizeof *eh,hold_order);
+        Ids eq_pts = { 0 };
         for (int k = 0; k < lx->neq; k++) {
-            if (!require_probes(st,1)) break;
-            int neq_h = 0;
-            Hold *eh = holds_both_scoped(st->pg, st->lang, base_nl, &lx->eq[k],
-                st->witness_scope, st->nwitness_scope, st->witness_scoped, &neq_h);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)neq_h;
-            Ids eq_pts = { 0 };
-            for (int r = 0; r < neq_h; r++) {
+            for (int r = 0; r < aliases.n; r++) {
                 int s_ = eh[r].src;
-                if (s_ < 0 || s_ >= base_nl || !eh[r].claim || !eh[r].stood) continue;
-                path_into(&eq_pts, lp_path_of(eh[r].path, (size_t)eh[r].path_len));
+                lp_path path=endpoint_path(eh+r);
+                if (!lp_path_middle_any(path,lx->eq+k,1)) continue;
+                path_into(&eq_pts,path);
                 int o = lp_tuple_other(eq_pts.v, eq_pts.n, &st->lang[s_]);
                 if (o < 0) continue;
                 int dup = 0;
@@ -857,9 +860,9 @@ void resolve_prompt_langs(State *st, Field *fd){
                     st->lang[st->nlang++] = eq_pts.v[o];
                 }
             }
-            lp_vec_free(&eq_pts);
-            holds_free(eh, neq_h);
         }
+        lp_vec_free(&eq_pts);
+        release_endpoint_rows(&aliases);
     }
 
     for (int i = 0; i < ns; i++) {
