@@ -723,10 +723,9 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     db_tx(writer.series,LP_SQL_TX_COMMIT);
     int maintenance_failed=0;
     if(stats && (stats->ent_rows || stats->phy_rows || admitted)){
-        /* PostgreSQL autovacuum never auto-analyzes partitioned parent tables.
-         * Refresh only parent tables that have never been analyzed or grew by
-         * >= max(100k, 5% of current tuples), running needed ANALYZEs in parallel
-         * so small ingests on a 290M-row substrate pay zero 41s ANALYZE tax. */
+        /* Partition growth does not predict the selectivity of a new
+         * witness. Refresh that column after its first publication even
+         * when the parent does not yet need full statistics. */
         Args aa={0};
         arg_i64(&aa,(int64_t)stats->ent_rows);
         arg_i64(&aa,(int64_t)stats->phy_rows);
@@ -739,15 +738,20 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
             maintenance_failed=1;
         }else{
             LpSqlId jobs[4]; int njobs=0;
+            int new_distribution=writer.witness_changed && admitted>0;
             for(int r=0;r<PQntuples(aq) && njobs<4;r++){
                 if(PQgetisnull(aq,r,0))continue;
                 const char *rel=col_str(aq,r,0);
                 if(!strcmp(rel,"entity"))jobs[njobs++]=LP_SQL_ANALYZE_ENTITY;
                 else if(!strcmp(rel,"physicality"))jobs[njobs++]=LP_SQL_ANALYZE_PHYSICALITY;
-                else if(!strcmp(rel,"attestation"))jobs[njobs++]=LP_SQL_ANALYZE_ATTESTATION;
+                else if(!strcmp(rel,"attestation")){
+                    jobs[njobs++]=LP_SQL_ANALYZE_ATTESTATION;
+                    new_distribution=0;
+                }
                 else if(!strcmp(rel,"consensus"))jobs[njobs++]=LP_SQL_ANALYZE_CONSENSUS;
             }
             PQclear(aq);
+            if(new_distribution)jobs[njobs++]=LP_SQL_ANALYZE_WITNESS;
             if(njobs>0){
                 int a_lanes=njobs<writer.ncopy?njobs:writer.ncopy;
                 if(a_lanes<1)a_lanes=1;

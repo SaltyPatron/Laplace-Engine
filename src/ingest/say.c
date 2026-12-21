@@ -233,8 +233,13 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     const Dis *m = record_value_meaning(s, y); if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], y); continue; }      /* the element's name is markup: what it means, or no claim */
                     said_as(k, m, y, S, v); continue; }
                 if (record_selector_code(s->att[a].name[z])->special == SELECT_SELF) {                       /* its own text, as its own name means it */
-                    if (y->kind != S_TEXT || record_value_empty(s, y)) continue; Ref v = record_text(y->val, y->vlen); if (!memcmp(&v.id, &S.id, 16)) continue;    /* the text the thing is named by: the thing, said already */
-                    const Dis *m = record_value_meaning(s, x); if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], x); continue; }
+                    if (y->kind != S_TEXT || record_value_empty(s, y)) continue;
+                    Ref v = record_text(y->val, y->vlen);
+                    const Dis *m = record_value_meaning(s, x);
+                    /* Identity alone adds nothing, but [S, relation, S] is
+                     * explicit testimony even when both handles coincide. */
+                    if ((!m || m->what != 1) && lp_id_eq(&v.id, &S.id)) continue;
+                    if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], x); continue; }
                     said_as(k, m, x, S, v); continue; }
                 if (!y->nlen || y->kind == S_TEXT || !record_field_matches(y, s->att[a].name[z])) continue;
                 if (!s->att[a].of[0] && record_names_identity(k,t,(int32_t)g,y,!strchr(s->att[a].name[z],'*'))) continue;

@@ -287,6 +287,7 @@ LP_SQL(ANALYZE_SUBSTRATE, 0,
 LP_SQL(ANALYZE_ENTITY, 0, "ANALYZE @extschema@.entity")
 LP_SQL(ANALYZE_PHYSICALITY, 0, "ANALYZE @extschema@.physicality")
 LP_SQL(ANALYZE_ATTESTATION, 0, "ANALYZE @extschema@.attestation")
+LP_SQL(ANALYZE_WITNESS, 0, "ANALYZE @extschema@.attestation (witness)")
 LP_SQL(ANALYZE_CONSENSUS, 0, "ANALYZE @extschema@.consensus")
 LP_SQL(SUBSTRATE_ANALYZE_NEEDED, 3,
     "SELECT p.relname"

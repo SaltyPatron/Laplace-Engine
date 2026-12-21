@@ -668,6 +668,14 @@ void say_program_hash(const Recipe *recipe, uint8_t out[32]){
     blake3_hasher hash; blake3_hasher_init(&hash);
     static const char version[]="laplace-source-interpretation-v4";
     blake3_hasher_update(&hash,version,sizeof version-1); blake3_hasher_update(&hash,out,32);
+    /* Invalidate stored readings only for programs that attest their own
+     * text. Other selectors have unchanged interpretation. */
+    for(size_t i=0;say && i<say->natt_names;i++) {
+        if(strcmp(say->att_names[i],".")) continue;
+        static const char self_relation[]="named-self-relation-v1";
+        blake3_hasher_update(&hash,self_relation,sizeof self_relation-1);
+        break;
+    }
     blake3_hasher_finalize(&hash,out,32);
 }
 
