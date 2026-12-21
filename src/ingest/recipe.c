@@ -684,6 +684,20 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
             fprintf(stderr, "source %s repeats name or alias %s\n", sources[i].name, name); exit(2);
         }
     }
+    /* Status, prerequisite checks and withdrawal resolve a source by the
+     * first constituent of its trunk. A shared upstream lineage belongs
+     * in lineage, never in two indistinguishable source selectors. */
+    for (int i=0;i<nsources;i++) {
+        const char *record=source_called(sources+i);
+        if (!record) continue;
+        for (int j=0;j<i;j++) {
+            const char *prior=source_called(sources+j);
+            if (prior && !strcmp(record,prior)) {
+                fprintf(stderr,"source record '%s' is shared by %s and %s\n",record,sources[j].name,sources[i].name);
+                exit(2);
+            }
+        }
+    }
     recipe_dependencies(r,(size_t)n);
     if (metadata == 2) {
         free(sources); sources = saved_sources; nsources = saved_nsources;

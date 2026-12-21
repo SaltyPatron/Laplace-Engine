@@ -27,6 +27,19 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
     recipes = Path(scratch) / "recipes"
     shutil.copytree(root / "recipes", recipes)
     env["LAPLACE_RECIPES"] = str(recipes)
+    # A documentation trunk cannot prove treebank admission. The same
+    # record selector is also used for prerequisites and withdrawal.
+    source = recipes / "universal-dependencies" / "source"
+    original = source.read_text(encoding="utf-8")
+    catalogue = json.loads(run("sources", "--catalog"))["sources"]
+    witnesses = {item["name"]: item["witness"] for item in catalogue}
+    docs = witnesses["universal-dependencies-documentation"]
+    trees = witnesses["universal-dependencies"]
+    assert trees != docs
+    source.write_text(original.replace("witness " + trees, "witness " + docs), encoding="utf-8")
+    run("sources", "--catalog", expected=2)
+    run("ingest", "--list-sources", expected=2)
+    source.write_text(original, encoding="utf-8")
     fw = Path(scratch) / "query.firmware"
     for op in ("hop", "translate"):
         def fan(source):
