@@ -7,7 +7,7 @@ class AcademicCurated
 root $LAPLACE_DATA/PropBank/propbank-*/frames
 # Measured when it was loaded: 1,146,056 compositions from 30 MB, at 750 bytes each with their indexes and standings.
 room 29
-# The selected release excludes these malformed XML files (Laplace recipes/propbank/3.4/propbank.source.json):
-# check.xml line 304 closes <arg> with </rel>; rend.xml line 38 has an unquoted src attribute.
-except */frames/check.xml */frames/rend.xml
+# propbank/propbank-frames c66e0cc, lines 304 and 38 respectively.
+erratum check.xml 0f1c8f2448b21cc46df759f704330184 <arg type="ARG1" start="4" end="4">in</rel>|<arg type="ARG1" start="4" end="4">in</arg>
+erratum rend.xml fb60add9734ad5066cf0ee6401ee6f0a src=COCA Corpus, Biblical reference>|src="COCA Corpus, Biblical reference">
 after unicode iso-639

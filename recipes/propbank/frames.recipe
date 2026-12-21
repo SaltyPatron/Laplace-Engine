@@ -40,7 +40,8 @@ type alias.pos upos vocabulary propbank-pos
 type argalias.pos upos vocabulary propbank-pos
 content id lemma name descr f n resource rolelink alias argalias type text arg rel slots slot head dep token.pos token mapping source target
 # bookkeeping, read by nothing: which releases a roleset is in use in, a link's version, confidence and how it was made
-omit usagenotes inuse version confidence src start end relloc note
+omit usagenotes inuse version confidence lexlink.src start end relloc note
+content example.src
 
 # What each part a claim is made of means (Laplace-Engine#32), in the words of PropBank's frameset.dtd, never an
 # element's or an attribute's name:
@@ -101,7 +102,12 @@ attest mapping source target
 attest role descr f n
 attest rolelink class .
 attest lexlink class
-attest example name
+# Preserve the publisher's example attribution as supplied. It may be a
+# roleset reference or a free-form citation, independently of lexlink.src.
+relation "example source" example.src
+relation "usage example" example
+holds roleset example
+attest example name src
 attest arg f
 relate arg type to arg
 attest rel .

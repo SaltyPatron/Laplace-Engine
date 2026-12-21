@@ -2,6 +2,7 @@
 #include "engine.h"
 #include "structure_internal.h"
 #include "zip_input.h"
+#include "source_errata.h"
 #include "laplace/os.h"
 #include <tree_sitter/api.h>
 #include <omp.h>
@@ -232,9 +233,17 @@ void ev_push(Events *e, const Event *x){                         /* by address: 
 }
 
 /* ---- one file */
-typedef struct { FILE *plain; ZipStream *zip; gzFile compressed; const InputDecoder *decoder; void *decoded; File *file; const char *path; int failed; } RecipeInput;
+typedef struct { FILE *plain; ZipStream *zip; gzFile compressed; const InputDecoder *decoder; void *decoded; File *file; const char *path; int failed;
+                 uint8_t *corrected; size_t position, length; } RecipeInput;
 static size_t recipe_input_read(void *context, uint8_t *out, size_t capacity){
     RecipeInput *input = context; size_t n;
+    if (input->corrected) {
+        n=input->length-input->position;
+        if (n>capacity) n=capacity;
+        if (n) memcpy(out,input->corrected+input->position,n);
+        input->position+=n;
+        return n;
+    }
     if (input->zip) n = zip_stream_read(input->zip, out, capacity);
     else if (input->decoded) n = input->decoder->read(input->decoded, out, capacity);
     else if (input->compressed) {
@@ -248,6 +257,7 @@ static size_t recipe_input_read(void *context, uint8_t *out, size_t capacity){
 }
 static int recipe_input_error(void *context){
     RecipeInput *input = context;
+    if (input->corrected) return input->failed;
     if (input->zip) input->failed = zip_stream_error(input->zip);
     else if (input->decoded) { if (input->decoder->error(input->decoded)) input->failed = 1; }
     else if (input->compressed) {
@@ -260,6 +270,11 @@ static int recipe_input_error(void *context){
 }
 static int open_recipe_reader(const Recipe *r, const char *path, File *f, RecipeInput *reader){
     memset(reader, 0, sizeof *reader); reader->file = f; reader->path = path;
+    const SourceErratum *edit=f ? source_erratum(f) : NULL;
+    if (edit) {
+        reader->corrected=source_correct_input(edit,f,&reader->length);
+        return reader->corrected != NULL;
+    }
     size_t length = strlen(path);
     if (f && f->zip) {
         reader->zip = zip_stream_open(f->zip);
@@ -279,6 +294,10 @@ static int open_recipe_reader(const Recipe *r, const char *path, File *f, Recipe
     return reader->plain != NULL;
 }
 static int close_recipe_reader(RecipeInput *reader){
+    if (reader->corrected) {
+        free(reader->corrected);
+        return !reader->failed && reader->position==reader->length;
+    }
     if (reader->zip) { if (!zip_stream_close(reader->zip)) reader->failed = 1; }
     else if (reader->decoded) { if (reader->decoder->error(reader->decoded)) reader->failed = 1; reader->decoder->close(reader->decoded); }
     else if (reader->compressed) { if (gzclose(reader->compressed) != Z_OK) reader->failed = 1; }
@@ -331,7 +350,13 @@ static void named_for(const char *name, const char *path, const uint8_t *src, si
 /* A file read for the highway: what its recipe says of its types (laplace highway). */
 void highway_file(Ctx *c, File *f, Hw *hw){
     const Recipe *r = f->recipe;
-    size_t n; uint8_t *src0 = read_recipe_input(r, f->path, &n); if (!src0) { perror(f->path); return; } uint8_t *src = src0;
+    const SourceErratum *edit=source_erratum(f);
+    size_t n; uint8_t *src0 = edit ? source_correct_input(edit,f,&n) : read_recipe_input(r, f->path, &n);
+    if (!src0) {
+        if (f->read_error) { fprintf(stderr,"%s: %s\n",f->path,f->read_error); exit(2); }
+        perror(f->path); return;
+    }
+    uint8_t *src = src0;
     if (r && r->input_frame.width) f->at = r->input_frame.width;
     if (n >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF) { src += 3; n -= 3; }
     char w[512]; named_for(r->witness[0] ? r->witness : r->name, f->path, src, n, w, sizeof w); f->witness = text_ref(c, (const uint8_t *)w, strlen(w));
@@ -356,7 +381,11 @@ static void decompose_input(Ctx *c, File *f){
             file_read_failed(f,"streaming records require declared source and lineage without witness templates"); return;
         }
         RecipeInput reader;
-        if (!open_recipe_reader(r, f->path, f, &reader)) { perror(f->path); file_read_failed(f,"input open failed"); return; }
+        f->bytes=0;
+        if (!open_recipe_reader(r, f->path, f, &reader)) {
+            if (!f->read_error) { perror(f->path); file_read_failed(f,"input open failed"); }
+            return;
+        }
         char w[512], l[512];
         named_for(witness_tpl, f->path, NULL, 0, w, sizeof w);
         f->witness = text_ref(c, (const uint8_t *)w, strlen(w)); f->trunk = f->witness;
@@ -365,15 +394,20 @@ static void decompose_input(Ctx *c, File *f){
             if (l[0]) { f->lineage = text_ref(c, (const uint8_t *)l, strlen(l)); f->has_lineage = 1; }
         }
         SInput input = {.context=&reader, .read=recipe_input_read, .error=recipe_input_error};
-        f->bytes = 0;
         if (r->native) r->native->input(r, f, &input); else attest_input(r, f, &input);
         if (!close_recipe_reader(&reader)) file_read_failed(f,"input did not close cleanly");
         if (!f->read_error) f->exact = 1;
         return;
     }
-    size_t n; uint8_t *src0 = read_recipe_input(r, f->path, &n); if (!src0) { perror(f->path); file_read_failed(f,"input read failed"); return; }
+    const SourceErratum *edit=source_erratum(f);
+    size_t n; uint8_t *src0 = edit ? source_correct_input(edit,f,&n) : read_recipe_input(r, f->path, &n);
+    if (!src0) {
+        if (!f->read_error) { perror(f->path); file_read_failed(f,"input read failed"); }
+        return;
+    }
     if (r && r->input_frame.width) f->at = r->input_frame.width;
-    f->bytes = (uint64_t)n + (r ? r->input_frame.width : 0); decompose_bytes(c, f, src0, n, 1);
+    if (!edit) f->bytes = (uint64_t)n + (r ? r->input_frame.width : 0);
+    decompose_bytes(c, f, src0, n, 1);
     if (f->recipe && f->recipe->curated) {
         if (!f->read_error) f->exact = 1;
         free(src0);

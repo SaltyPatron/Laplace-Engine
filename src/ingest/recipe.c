@@ -55,6 +55,7 @@
 #include "engine.h"
 #include "structure.h"
 #include "recipe_pair.h"
+#include "source_errata.h"
 #include "laplace/os.h"
 #include <tree_sitter/api.h>
 #include <omp.h>
@@ -413,6 +414,12 @@ static int source_parse(const char *path, Source *s, int metadata){
         else if (!strcmp(tok, "held")) rest_of(s->held, sizeof s->held);
         else if (!strcmp(tok, "called")) { char *v = strtok(NULL, "\r\n"); while (v && (*v == ' ' || *v == '\t')) v++; if (v) snprintf(s->called, sizeof s->called, "%s", v); }
         else if (!strcmp(tok, "after")) while ((tok = strtok(NULL, " \t\r\n")) && s->nafter < 16) snprintf(s->after[s->nafter++], 64, "%s", tok);
+        else if (!strcmp(tok,"erratum")) {
+            if (!source_add_erratum(s,strtok(NULL,"\r\n"))) {
+                fprintf(stderr,"%s: expected a unique erratum FILE BLAKE3-128 ORIGINAL|REPLACEMENT\n",path);
+                fclose(f); return 0;
+            }
+        }
         else if (!strcmp(tok, "except")) while ((tok = strtok(NULL, " \t\r\n")) && s->nexcept < 64) snprintf(s->except[s->nexcept++], 128, "%s", tok);
         else if (!strcmp(tok,"prefer")) {
             char *preferred=strtok(NULL," \t\r\n"), *over=strtok(NULL," \t\r\n"), *fallback=strtok(NULL," \t\r\n");
@@ -700,6 +707,7 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
     }
     recipe_dependencies(r,(size_t)n);
     if (metadata == 2) {
+        for (int i=0;i<nsources;i++) source_free_errata(&sources[i]);
         free(sources); sources = saved_sources; nsources = saved_nsources;
         recipes_decl = r; nrecipes_decl = n;
         *out = r; return n;
