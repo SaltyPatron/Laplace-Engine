@@ -13,7 +13,8 @@ scope-prefix doctypedecl
 scope-first XMLDecl
 resolve xml
 quotes AttValue
-trim
+# scope-space handles indentation. Whitespace at the ends of a joined
+# character value belongs to the publisher's text and its content address.
 node STag group name Name context .
 node EmptyElemTag group name Name context .
 node Attribute value name Name text AttValue
