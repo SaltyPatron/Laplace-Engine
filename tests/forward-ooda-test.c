@@ -52,6 +52,7 @@ static void test_history_segments(lp_text *text){
     State *current=calloc(1,sizeof *current);
     Ref turn;
     assert(lp_program_decompose(current,text,(const uint8_t *)repeated,strlen(repeated),&turn)==words.n-before);
+    assert(!current->path_error && current->nocc == 2 * repetitions);
     assert(eq(turn.id,root));
     assert(current->parents.n && current->parents.n==parents.n-previous_parents);
     for (size_t i=0;i<current->parents.n;i++)

@@ -129,7 +129,8 @@ jobs:
           python3 Laplace-Engine/tests/utf8-input.py "$L" "$RUNNER_TEMP/engine/reader-depth"
           python3 Laplace-Engine/tests/tree-occurrences.py "$L"
           python3 Laplace-Engine/tests/math-inputs.py "$L"
-          python3 Laplace-Engine/tests/prompt-occurrences.py "$L"
+          bash Laplace-Engine/tests/prompt-occurrences.sh "$L"
+          "$LAPLACE_BUILD/Laplace-Engine/icx-release/forward_ooda_test" --predicate-policy
           python3 Laplace-Engine/tests/firmware-relations.py "$L"
           python3 Laplace-Engine/tests/recipe-quality-gate.py "$L"
           # the tablebase source's own tables, 3, 4 and 5 pieces, probed with a bounded cache (the host declares where its data is)
