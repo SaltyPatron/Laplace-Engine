@@ -353,10 +353,10 @@ static void decompose_input(Ctx *c, File *f){
     const char *lineage_tpl = r ? (f->source ? f->source->lineage : r->lineage) : NULL;
     if (recipe_accepts_stream(r) && witness_tpl && !strstr(witness_tpl, "{first ") && (!lineage_tpl || !strstr(lineage_tpl, "{first "))) {
         if (recipe_record_streamable(r) && (strchr(witness_tpl, '{') || (lineage_tpl && strchr(lineage_tpl, '{')))) {
-            fprintf(stderr, "%s: streaming records require a declared source record and lineage, without witness templates\n", f->path); exit(2);
+            file_read_failed(f,"streaming records require declared source and lineage without witness templates"); return;
         }
         RecipeInput reader;
-        if (!open_recipe_reader(r, f->path, f, &reader)) { perror(f->path); exit(2); }
+        if (!open_recipe_reader(r, f->path, f, &reader)) { perror(f->path); file_read_failed(f,"input open failed"); return; }
         char w[512], l[512];
         named_for(witness_tpl, f->path, NULL, 0, w, sizeof w);
         f->witness = text_ref(c, (const uint8_t *)w, strlen(w)); f->trunk = f->witness;
@@ -367,21 +367,23 @@ static void decompose_input(Ctx *c, File *f){
         SInput input = {.context=&reader, .read=recipe_input_read, .error=recipe_input_error};
         f->bytes = 0;
         if (r->native) r->native->input(r, f, &input); else attest_input(r, f, &input);
-        if (!close_recipe_reader(&reader)) { fprintf(stderr, "%s: input did not close cleanly\n", f->path); exit(2); }
-        f->exact = 1; return;
+        if (!close_recipe_reader(&reader)) file_read_failed(f,"input did not close cleanly");
+        if (!f->read_error) f->exact = 1;
+        return;
     }
-    size_t n; uint8_t *src0 = read_recipe_input(r, f->path, &n); if (!src0) { perror(f->path); f->exact = -1; exit(2); }
+    size_t n; uint8_t *src0 = read_recipe_input(r, f->path, &n); if (!src0) { perror(f->path); file_read_failed(f,"input read failed"); return; }
     if (r && r->input_frame.width) f->at = r->input_frame.width;
     f->bytes = (uint64_t)n + (r ? r->input_frame.width : 0); decompose_bytes(c, f, src0, n, 1);
     if (f->recipe && f->recipe->curated) {
-        f->exact = 1; free(src0);
+        if (!f->read_error) f->exact = 1;
+        free(src0);
     } else if (r && r->input_frame.width) {
         f->exact = file_matches_bytes(f->has_packaging ? &f->packaging.id : &f->trunk.id, src0, n);
         free(src0);
     } else {
         free(src0);
         RecipeInput vreader;
-        if (!open_recipe_reader(r, f->path, NULL, &vreader)) { perror(f->path); f->exact = -1; exit(2); }
+        if (!open_recipe_reader(r, f->path, NULL, &vreader)) { perror(f->path); file_read_failed(f,"verification input open failed"); return; }
         SInput vinput = {.context=&vreader, .read=recipe_input_read, .error=recipe_input_error};
         f->exact = file_matches_input(f->has_packaging ? &f->packaging.id : &f->trunk.id, &vinput);
         if (!close_recipe_reader(&vreader)) f->exact = 0;

@@ -355,6 +355,7 @@ static void read_records(RecordPipeline *pipeline){
         if (status <= 0) {
             fprintf(stderr, "\n  %s: %s does not parse completely with its compiled packaging grammar at byte %llu\n",
                     pipeline->recipe->name, pipeline->file->path, (unsigned long long)byte_at);
+            file_read_failed(pipeline->file, "compiled packaging grammar rejected input");
             pipeline->failed = 1; break;
         }
         if (!independent) consumed = buffer.n;
@@ -487,7 +488,8 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
      * operands already have owned storage; no per-file recipe copy is needed. */
     const Say *sy = r->say;
     if (!sy->lay.g.compiled || sy->lay.g.unresolved) {
-        fprintf(stderr, "%s: semantic grammar was not compiled before record execution\n", r->name); exit(2);
+        fprintf(stderr, "%s: semantic grammar was not compiled before record execution\n", r->name);
+        file_read_failed(f,"uncompiled semantic grammar"); return;
     }
     const char *base = strrchr(f->path, '/'); base = base ? base + 1 : f->path;
     size_t bl = strlen(base); if (bl > 3 && !strcmp(base + bl - 3, ".gz")) bl -= 3;
@@ -526,7 +528,7 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
     PairBinding pair = {0};
     if (sy->has_pair && !lp_recipe_pair_bind(sy->pair_pattern, f->path, &pair)) {
         fprintf(stderr, "%s: %s does not match declared pair pattern %s\n", r->name, f->path, sy->pair_pattern);
-        exit(2);
+        file_read_failed(f,"input does not match the declared pair pattern"); return;
     }
     RecordWorker *part = calloc(1, sizeof *part), *lanes = calloc(workers, sizeof *lanes);
     RecordPipeline *pipeline = calloc(1, sizeof *pipeline);
@@ -543,7 +545,10 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
         }
     }
     record_workers_free(lanes, workers); pipeline->workers = NULL;
-    if (pipeline->failed) { f->incomplete++; deferred_close(&pipeline->deferred); record_workers_free(part, 1); free(pipeline); exit(2); }
+    if (pipeline->failed) {
+        file_read_failed(f,"record processing failed");
+        record_workers_free(part, 1); free(pipeline); return;
+    }
     if (pipeline->deferred.first) {
         f->partial = 1; pipeline->source = NULL; pipeline->length = 0; pipeline->input = NULL;
         if (!f->emit) pending_outputs(pipeline);
@@ -606,4 +611,7 @@ int say_source_end(source_file_ready_fn ready, void *context){
 }
 void attest_layout(const Recipe *r, File *f, const uint8_t *src, size_t n){ read_laid(r, f, src, n, NULL, NULL); }
 void attest_input(const Recipe *r, File *f, const SInput *input){ read_laid(r, f, NULL, 0, NULL, input); }
-void say_highway(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw *hw){ read_laid(r, f, src, n, hw, NULL); }
+void say_highway(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw *hw){
+    read_laid(r, f, src, n, hw, NULL);
+    if (f->read_error) exit(2); /* ROM compilation has no ingest coordinator. */
+}

@@ -223,7 +223,12 @@ typedef struct { const char *path; Recipe *recipe; Ref trunk, witness, lineage, 
                  struct ZipMember *zip;
                  int laid;
                  record_batch_fn emit; void *emit_context; struct FileAssembly *assembly;
+                 const char *read_error; /* worker-owned until the source barrier, always a static diagnostic */
                  } File;                     /* laid: its trunk, metadata tree and content tree came from the recipe's layout (say.c) */
+static inline void file_read_failed(File *file,const char *reason){
+    if (!file->read_error) { file->read_error=reason; file->incomplete++; }
+    file->exact=-1;
+}
 void file_stream_begin(File *);
 void file_stream_add(File *, const Ref *, size_t, const Ref *, size_t, uint64_t);
 const Ref *file_stream_roots(File *, size_t *);

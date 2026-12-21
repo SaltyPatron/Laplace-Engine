@@ -602,6 +602,26 @@ int cmd_ingest(int argc, char **argv){
         free(file_par); free(rec_par); free(order); t_dec += now() - td;
         }
         }
+        /* The OpenMP team has joined. Only this coordinator owns the journal
+         * connection. Preserve the individual failures and end the run before
+         * attempting verification, folding or publication of this window. */
+        File *failed_input = NULL;
+        for (int i=a0; i<b0; i++) {
+            File *file=files+i;
+            if (!file->read_error) continue;
+            progress_write("file-failed",file,NULL,file->read_error);
+            if (!failed_input) failed_input=file;
+        }
+        if (failed_input) {
+            char error[1024];
+            snprintf(error,sizeof error,"%s: %s",failed_input->read_error,failed_input->path);
+            fprintf(stderr,"ingest: %s\n",error);
+            CLOSE_BATCH_PG();
+            progress_end("failed",NULL,error);
+            free(window.roots); free(window.events.e); free(window.complete); free(streams);
+            fold_free(fold);
+            return 2;
+        }
         td = now();
         /* The provider compared with the original buffer before releasing it.
          * Verification never opens and reads the source a second time. */

@@ -330,6 +330,10 @@ static void progress_phase(const char *event, const lp_id *source_id) {
 
 static int progress_end(const char *event, const lp_id *source_id, const char *error) {
     if (!ingest_progress.out && !ingest_progress.journal) return 0;
+    /* Compressed inputs do not have a known byte total at inventory time.
+     * Once every input is closed the counter is the measured total. */
+    if (!strcmp(event,"complete") && ingest_progress.done == ingest_progress.total)
+        ingest_progress.bytes_total = ingest_progress.bytes;
     progress_write(event, NULL, source_id, error);
     int failed = ingest_progress.journal_failed;
     if (ingest_progress.out) fclose(ingest_progress.out);
