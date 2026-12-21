@@ -24,12 +24,13 @@ int firmware_routes(const Firmware *fw, const char *path)
 {
     const lp_highway *hw=lp_highway_map(NULL);
     if (!hw || !fw->id.ready) { fputs("routes require resolved firmware and highway\n",stderr); return 1; }
-    RouteSet sets[FW_NAMES/2+3]={0};
+    RouteSet sets[FW_NAMES/2+4]={0};
     size_t n=0;
     lp_idmap *local=section(sets,&n,"local");
     lp_idmap *only=section(sets,&n,"only");
     lp_idmap *internal=section(sets,&n,"internal");
-    for (int i=0;i<fw->nrefuse_predicate;i++) lp_idmap_put(local,&fw->id.refuse[i],NULL);
+    lp_idmap *refused=section(sets,&n,"refused");
+    for (int i=0;i<fw->nrefuse_predicate;i++) lp_idmap_put(refused,&fw->id.refuse[i],NULL);
     for (int i=0;i<fw->nlateral_relation;i++) lp_idmap_put(local,&fw->id.lateral[i],NULL);
     for (int i=0;i<fw->nonly_predicate;i++) lp_idmap_put(only,&fw->id.only[i],NULL);
     for (int i=0;i<fw->ninternal_bank;i++) {
@@ -50,7 +51,7 @@ int firmware_routes(const Firmware *fw, const char *path)
         else for (uint32_t j=0;j<axis->count;j++)
             lp_idmap_put(ids,&lp_highway_at(hw,axis,j)->id,NULL);
     }
-    lp_section sections[FW_NAMES/2+4]={0};
+    lp_section sections[FW_NAMES/2+5]={0};
     size_t count=1;
     for (size_t k=0;k<n;k++) count+=lp_idmap_count(sets[k].ids);
     lp_pair *pairs=lp_alloc(count*sizeof(*pairs));
@@ -73,7 +74,7 @@ int firmware_routes(const Firmware *fw, const char *path)
     memcpy(pairs[at].a.b,fingerprint,16);
     memcpy(pairs[at].b.b,fingerprint+16,16);
     pairs[at].c=fw->id.image_id;
-    bool ok=lp_perfcache_write(path,"pull-routes-v1",depends,sections,n+1,NULL,0,pairs,count,NULL);
+    bool ok=lp_perfcache_write(path,"pull-routes-v2",depends,sections,n+1,NULL,0,pairs,count,NULL);
     lp_free(pairs);
     if (!ok) perror(path);
     return ok?0:1;
