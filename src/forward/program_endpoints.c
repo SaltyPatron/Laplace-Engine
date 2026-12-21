@@ -8,7 +8,7 @@
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
-                                   const lp_id *goal, const lp_idmap *subjects){
+                                   const lp_id *goal, bool incoming){
     EndpointRows result={0};
     if (!nk || (st->witness_scoped && !st->nwitness_scope)) return result;
     if (!require_probes(st,1)) return result;
@@ -19,12 +19,11 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     arg_null(&args);
     arg_i16_array(&args,&claim,1);
     arg_ids(&args,fw->id.refuse,(size_t)fw->nrefuse_predicate);
-    arg_i16(&args,subjects ? 2 : 3); /* reverse traversal starts at the object, navigation can start at either end */
+    arg_i16(&args,incoming ? 2 : 3); /* reverse traversal starts at the object, navigation can start at either end */
     if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
-    arg_i64(&args,subjects ? 3 : 0);
-    if (subjects) arg_ids(&args,lp_idmap_keys(subjects),lp_idmap_count(subjects));
-    else if (goal) arg_ids(&args,goal,1);
+    arg_i64(&args,incoming ? 3 : 0);
+    if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
     else if (goal || need_matches) arg_null(&args);
@@ -73,17 +72,16 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
 }
 
 EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
-    return endpoint_query(st,keys,nk,need_matches,NULL,NULL);
+    return endpoint_query(st,keys,nk,need_matches,NULL,false);
 }
 
-EndpointRows read_incoming_edges(State *st, const lp_idmap *labels, const lp_idmap *subjects){
-    if (!lp_idmap_count(subjects)) return (EndpointRows){0};
+EndpointRows read_incoming_edges(State *st, const lp_idmap *labels){
     if (lp_idmap_count(labels)>INT_MAX) { st->path_error=1; return (EndpointRows){0}; }
-    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,subjects);
+    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,true);
 }
 
 EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
-    return endpoint_query(st,keys,nk,false,goal,NULL);
+    return endpoint_query(st,keys,nk,false,goal,false);
 }
 
 void release_endpoint_rows(EndpointRows *rows){
@@ -133,7 +131,7 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
             for (int j=0;j<fw->nweigh;j++)
                 if (fw->weigh[j]<weight && lp_path_middle_any(path,fw->id.weigh+j,1)) weight=fw->weigh[j];
             int other=first?(int)parts.arity-1:0;
-            batch.rows[r]=(Endpoint){.property=lp_property_edge(fw,hw,keys+s,&parts.rel,parts.arity,other,tuple_packed(path)),
+            batch.rows[r]=(Endpoint){.property=lp_property_endpoint(fw,hw,keys+s,&parts.rel,parts.arity,other,tuple_packed(path)),
                 .to=first?parts.obj:parts.subj,.relation=parts.rel,
                 .n=(int)parts.arity,.other=other,
                 .confidence=lp_confidence(&h[r].r,fw->k),.weight=weight};

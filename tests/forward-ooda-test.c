@@ -342,6 +342,21 @@ static void test_property_policy(const Firmware *fw,const lp_highway *hw,lp_text
     parts[3]=ili;
     assert(lp_property_edge(fw,hw,&unit,&a,4,3,tuple_ids(parts,4)));
     assert(!lp_property_edge(fw,hw,&unit,&a,3,2,tuple_ids(parts,3)));
+    /* A tag alone is not a following flag. It still has its own typed
+     * endpoint, and both flags in the longer record stay on that axis. */
+    assert(lp_property_endpoint(fw,hw,&unit,&a,3,2,tuple_ids(parts,3)));
+    assert(!lp_property_endpoint(fw,hw,&pos,&a,3,0,tuple_ids(parts,3)));
+    lp_id flags[]={unit,a,pos,ili,ili};
+    uint8_t packed[256];
+    size_t bytes=lp_ewkb_path(flags,5,packed,sizeof packed);
+    TupleRuns runs=tuple_packed(lp_path_of(packed,bytes));
+    assert(runs.count==4 && tuple_repeats(runs,3)==2);
+    for (int j=3;j<=4;j++){
+        int slot=lp_property_edge(fw,hw,&unit,&a,5,j,runs);
+        assert(slot && slot==lp_property_edge(fw,hw,&unit,&a,5,j,tuple_ids(flags,5)));
+    }
+    assert(!lp_property_edge(fw,hw,&unit,&a,5,1,runs));
+    assert(!lp_property_edge(fw,hw,&ili,&a,5,3,runs));
     parts[0]=ili;
     parts[1]=lexical;
     assert(lp_property_edge(fw,hw,&ili,&lexical,3,2,tuple_ids(parts,3)));

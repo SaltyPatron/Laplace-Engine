@@ -165,8 +165,22 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
-    if (want_times && st->trace_out)
+    if (want_times && st->trace_out) {
         fprintf(st->trace_out, "[TIME] layer[%d] endpoints(%d)=%.1fms nh=%d\n", round, m, (t_lr1 - t_lr0) * 1000.0, nh);
+        /* Identify the largest posting and its arrival claim without
+         * rendering any labels or writing a line per input. */
+        int *counts=lp_zalloc((size_t)m*sizeof *counts);
+        for (int r=0;r<nh;r++) counts[h[r].src]++;
+        int largest=0;
+        for (int i=1;i<m;i++) if (counts[i]>counts[largest]) largest=i;
+        if (nh) {
+            char id[33],via[33],claim[33];
+            id_text(keys+largest,id); id_text(vias+largest,via); id_text(ccid_snap+largest,claim);
+            fprintf(st->trace_out,"[TIME] layer[%d] largest id=%s rows=%d via=%s claim=%s\n",
+                    round,id,counts[largest],via,claim);
+        }
+        lp_free(counts);
+    }
     lp_index_internal_heads(st, h, nh);
     EndpointBatch batch=project_endpoints(st,keys,m,h,nh,NULL,fw->breadth,"layer");
     walk_seed_batch(st,keys,m,h,nh,NULL,&batch);
@@ -353,7 +367,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                 if (is_new_xa) { xa->layer = round; xa->lateral_hop = edge_lat; fresh_n++; }
                 else if (first_claim_xa) { xa->layer = round; xa->lateral_hop = edge_lat; }
                 else if (!edge_lat) xa->lateral_hop = 0;
-                lp_note_onward(xa,edge_lat,0);
+                lp_id subject=lp_path_id(path,0);
+                lp_note_onward(xa,edge_lat,lp_property_edge(fw,hw,&subject,&rel,rn.n,(int)p,tuple_packed(path)));
                 xa->force = lp_cond_parallel(xa->force, arg_share); xa->routes[R_LAYER]++;
                 if (flip) {
                     bit_union(st->pool, &xa->support, &prop_nsup);

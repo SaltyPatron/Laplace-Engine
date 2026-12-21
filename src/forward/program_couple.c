@@ -425,7 +425,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             x->force = lp_cond_parallel(x->force, step_g);
             x->routes[eff_kind]++;
             int edge_lat = ((rn.n == 2) || edge_lat_rel) && !has_pred_occ;
-            lp_note_onward(x,edge_lat,lp_property_edge(fw,hw,keys+s,&rel,rn.n,other,tuple_ids(rn.v,rn.n)));
+            lp_note_onward(x,edge_lat,lp_property_endpoint(fw,hw,keys+s,&rel,rn.n,other,tuple_ids(rn.v,rn.n)));
             note_tuple_evidence(st, x, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
             if (is_new || first_claim) x->lateral_hop = edge_lat;
             else if (!edge_lat) x->lateral_hop = 0;
@@ -500,7 +500,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                     if (!edge_lat) bit_union(st->pool, &xa->direct_support, &pred_sup);
                     bit_union(st->pool, &xa->neg_support, &pred_nsup);
                 }
-                lp_note_onward(xa,edge_lat,0);
+                lp_note_onward(xa,edge_lat,lp_property_edge(fw,hw,rn.v,&rel,rn.n,(int)p,tuple_ids(rn.v,rn.n)));
                 note_tuple_evidence(st, xa, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
                 if (!xa->has_r || conf > lp_confidence(&xa->r, fw->k)) {
                     xa->r = h[i].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[i].entity;
@@ -615,7 +615,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 }
                 x->force = lp_cond_parallel(x->force, step_g); x->routes[eff_kind]++;
                 int edge_lat = (rn.n == 2) || is_lateral_hop_rel(st, &rel);
-                lp_note_onward(x,edge_lat,lp_property_edge(fw,hw,hk+s,&rel,rn.n,other,tuple_ids(rn.v,rn.n)));
+                lp_note_onward(x,edge_lat,lp_property_endpoint(fw,hw,hk+s,&rel,rn.n,other,tuple_ids(rn.v,rn.n)));
                 note_tuple_evidence(st, x, h2[i].entity, hk[s], rel, edge_lat, 0, conf, rn.v, rn.n);
                 if (occ >= 0) {
                     int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ is_neg_rel(st, &rel);

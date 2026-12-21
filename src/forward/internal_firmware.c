@@ -120,10 +120,10 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
             v->projection=lp_program_frames(st,v->history,st->stored_count!=0,req->receipt_out);
             break;
         case LP_OP_REPLY:
-            v->projection=lp_program_reply(st,v->history,fd,rows,n,req->receipt_out);
+            v->projection=lp_program_reply(st,v->history,fd,rows,n,v->keys,req->receipt_out);
             break;
         case LP_OP_JOIN:
-            lp_program_join_claims(st,fd,rows,n);
+            lp_program_join_claims(st,fd,rows,n,v->keys);
             break;
         case LP_OP_COVER:
             v->unreachable=lp_unreachable_by_joint(st,fd);

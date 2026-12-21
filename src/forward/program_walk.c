@@ -153,6 +153,7 @@ void lp_program_walk(State *st, int from, int to){
     if (W>INT_MAX/no) { lp_free(org); st->path_error=1; return; }
     int nw=no*W;
     lp_id *pos=lp_alloc(sizeof *pos*(size_t)nw);
+    lp_id *arrival=lp_program_cli_times && st->trace_out ? lp_zalloc(sizeof *arrival*(size_t)nw) : NULL;
     uint8_t *moved=lp_alloc((size_t)nw);
     for (int i=0;i<nw;i++) pos[i]=st->occ[org[i/W]];
     if (!st->walk_am) st->walk_am=lp_idmap_new();
@@ -180,7 +181,15 @@ void lp_program_walk(State *st, int from, int to){
         for (int i=0;i<nw;i++){
             if (!moved[i] || tags[i]) continue;
             int64_t k=lp_idmap_find(st->walk_am,pos+i);
-            if (k<0 || !st->walk_adj[k].complete) lp_idmap_put(missing,pos+i,NULL);
+            if (k<0 || !st->walk_adj[k].complete) {
+                bool fresh;
+                lp_idmap_put(missing,pos+i,&fresh);
+                if (arrival && fresh) {
+                    char id[33],claim[33];
+                    id_text(pos+i,id); id_text(arrival+i,claim);
+                    fprintf(st->trace_out,"[TIME] walk[%d] incoming=%s claim=%s\n",s,id,claim);
+                }
+            }
         }
         int nn=(int)lp_idmap_count(missing);
         if (lp_program_cli_times && st->trace_out)
@@ -213,6 +222,7 @@ void lp_program_walk(State *st, int from, int to){
         for (int i=0;i<nw;i++){
             int o=org[i/W],w=i%W;
             int slot=tags[i]; tags[i]=0;
+            if (arrival) arrival[i]=(lp_id){0};
             if (!moved[i]) { pos[i]=st->occ[o]; continue; }
             const Adj *x=slot ? slots.rows.v+slot-1 :
                 st->walk_adj+lp_idmap_find(st->walk_am,pos+i);
@@ -228,6 +238,7 @@ void lp_program_walk(State *st, int from, int to){
                 else hi=mid;
             }
             pos[i]=x->h[lo].to;
+            if (arrival) arrival[i]=x->h[lo].entity;
             tags[i]=x->h[lo].tag;
             moved[i]=1;
         }
@@ -252,5 +263,5 @@ void lp_program_walk(State *st, int from, int to){
     for (size_t i=0;i<slots.rows.n;i++) lp_free(slots.rows.v[i].h);
     lp_vec_free(&slots.rows);
     lp_strmap_free(slots.by_slot);
-    lp_free(org); lp_free(tags); lp_free(moved); lp_free(pos);
+    lp_free(org); lp_free(tags); lp_free(moved); lp_free(pos); lp_free(arrival);
 }

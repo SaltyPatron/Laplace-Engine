@@ -548,7 +548,7 @@ static inline int is_gloss_rel(const State *st, const lp_id *rel){
  * directed assignment, never the identity or its global posting count. */
 static inline int lp_property_edge(const Firmware *fw,const lp_highway *hw,
                                    const lp_id *subject,const lp_id *rel,size_t n,int other,TupleRuns tuple){
-    if (!fw->nproperty || n<2 || other<0 || (size_t)other+1!=n) return 0;
+    if (!fw->nproperty || n<2 || other<=0 || (size_t)other>=n) return 0;
     for (int i=0;i<fw->nproperty/2;i++) {
         size_t pos=fw->slot[i].position;
         if (fw->slot[i].binary) {
@@ -556,8 +556,8 @@ static inline int lp_property_edge(const Firmware *fw,const lp_highway *hw,
             lp_id value=tuple_key(tuple,tuple.count-1);
             if (!lp_id_eq(&fw->slot[i].predicate,&value)) continue;
         } else if (!pos) {
-            if (n!=3 || !lp_id_eq(&fw->slot[i].predicate,rel)) continue;
-        } else if (pos>=n) continue;
+            if (n!=3 || other!=2 || !lp_id_eq(&fw->slot[i].predicate,rel)) continue;
+        } else if ((size_t)other<pos) continue; /* Every field after the typed axis, including interior values. */
         if (lp_highway_slot(hw,fw->slot[i].subjects,subject)<0) continue;
         if (!pos) return i+1;
         /* Axis ordinals are logical and one-based. A repeated packed
@@ -569,6 +569,22 @@ static inline int lp_property_edge(const Firmware *fw,const lp_highway *hw,
             if (lp_highway_slot(hw,fw->slot[i].axis,&id)>=0) return i+1;
             break;
         }
+    }
+    return 0;
+}
+/* A record can end at its typed axis with no following values. In that
+ * case the last vertex is the tag itself. The same ID in a different
+ * position or on an untyped subject retains its independent routes. */
+static inline int lp_property_endpoint(const Firmware *fw,const lp_highway *hw,
+                                       const lp_id *subject,const lp_id *rel,size_t n,int other,TupleRuns tuple){
+    if (!fw->nproperty || other<=0 || (size_t)other+1!=n || !tuple.count) return 0;
+    int rule=lp_property_edge(fw,hw,subject,rel,n,other,tuple);
+    if (rule) return rule;
+    for (int i=0;i<fw->nproperty/2;i++) {
+        if (fw->slot[i].position!=n) continue;
+        lp_id tag=tuple_key(tuple,tuple.count-1);
+        if (lp_highway_slot(hw,fw->slot[i].axis,&tag)>=0 &&
+            lp_highway_slot(hw,fw->slot[i].subjects,subject)>=0) return i+1;
     }
     return 0;
 }
@@ -733,7 +749,7 @@ void lp_program_history_admit(State *,const LpForwardRequest *,lp_id,const char 
 void lp_program_history_free(struct LpHistoryIndex *);
 struct FrameInput;
 FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE *);
-FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, FILE *);
+FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, FILE *);
 void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;
@@ -774,7 +790,7 @@ typedef struct { bool known, matches; } WordLanguage;
 void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
 void resolve_prompt_langs(State *st, Field *fd);
 void state_free(State *st);
-void lp_program_join_claims(State *, Field *, const Hold *, int);
+void lp_program_join_claims(State *, Field *, const Hold *, int, const lp_idmap *);
 int lp_program_case_key(State *, int, int, lp_id *);
 
 /* program_couple.c */

@@ -156,7 +156,8 @@ done:
     return f;
 }
 
-static void join_claims(State *st, Field *fd, const Hold *rows,int n,const Focus *focus,FrameProjection *out){
+static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_idmap *probed,
+                        const Focus *focus,FrameProjection *out){
     const Firmware *fw=st->fw;
     if (fw->hops<2 || fw->rounds<2 || bit_count_and(&st->open,&st->open)<(focus?1:2)) return;
     lp_idmap *subjects=lp_idmap_sized(sizeof(size_t)), *seen=lp_idmap_new();
@@ -187,16 +188,39 @@ static void join_claims(State *st, Field *fd, const Hold *rows,int n,const Focus
             if (lp_program_case_key(st,i,title,&key))
                 bit_set(st->pool,&position_entry(labels,&key)->positions,i);
     }
-    /* Only probe incoming edges from subjects already bound to a
-     * requested predicate. Both directions obey the same firmware. */
-    EndpointRows edges=read_incoming_edges(st,labels,subjects);
+    /* FORWARD_HOLDERS returns the complete scoped claim posting for
+     * each key, even when the separate observation posting saturates.
+     * Read only absent labels (including additional case variants).
+     * Join on the existing subject map instead of sending its keys
+     * back as a second GIN disjunction for each label window. */
+    lp_idmap *unread=lp_idmap_new();
+    for (size_t i=0;i<lp_idmap_count(labels);i++) {
+        const lp_id *key=lp_idmap_key(labels,i);
+        if (lp_idmap_find(probed,key)<0) lp_idmap_put(unread,key,NULL);
+    }
+    EndpointRows edges=read_incoming_edges(st,unread);
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out,"[TIME] join subjects=%zu labels=%zu reused=%zu additional=%zu rows=%d\n",
+                lp_idmap_count(subjects),lp_idmap_count(labels),
+                lp_idmap_count(labels)-lp_idmap_count(unread),lp_idmap_count(unread),edges.n);
+    lp_idmap_free(unread);
     lp_vec(Join) pairs={0};
-    for (int i=0;i<edges.n;i++) {
+    for (size_t i=0;i<(size_t)n+(size_t)edges.n;i++) {
         lp_claim_parts p;
         double strength;
-        const Hold *edge=edges.rows+i;
+        const Hold *edge=i<(size_t)n ? rows+i : edges.rows+(i-(size_t)n);
+        const lp_id *origin=NULL;
+        /* A claim can also have arrived via its predicate, subject, or
+         * another discourse key. Only its object posting owns this join. */
+        if (i<(size_t)n) {
+            if (!edge->claim || !edge->stood) continue;
+            if ((size_t)edge->src>=lp_idmap_count(probed)) { st->path_error=1; break; }
+            origin=lp_idmap_key(probed,(size_t)edge->src);
+            if (lp_idmap_find(labels,origin)<0) continue;
+        }
         if (!positive(st,edge,&p,&strength) || is_lateral_hop_rel(st,&p.rel) ||
             is_lexical_sense_rel(st,&p.rel) || is_gloss_rel(st,&p.rel)) continue;
+        if (origin && !eq(p.obj,*origin)) continue;
         const size_t *head=lp_idmap_lookup(subjects,&p.subj);
         const WitnessPositions *label=lp_idmap_lookup(labels,&p.obj);
         if (!head || !label) continue;
@@ -274,11 +298,12 @@ static void join_claims(State *st, Field *fd, const Hold *rows,int n,const Focus
     lp_vec_free(&props);
 }
 
-void lp_program_join_claims(State *st,Field *fd,const Hold *rows,int n){
-    join_claims(st,fd,rows,n,NULL,NULL);
+void lp_program_join_claims(State *st,Field *fd,const Hold *rows,int n,const lp_idmap *probed){
+    join_claims(st,fd,rows,n,probed,NULL,NULL);
 }
 
-FrameProjection lp_program_reply(State *st,const FrameInput *in,Field *fd,const Hold *rows,int n,FILE *receipt){
+FrameProjection lp_program_reply(State *st,const FrameInput *in,Field *fd,const Hold *rows,int n,
+                                  const lp_idmap *probed,FILE *receipt){
     FrameProjection out={.ordinal=-1};
     /* A new explicit relation has its own operands. Never fill its slots
      * with the relation from an earlier turn. */
@@ -289,7 +314,7 @@ FrameProjection lp_program_reply(State *st,const FrameInput *in,Field *fd,const 
     } else if (f.contradicted) {
         out.active=1; out.reason="abstained: previous reply lacks matching evidence";
     } else if (!missing(f.edge)) {
-        join_claims(st,fd,rows,n,&f,&out);
+        join_claims(st,fd,rows,n,probed,&f,&out);
         if (!out.active) {
             out.active=1;
             out.reason="abstained: no supported value for the previous relation";
