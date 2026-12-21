@@ -314,8 +314,7 @@ int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
 typedef struct { lp_id id, lineage; double trust; int has_lineage; } LoadWitness;
 void load_begin(const char *conninfo, int npg);
 int load_register(const char *conninfo, int npg, const LoadWitness *, size_t count, const File *, int nfiles);
-int load_files_known(File *files, int nfiles, LoadStats *st);   /* probe existing trunks on the open loader pool */
-int ingest_known(const char *conninfo, File *files, int nfiles);                /* the same, on a connection of its own */
+int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st);
 /* Window-local observations; PostgreSQL retains private cumulative series.
  * Publish authoritative standings atomically with the source witness (db.c). */
 typedef struct Fold Fold;

@@ -32,7 +32,7 @@ PGconn *ingest_pg_try(PGconn **slot, const char *conninfo){
     return *slot;
 }
 typedef struct {
-    const char *conninfo; PGconn **pg; int threads; Fold *fold; LoadStats *stats;
+    const char *conninfo; int threads; Fold *fold; LoadStats *stats;
     uint64_t budget, flushes;
     Ref *roots; size_t nroots, croots;
     Events events;
@@ -41,18 +41,7 @@ typedef struct {
 static int stream_window_flush(StreamWindow *window){
     if (!window->nroots && !window->events.n && !window->ncomplete) return 0;
     File batch = {.said=window->roots, .nsaid=window->nroots, .ev=window->events};
-    if (window->ncomplete) {                                          /* recorded trunks, asked once for the window before it loads */
-        lp_id *ids = malloc(window->ncomplete * sizeof *ids); size_t n = 0;
-        if (!ids) { perror("recorded file trunks"); return 1; }
-        for (size_t i=0; i<window->ncomplete; i++) if (window->complete[i]->has_file) ids[n++] = window->complete[i]->file.id;
-        if (n) {
-            PGconn *pg = ingest_pg_ensure(window->pg, window->conninfo);
-            uint8_t *recorded = lp_db_recorded_ids(&pg, 1, ids, (uint64_t)n);
-            for (size_t i=0; i<n; i++) window->stats->known += recorded[i] != 0;
-            free(recorded); }
-        free(ids);
-    }
-    if (load(window->conninfo, window->threads, &batch, 1, window->stats)) return 1;
+    if (load_window(window->conninfo, window->threads, &batch, 1, window->complete, window->ncomplete, window->stats)) return 1;
     /* A composed-file receipt means its Native closure has been committed,
      * even when other files shared that apply. Never report it early. */
     for (size_t i=0; i<window->ncomplete; i++) progress_file("file-composed", window->complete[i]);
@@ -431,7 +420,7 @@ int cmd_ingest(int argc, char **argv){
     }
 
     /* Every file is read: a file is known by its trunk, which is content alone, so an unchanged file is found only once it is
-     * decomposed, and pruned there trunk to leaf with everything beneath it (files_known). */
+     * decomposed, and pruned there trunk to leaf with everything beneath it. */
     fflush(stdout); /* Keep catalog/coverage output before any worker's failure in redirected logs. */
     ctx_open(threads);
 
@@ -452,7 +441,7 @@ int cmd_ingest(int argc, char **argv){
         }
     }
     PGconn *batch_pg = NULL;
-    StreamWindow window = {.conninfo=conninfo, .pg=&batch_pg, .threads=threads, .fold=fold, .stats=&st, .budget=working_bytes};
+    StreamWindow window = {.conninfo=conninfo, .threads=threads, .fold=fold, .stats=&st, .budget=working_bytes};
     StreamLoad *streams = calloc((size_t)nfiles, sizeof *streams);
     if (nfiles && !streams) { perror("source stream loaders"); return 1; }
     SourceCompletion completion = {.conninfo=conninfo, .threads=threads, .show=show_claims, .loading=do_load,
@@ -643,9 +632,7 @@ int cmd_ingest(int argc, char **argv){
                 /* File identity prunes physicality writes only. Each verified file
                  * has its own fresh events, even after a prior interrupted load. */
                 fold_events(fold, files + a0, b0 - a0);
-                load_files_known(files + a0, b0 - a0, &st);
-                for (int i = a0; i < b0; i++) if (!files[i].skipped && files[i].known) progress_file_known(&files[i]);
-                if (load(conninfo, threads, files + a0, b0 - a0, &st)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
+                if (load_window(conninfo, threads, files + a0, b0 - a0, NULL, (size_t)(b0 - a0), &st)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
             }
         }
         if (!do_load || !streaming) for (int i = a0; i < b0; i++) progress_file("file-composed", &files[i]);
@@ -731,7 +718,6 @@ int cmd_ingest(int argc, char **argv){
     printf("    %-42s %8.2f s\n", "Native selection and dependency order", st.t_prepare);
     printf("    %-42s %8.2f s   overlaps publication\n", "parallel staging COPY (wave maxima)", st.t_transfer);
     printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication (wave maxima)", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);
-    if(st.t_index)printf("      %-40s %8.2f s   included in paired publication\n", "GIN maintenance per working window", st.t_index);
     printf("  %-44s %8.2f s\n", "private observation windows", st.t_sem);
     fflush(stdout);
     { const Source *one = NULL; int many = 0; Ref trunk;                    /* one source, every file of it recorded: its trunk, last of all */
@@ -785,6 +771,7 @@ int cmd_ingest(int argc, char **argv){
          * no unparsed stored files to recover at registration. */
         if (load_register(conninfo, threads, roots, nr, NULL, 0) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
+        if(st.t_index)printf("    %-42s %8.2f s   included in source publication\n", "GIN maintenance", st.t_index);
         free(roots);
         if (has_witness_trunk && witness_supersedes && forget_superseded(conninfo, threads, &witness_trunk)) { progress_end("failed", &witness_trunk, "supersede eviction failed"); return 1; }
     }

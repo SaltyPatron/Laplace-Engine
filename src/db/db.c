@@ -11,19 +11,30 @@ static void add_node(Nodes *v,Node *node){
     if(v->n==v->cap){v->cap=v->cap?v->cap*2:256;v->item=xrealloc(v->item,v->cap*sizeof *v->item);}
     v->item[v->n++]=node;
 }
-static void known_tree(Node *node){
-    Nodes todo={0}; add_node(&todo,node);
-    while(todo.n){
-        Node *x=todo.item[--todo.n]; x->keep=2;
+/* Storage below a verified file does not itself request a metadata write.
+ * A separate root, typed mask, annotation or pin can still select that ID. */
+enum { INSERT_NODE=1, STORED=2, QUEUED=3, COVERED=4 };
+static int path_annotations(const Node *node);
+static void known_tree(Nodes *todo, Node *node,int descendants){
+    if(node->keep==STORED)return;
+    if(node->keep==COVERED){node->keep=STORED;return;}
+    node->keep=STORED;
+    if(node->nv)add_node(todo,node);
+    while(todo->n){
+        Node *x=todo->item[--todo->n];
         for(uint32_t i=0;i<x->nv;i++){
             Node *child=table_find(&VTX[x->voff+i].id);
-            if(child && child->keep!=2){child->keep=2;add_node(&todo,child);}
+            if(child && child->keep!=STORED && child->keep!=COVERED){
+                child->keep=child->keep?STORED:descendants;
+                if(child->nv)add_node(todo,child);
+            }
         }
     }
-    free(todo.item);
 }
 static void queue_node(Nodes *frontier,Node *node){
-    if(node && !node->keep){node->keep=3;add_node(&frontier[node->tier],node);}
+    if(!node)return;
+    if(node->keep==COVERED)node->keep=STORED;
+    if(!node->keep){node->keep=QUEUED;add_node(&frontier[node->tier],node);}
 }
 static void queue_root(Nodes *frontier,const lp_id *id){
     queue_node(frontier,table_find(id));
@@ -32,10 +43,42 @@ static inline int pmask_any(const lp_mask256 *m){ return (m->w[0] | m->w[1] | m-
 static inline void pmask_or(lp_mask256 *dst, const lp_mask256 *src){
     for (int i = 0; i < LP_MASK256_WORDS; i++) dst->w[i] |= src->w[i];
 }
-static void prune(File *files,int nfiles,LoadStats *st){
+/* File trunks commit after their structural closure. A hit covers that
+ * closure only. The current reading still supplies events and annotations.
+ * Streams pass the completed files separately from their shared roots. */
+static void file_frontier(Nodes *frontier,Nodes *todo,File *files,File *const *completed,size_t n,LoadStats *st){
+    lp_id *ids=malloc(n*sizeof *ids);
+    File **of=malloc(n*sizeof *of);
+    if(!ids || !of){perror("file presence");exit(1);}
+    size_t count=0;
+    for(size_t i=0;i<n;i++){
+        File *f=completed?completed[i]:files+i;
+        if(f->skipped || !f->has_file)continue;
+        ids[count]=f->file.id;of[count++]=f;
+    }
+    uint8_t *hit=recorded_files(ids,count);
+    st->checked+=count;st->rounds+=count!=0;
+    for(size_t i=0;i<count;i++){
+        Node *x=table_find(ids+i);
+        of[i]->known=hit[i];
+        if(hit[i]){
+            st->known++;st->found++;
+            if(x)known_tree(todo,x,COVERED);
+        }else if(x && (!x->keep || x->keep==QUEUED)){
+            /* Already checked this root. Start at its children. */
+            x->keep=INSERT_NODE;st->new_nodes++;
+            for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);
+        }
+    }
+    free(hit);free(ids);free(of);
+}
+static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st){
     /* Tiers are uint8_t. Queue a selected node once, in its actual tier,
      * instead of scanning the complete working table at every altitude. */
     Nodes frontier[UINT8_MAX+1]={0};
+    Nodes todo={0};
+    TABLE_EACH(x) x->keep=0;
+    if(ncomplete)file_frontier(frontier,&todo,files,completed,ncomplete,st);
     TABLE_EACH(x) {
         /* Tier-0 is the database realizer's storage-free leaf floor. Highway
          * membership supplies an identity/coordinate, not proof that its path
@@ -43,12 +86,14 @@ static void prune(File *files,int nfiles,LoadStats *st){
          * on first admission; only a recorded trunk can prune that closure.
          * A chess perf-cache record is likewise no proof by membership: it is
          * known here only when this load's database was found to hold it. */
-        x->keep=lp_idmap_find(writer.known,&x->id)>=0 || lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) ? 2 : 0;
+        if(x->keep!=STORED && x->keep!=COVERED && (lp_idmap_find(writer.known,&x->id)>=0 ||
+                          lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id)))
+            known_tree(&todo,x,STORED);
     }
-    TABLE_EACH(x) if(x->keep==2) known_tree(x);
-    TABLE_EACH(x) if(x->pin || pmask_any(&x->mask)) queue_node(frontier,x);
+    TABLE_EACH(x) if(x->pin || pmask_any(&x->mask) || (x->keep==COVERED && path_annotations(x)))
+        queue_node(frontier,x);
     for(int i=0;i<nfiles;i++){
-        File *f=&files[i]; if(f->known || f->skipped) continue;
+        File *f=&files[i]; if(f->skipped) continue;
         if(f->has_file) queue_root(frontier,&f->file.id); else {
             queue_root(frontier,&f->trunk.id);
             for(uint64_t j=0;j<f->nsaid;j++) queue_root(frontier,&f->said[j].id);
@@ -64,9 +109,9 @@ static void prune(File *files,int nfiles,LoadStats *st){
          * same-tier children append to this queue and join the same pass. */
         size_t count=0;
         for(size_t i=0;i<candidates->n;i++){
-            Node *x=candidates->item[i];if(x->keep!=3)continue;
+            Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
             if(x->spine && !x->kind){
-                x->keep=1;st->new_nodes++;
+                x->keep=INSERT_NODE;st->new_nodes++;
                 for(uint32_t j=0;j<x->nv;j++) queue_root(frontier,&VTX[x->voff+j].id);
             }else candidates->item[count++]=x;
         }
@@ -77,9 +122,9 @@ static void prune(File *files,int nfiles,LoadStats *st){
             uint8_t *hit=recorded_tier(writer.copy,writer.ncopy,ids,(uint64_t)count,(int16_t)tier);
             st->rounds++;st->checked+=(uint64_t)count;
             for(size_t i=0;i<count;i++){
-                Node *x=candidates->item[i]; if(x->keep==2) continue;
-                if(hit[i]){known_tree(x);st->found++;}
-                else{x->keep=1;st->new_nodes++;for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);}
+                Node *x=candidates->item[i]; if(x->keep==STORED) continue;
+                if(hit[i]){known_tree(&todo,x,STORED);st->found++;}
+                else{x->keep=INSERT_NODE;st->new_nodes++;for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);}
             }
             free(hit);free(ids);
         }
@@ -91,6 +136,7 @@ static void prune(File *files,int nfiles,LoadStats *st){
         }
     }
     for(unsigned tier=0;tier<=UINT8_MAX;tier++)free(frontier[tier].item);
+    free(todo.item);
 }
 
 typedef struct { Node *node; uint64_t hilbert, ann_lo, ann_hi; lp_mask lexical; lp_mask256 pmask; uint32_t wave; uint16_t lane; uint8_t annotations; } Row;
@@ -104,11 +150,11 @@ static unsigned publication_lane(const lp_id *id,unsigned lanes){
 static int publication_child(void *context,size_t parent,size_t *cursor,size_t *out,size_t *distance){
     unsigned lanes=*(const unsigned *)context;
     Node *node=NODE+parent;
-    if(!node->live || node->keep!=1)return 1;
+    if(!node->live || node->keep!=INSERT_NODE)return 1;
     while(*cursor<node->nv){
         const Vtx *vertex=VTX+node->voff+(*cursor)++;
         Node *child=table_find(&vertex->id);
-        if(child && child->keep==1){
+        if(child && child->keep==INSERT_NODE){
             *out=(size_t)(child-NODE);
             *distance=publication_lane(&node->id,lanes)!=publication_lane(&child->id,lanes);
             return 0;
@@ -155,13 +201,38 @@ static int publish_order(const void *a,const void *b){
     if(x->node->tier!=y->node->tier)return x->node->tier<y->node->tier?-1:1;
     return memcmp(x->node->id.b,y->node->id.b,16);
 }
+/* Updating masks on known paths creates no insertion dependencies. Avoid
+ * sizing and evaluating a level array for the whole decomposed file. */
+static int order_publication_rows(Row *rows,size_t count,unsigned lanes){
+    if(!count)return 1;
+    size_t *levels=NULL;
+    for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE){
+        size_t nodes=(size_t)table_end();
+        if(nodes>SIZE_MAX/sizeof *levels){errno=EOVERFLOW;return 0;}
+        levels=malloc(nodes*sizeof *levels);
+        if(!levels || !lp_dag_levels(nodes,publication_child,&lanes,levels)){
+            free(levels);return 0;
+        }
+        break;
+    }
+    for(size_t i=0;i<count;i++){
+        Node *x=rows[i].node;
+        size_t depth=x->keep==INSERT_NODE?levels[x-NODE]:1;
+        if(depth>UINT32_MAX){free(levels);errno=EOVERFLOW;return 0;}
+        rows[i].wave=(uint32_t)depth;
+        rows[i].lane=(uint16_t)publication_lane(&x->id,lanes);
+    }
+    free(levels);
+    lp_sort(rows,count,sizeof *rows,publish_order);
+    return 1;
+}
 static int tail_tier_id_order(const void *a,const void *b){
     const Row *x=a,*y=b;
     if(x->node->tier!=y->node->tier)return x->node->tier<y->node->tier?-1:1;
     return memcmp(x->node->id.b,y->node->id.b,16);
 }
 static uint64_t row_payload_bytes(const Row *row){
-    return row->node->keep==1 ? 176u+(uint64_t)32*row->node->nv
+    return row->node->keep==INSERT_NODE ? 176u+(uint64_t)32*row->node->nv
         : 114u+(row->annotations?9u+(uint64_t)32*row->node->nv:0);
 }
 /* Rejected COPY input is retained. Identify the actual violated invariant
@@ -258,7 +329,7 @@ static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi){
     lp_copy copy={0}; uint8_t geometry[128];
     db_copy_open_stage_pair(&copy,pg,writer.entity[lane],writer.path[lane]);
     for(size_t i=lo;i<hi;i++){
-        const Node *x=rows[i].node;uint8_t present=x->keep==2;
+        const Node *x=rows[i].node;uint8_t present=x->keep==STORED;
         lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);
         if(present){lp_copy_null(&copy);lp_copy_null(&copy);}
         else{
@@ -272,7 +343,7 @@ static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi){
     copy_next(&copy);
     PathEncoding path={0};
     for(size_t i=lo;i<hi;i++){
-        const Node *x=rows[i].node;uint8_t present=x->keep==2;
+        const Node *x=rows[i].node;uint8_t present=x->keep==STORED;
         lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);lp_copy_i16(&copy,x->tier);
         if(present && !rows[i].annotations)lp_copy_null(&copy);
         else{size_t size=encode_node_path(x,&path);lp_copy_field(&copy,path.bytes,(uint32_t)size);}
@@ -310,29 +381,38 @@ static void deduplicate_partitions(IndexPartitions *partitions){
         if(!i || partitions->v[i]!=partitions->v[i-1])partitions->v[n++]=partitions->v[i];
     partitions->n=n;
 }
-/* Clean each touched physicality partition's GIN pending list ONCE at the end
- * of the load, with disjoint partition slices across at most n_unique backends
- * (<= 9 tier partitions, zero duplicate OIDs across connections). Intermediate
- * windows rely on PostgreSQL's gin_pending_list_limit = 32 MB per partition. */
+/* Keep disjoint ownership of pending-list maintenance across the pool. */
 static void flush_touched_partitions(LoadStats *stats){
     deduplicate_partitions(&writer.touched_partitions);
     size_t total=writer.touched_partitions.n;
     if(!total || writer.ncopy<=0)return;
     unsigned workers=total<(size_t)writer.ncopy?(unsigned)total:(unsigned)writer.ncopy;
     double phase=now();
-    #pragma omp parallel for num_threads(workers) schedule(static,1)
+    uint64_t pages=0;
+    #pragma omp parallel for num_threads(workers) schedule(static,1) reduction(+:pages)
     for(unsigned w=0;w<workers;w++){
         size_t lo=(total*w)/workers, hi=(total*(w+1u))/workers;
         if(lo<hi){
             Args input={0};arg_oid_array(&input,writer.touched_partitions.v+lo,hi-lo);
-            db_exec_contract(writer.copy[w],LP_SQL_CLEAN_PARTITIONS,&input);
+            PGresult *q=db_call(writer.copy[w],LP_SQL_CLEAN_PARTITIONS,&input);
+            if(PQntuples(q)!=1 || PQgetisnull(q,0,0) || PQgetlength(q,0,0)!=8 || col_i64(q,0,0)<0){
+                fputs("publication: invalid GIN cleanup count\n",stderr);exit(1);
+            }
+            pages+=(uint64_t)col_i64(q,0,0);
+            PQclear(q);
             args_free(&input);
         }
     }
     writer.touched_partitions.n=0;
-    if(stats){double elapsed=now()-phase;stats->t_index+=elapsed;stats->t_publish+=elapsed;}
+    double elapsed=now()-phase;
+    if(stats)stats->t_index+=elapsed;
+    fprintf(stderr,"GIN maintenance: %llu pending pages, %zu partitions, %u workers, %.3f s\n",
+            (unsigned long long)pages,total,workers,elapsed);
 }
 int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
+    return load_window(conninfo,npg,files,nfiles,NULL,0,st);
+}
+int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st){
     if(!table_masks_valid())return 1;
     start_loader(conninfo,npg);table_kinds();
     DbTraffic before=db_traffic();uint64_t tier_rounds=st->rounds;
@@ -341,14 +421,14 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
         if(node)node->kind|=(uint8_t)(1u<<(event->kind==EV_RECORD?LP_KIND_RECORD:node->len>=2?LP_KIND_CLAIM:LP_KIND_TUPLE));
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
-    double begin=now();prune(files,nfiles,st);st->t_dedup+=now()-begin;begin=now();
+    double begin=now();prune(files,nfiles,completed,ncomplete,st);st->t_dedup+=now()-begin;begin=now();
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
-    TABLE_EACH(x)if(x->keep==1 || x->keep==2){
+    TABLE_EACH(x)if(x->keep==INSERT_NODE || x->keep==STORED){
         lp_mask lexical;lp_mask256 pmask=projected_mask(&masks,x,&lexical);
         uint64_t ann_lo=0,ann_hi=0;
         uint8_t annotations=(uint8_t)path_annotation_digest(x,&ann_lo,&ann_hi);
-        if(x->keep==2){
+        if(x->keep==STORED){
             if(!pmask_any(&pmask) && !lexical && !annotations){
                 /* The pruning pass proved this ID present. Remember the
                  * hit now, without a second traversal after publication. */
@@ -363,13 +443,13 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
                 && (!annotations || (seen->ann_valid && seen->ann_lo==ann_lo && seen->ann_hi==ann_hi)))continue;
         }
         uint64_t hilbert=0;
-        if(x->keep==1){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
+        if(x->keep==INSERT_NODE){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.ann_lo=ann_lo,.ann_hi=ann_hi,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
     double persistence_begin=begin;
     size_t complete=0,metadata=0,overlays=0;
-    for(size_t i=0;i<count;i++)if(rows[i].node->keep==1)complete++;
+    for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
         else{metadata++;overlays+=rows[i].annotations!=0;}
     fprintf(stderr,"batch transport: %zu complete payloads, %zu existing metadata IDs, %zu annotation overlays\n",complete,metadata,overlays);
     /* A lane needs a useful transport window. Reuse COPY's existing 4 MiB
@@ -382,23 +462,9 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     uint64_t wanted=payload/grain;
     unsigned lanes=wanted<(uint64_t)writer.ncopy?(unsigned)wanted:(unsigned)writer.ncopy;
     if(!lanes)lanes=1;
-    size_t nodes=(size_t)table_end();
-    if(nodes>SIZE_MAX/sizeof(size_t)){fputs("publication graph exceeds addressable memory\n",stderr);exit(1);}
-    size_t *levels=count?malloc(nodes*sizeof *levels):NULL;
-    if(count && (!levels || !lp_dag_levels(nodes,publication_child,&lanes,levels))){
+    if(!order_publication_rows(rows,count,lanes)){
         fprintf(stderr,"invalid Native publication DAG: %s\n",strerror(errno));exit(1);
     }
-    for(size_t i=0;i<count;i++){
-        size_t depth=rows[i].node->keep==1?levels[rows[i].node-NODE]:1;
-        if(depth>UINT32_MAX){fputs("publication wave exceeds addressable row metadata\n",stderr);exit(1);}
-        rows[i].wave=(uint32_t)depth;
-        /* Prefix ownership keeps concurrent writers on disjoint canonical
-         * range leaves, while every lane's actual rows are (tier, id) ordered
-         * for sequential entity_pkey / physicality_pkey B-tree insertion. */
-        rows[i].lane=(uint16_t)publication_lane(&rows[i].node->id,lanes);
-    }
-    free(levels);
-    lp_sort(rows,count,sizeof *rows,publish_order);
     st->t_prepare+=now()-begin;
     size_t *bounds=malloc(((size_t)lanes+1)*sizeof *bounds);
     if(!bounds){perror("publication lane bounds");exit(1);}
@@ -686,31 +752,21 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
     LoadStats local={0};if(!st)st=&local;
-    prune(files,nfiles,st);
+    prune(files,nfiles,NULL,0,st);
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
-    TABLE_EACH(x)if(x->keep==1 || x->keep==2){
-        lp_mask lexical;lp_mask256 pmask=projected_mask(&masks,x,&lexical);uint8_t annotations=x->keep==2?path_annotations(x):0;
-        if(x->keep==2 && !pmask_any(&pmask) && !lexical && !annotations)continue;
+    TABLE_EACH(x)if(x->keep==INSERT_NODE || x->keep==STORED){
+        lp_mask lexical;lp_mask256 pmask=projected_mask(&masks,x,&lexical);uint8_t annotations=x->keep==STORED?path_annotations(x):0;
+        if(x->keep==STORED && !pmask_any(&pmask) && !lexical && !annotations)continue;
         uint64_t hilbert=0;
-        if(x->keep==1){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
+        if(x->keep==INSERT_NODE){lp_coord c;memcpy(c.m,x->m,sizeof c.m);hilbert=lp_hilbert4(&c);}
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
     if(count){
-        unsigned lanes=1;
-        size_t nodes=(size_t)table_end();
-        size_t *levels=malloc(nodes*sizeof *levels);
-        if(!levels || !lp_dag_levels(nodes,publication_child,&lanes,levels)){
-            free(levels);lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;
+        if(!order_publication_rows(rows,count,1)){
+            lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;
         }
-        for(size_t i=0;i<count;i++){
-            size_t depth=rows[i].node->keep==1?levels[rows[i].node-NODE]:1;
-            rows[i].wave=(uint32_t)depth;
-            rows[i].lane=0;
-        }
-        free(levels);
-        lp_sort(rows,count,sizeof *rows,publish_order);
         for(size_t lo=0;lo<count;){
             size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
             copy_rows(pg,0,rows,lo,hi);

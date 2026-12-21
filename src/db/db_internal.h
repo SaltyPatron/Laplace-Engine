@@ -53,6 +53,7 @@ extern int load_whole;
 void start_loader(const char *conninfo, int requested);
 uint8_t *recorded(PGconn **pg, int npg, const lp_id *ids, uint64_t n);
 uint8_t *recorded_tier(PGconn **pg, int npg, const lp_id *ids, uint64_t n, int16_t tier);
+uint8_t *recorded_files(const lp_id *ids, size_t count);
 void flush_series(Fold *f);
 uint64_t lp_db_publish_grain(void);
 uint64_t lp_db_publish_pending(int use_affected, const lp_id *new_ids, size_t nnew);

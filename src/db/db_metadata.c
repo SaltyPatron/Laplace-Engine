@@ -161,30 +161,8 @@ int db_all_recorded(const char *conninfo, const lp_id *ids, const uint8_t *tiers
     free(hit); return all;
 }
 
-/* A file trunk is persisted only after its complete structural closure. Its
- * existence therefore prunes the file independently of source publication.
- * A new source can attest that recorded subtree without reading its bytes. */
-static int files_known(PGconn **pg, int npg, File *files, int nfiles, LoadStats *st){
-    lp_id *ids = malloc(sizeof *ids * (size_t)(nfiles ? nfiles : 1));
-    int *of = malloc(sizeof *of * (size_t)(nfiles ? nfiles : 1)), count = 0, found = 0;
-    if (!ids || !of) { perror("file presence"); exit(1); }
-    for (int i = 0; i < nfiles; i++) if (!files[i].skipped && files[i].has_file) {
-        ids[count] = files[i].file.id; of[count++] = i; files[i].known = 0;
-    }
-    if (count) {
-        uint8_t *hit = recorded_impl(pg,npg,ids,(uint64_t)count,LP_SQL_FILES_KNOWN,-1);
-        for (int i = 0; i < count; i++) if (hit[i]) { files[of[i]].known = 1; found++; }
-        free(hit);
-    }
-    if (st) st->known += (uint64_t)found;
-    free(ids); free(of); return found;
-}
-int load_files_known(File *files, int nfiles, LoadStats *st){
-    if (!writer.copy || writer.ncopy < 1) { fputs("file presence requires an open loader\n", stderr); exit(1); }
-    return files_known(writer.copy,writer.ncopy,files,nfiles,st);
-}
-int ingest_known(const char *conninfo, File *files, int nfiles){
-    PGconn *pg = db_connect(conninfo); int count = files_known(&pg,1,files,nfiles,NULL); PQfinish(pg); return count;
+uint8_t *recorded_files(const lp_id *ids, size_t count){
+    return recorded_impl(writer.copy,writer.ncopy,ids,count,LP_SQL_FILES_KNOWN,-1);
 }
 
 
