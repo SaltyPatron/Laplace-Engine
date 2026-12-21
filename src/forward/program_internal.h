@@ -316,6 +316,23 @@ static inline int tuple_support(const State *st, const lp_id *target, const lp_i
     return tuple_support_runs(st,target,via,tuple_ids(tuple,n),covered);
 }
 
+/* A lookup key can occur on both sides of a negation. Navigation preserves
+ * both sets. Only tuple_support_runs can consume them as answer evidence. */
+static inline void lp_route_positions(const State *st, Cell *x, Bits hits, const Bits *negative,
+                                      int flip, int direct){
+    if (!bit_any(&hits)) return;
+    Bits neg={0};
+    if (bit_count_and(&hits,negative)){
+        neg=hits;
+        bit_intersect(st->pool,&neg,negative);
+        bit_clear(st->pool,&hits,&neg);
+    }
+    const Bits *positive=flip ? &neg : &hits;
+    bit_union(st->pool,&x->support,positive);
+    bit_union(st->pool,&x->neg_support,flip ? &hits : &neg);
+    if (direct) bit_union(st->pool,&x->direct_support,positive);
+}
+
 /* Keep coverage attached to one eligible edge. Accumulated navigation
  * votes cannot add coverage to the testimony used for attribution. */
 static inline int retain_tuple_support(const State *st, Cell *x, lp_id claim, int predicate,

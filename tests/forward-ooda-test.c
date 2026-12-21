@@ -581,6 +581,16 @@ static void test_predicate_policy(void){
         assert(tuple_support_runs(s,&target,&row.entity,tuple_packed(lp_path_of(buf,len)),&covered));
         assert(bit_count_and(&covered,&covered)==6 && bit_test(&covered,259));
         assert(!bit_test(&covered,128) && !bit_test(&covered,384) && !bit_test(&covered,515));
+        const WitnessPositions *entry=lp_idmap_lookup(s->witness_positions,&row.entity);
+        Bits negative={0};
+        for (int j=515;j<520;j+=2) bit_set(s->pool,&negative,j);
+        Cell forward={0}, reversed={0};
+        lp_route_positions(s,&forward,entry->span,&negative,0,1);
+        lp_route_positions(s,&reversed,entry->span,&negative,1,0);
+        assert(bit_equal(&forward.support,&covered) && bit_equal(&forward.direct_support,&covered));
+        assert(bit_equal(&forward.neg_support,&negative) && bit_equal(&reversed.support,&negative));
+        assert(bit_equal(&reversed.neg_support,&covered) && !bit_any(&reversed.direct_support));
+        assert(!bit_any(&forward.evidence_support) && !bit_any(&reversed.evidence_support));
         lp_idmap_free(keys); state_free(s);
     }
     state->nocc=0; state->composed[0]=0; state->role[0]=0;

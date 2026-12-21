@@ -251,13 +251,13 @@ static int shape_measured(State *st, const lp_id *ids, int n, const int *occ_of,
     return k;
 }
 
-static void head_note(State *st, Cell *x, const lp_id *rel, double conf, int occ){
+static void head_note(State *st, Cell *x, const lp_id *rel, double conf, const Bits *positions){
     cell_note_head(x,rel);
     if (!st->heads) st->heads = lp_idmap_sized(sizeof(HeadStat));
     bool f; HeadStat *s = lp_idmap_at(st->heads, lp_idmap_put(st->heads, rel, &f));
     if (f) memset(s, 0, sizeof *s);
     s->strands++; s->force += conf;
-    if (occ >= 0) bit_set(st->pool, &s->support, occ);
+    bit_union(st->pool,&s->support,positions);
 }
 
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys){
@@ -369,7 +369,11 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         if (occ >= st->nocc) occ = -1;
         int eff_kind = (raw_occ == -2) ? R_DISCOURSE : kind;
         Bits span_sup = { 0 };
-        if (occ < 0 && raw_occ != -2) {
+        if (occ >= 0) {
+            const Bits *positions=lp_idmap_lookup(st->occurrence_keys,keys+s);
+            if (positions) span_sup=*positions;
+            else bit_set(st->pool,&span_sup,occ);
+        } else if (raw_occ != -2) {
             if (raw_occ == -1 && occ_of && lp_id_eq(&keys[s], &st->prompt)) {
                 for (int j = 0; j < st->nocc; j++) if (st->composed[j]) bit_set(st->pool, &span_sup, j);
             } else if (raw_occ <= -3 && raw_occ > -case_slot_base(st)) {
@@ -451,17 +455,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 /* A recoupled edge with no prompt intersection is still
                  * navigable. Salience cannot supply the missing occurrence. */
             }
-            if (occ >= 0) {
-                int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ flip_occ;
-                if (neg) bit_set(st->pool, &x->neg_support, occ);
-                else { bit_set(st->pool, &x->support, occ); if (!edge_lat) bit_set(st->pool, &x->direct_support, occ); }
-            } else if (bit_count_and(&span_sup, &span_sup) > 0) {
-                Bits *dst = flip_occ ? &x->neg_support : &x->support;
-                bit_union(st->pool, dst, &span_sup);
-                if (!flip_occ && !edge_lat && (raw_occ != -2 || recouple_direct)) {
-                    bit_union(st->pool, &x->direct_support, &span_sup);
-                }
-            }
+            int direct=!edge_lat && (raw_occ != -2 || recouple_direct);
+            lp_route_positions(st,x,span_sup,&negative,flip_occ,direct);
             if (has_pred_occ) {
                 if (flip_occ) {
                     bit_union(st->pool, &x->support, &pred_nsup);
@@ -473,7 +468,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                     bit_union(st->pool, &x->neg_support, &pred_nsup);
                 }
             }
-            if (eff_pull > 0.0 && !edge_lat) head_note(st, x, &rel, step_g, occ);
+            if (eff_pull > 0.0 && !edge_lat) head_note(st, x, &rel, step_g, &span_sup);
             if (!x->has_r || has_pred_occ || conf > lp_confidence(&x->r, fw->k)) {
                 x->r = h[i].r; x->has_r = 1; x->via = keys[s]; x->rel = rel; x->claim_id = h[i].entity;
             }
@@ -485,17 +480,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 if (hw && lp_highway_bank_of(hw, &rn.v[p], NULL)) continue;
                 Cell *xa = cell(fd, &rn.v[p]);
                 xa->force = lp_cond_parallel(xa->force, arg_g); xa->routes[eff_kind]++;
-                if (occ >= 0) {
-                    int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ flip_occ;
-                    if (neg) bit_set(st->pool, &xa->neg_support, occ);
-                    else { bit_set(st->pool, &xa->support, occ); if (!edge_lat) bit_set(st->pool, &xa->direct_support, occ); }
-                } else if (bit_count_and(&span_sup, &span_sup) > 0) {
-                    Bits *dst = flip_occ ? &xa->neg_support : &xa->support;
-                    bit_union(st->pool, dst, &span_sup);
-                    if (!flip_occ && !edge_lat) {
-                        bit_union(st->pool, &xa->direct_support, &span_sup);
-                    }
-                }
+                lp_route_positions(st,xa,span_sup,&negative,flip_occ,direct);
                 if (has_pred_occ) {
                     bit_union(st->pool, &xa->support, &pred_sup);
                     if (!edge_lat) bit_union(st->pool, &xa->direct_support, &pred_sup);
@@ -511,13 +496,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             }
         } else {
             Bits obs_sup = { 0 }, obs_nsup = { 0 };
-            if (occ >= 0) {
-                if (occ < st->nocc && st->polarity[occ] < 0) bit_set(st->pool, &obs_nsup, occ);
-                else bit_set(st->pool, &obs_sup, occ);
-            } else if (bit_count_and(&span_sup, &span_sup) > 0) {
-                obs_sup = span_sup;
-            }
-            PathSupport scan={.st=st};
+            PathSupport scan={.st=st,.matches=span_sup};
             if (!lp_ewkb_visit(h[i].path,(size_t)h[i].path_len,collect_support,&scan,NULL)) {
                 st->path_error=1;
                 continue;
@@ -621,20 +600,12 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 if (!is_sense_edge || (h2[i].matches>0 && rt.rating>LP_GLICKO_RATING))
                     note_tuple_evidence(st, x, h2[i].entity, hk[s], rel, edge_lat, 0, conf, rn.v, rn.n);
                 if (occ >= 0) {
-                    int neg = (occ < st->nocc && st->polarity[occ] < 0) ^ is_neg_rel(st, &rel);
-                    if (neg) bit_set(st->pool, &x->neg_support, occ);
-                    else { bit_set(st->pool, &x->support, occ); if (!edge_lat) bit_set(st->pool, &x->direct_support, occ); }
-                } else if (s >= hubs) {
-                    for (int j = 0; j < st->nocc; j++) {
-                        if (!bit_test(&span_sup, j)) continue;
-                        if ((st->polarity[j] < 0) ^ is_neg_rel(st,&rel)) bit_set(st->pool, &x->neg_support,j);
-                        else bit_set(st->pool, &x->support,j);
-                    }
-                } else if (bit_count_and(&span_sup, &span_sup) > 0) {
-                    bit_union(st->pool, &x->support, &span_sup);
-                    if (!edge_lat) bit_union(st->pool, &x->direct_support, &span_sup);
+                    const Bits *positions=lp_idmap_lookup(st->occurrence_keys,hk+s);
+                    if (positions) span_sup=*positions;
+                    else bit_set(st->pool,&span_sup,occ);
                 }
-                if (pull > 0.0) head_note(st, x, &rel, step_g, occ);
+                lp_route_positions(st,x,span_sup,&negative,is_neg_rel(st,&rel),s<hubs && !edge_lat);
+                if (pull > 0.0) head_note(st, x, &rel, step_g, &span_sup);
                 if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) { x->r = rt; x->has_r = 1; x->via = hk[s]; x->rel = rel; x->claim_id = h2[i].entity; }
                 if (raw_c > x->chain_conf) x->chain_conf = raw_c;
             }
