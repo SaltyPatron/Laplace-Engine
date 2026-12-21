@@ -80,6 +80,12 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
             if (row->property) tag=1;
             if (value && !tag && languages && row->n==3 && fw->language[0][0] &&
                 lp_id_eq(&row->relation,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
+            /* An internal role relates occurrences in this observation.
+             * Keep its weighted hop in both directions, but continue from
+             * the active incidences of that slot. A separately named term
+             * or relation still licenses its own full neighborhood. */
+            if (!tag && row->n>=3 && internal_head(st,&row->relation) &&
+                lp_prompt_first(st,to)<0 && lp_prompt_first(st,&row->relation)<0) tag=1;
             x->h[x->n++]=(Hop_){.to=*to,.entity=h[r].entity,.w=w,.tag=tag,.property=(uint32_t)row->property,
                 .relation=row->relation,
                 .arity=(uint32_t)row->n,.position=(uint32_t)row->other};
@@ -97,8 +103,8 @@ void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *h, int nh
     release_endpoints(&batch);
 }
 
-/* A slot reached as a property relates the active carriers of that
- * property. Invert the scoped incidence already projected this turn.
+/* Property and internal-role arrivals relate the active carriers of
+ * that slot. Invert the scoped incidence already projected this turn.
  * Keep the whole slot key: same tag in a different argument position,
  * direction, predicate or arity does not license the reverse transfer.
  * Explicit prompt origins keep their own unrestricted adjacency. */
@@ -215,6 +221,10 @@ void lp_program_walk(State *st, int from, int to){
                 }
                 lp_free(counts);
             }
+            /* COUPLE and LAYER index their own predicate sets. Do the
+             * same for new paths fetched by later WALK steps, including
+             * compound roles resolved from their ordered children. */
+            lp_index_internal_heads(st,hh,nh);
             walk_seed_holds(st,need,nn,hh,nh,NULL);
             release_endpoint_rows(&rows);
         }
