@@ -617,7 +617,13 @@ static inline int lp_property_edge(const Firmware *fw,const lp_highway *hw,
  * position or on an untyped subject retains its independent routes. */
 static inline int lp_property_endpoint(const Firmware *fw,const lp_highway *hw,
                                        const lp_id *subject,const lp_id *rel,size_t n,int other,TupleRuns tuple){
-    if (!fw->nproperty || other<=0 || (size_t)other+1!=n || !tuple.count) return 0;
+    if (other<=0 || (size_t)other+1!=n || !tuple.count) return 0;
+    /* The packed role on a directed binary assignment denotes a composite
+     * value. Reserve its own incidence key beyond the declared property
+     * rules. A predicate-bearing arrival or a named origin remains open. */
+    if (n==2 && !tuple.ids && lp_path_said(tuple.packed,tuple.count-1)==LP_SAID_TUPLE)
+        return fw->nproperty/2+1;
+    if (!fw->nproperty) return 0;
     int rule=lp_property_edge(fw,hw,subject,rel,n,other,tuple);
     if (rule) return rule;
     for (int i=0;i<fw->nproperty/2;i++) {

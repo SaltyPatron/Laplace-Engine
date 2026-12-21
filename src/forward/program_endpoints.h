@@ -14,7 +14,6 @@ void release_endpoint_rows(EndpointRows *);
 typedef struct {
     lp_id to, relation;
     int n, other, property;
-    bool tuple_value;
     double confidence, weight;
 } Endpoint;
 typedef struct { Endpoint *rows; int refused; } EndpointBatch;

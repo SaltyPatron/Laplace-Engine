@@ -797,7 +797,15 @@ int cmd_ingest(int argc, char **argv){
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
         if(st.t_index)printf("    %-42s %8.2f s   included in source publication\n", "GIN maintenance", st.t_index);
         free(roots);
-        if (has_witness_trunk && witness_supersedes && forget_superseded(conninfo, threads, &witness_trunk)) { progress_end("failed", &witness_trunk, "supersede eviction failed"); return 1; }
+        if (has_witness_trunk && witness_supersedes) {
+            /* The new source and its standings are committed. Report them
+             * before waiting for reclamation of the prior source. */
+            progress_phase("retiring-prior-witness", &witness_trunk);
+            if (forget_superseded(conninfo, threads, &witness_trunk)) {
+                progress_end("failed", &witness_trunk, "supersede eviction failed");
+                return 1;
+            }
+        }
     }
     #undef CLOSE_BATCH_PG
     printf("\n== total %.1f s\n", now() - T);

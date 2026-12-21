@@ -77,7 +77,7 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
              * packed TUPLE role instead of a scalar bank slot. Invert its
              * scoped incidence just like a scalar tag. A prompt naming the
              * tuple or a predicate-bearing arrival still reads its own edges. */
-            if (row->property || row->tuple_value) tag=1;
+            if (row->property) tag=1;
             if (value && !tag && languages && row->n==3 && fw->language[0][0] &&
                 lp_id_eq(&row->relation,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
             x->h[x->n++]=(Hop_){.to=*to,.entity=h[r].entity,.w=w,.tag=tag,.property=(uint32_t)row->property,

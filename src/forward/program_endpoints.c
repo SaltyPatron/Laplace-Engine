@@ -133,7 +133,6 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
             int other=first?(int)parts.arity-1:0;
             batch.rows[r]=(Endpoint){.property=lp_property_endpoint(fw,hw,keys+s,&parts.rel,parts.arity,other,tuple_packed(path)),
                 .to=first?parts.obj:parts.subj,.relation=parts.rel,
-                .tuple_value=first && parts.arity==2 && lp_path_said(path,path.n-1)==LP_SAID_TUPLE,
                 .n=(int)parts.arity,.other=other,
                 .confidence=lp_confidence(&h[r].r,fw->k),.weight=weight};
             properties+=batch.rows[r].property!=0;
