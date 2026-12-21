@@ -56,7 +56,7 @@ uint8_t *recorded_tier(PGconn **pg, int npg, const lp_id *ids, uint64_t n, int16
 uint8_t *recorded_files(const lp_id *ids, size_t count);
 void flush_series(Fold *f);
 uint64_t lp_db_publish_grain(void);
-uint64_t lp_db_publish_pending(int use_affected, const lp_id *new_ids, size_t nnew);
+uint64_t lp_db_publish_pending(int publish, LoadStats *load);
 void series_delta_apply(void);                 /* fold writer.delta into writer.pending (laplace_accumulate_series) */
 
 #endif

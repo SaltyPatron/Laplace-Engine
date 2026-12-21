@@ -388,34 +388,6 @@ static void deduplicate_partitions(IndexPartitions *partitions){
         if(!i || partitions->v[i]!=partitions->v[i-1])partitions->v[n++]=partitions->v[i];
     partitions->n=n;
 }
-/* Keep disjoint ownership of pending-list maintenance across the pool. */
-static void flush_touched_partitions(LoadStats *stats){
-    deduplicate_partitions(&writer.touched_partitions);
-    size_t total=writer.touched_partitions.n;
-    if(!total || writer.ncopy<=0)return;
-    unsigned workers=total<(size_t)writer.ncopy?(unsigned)total:(unsigned)writer.ncopy;
-    double phase=now();
-    uint64_t pages=0;
-    #pragma omp parallel for num_threads(workers) schedule(static,1) reduction(+:pages)
-    for(unsigned w=0;w<workers;w++){
-        size_t lo=(total*w)/workers, hi=(total*(w+1u))/workers;
-        if(lo<hi){
-            Args input={0};arg_oid_array(&input,writer.touched_partitions.v+lo,hi-lo);
-            PGresult *q=db_call(writer.copy[w],LP_SQL_CLEAN_PARTITIONS,&input);
-            if(PQntuples(q)!=1 || PQgetisnull(q,0,0) || PQgetlength(q,0,0)!=8 || col_i64(q,0,0)<0){
-                fputs("publication: invalid GIN cleanup count\n",stderr);exit(1);
-            }
-            pages+=(uint64_t)col_i64(q,0,0);
-            PQclear(q);
-            args_free(&input);
-        }
-    }
-    writer.touched_partitions.n=0;
-    double elapsed=now()-phase;
-    if(stats)stats->t_index+=elapsed;
-    fprintf(stderr,"GIN maintenance: %llu pending pages, %zu partitions, %u workers, %.3f s\n",
-            (unsigned long long)pages,total,workers,elapsed);
-}
 /* Ownership moves once. Only the consumer uses the loader connections
  * and committed-ID map until join, only the producer touches NODE/VTX. */
 typedef struct {
@@ -723,22 +695,19 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     (void)conninfo;(void)npg;if(!writer.series)return 0;
     if(writer.window_index && writer.touched_partitions.n){
         if(PQtransactionStatus(writer.series)!=PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_COMMIT);
-        flush_touched_partitions(stats);
+        deduplicate_partitions(&writer.touched_partitions);
     }
     if(PQtransactionStatus(writer.series)==PQTRANS_IDLE)db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
-    uint64_t admitted=0;
-    if(lp_idmap_count(writer.registered) && (writer.series_changed || writer.witness_changed || writer.counts_unknown)){
+    int publish=lp_idmap_count(writer.registered) && (writer.series_changed || writer.witness_changed || writer.counts_unknown);
+    if(publish){
         Args ra={0};arg_text(&ra,writer.witnesses);
         db_exec_contract(writer.series,LP_SQL_REGISTER_WITNESSES,&ra);
         args_free(&ra);
-        int use_affected = (writer.series_changed || writer.witness_changed);
-        size_t nnew = lp_idmap_count(writer.new_witnesses);
-        const lp_id *new_ids = nnew ? lp_idmap_keys(writer.new_witnesses) : NULL;
-        /* All writers must see registration and restored testimony before publishing. */
+        /* Every lane sees the same registered witness and restored testimony. */
         db_tx(writer.series,LP_SQL_TX_COMMIT);
-        admitted=lp_db_publish_pending(use_affected,new_ids,nnew);
-        db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
     }
+    uint64_t admitted=lp_db_publish_pending(publish,stats);
+    if(publish)db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
     size_t ndrop=(size_t)writer.ncopy*2u+2u;
     const char **drops=malloc(ndrop*sizeof *drops);
     if(!drops){perror("stage drop");return 1;}
