@@ -1,0 +1,27 @@
+# Paraphrase and grounding probes for the forward pass.
+# Near-paraphrases should reach the same disposition unless the substrate
+# holds different evidence for them. Unsupported prompts should abstain.
+What makes lightning?
+What causes lightning?
+How does lightning form?
+How does lightning form in clouds?
+lightning clouds
+What is lightning?
+What is lightning used for?
+What causes fire?
+What is a dog?
+What is a cat?
+Is a dog an animal?
+What is the opposite of hot?
+What does abandon mean?
+What is the capital of France?
+Paris is the capital of what?
+Who wrote Moby Dick?
+What is a prime number?
+What color is the sky?
+What is the frobnicated zelquat of the blarvian moon?
+# In-prompt premises: the answer comes from the prompt's own discourse.
+John met Paul. He gave Mary a book. Who gave Mary the book?
+John gave Mary a book. Who gave Mary the book?
+John gave Mary a book. What did John give Mary?
+The cat sat on the mat. Where did the cat sit?
