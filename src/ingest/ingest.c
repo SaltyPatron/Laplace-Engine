@@ -524,7 +524,7 @@ int cmd_ingest(int argc, char **argv){
             for (int i = a0; i < b0; i++) {
                 if (files[i].known || files[i].skipped) continue;
                 progress_file("file-start", &files[i]);
-                decompose_file(CTX[0], &files[i]); if (!do_load) progress_file("file-composed", &files[i]); bytes += files[i].bytes; done++;
+                decompose_file(CTX[0], &files[i]); bytes += files[i].bytes; done++;
                 if (!files[i].partial && (files[i].incomplete || files[i].invalid)) { b0 = i + 1; break; }
             }
             t_dec += now() - td;
@@ -563,7 +563,6 @@ int cmd_ingest(int argc, char **argv){
             int i = rec_par[o];
             progress_file("file-start", &files[i]);
             decompose_file(CTX[0], &files[i]);
-            if (!do_load) progress_file("file-composed", &files[i]);
             bytes += files[i].bytes; done++;
             if (progress_console()) fprintf(stderr, "\r  %d/%d files  %.1f MB  %.1f MB/s  %'llu nodes   ", done, nfiles, bytes / 1e6, bytes / 1e6 / (now() - t), (unsigned long long)table_count());
         }
@@ -577,7 +576,6 @@ int cmd_ingest(int argc, char **argv){
                 {
                     progress_file("file-start", &files[i]);
                     decompose_file(CTX[omp_get_thread_num()], &files[i]);
-                    if (!do_load) progress_file("file-composed", &files[i]);
                     #pragma omp critical
                     {
                         bytes += files[i].bytes; done++;
@@ -635,6 +633,8 @@ int cmd_ingest(int argc, char **argv){
                 if (load_window(conninfo, threads, files + a0, b0 - a0, NULL, (size_t)(b0 - a0), &st)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
             }
         }
+        /* Previews also need WHOLE to assign the file ID before the journal
+         * accepts its single completion. Loaded streams report at flush. */
         if (!do_load || !streaming) for (int i = a0; i < b0; i++) progress_file("file-composed", &files[i]);
         progress_file("progress", &files[a0]);
         for (int i = a0; i < b0; i++) if (files[i].partial) { free(files[i].ev.e); files[i].ev = (Events){0}; }
