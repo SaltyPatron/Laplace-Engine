@@ -21,6 +21,47 @@ static int codepoints_text(const uint8_t *p, size_t n, uint8_t *out, size_t cap,
     *len = k; return k > 0;
 }
 
+/* Check for one complete expression before emitting anything. A reverse
+ * stack then presents each operator's operands in publisher order. */
+static int prefix_value(const Dis *rule, const uint8_t *p, size_t n, Ref *out){
+    typedef struct { uint32_t start; uint8_t width, arity; } Symbol;
+    const uint8_t *table=(const uint8_t *)rule->arg;
+    size_t mark=scratch_mark(), bytes=strlen(rule->arg), count=0, need=1;
+    Symbol *symbols=scratch_alloc(n*sizeof *symbols);
+    for (size_t i=0;i<n;) {
+        uint32_t cp; size_t first=i;
+        if (!need || !lp_utf8_next(p,n,&i,&cp)) goto incomplete;
+        Symbol s={(uint32_t)first,(uint8_t)(i-first),0};
+        for (size_t j=0;j<bytes;) {
+            uint8_t arity=table[j++]; uint32_t op;
+            if (!lp_utf8_next(table,bytes,&j,&op)) goto incomplete;
+            if (op==cp) { s.arity=arity; break; }
+        }
+        need=need-1+s.arity;
+        symbols[count++]=s;
+    }
+    if (need) goto incomplete;
+    Ref *stack=scratch_alloc(count*sizeof *stack);
+    size_t top=count;
+    while (count) {
+        Symbol s=symbols[--count];
+        stack[--top]=string_ref(p+s.start,s.width);
+        if (s.arity) {
+            Ref *parts=stack+top;
+            size_t width=1u+s.arity;
+            Ref group=said_tuple(compose(parts,width,ref_above(parts,width)));
+            top+=s.arity;
+            stack[top]=group;
+        }
+    }
+    *out=stack[top];
+    scratch_restore(mark);
+    return 1;
+incomplete:
+    scratch_restore(mark);
+    return 0;
+}
+
 static int range_endpoint(const uint8_t *p, size_t n, Ref *out){
     while (n && *p==' ') { p++; n--; }
     while (n && p[n-1]==' ') n--;
@@ -294,7 +335,7 @@ int record_value(RecordWorker *k, const SemanticRecord *t, int32_t c, Ref *out, 
 int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned product, Ref *out, int depth){
     const SemanticValue *x = &t->n[c], *named = x; const Say *s = k->s; const Dis *d = record_field_disposition(s, x);
     int typed_payload=x->kind==S_GROUP && x->scalar && d &&
-        (d->what==D_CONTENT || d->what==D_PLAIN || d->what==D_TYPE || d->what==D_REFER || d->what==D_CODEPOINTS || d->what==D_RANGE);
+        (d->what==D_CONTENT || d->what==D_PLAIN || d->what==D_TYPE || d->what==D_REFER || d->what==D_CODEPOINTS || d->what==D_RANGE || d->what==D_PREFIX);
     SemanticValue payload;
     if (product && (!d || d->what != D_CONTENT)) return 0;                 /* a product is read of content a native grammar parts */
     /* An injected list may have a recipe-defined identity made from its
@@ -327,6 +368,13 @@ int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned
             for (uint32_t i = 0; i < x->vlen; i++) { if (x->val[i] == (uint8_t)s->selfmark) { memcpy(o + j, hex, hl); j += hl; } else o[j++] = x->val[i]; }
             *out = record_text(o, j); scratch_restore(mark); return 1; }
         *out = semantic_text_ref(k, typed_payload ? &t->n[c] : x); return 1; }
+    if (d->what == D_PREFIX) {
+        if (product) return 0;
+        if (prefix_value(d,x->val,x->vlen,out)) return 1;
+        if (record_value_once(k,t,c)) record_obligation_note(k,'o',&record_diagnostic_labels[DIAG_PREFIX_TEXT],named->name,named->nlen,x->val,x->vlen);
+        *out=record_text(x->val,x->vlen);
+        return 1;
+    }
     if (d->what == D_PLAIN) {
         if (product) return 0;
         size_t mark = scratch_mark();

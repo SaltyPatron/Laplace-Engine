@@ -228,7 +228,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     if (y->kind != S_GROUP || !y->nlen || y->join == S_PIECES) continue; int32_t only = -1, nk = 0;
                     for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) { const Dis *dq = t->n[q].nlen && t->n[q].kind == S_VALUE ? record_field_disposition(s, &t->n[q]) : NULL; if (dq && dq->what == D_OMIT) continue; nk++; only = q; }   /* what is omitted does not count */
                     if (nk != 1 || (t->n[only].kind != S_TEXT && t->n[only].kind != S_VALUE) || record_value_empty(s, &t->n[only])) continue;
-                    if (!s->att[a].of[0] && record_names_identity(k, t, (int32_t)g, y)) continue;                     /* the element that names the thing is the thing, not said of it */
+                    if (!s->att[a].of[0] && record_names_identity(k, t, (int32_t)g, y, 0)) continue;                     /* the element that names the thing is the thing, not said of it */
                     Ref v; if (!record_value(k, t, only, &v, 0)) continue;
                     const Dis *m = record_value_meaning(s, y); if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], y); continue; }      /* the element's name is markup: what it means, or no claim */
                     said_as(k, m, y, S, v); continue; }
@@ -237,7 +237,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     const Dis *m = record_value_meaning(s, x); if (!m) { if (!wi) record_obligation_node(k, &record_diagnostic_labels[DIAG_ATTEST], x); continue; }
                     said_as(k, m, x, S, v); continue; }
                 if (!y->nlen || y->kind == S_TEXT || !record_field_matches(y, s->att[a].name[z])) continue;
-                if (!s->att[a].of[0] && record_names_identity(k, t, (int32_t)g, y)) continue;                         /* a part that names the thing is said already: it is the thing */
+                if (!s->att[a].of[0] && record_names_identity(k,t,(int32_t)g,y,!strchr(s->att[a].name[z],'*'))) continue;
                 if (record_field_defaulted(s,t,c)) continue;
                 if (s->att[a].with[0] && record_selector_code(s->att[a].with)->special==SELECT_LABEL) field_qualifier(k,y,s->att[a].file);
                 if (y->kind == S_GROUP && y->join != S_PIECES && strchr(s->att[a].name[z], '*')) continue;      /* a wildcard names the part's values, not the elements inside it, which speak for themselves */
@@ -259,7 +259,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                             /* An explicit scoped meaning overrides the generic
                              * property cache: this context may not be covered. */
                             if ((!mw || !mw->parent_slot) && recipe_property_cached(s, (const char *)w->name, w->nlen)) continue;
-                            if (record_names_identity(k,t,(int32_t)g,w)) continue;
+                            if (record_names_identity(k,t,(int32_t)g,w,0)) continue;
                             Ref vw; if (!dw || !record_value(k, t, q, &vw, 0)) vw = record_text(w->val, w->vlen);
                             /* the KEY valued itself (MISC.Translit): [thing, VALUE] */
                             if (mw) { said_as(k, mw, w, S, vw); continue; }
@@ -287,10 +287,14 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
               sp = nk; size_t i = nk; for (int32_t q = record_field_first(x); q >= 0; q = record_field_next(&t->n[q])) stack[--i] = q; }      /* in the file's order: the first on top */
             while (sp) { int32_t c = stack[--sp]; const SemanticValue *y = &t->n[c]; if (y->kind != S_GROUP) continue; Ref v; int named = 0;
                 for (int z = 0; z < s->hold[a].n && !named; z++) named = record_field_matches(y, s->hold[a].name[z]);
-                if (named && record_thing(k, t, c, &v, 0)) { if (memcmp(&v.id, &S.id, 16)) {
+                if (named && record_thing(k, t, c, &v, 0)) {
                         const SemanticValue *by = y; if (s->hold[a].file) { int32_t via = c; while (t->n[via].parent >= 0 && t->n[via].parent != (int32_t)g) via = t->n[via].parent; by = &t->n[via]; }    /* via: the element between them */
                         const Dis *m = record_value_meaning(s, by);                       /* an element's name is markup, and what holds what is the tree's: a claim only of what value means */
-                        if (!m) record_obligation_node(k, &record_diagnostic_labels[DIAG_HOLDS], by); else said_as(k, m, by, S, v); } continue; }
+                        /* A named relation may connect equal handles. Only an
+                         * unlabelled self-pair would assert a repeated run. */
+                        if (m && (m->what==1 || memcmp(&v.id,&S.id,sizeof S.id))) said_as(k,m,by,S,v);
+                        else if (!m && memcmp(&v.id,&S.id,sizeof S.id)) record_obligation_node(k,&record_diagnostic_labels[DIAG_HOLDS],by);
+                        continue; }
                 { Ref tmp; if (record_thing(k, t, c, &tmp, 0)) continue; }               /* another thing: what it holds is its own */
                 size_t nk = 0; for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) nk++;
                 if (sp + nk <= scap) { size_t i = sp + nk; for (int32_t q = record_field_first(y); q >= 0; q = record_field_next(&t->n[q])) stack[--i] = q; sp += nk; } }

@@ -46,8 +46,11 @@ part 22_MCR_LEXNAME by : pieces 2
 part 26_ESO_CLASS by : pieces 2
 part 27_ESO_ROLE by : pieces 2
 
-# Omit redundant numeric duplicates and corpus bookkeeping counts.
-omit 6_VN_CLASS_NUMBER 8_VN_SUBCLASS_NUMBER 18_MCR_BC 24_WN_SENSEFREC 25_WN_SYNSET_REL_NUM
+# The numeric identifiers duplicate the class and subclass keys.
+omit 6_VN_CLASS_NUMBER 8_VN_SUBCLASS_NUMBER
+part 18_MCR_BC by : pieces 2
+part 24_WN_SENSEFREC by : pieces 2
+part 25_WN_SYNSET_REL_NUM by : pieces 2
 content *
 
 thing 3_ID_PRED 2
@@ -60,15 +63,23 @@ thing 14_FN_LE 2
 thing 15_FN_FRAME_ELEMENT ^/13_FN_FRAME 2
 thing 15_FN_FRAME_ELEMENT 2
 thing 17_PB_ARG 2
+thing 18_MCR_BC 2
+thing 24_WN_SENSEFREC 2
+thing 25_WN_SYNSET_REL_NUM 2
 thing 19_MCR_DOMAIN 2
 thing 20_MCR_SUMO 2
 thing 22_MCR_LEXNAME 2
 thing 26_ESO_CLASS 2
 thing 27_ESO_ROLE 2
 
-# Anchor each mapping row on its [predicate, role] pair and emit clean,
-# individually queryable cross-resource claims.
-thing row 3_ID_PRED/2 4_ID_ROLE/2
+# Predicate-only alignments have no argument. Retain a supplied role in
+# the identity without treating a missing predicate as a role-only mapping.
+thing row resolved 3_ID_PRED/2 required 4_ID_ROLE/2
+relation "MCR base concept flag" 18_MCR_BC
+relation "WordNet sense frequency" 24_WN_SENSEFREC
+relation "WordNet synset relation count" 25_WN_SYNSET_REL_NUM
+attest row 18_MCR_BC 25_WN_SYNSET_REL_NUM of 12_MCR_iliOffset
+attest row 24_WN_SENSEFREC of 11_WN_SENSE
 relation "language" 1_ID_LANG
 value upos 2_ID_POS
 value vnclass 5_VN_CLASS 7_VN_SUBCLASS

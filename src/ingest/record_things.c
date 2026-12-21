@@ -90,7 +90,7 @@ static Ref thing_operand(const Thing *thing,Ref value,const Say *program,const S
         const Dis *dis=field ? record_field_disposition(program,field) : NULL;
         /* A typed range is its two bounds, even inside a compound identity.
          * Keep that boundary without requiring a corpus-specific modifier. */
-        if (thing->preserve || (dis && dis->what==D_RANGE)) return value;
+        if (thing->preserve || (dis && (dis->what==D_RANGE || dis->what==D_PREFIX))) return value;
     }
     value.said=0;
     return value;
@@ -220,7 +220,7 @@ static int thing_compose(RecordWorker *k, const SemanticRecord *t, int32_t g, Re
     return 0;
 }
 
-int record_names_identity(RecordWorker *k, const SemanticRecord *t, int32_t g, const SemanticValue *y){
+int record_names_identity(RecordWorker *k, const SemanticRecord *t, int32_t g, const SemanticValue *y, int explicit_property){
     /* Explicit pair operands are consumed by that assertion. A broad field
      * attestation must not reinterpret the same operands as relation names. */
     for (int i=0; i<k->s->npair; i++) {
@@ -230,7 +230,14 @@ int record_names_identity(RecordWorker *k, const SemanticRecord *t, int32_t g, c
         for (int j=0; j<pair->n; j++) if (record_select_first(t,g,pair->name[j])==(int32_t)(y-t->n)) return 1;
     }
     Ref X; int r = record_thing(k, t, g, &X, 0); if (!r) return 0; const Thing *th = &k->s->thing[r - 1];
-    for (int z = 0; z < th->n; z++) if (!th->lit[z] && !strchr(th->name[z], '/') && record_field_named(y, th->name[z], strlen(th->name[z]))) return 1;
+    /* A component of a compound subject can be an explicitly requested
+     * property of that subject. Wildcards still skip identity fields. */
+    for (int z=0; z<th->n; z++) {
+        if (th->lit[z] || strchr(th->name[z],'/') || !record_field_named(y,th->name[z],strlen(th->name[z]))) continue;
+        if (!explicit_property || th->n==1) return 1;
+        Ref value;
+        return record_value(k,t,(int32_t)(y-t->n),&value,0) && !memcmp(&X.id,&value.id,sizeof X.id);
+    }
     return 0;
 }
 

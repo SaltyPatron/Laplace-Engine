@@ -22,7 +22,7 @@ int record_subject(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out
 int record_held_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out);
 void record_index_keys(RecordWorker *sink, const SemanticRecord *tree);
 int record_value_empty(const Say *s, const SemanticValue *x);
-int record_names_identity(RecordWorker *k, const SemanticRecord *t, int32_t g, const SemanticValue *y);
+int record_names_identity(RecordWorker *k, const SemanticRecord *t, int32_t g, const SemanticValue *y, int explicit_property);
 int record_entity(RecordWorker *k, const SemanticRecord *t, int32_t c, Ref *out);
 void record_publish_keys(RecordWorker *k, const SemanticRecord *t, int32_t root, int reserve);
 void record_highway_values(RecordWorker *k, const SemanticRecord *t, int32_t root);

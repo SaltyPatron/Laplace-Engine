@@ -450,6 +450,37 @@ int say_says(Recipe *r, const char *path, char *tok){
         rule->what=tok[0] == 'd' ? DEFAULT_LITERAL : DEFAULT_FIELD; rule->when=s->now;
         return 1;
     }
+    if (!strcmp(tok,"prefix") && LAID) {
+        /* A group of single-scalar operators for each successive arity.
+         * Store the arity byte followed by the complete UTF-8 scalar. */
+        char group[RECIPE_ARGUMENT_BYTES+1], table[RECIPE_ARGUMENT_BYTES]={0};
+        size_t used=0,arity=0;
+        at=strtok(NULL,"\r\n");
+        if (!name_next(&at,nm,sizeof nm)) goto invalid_prefix;
+        while (name_next(&at,group,sizeof group)) {
+            if (!strcmp(group,"otherwise")) {
+                if (!used || !name_next(&at,group,sizeof group) || strcmp(group,"text") ||
+                    name_next(&at,group,sizeof group)) goto invalid_prefix;
+                return dis_add(s,path,nm,D_PREFIX,table);
+            }
+            if (++arity>UINT8_MAX || !group[0]) goto invalid_prefix;
+            size_t bytes=strlen(group),i=0;
+            while (i<bytes) {
+                size_t first=i; uint32_t op;
+                if (!lp_utf8_next((const uint8_t *)group,bytes,&i,&op) || !op ||
+                    used+1+i-first>=sizeof table) goto invalid_prefix;
+                for (size_t j=0;j<used;) {
+                    uint32_t prior; j++;
+                    if (!lp_utf8_next((const uint8_t *)table,used,&j,&prior) || prior==op) goto invalid_prefix;
+                }
+                table[used++]=(char)arity;
+                memcpy(table+used,group+first,i-first); used+=i-first;
+            }
+        }
+invalid_prefix:
+        fprintf(stderr,"%s: prefix FIELD UNARY [BINARY ...] otherwise text (unique operator per scalar)\n",path);
+        return -1;
+    }
     if ((!strcmp(tok, "codepoints") || !strcmp(tok, "range")) && LAID) { int what = tok[0] == 'c' ? D_CODEPOINTS : D_RANGE; at = strtok(NULL, "\r\n"); int any = 0;
         while (name_next(&at, nm, sizeof nm)) { if (dis_add(s, path, nm, what, NULL) < 0) return -1; any = 1; }
         if (!any) { fprintf(stderr, "%s: %s NAME...\n", path, tok); return -1; } return 1; }
