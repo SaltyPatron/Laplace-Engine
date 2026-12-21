@@ -519,6 +519,10 @@ Firmware firmware_for(const char *path, int op){
 
 int firmware_relation_id(lp_text *c,const char *path,const char *name,lp_id *out,char *err,size_t err_cap){
     const char *text = name;
+    if (!strncmp(name,"@id:",4)) {
+        if (strlen(name+4)==32 && lp_id_unhex(name+4,out)) return 0;
+        return fw_fail(err,err_cap,2,"%s: invalid relation handle %s\n",path,name);
+    }
     if (name[0] == '@') {
         const char *slash = strchr(name + 1, '/');
         if (!slash || slash == name + 1 || !slash[1])
@@ -594,8 +598,10 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->frame[i], &fw->id.frame[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nagreement; i++)
         rc = firmware_name_chk(c, fw, fw->agreement[i], &fw->agreement_ids[i], err, err_cap);
-    for (int i = 0; i < fw->nrefuse_predicate; i++) fw->id.refuse[i] = NAMED(fw->refuse_predicate[i]);
-    for (int i = 0; i < fw->nonly_predicate; i++) fw->id.only[i] = NAMED(fw->only_predicate[i]);
+    for (int i = 0; !rc && i < fw->nrefuse_predicate; i++)
+        rc = firmware_name_chk(c,fw,fw->refuse_predicate[i],&fw->id.refuse[i],err,err_cap);
+    for (int i = 0; !rc && i < fw->nonly_predicate; i++)
+        rc = firmware_name_chk(c,fw,fw->only_predicate[i],&fw->id.only[i],err,err_cap);
     for (int i = 0; i < fw->nrefuse_witness; i++) fw->id.refuse_witness[i] = NAMED(fw->refuse_witness[i]);
     for (int i=0;!rc && i<fw->nproperty;i+=2) {
         const lp_highway *hw=lp_highway_map(NULL);

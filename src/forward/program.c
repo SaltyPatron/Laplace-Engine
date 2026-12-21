@@ -496,12 +496,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             char idt[33]; lp_id_hex(&pr.id, idt);
             fprintf(st->trace_out, "RESOLVE    prompt %s, tier %d, %d occurrences; session \"%s\" of %s, turn %d (%d before it, %zu discourse entities)\n",
                     idt, pr.tier, st->nocc, session, user, ordinal, nturn, st->disc.n);
-            if (!st->prompt_text) {
-                lp_id *pref = lp_alloc((size_t)st->nocc * sizeof *pref); size_t npref = 0;
-                for (int i = 0; i < st->nocc; i++) if (st->composed[i]) pref[npref++] = st->occ[i];
-                if (npref) reader_prefetch(st->rd, pref, npref, 32);
-                lp_free(pref);
-            }
             fprintf(st->trace_out, "           obligations:");
             for (int i = 0; i < st->nocc; i++) {
                 if (st->composed[i]) {
@@ -1511,8 +1505,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
 
     if (st->trace_out) {
-        fprintf(st->trace_out, "\n%llu round trips, %llu for text   total %.1f ms\n",
-                (unsigned long long)st->trips, (unsigned long long)reader_trips(st->rd), (now() - T) * 1000);
+        uint64_t rendered=reader_render_trips(st->rd);
+        fprintf(st->trace_out, "\n%llu round trips, %llu for paths, %llu for rendering   total %.1f ms\n",
+                (unsigned long long)st->trips, (unsigned long long)(reader_trips(st->rd)-rendered),
+                (unsigned long long)rendered, (now() - T) * 1000);
     }
 
     field_free(&fd); free(bind); reader_free(st->rd);

@@ -12,6 +12,7 @@
 typedef struct {lp_id id;size_t first,nv;uint64_t mask;uint8_t state,is_tuple;} Ent;
 struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;
     int (*allow)(void *); void *guard_context; int blocked;
+    uint64_t render_trips;
 };
 void reader_probe_guard(Reader *r,int (*allow)(void *),void *context){
     r->allow=allow; r->guard_context=context;
@@ -19,6 +20,7 @@ void reader_probe_guard(Reader *r,int (*allow)(void *),void *context){
 Reader *reader_new(PGconn *pg){if(!T0)T0=lp_tier0_map(NULL);Reader *r=calloc(1,sizeof *r);r->pg=pg;r->highway=lp_highway_map(NULL);r->walk=lp_realizer_new();return r;}
 void reader_free(Reader *r){if(!r)return;free(r->e);lp_vec_free(&r->children);lp_idmap_free(r->m);lp_text_free(r->text);lp_realizer_free(r->walk);free(r);}
 uint64_t reader_trips(const Reader *r){return r->trips;}
+uint64_t reader_render_trips(const Reader *r){return r->render_trips;}
 static Ent *ent(Reader *r,const lp_id *id,int add){
     if(!add){int64_t i=lp_idmap_find(r->m,id);return i<0?NULL:r->e+i;}
     if(!r->m)r->m=lp_idmap_new();bool fresh;size_t i=lp_idmap_put(r->m,id,&fresh);if(!fresh)return r->e+i;
@@ -135,6 +137,7 @@ RegisteredWitness *reader_witness_records(Reader *r,const PGresult *rows){
 }
 void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
     if(!count)return;
+    uint64_t before=r->trips;
     Out out={.limit=limit?limit:SIZE_MAX,.cap=64};out.b=malloc(out.cap);
     for(size_t i=0;i<count;i++)reader_want(r,ids+i);
     for(;;){
@@ -144,21 +147,26 @@ void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
         }
         if(!pending)break;
     }
+    r->render_trips+=r->trips-before;
     free(out.b);
 }
 char *reader_full_text(Reader *r,const lp_id *id,size_t *length){
+    uint64_t before=r->trips;
     Out out={.limit=SIZE_MAX};
     reader_want(r,id);
     do{
         fetch(r);out.n=out.wants=0;out.missing=0;expand(r,id,&out);
     }while(out.wants);
+    r->render_trips+=r->trips-before;
     if(out.missing){free(out.b);*length=0;return NULL;}
     *length=out.n;
     out.b=xrealloc(out.b,out.n+1);out.b[out.n]=0;return out.b;
 }
 char *reader_text_masked(Reader *r,const lp_id *id,size_t limit,uint32_t said_skip_mask){
+    uint64_t before=r->trips;
     Out out={0};out.limit=limit?limit:SIZE_MAX;out.cap=64;out.b=malloc(out.cap);reader_want(r,id);
     for(;;){fetch(r);out.n=out.wants=0;expand_masked(r,id,said_skip_mask,&out);if(!out.wants)break;}
+    r->render_trips+=r->trips-before;
     Ent *x=ent(r,id,0);
     if(!out.n && x && x->state==2){free(out.b);char hex[33];lp_id_hex(id,hex);char *text=malloc(48);snprintf(text,48,"{%s}",hex);return text;}
     if(out.n>=out.limit){

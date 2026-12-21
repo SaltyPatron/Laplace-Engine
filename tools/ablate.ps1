@@ -32,8 +32,9 @@ $rows = foreach ($p in $Prompts) {
     $hs = $Heads
     if (-not $hs.Count) {                     # the heads this prompt's own trace names, strongest first
         $trace = Get-Content (Join-Path $out ('all--' + ($p -replace '\W', '_') + '.txt'))
-        $line = $trace | Where-Object { $_ -match '^\s+heads: \d+ relations respond; the strongest:' } | Select-Object -First 1
-        $hs = [regex]::Matches($line, ' ([^ (]+)\(\d+ strands') | ForEach-Object { $_.Groups[1].Value } | Select-Object -First 6
+        $line = $trace | Where-Object { $_ -match '^\s+heads: \d+ relations respond ' } | Select-Object -First 1
+        if (!$line) { throw 'No relation handle trace was returned.' }
+        $hs = [regex]::Matches($line, ' ([0-9a-f]{32})\(\d+ strands') | ForEach-Object { '@id:' + $_.Groups[1].Value } | Select-Object -First 6
     }
     foreach ($h in $hs) { Run ("only-" + ($h -replace '\W', '_')) ($base + "`n  only predicate $h`n") $p }
 }
