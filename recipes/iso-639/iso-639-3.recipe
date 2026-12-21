@@ -1,7 +1,7 @@
 name iso-639-3
 # ISO 639-3's code table: every row says of its identifier what each column means, as SIL's table definition
 # (iso639-3_table_definition.txt, linked from https://iso639-3.sil.org/code_tables/download_tables) words it. The
-# Comment column is the editors' note on the row, read by nothing.
+# Comment column is the editors' note on the row, distinct from its reference name.
 match iso-639-3.tab
 # The tables do not name who publishes them; the pages kept beside them in sil/ are signed "Copyright © 2026 SIL Global".
 witness SIL Global
@@ -11,8 +11,7 @@ header
 tier field by \t
 
 thing row Id
-content Id Part2b Part2t Part1 Scope Language_Type Ref_Name
-omit Comment
+content Id Part2b Part2t Part1 Scope Language_Type Ref_Name Comment
 # The equivalent codes are the same language under another code set's identifier (a highway node, content):
 #   "Part2B  char(3) NULL,  -- Equivalent 639-2 identifier of the bibliographic applications code set, if there is one"
 #   "Part2T  char(3) NULL,  -- Equivalent 639-2 identifier of the terminology applications code set, if there is one"
@@ -22,4 +21,5 @@ relation "iso 639-2t" Part2t
 relation "iso 639-1" Part1
 value - Scope Language_Type
 relation "name" Ref_Name
-attest row Part2b Part2t Part1 Scope Language_Type Ref_Name
+relation "note" Comment
+attest row Part2b Part2t Part1 Scope Language_Type Ref_Name Comment

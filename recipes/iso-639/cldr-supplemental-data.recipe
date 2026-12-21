@@ -26,7 +26,7 @@ key reference type retain
 refer languagePopulation.references reference
 refer territory.references reference
 omit xmlns xmlns:*
-omit uri version
+omit version
 content *
 
 # Part 6, "Supplemental Language Data": "It provides a list of which languages are used with which scripts." and "If
@@ -69,12 +69,13 @@ value - calendarSystem.type
 relation "era code" era.code
 relation "era alias" era.aliases
 relation "start date" era.start
-omit era.end
+relation "end date" era.end
 
 relation "children" parentLocale.locales
 value - parentLocale.localeRules
 
 relation "reference" reference
+relation "reference URI" reference.uri
 
 # UTS #35 Part 1, Special Script Codes, lists Compound, Visual and Subset
 # variants with their Equivalent scripts. The supplemental DTD declares these

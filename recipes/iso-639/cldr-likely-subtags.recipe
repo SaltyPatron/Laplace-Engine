@@ -11,7 +11,7 @@ format xml
 
 thing likelySubtag from
 omit xmlns xmlns:*
-omit origin
 content *
+relation "likely subtag origin" origin
 relation "maximizes to" to
 attest likelySubtag *
