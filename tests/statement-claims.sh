@@ -82,7 +82,11 @@ printf 'hello there\n' > "$scratch/r1/notes/deep/a.txt"
 cp "$scratch/r1/notes/deep/a.txt" "$scratch/r2/notes/deep/a.txt"; cp "$scratch/r1/notes/deep/a.txt" "$scratch/r3/other/a.txt"
 file_id(){ local p="$scratch/progress.jsonl"; : > "$p"
   LAPLACE_INGEST_PROGRESS_PATH="$p" witness --root "$1" --no-load "$2" >/dev/null 2>&1 || fail "witness --root $1 $2 failed"
-  sed -n 's/.*"file_id":"\([0-9a-f]\{32\}\)".*/\1/p' "$p" | head -1; }
+  [[ $(grep -cF '"event":"file-composed"' "$p") == 1 ]] || fail "expected one completion for $2"
+  local id
+  id=$(sed -n '/"event":"file-composed"/s/.*"file_id":"\([0-9a-f]\{32\}\)".*/\1/p' "$p")
+  [[ -n $id ]] || fail "file-composed lacks a file ID for $2"
+  printf '%s\n' "$id"; }
 one=$(file_id "$scratch/r1" "$scratch/r1/notes/deep/a.txt"); two=$(file_id "$scratch/r2" "$scratch/r2/notes/deep/a.txt")
 other=$(file_id "$scratch/r3" "$scratch/r3/other/a.txt"); shallow=$(file_id "$scratch/r1/notes" "$scratch/r1/notes/deep/a.txt")
 [[ -n $one && $one == "$two" ]] || fail "the same file at the same relative path under two roots is not one file: $one $two"

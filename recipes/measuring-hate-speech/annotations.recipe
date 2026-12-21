@@ -87,7 +87,7 @@ relation "income selection 10k-50k" annotator_income_10k-50k
 relation "income selection 50k-100k" annotator_income_50k-100k
 relation "income selection 100k-200k" annotator_income_100k-200k
 relation "income selection >200k" annotator_income_>200k
-relation "ideology selection extremely conservative" annotator_ideology_extremeley_conservative
+relation "ideology choice extremely conservative" annotator_ideology_extremeley_conservative
 relation "ideology selection conservative" annotator_ideology_conservative
 relation "ideology selection slightly conservative" annotator_ideology_slightly_conservative
 relation "ideology selection neutral" annotator_ideology_neutral
