@@ -51,6 +51,12 @@ static int operands(const Evidence *e, Bits anchors, ActivityProof *p){
         if (st->composed[i] && i!=p->predicate) return 0;
     return 1;
 }
+int lp_program_activity_possible(State *st,const lp_highway *hw,Bits anchors){
+    if (!st->fw->nactivity || !hw) return 0;
+    Evidence e={.st=st,.hw=hw,.upos=lp_highway_bank(hw,"upos")};
+    ActivityProof proof={0};
+    return e.upos && e.upos->list && operands(&e,anchors,&proof);
+}
 static int describes(const State *st, const lp_idmap *parts, lp_id id, lp_id subject, lp_id object){
     const Run *r=lp_idmap_lookup((lp_idmap *)parts,&id);
     if (!r) return 0;

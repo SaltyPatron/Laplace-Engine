@@ -27,6 +27,26 @@ static const Cell *gloss_operator(const State *st, const Field *fd, const Cell *
     return best;
 }
 
+/* Only a firmware operator can add a second reading. During navigation
+ * a language match can change, so count even currently inactive readings.
+ * Activity origins are accounted for separately. */
+int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
+    int best=0,extra=0;
+    for (int i=0;i<fd->n;i++){
+        const Cell *origin=fd->c+i;
+        if (!(origin->lexical_conf>0.0)) continue;
+        int n=bit_count_and(&origin->lexical_support,&anchors);
+        if (n>best) best=n;
+    }
+    for (int i=0;i<st->fw->ngloss_reading;i++){
+        const Cell *op=cell_find(fd,&st->fw->gloss_reading_id[i]);
+        if (!op || !(op->lexical_conf>0.0)) continue;
+        int n=bit_count_and(&op->lexical_support,&anchors);
+        if (n>extra) extra=n;
+    }
+    return best>INT_MAX-extra ? INT_MAX : best+extra;
+}
+
 /* Join the prompt's witnessed sense to an independently attested
  * definition or lexicalization. Keep the actual terminal and the
  * incoming sense edge even if navigation later prefers another path. */

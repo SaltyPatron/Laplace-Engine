@@ -73,7 +73,7 @@ typedef struct {
     size_t nheads, head_capacity;
 } Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
-typedef struct { lp_id id; int begin, end; uint8_t tier, probed; } PromptParent;
+typedef struct { lp_id id; int begin, end; uint8_t tier; } PromptParent;
 typedef lp_vec(PromptParent) PromptParents;
 typedef struct { lp_id id; size_t offset, length; uint8_t tier; unsigned sentence; } PromptSegment;
 typedef lp_vec(PromptSegment) PromptSegments;
@@ -199,7 +199,7 @@ typedef struct {
     int spectral_error;
     size_t *occ_off, *occ_len;
     unsigned *sentence;
-    uint8_t *occ_tier, prompt_tier, *key_probed, *key_saturated;
+    uint8_t *occ_tier, prompt_tier;
     int64_t *df_exact;
     lp_id *occ_lower; int *has_occ_lower;
     uint64_t *occ_mask; uint8_t *has_occ_mask;
@@ -766,7 +766,7 @@ static inline int lp_match_prompt_predicate_occ(const State *st, const lp_id *v,
 
 typedef struct { lp_id id; double d; lp_id *v; int nv; } Curve;
 typedef struct { long strands; double force; Bits support; } HeadStat;
-typedef struct { lp_id id; int64_t times; int len; } Next;
+typedef struct { lp_id id, path; int64_t times; int len; } Next;
 typedef struct {
     lp_id to, entity, relation;
     double w, cumulative;
@@ -781,7 +781,7 @@ enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND, P_COMPUTED };
 enum { CH_STRAND, CH_WALK, CH_BESIDE };
 typedef struct {
     lp_id id;
-    lp_id chain_claim;
+    lp_id chain_claim, ordered_path;
     int kind, grounds, cont;
     double conf, force;
     int64_t meeting_df;
@@ -793,6 +793,20 @@ typedef struct {
     size_t heads;
     int inlang, lexical;
 } Prop;
+
+static inline int lp_verified_follow(const Prop *p){
+    return p->kind==P_FOLLOW && p->times>0 && p->cont>0 &&
+           !lp_id_eq(&p->ordered_path,&(lp_id){{0}});
+}
+/* The trajectory length excludes the proposed successor. Only prompt
+ * ordinals inside the matched suffix can be discharged by this step. */
+static inline Bits lp_follow_positions(const State *st,int length,int matched){
+    Bits covered={0};
+    if (matched<=0 || matched>length) return covered;
+    for (int i=length-matched;i<st->nocc;i++)
+        if (bit_test(&st->open,i)) bit_set(st->pool,&covered,i);
+    return covered;
+}
 
 /* A projection from an attested construction keeps the local participant
  * distinct from the corpus example. No new testimony is written. */
@@ -862,7 +876,7 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
 int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
 int lp_program_suffix_first(const State *, Bits);
 uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);
-int lp_program_suffix_counts(lp_idmap *,lp_path,int,const lp_id *,const uint8_t *,int,int,Ids *);
+int lp_program_suffix_counts(lp_idmap *,lp_path,lp_id,int,const lp_id *,const uint8_t *,int,int,Ids *);
 int follows(State *st, Next **result, int first);
 void lp_program_shape_proposals(State *,Prop *,int);
 int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
@@ -873,10 +887,11 @@ int beside_grounds(const State *st, int i, const lp_id *id);
 Ref lp_program_session_handle(const char *user, const char *session, Ref *who);
 Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *handle, int *nturn, int *ordinal);
 int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id);
-void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st);
+struct Retrieval;
+void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st, const struct Retrieval *batch);
 void lp_program_receipt_obligations(FILE *, int, const State *, const Bits *, const Bits *,
                                     const Bits *, const Cell *, const Prop *, int, int, double, double);
-void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text, double grounds, int continuity, double confidence);
+void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *sel, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text);
 void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *decision_id, const char *text, const char *disposition);
 void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *response, int ordinal, unsigned long long entities);
 void lp_program_receipt_unwitnessed(FILE *R, const lp_id *turn, int held, const char *reason);
@@ -884,6 +899,8 @@ lp_id lp_program_compute_program_id(lp_text *c, const lp_id *prompt, const lp_id
 
 typedef struct { lp_id concept, definition, description; double confidence; } Description;
 void lp_program_activities(State *, Field *, const lp_highway *, Bits, const Description *, size_t);
+int lp_program_activity_possible(State *,const lp_highway *,Bits);
+int lp_program_lexical_coverage(const State *,const Field *,Bits);
 /* program_layer.c */
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 void heads_say(State *st, lp_idmap *hm, const char *label);

@@ -254,21 +254,38 @@ static void test_session_projection(lp_text *text){
     int saturated[6]={0};
     size_t wn=lp_ewkb_path(witness,2,ewkb,sizeof ewkb);
     Hold row={.src=2,.claim=1,.path=ewkb,.path_len=(int)wn};
+    Bits required={.w={11}};
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==INT_MAX);
     assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==INT_MAX);
     lp_idmap_put(probed,&st->prompt,NULL);
     assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==3);
     saturated[5]=1;
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==3);
     assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==3);
     saturated[4]=1;
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==INT_MAX);
     assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==INT_MAX);
     saturated[4]=0;
     row.claim=0;
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==0);
     assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==0);
     row.claim=1;
     lp_id back[]={other,control,response,response};
     row.path_len=(int)lp_ewkb_path(back,4,ewkb,sizeof ewkb);
     row.src=0;
     assert(lp_scan_claim_coverage(st,probed,saturated,&row,1)==3);
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==3);
+    /* A returned endpoint cannot supply its own operand. A witnessed
+     * predicate can, even if the outgoing argument was not in the prompt. */
+    lp_id endpoints[]={response,other,control};
+    row.path_len=(int)lp_ewkb_path(endpoints,3,ewkb,sizeof ewkb);
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==1);
+    lp_id relation[]={response,control,other};
+    row.path_len=(int)lp_ewkb_path(relation,3,ewkb,sizeof ewkb);
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==2);
+    lp_id repeat[]={response,response,other};
+    row.path_len=(int)lp_ewkb_path(repeat,3,ewkb,sizeof ewkb);
+    assert(lp_joint_claim_bound(st,probed,saturated,&row,1,required)==2);
     lp_idmap_free(probed);
     lp_idmap_free(st->witness_positions);
     lp_program_positions_free(st);
@@ -956,6 +973,19 @@ static void test_predicate_policy(void){
     assert(lp_program_suffix_first(state,single)==0);
     assert(lp_program_suffix_first(state,anchors)==0);
     {
+        Bits part=lp_follow_positions(state,state->ntraj,4);
+        assert(!bit_test(&part,0) && bit_test(&part,3));
+        assert(bit_equal(&state->open,&anchors));
+        Next next={.id=v[2],.len=4,.times=1,.path=rel};
+        JointPlan plan={.first=0,.count=1,.next=&next};
+        Bits unknown=anchors;
+        lp_joint_unknown_suffix(state,&plan,&unknown);
+        assert(bit_equal(&unknown,&anchors));
+        next.len=5;
+        lp_joint_unknown_suffix(state,&plan,&unknown);
+        assert(!bit_any(&unknown) && bit_equal(&state->open,&anchors));
+    }
+    {
         lp_id ids[]={v[0],v[1],v[2]};
         uint8_t tiers[]={0,0,0};
         lp_id children[]={v[0],v[1],v[2],rel,v[1],v[2],rel,v[0],v[1],v[2],rel};
@@ -963,9 +993,11 @@ static void test_predicate_policy(void){
         size_t bytes=lp_ewkb_path(children,11,data,sizeof data);
         lp_idmap *counts=lp_idmap_sized(sizeof(Next));
         Ids scratch={0};
-        assert(lp_program_suffix_counts(counts,lp_path_of(data,bytes),1,ids,tiers,3,1,&scratch)==2);
+        lp_id source;
+        lp_id_compose(children,11,&source);
+        assert(lp_program_suffix_counts(counts,lp_path_of(data,bytes),source,1,ids,tiers,3,1,&scratch)==2);
         const Next *hit=lp_idmap_lookup(counts,&rel);
-        assert(hit && hit->times==2 && hit->len==3);
+        assert(hit && hit->times==2 && hit->len==3 && lp_id_eq(&hit->path,&source));
         lp_vec_free(&scratch); lp_idmap_free(counts);
         lp_id late[514];
         for (int t=0;t<513;t++) late[t]=v[t%2];

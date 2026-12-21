@@ -760,7 +760,7 @@ static int next_order(const void *left,const void *right){
 /* The intersection is a necessary condition only. Read observations in
  * one scope, then verify ordered, overlapping runs on their packed paths.
  * For each successor only the longest matching suffix votes. */
-int lp_program_suffix_counts(lp_idmap *counts,lp_path path,int tier,
+int lp_program_suffix_counts(lp_idmap *counts,lp_path path,lp_id source,int tier,
                              const lp_id *ids,const uint8_t *tiers,int n,int first,Ids *scratch){
     int hits=0;
     for (int i=first;i>=0;i--) {
@@ -775,8 +775,11 @@ int lp_program_suffix_counts(lp_idmap *counts,lp_path path,int tier,
         for (size_t j=0;j<found;j++) {
             bool fresh;
             Next *x=lp_idmap_get(counts,scratch->v+j,&fresh);
-            if (fresh || x->len<len) *x=(Next){.id=scratch->v[j],.len=len};
-            if (x->len==len) x->times++;
+            if (fresh || x->len<len) *x=(Next){.id=scratch->v[j],.path=source,.len=len};
+            if (x->len==len) {
+                x->times++;
+                if (memcmp(source.b,x->path.b,sizeof source.b)<0) x->path=source;
+            }
         }
         hits++;
     }
@@ -794,12 +797,14 @@ static int joint_follows(State *st,Next **result,int first){
     lp_idmap *counts=lp_idmap_sized(sizeof(Next));
     Ids scratch={0};
     int floor=-1;
-    for (int i=first;i<n;i++) if (st->occ_tier[i]>floor) floor=st->occ_tier[i];
+    for (int i=first;i<st->nocc;i++) if (st->occ_tier[i]>floor) floor=st->occ_tier[i];
     for (int r=0;r<PQntuples(q);r++) {
         int tier=col_i16(q,r,1);
         if (tier<=floor) continue;
-        lp_path path=lp_path_of((const uint8_t *)PQgetvalue(q,r,0),(size_t)PQgetlength(q,r,0));
-        lp_program_suffix_counts(counts,path,tier,ids,st->occ_tier,n,first,&scratch);
+        const uint8_t *raw=(const uint8_t *)PQgetvalue(q,r,0);
+        size_t bytes=(size_t)PQgetlength(q,r,0);
+        if (lp_is_internal_metadata_path(st->c,raw,bytes)) continue;
+        lp_program_suffix_counts(counts,lp_path_of(raw,bytes),*col_id(q,r,2),tier,ids,st->occ_tier,n,first,&scratch);
     }
     size_t m=lp_idmap_count(counts);
     Next *out=m ? lp_alloc(sizeof *out*m) : NULL;
@@ -818,7 +823,7 @@ int follows(State *st, Next **result, int first){
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
     int n = st->ntraj;
     if (n <= 0 || !require_probes(st,1)) return 0;
-    if (first>=0 && first<n-1 && n==st->nocc) return joint_follows(st,result,first);
+    if (first>=0 && first<n-1 && first<st->nocc) return joint_follows(st,result,first);
     Args a = { 0 };
     arg_ids(&a, st->traj.v, (size_t)n);
     arg_i64(&a, (int64_t)st->fw->fan);
@@ -832,7 +837,7 @@ int follows(State *st, Next **result, int first){
     for (int r = 0; r < PQntuples(q); r++) {
         int len = col_i32(q, r, 1) - col_i32(q, r, 0) + 1;
         bool fresh; lp_idmap_put(seen, col_id(q, r, 2), &fresh); if (!fresh) continue;
-        out[m].id = *col_id(q, r, 2); out[m].times = col_i64(q, r, 3); out[m].len = len; m++;
+        out[m++]=(Next){.id=*col_id(q,r,2),.times=col_i64(q,r,3),.len=len};
     }
     lp_idmap_free(seen); PQclear(q); args_free(&a);
     return m;

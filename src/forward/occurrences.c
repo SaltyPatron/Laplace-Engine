@@ -48,8 +48,6 @@ void lp_program_positions(State *st, int count){
     st->occ_len = lp_zalloc(n * sizeof *st->occ_len);
     st->sentence = lp_zalloc(n * sizeof *st->sentence);
     st->occ_tier = lp_zalloc(n * sizeof *st->occ_tier);
-    st->key_probed = lp_zalloc(n * sizeof *st->key_probed);
-    st->key_saturated = lp_zalloc(n * sizeof *st->key_saturated);
     st->df_exact = lp_zalloc(n * sizeof *st->df_exact);
     st->occ_lower = lp_zalloc(n * sizeof *st->occ_lower);
     st->has_occ_lower = lp_zalloc(n * sizeof *st->has_occ_lower);
@@ -104,7 +102,7 @@ static int index_parents(const MessageTree *tree,const PromptSegments *parts,Pro
         }
     }
     if (begin || (size_t)end!=parts->n)
-        lp_push(parents,((PromptParent){id,begin,end,tier,0}));
+        lp_push(parents,((PromptParent){id,begin,end,tier}));
     return end;
 }
 
@@ -173,8 +171,6 @@ void lp_program_positions_free(State *st){
     lp_free(st->occ_len);
     lp_free(st->sentence);
     lp_free(st->occ_tier);
-    lp_free(st->key_probed);
-    lp_free(st->key_saturated);
     lp_free(st->df_exact);
     lp_free(st->occ_lower);
     lp_free(st->has_occ_lower);

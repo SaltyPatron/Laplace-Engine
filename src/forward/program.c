@@ -345,11 +345,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     FrameProjection projection=lp_internal_prepare(&internal,st,req);
     int ungrounded_oov = 0;
     int scan_coverage=INT_MAX;
+    JointPlan plan={.first=-1};
+    const char *no_joint="abstained: no attested property or relation grounds the prompt's obligations";
     if (projection.active) {
         lp_program_frame_input_free(&history);
         if (!projection.reason)
             projection.proposal.grounds=lp_owed(st,&projection.proposal.by[CH_STRAND],&st->open);
-        receipt_resolve(req->receipt_out,&fw.id.image_id,&st->program_id,&pr.id,NULL,user,session,ordinal,nturn,st);
+        receipt_resolve(req->receipt_out,&fw.id.image_id,&st->program_id,&pr.id,NULL,user,session,ordinal,nturn,st,NULL);
     } else {
         double tc = now();
         size_t prompt_keys = 2 * (size_t)st->nocc + (size_t)st->nspans + 1;
@@ -362,20 +364,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_idmap *uniq = lp_idmap_new();
         int *bocc = lp_alloc((prompt_keys + st->disc.n) * sizeof *bocc);
         int nb = 0;
-        /* Include every composed key with possible posting support.
-         * Testimony is independent of the structural nomination fan. */
+        /* Probe exact identities alongside alternatives, including zero
+         * frequency positions. Statistics cannot certify a scoped reading
+         * or stand in for the holder result in the receipt. */
         for (int i = 0; i < st->nocc; i++) {
             if (!st->composed[i]) continue;
-            if (!st->witness_scoped && st->df_ready && st->df[i] == 0) {
-                st->ctx_hub[i] = 1;
-                continue;
-            }
-            if (st->witness_scoped || !st->df_ready || st->df_exact[i] > 0 || !st->has_occ_lower[i]) {
-                bool fresh; lp_idmap_put(uniq, &st->occ[i], &fresh);
-                if (fresh) bocc[nb++] = i;
-            }
+            bool fresh; lp_idmap_put(uniq, &st->occ[i], &fresh);
+            if (fresh) bocc[nb++] = i;
             if (st->has_occ_lower[i]) {
-                bool fresh; lp_idmap_put(uniq, &st->occ_lower[i], &fresh);
+                lp_idmap_put(uniq, &st->occ_lower[i], &fresh);
                 if (fresh) bocc[nb++] = -(case_slot_base(st) + i);
             }
         }
@@ -465,18 +462,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
             fputs("]}\n",req->receipt_out);
         }
-        if (req->receipt_out) {
-            for (size_t i=0;i<st->parents.n;i++) {
-                PromptParent *p=st->parents.v+i;
-                p->probed=initial.owner && lp_idmap_find(uniq,&p->id)>=0;
-            }
-            for (int i = 0; i < st->nocc; i++) {
-                int64_t k = lp_idmap_find(uniq, &st->occ[i]);
-                if (k < 0) continue;
-                st->key_probed[i] = 1;
-                st->key_saturated[i] = hub[2*k] != 0;
-            }
-        }
         int *seq_of = lp_alloc(sizeof(int) * (size_t)(nb ? nb : 1));
         for (int i = 0; i < nb; i++) seq_of[i] = i;
         Retrieval retrieval={.history=&history,.keys=uniq,.hub=hub,.sequence=seq_of,
@@ -484,15 +469,17 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_internal_retrieve(&internal,st,req,&fd,&retrieval);
         lp_program_frame_input_free(&history);
         projection=retrieval.projection;
+        plan=retrieval.plan;
         Bits unreachable=retrieval.unreachable;
         int need_field=retrieval.need_field;
         scan_coverage=retrieval.scan_coverage;
         near=retrieval.near;
         nnear=retrieval.nnear;
+        receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st,
+                        initial.owner ? &retrieval : NULL);
         lp_free(seq_of); forward_holders_free(&phrases); forward_holders_free(&initial);
         lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
 
-        receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st);
         if (req->receipt_out) {
             fprintf(req->receipt_out,"{\"event\":\"coupling_plan\",\"joint\":%s,\"construction\":%s,\"unreachable_by_joint\":[",
                     need_field?"true":"false",projection.active?"true":"false");
@@ -542,8 +529,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
          * all open unknowns in one pass, preserving the unresolved positions. */
         for (int z=0;!projection.active && z<fd.n && bit_any(&unknown);z++){
             const Cell *x=fd.c+z;
-            if (x->has_r || x->routes[R_CLAIM]>0) bit_clear(st->pool,&unknown,&x->support);
+            if (x->evidence_conf>0.0) {
+                Bits proof=x->evidence_support;
+                bit_intersect(st->pool,&proof,&x->direct_support);
+                bit_clear(st->pool,&unknown,&proof);
+            }
         }
+        if (!projection.active && !bit_any(&unreachable))
+            lp_joint_unknown_suffix(st,&plan,&unknown);
         ungrounded_oov=!projection.active && bit_any(&unknown);
         if (req->receipt_out && ungrounded_oov){
             fputs("{\"event\":\"unresolved_occurrences\",\"indices\":[",req->receipt_out);
@@ -552,7 +545,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 fprintf(req->receipt_out,"%s%d",comma++?",":"",i);
             fputs("]}\n",req->receipt_out);
         }
-        lp_internal_expand(&internal,st,req,&fd,!projection.active && !ungrounded_oov,want_times);
+        if (req->receipt_out && plan.required && plan.first>=0 && !envelope_hit(st))
+            fprintf(req->receipt_out,"{\"event\":\"joint_plan\",\"evidence_bound\":%d,\"required\":%d,\"suffix_first\":%d,\"successors\":%d,\"impossible\":%s}\n",
+                    plan.bound,plan.required,plan.first,plan.count,plan.impossible?"true":"false");
+        lp_internal_expand(&internal,st,req,&fd,!projection.active && !ungrounded_oov && !plan.impossible,want_times);
     }
 
     double t_fol0 = now();
@@ -620,12 +616,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     double t_sc0 = now();
     int fd_before_scan = fd.n;
-    Next *early_next=NULL;
-    int early_first=-1, early_count=0;
-    int need_scan = 1;
+    Next *early_next=plan.next;
+    int early_first=plan.first, early_count=plan.count;
+    int need_scan = !plan.impossible;
     /* The resource contract controls whether work can be performed.
      * Determine the outstanding obligations the same way for every caller. */
-    if (!ungrounded_oov && n_init_operands > 0) {
+    if (!plan.impossible && !ungrounded_oov && n_init_operands > 0) {
         int coord_sc = (n_init_operands >= 2) ? prompt_was_coordinated : 1;
         if (!coord_sc) {
             int has_joint = 0, existing_evidence = 0;
@@ -647,9 +643,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 /* No single incident claim can cover the positive operands.
                  * An ordered continuation is independently eligible. Read
                  * it once, in scope, and keep SCAN for its ranking if found. */
-                early_first=lp_program_joint_first(st,init_operand_mask,NULL,NULL,NULL);
+                if (early_first<0) early_first=lp_program_joint_first(st,init_operand_mask,NULL,NULL,NULL);
                 if (early_first>=0 && early_first<st->ntraj-1 && st->ntraj==st->nocc) {
-                    early_count=follows(st,&early_next,early_first);
+                    if (plan.first<0) early_count=follows(st,&early_next,early_first);
                     if (!early_count && !envelope_hit(st)) need_scan=0;
                     if (req->receipt_out && !envelope_hit(st))
                         fprintf(req->receipt_out,"{\"event\":\"scan_plan\",\"claim_coverage_bound\":%d,\"required\":%d,\"successors\":%d,\"scan\":%s}\n",
@@ -675,6 +671,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     disposition = ungrounded_oov ? "abstained: unknown entity in prompt has no grounding in substrate" : (nbound || fd.n) ? "unresolved" : (st->refused && !fd.n) ? "refused: blocked by active firmware policy" : capped ? "resource-bounded: no joint binding among the candidates weighed" : "unresolved: nothing responds in scope";
     int budget = ungrounded_oov ? 0 : max_emit_eff;
+    if (plan.impossible) { disposition=no_joint; budget=0; }
     if (projection.active) {
         if (projection.reason) { budget = 0; disposition = projection.reason; }
         else budget = max_emit_eff;
@@ -685,6 +682,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     double *basis_Q = calloc(LP_NOVELTY_DIM * LP_NOVELTY_DIM, sizeof(double));
     int n_basis = 0;
     int step_in_memory_frontier = 0;
+    int ordered_first=-1;
     int answer_ready = 0;
     lp_vec(PendingStep) pending = {0};
 
@@ -740,7 +738,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int nn = 0;
         const int joint = shared_clause || !nemit;
         if (!projection.active && !step_in_memory_frontier && !envelope_hit(st)) {
-            int first = joint ? lp_program_suffix_first(st,content_mask) : -1;
+            int first = joint ? lp_program_suffix_first(st,content_mask) : ordered_first;
             if (step==0 && early_first>=0 && first==early_first) {
                 nn=early_count; nx=early_next; early_next=NULL;
             } else nn = follows(st,&nx,first);
@@ -762,6 +760,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             lp_idmap_put(proposed_ids,&nx[i].id,NULL);
             Prop p; memset(&p, 0, sizeof p);
             p.id = nx[i].id; p.kind = P_FOLLOW; p.cont = nx[i].len; p.times = nx[i].times; p.occ = -1; p.shape = INFINITY;
+            p.ordered_path=nx[i].path;
             const Cell *x = cell_find(&fd, &nx[i].id);
             if (x) { p.conf = x->has_r ? lp_confidence(&x->r, fw.k) : 0.0; }
             lp_program_weigh_prop(st, &fd, hw, &content_mask, multi_anc_prompt, &p); pp[np++] = p;
@@ -882,6 +881,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             int has_attested_valid = 0;
             int has_anchor_attested_valid = 0;
             for (int z = 0; z < np; z++) {
+                if (lp_verified_follow(&pp[z])) continue;
                 const Cell *cx = cell_find(&fd, &pp[z].id);
                 Bits strand_sup = pp[z].by[CH_STRAND];
                 if (cx && (cx->has_r || cx->routes[R_CLAIM] > 0 || cx->routes[R_LAYER] > 0 || cx->routes[R_SCAN] > 0 || cx->routes[R_DISCOURSE] > 0)) {
@@ -902,6 +902,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (has_attested_valid) {
                 int keep_n = 0;
                 for (int z = 0; z < np; z++) {
+                    if (lp_verified_follow(&pp[z])) { pp[keep_n++]=pp[z]; continue; }
                     const Cell *cx = cell_find(&fd, &pp[z].id);
                     int joint_traj = cx && cx->traj_votes >= 2 && bit_count_and(&cx->direct_support, &anchor_mask) >= 2;
                     if (pp[z].conf <= 0.0 && !joint_traj) continue;
@@ -928,7 +929,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",
                         step + 1, proposed, np);
             if (!np && !nemit && !envelope_hit(st))
-                disposition = "abstained: no attested property or relation grounds the prompt's obligations";
+                disposition = no_joint;
         }
         }
         if (!np) {
@@ -959,7 +960,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
             if (lang_list) {
                 for (size_t z = 0; z < npre; z++) {
-                    if (pp[z].grounds <= 0) continue;
+                    if (pp[z].grounds <= 0 || lp_verified_follow(&pp[z])) continue;
                     if (lp_highway_slot(hw, lang_list, &pp[z].id) >= 0) { pp[z].grounds = 0; continue; }
                     /* A language pair has exactly two parts. Parentheses and
                      * rendered length say nothing about attestation. */
@@ -1230,7 +1231,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_id attribution = sel.kind == P_CHAIN ? lp_answer_attribution(scx, sel.chain_claim) : (lp_id){{0}};
         if (req->receipt_out) {
             const lp_id *claim = lp_id_eq(&attribution, &(lp_id){{0}}) ? NULL : &attribution;
-            receipt_step(req->receipt_out, step + 1, skind, &sel.id, claim, &attribution, scx, out_buf + at, sel.grounds / 1000.0, sel.cont, sel.conf);
+            receipt_step(req->receipt_out, step + 1, skind, &sel, claim, &attribution, scx, out_buf + at);
         }
         if (req->on_step)
             lp_push(&pending, ((PendingStep){at, outn, skind, sel.cont, sel.grounds / 1000.0, sel.conf}));
@@ -1242,6 +1243,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         lp_push(&st->binding_claims, binding);
         lp_push(&st->emitted, sel.id);
         nemit++;
+        /* Each continuation must still contain its original anchor and
+         * all emitted successors. A shorter suffix could change paths. */
+        ordered_first=lp_verified_follow(&sel) ? st->ntraj-sel.cont : -1;
         lp_push(&st->traj,sel.id);
         st->ntraj++;
         pass_add(st, &sel.id);
@@ -1291,10 +1295,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             discharged = scx->evidence_support;
             bit_intersect(st->pool,&discharged,&scx->direct_support);
         } else if (sel.kind == P_FOLLOW) {
-            discharged = (Bits){0};
-            int first=sel.cont<st->ntraj ? st->ntraj-1-sel.cont : 0;
-            for (int i=first; i<st->nocc; i++)
-                if (bit_test(&st->open,i)) bit_set(st->pool,&discharged,i);
+            discharged=lp_follow_positions(st,st->ntraj-1,sel.cont);
         }
         if (coord_single_clause) bit_intersect(st->pool,&discharged,&clause_operands);
         bit_clear(st->pool,&st->open,&discharged);

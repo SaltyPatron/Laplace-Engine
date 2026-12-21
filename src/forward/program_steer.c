@@ -88,7 +88,13 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     }
     int pos_g = 0;
     int use_cmask = content_mask && bit_count_and(content_mask, content_mask) > 0;
-    if (x) {
+    if (lp_verified_follow(p)) {
+        /* The ordered match is its own evidence. A neighbour vote or an
+         * unrelated rating on the successor cannot extend its coverage. */
+        Bits coverage=lp_follow_positions(st,st->ntraj,p->cont);
+        if (use_cmask) bit_intersect(st->pool,&coverage,content_mask);
+        pos_g=lp_owed(st,&coverage,&st->open);
+    } else if (x) {
         double gsum = 0.0;
         for (int w=0; w<position_words(st); w++) {
             uint64_t m = bit_word(&u, w) & bit_word(&st->open, w) & (use_cmask ? bit_word(content_mask, w) : ~0ull);

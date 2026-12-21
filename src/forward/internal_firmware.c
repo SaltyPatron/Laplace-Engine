@@ -109,6 +109,8 @@ FrameProjection lp_internal_prepare(const InternalFirmware *image,State *st,cons
 void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwardRequest *req,Field *fd,Retrieval *v){
     const Hold *rows=v->rows;
     int n=v->nrows;
+    int joined=0,replied=0;
+    v->plan.first=-1;
     for (int pc=image->code[0].op==LP_OP_APPLY;pc<image->split;pc++) {
         int pending=!v->projection.active && !envelope_hit(st);
         if (!enabled(image,pc,pending,pending && v->need_field,req->receipt_out)) continue;
@@ -120,14 +122,20 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
             v->projection=lp_program_frames(st,v->history,st->stored_count!=0,req->receipt_out);
             break;
         case LP_OP_REPLY:
+            replied=1;
             v->projection=lp_program_reply(st,v->history,fd,rows,n,v->keys,req->receipt_out);
             break;
         case LP_OP_JOIN:
+            joined=1;
             lp_program_join_claims(st,fd,rows,n,v->keys);
             break;
         case LP_OP_COVER:
             v->unreachable=lp_unreachable_by_joint(st,fd);
             v->need_field=!v->projection.active && !bit_any(&v->unreachable);
+            if (pending && v->need_field && joined && replied && !req->nwatch){
+                lp_joint_plan(st,fd,v->keys,v->hub,rows,n,&v->plan);
+                if (v->plan.impossible) v->need_field=0;
+            }
             break;
         case LP_OP_INTERSECT: {
             double t=now();
@@ -155,6 +163,7 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
             }
             contextual_salience_lift(st,fd);
             if (!envelope_hit(st)) resolve_prompt_langs(st,fd);
+            lp_joint_finish(st,fd,&v->plan,1);
             break;
         default: st->path_error=1; return;
         }

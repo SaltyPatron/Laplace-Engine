@@ -37,7 +37,7 @@ typedef struct {
     int count, split;
 } InternalFirmware;
 
-typedef struct {
+typedef struct Retrieval {
     struct FrameInput *history;
     lp_idmap *keys;
     const int *hub, *positions, *sequence;
@@ -45,6 +45,7 @@ typedef struct {
     int nrows,nkeys;
     FrameProjection projection;
     Bits unreachable;
+    JointPlan plan;
     int need_field, scan_coverage, nnear;
     Curve *near;
 } Retrieval;

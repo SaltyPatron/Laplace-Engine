@@ -70,7 +70,55 @@ def check_salience(conn, prompt, events):
                 errors.append(f"occurrence {i} {key}: expected {value}, received {role.get(key)}")
         offset += length
     errors.extend(check_parents(conn, resolution))
+    if any(e.get("op") == "COUPLE" and e["execute"] for e in events):
+        errors.extend(check_postings(conn, resolution))
     return errors
+
+
+def check_postings(conn, resolution):
+    """Compare the unscoped prompt batch with independent claim and observation reads."""
+    if resolution["scoped"]:
+        raise ValueError("Unscoped posting reference requested for a restricted turn")
+    returned = resolution["postings"]
+    keys = [row["id"] for row in returned]
+    if len(set(keys)) != len(keys) or not all(re.fullmatch("[0-9a-f]{32}", k) for k in keys):
+        raise ValueError("Invalid or duplicate posting identity")
+    required = {resolution["prompt"]}
+    for role in resolution["roles"]:
+        if role["weight"] > 0 or role["exact_probed"]:
+            required.add(role["id"])
+        if "alternative_id" in role:
+            required.add(role["alternative_id"])
+    required.update(p["id"] for p in resolution["parents"] if p["exact_probed"])
+    if missing := required.difference(keys):
+        raise ValueError(f"Unprobed identities: {sorted(missing)}")
+    sql = f"""
+    WITH input AS (SELECT '{{{','.join(keys)}}}'::blake3[] AS k),
+    claims AS MATERIALIZED (
+      SELECT ordinal,entity FROM input CROSS JOIN LATERAL
+        laplace_holders(k,'{{}}'::blake3[],true,(-1)::smallint,-1::bigint,
+                        1::smallint,NULL::smallint[],0::smallint)
+    ), ids AS (SELECT array_agg(DISTINCT entity ORDER BY entity) AS a FROM claims),
+    stood AS (SELECT a[s.ordinal] AS entity FROM ids CROSS JOIN LATERAL laplace_standings(a) s
+              WHERE s.rating IS NOT NULL),
+    testimony AS (
+      SELECT ordinal,count(*) AS claims,count(stood.entity) AS standing_claims
+      FROM claims LEFT JOIN stood USING(entity) GROUP BY ordinal
+    ), observed AS (
+      SELECT ordinal,count(*) FILTER (WHERE NOT hub) AS observations,bool_or(hub) AS saturated
+      FROM input CROSS JOIN LATERAL laplace_holders(k,'{{}}'::blake3[],true,(-1)::smallint,
+           {int(resolution['fan'])}::bigint,2::smallint,NULL::smallint[],0::smallint) GROUP BY ordinal
+    )
+    SELECT json_build_object('id', k[i]::text,'claims',coalesce(t.claims,0),
+      'standing_claims',coalesce(t.standing_claims,0),'claim_saturated',false,
+      'observations',coalesce(o.observations,0),'observation_saturated',coalesce(o.saturated,false))
+    FROM input CROSS JOIN LATERAL generate_subscripts(k,1) i
+    LEFT JOIN testimony t ON t.ordinal=i LEFT JOIN observed o ON o.ordinal=i ORDER BY i;
+    """
+    result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
+    expected = [json.loads(line) for line in result.stdout.splitlines()]
+    return [f"Posting mismatch {actual} vs {reference}"
+            for actual, reference in zip(returned, expected, strict=True) if actual != reference]
 
 
 def check_parents(conn, resolution):
@@ -143,6 +191,40 @@ def inspect(conn, entity):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
+def check_ordered(engine, conn):
+    """Derive successive outputs from an actual packed definition in the substrate."""
+    source, = inspect(conn, "c7305a9ee2a13033c706e2f4d0822607")
+    labels, ids = source["labels"], source["parts"]
+    if not source["recomposes"] or len(labels) != 18 or len(ids) != len(labels):
+        raise ValueError("Source observation did not recompose")
+    for start, end, reverse in [(13, 17, False), (13, 17, True), (10, 15, False), (10, 16, False)]:
+        # Retain every separator. In the control, swap only the two words.
+        parts = labels[start:end]
+        if reverse:
+            parts[0], parts[2] = parts[2], parts[0]
+        prompt = "".join(parts)
+        expected = "" if reverse else "".join(labels[end:])
+        result = run([engine, "turn", "-d", conn, "--read", "--as", "transfer-check",
+                      "--session", "stateless", "--seed", "1", "--receipt-stdout", "--", prompt])
+        events = list(map(json.loads, result.stdout.splitlines()))
+        single = {e["event"]: e for e in events}
+        steps = [e for e in events if e["event"] == "step"]
+        answer = single["realize"]
+        if (single["work"]["truncated"] or single["witness"]["witnessed"] or
+                answer["text"] != expected or (reverse and steps) or
+                not answer["disposition"].startswith("abstained:" if reverse else "complete:")):
+            raise ValueError(f"Unexpected continuation for {prompt!r}: {answer}")
+        if not reverse:
+            for i, (step, key) in enumerate(zip(steps, ids[end:], strict=True)):
+                if (step["kind"] != "follows" or step["id"] != key or step["text"] != labels[end+i] or
+                        step["continuity"] != end-start+i or step["ordered_path"] != source["id"] or
+                        step["ordered_matches"] < 1 or step["claim_id"] is not None):
+                    raise ValueError(f"Continuation detached from its packed path: {step}")
+        print(json.dumps(dict(prompt=prompt, text=expected, steps=len(steps),
+                              decision=answer["decision_id"])), flush=True)
+    return 0
+
+
 def check_gloss(engine, conn):
     """Build the required source and operator edges from the input senses.
     The terminal claim must spell the returned text and have its own standing.
@@ -195,6 +277,10 @@ def check_gloss(engine, conn):
                 positions = {raw[r["offset"]:r["offset"] + r["length"]]: r["index"]
                              for r in resolution["roles"]}
                 unknown = [positions[w] for w in (b"frobnicated", b"zelquat")]
+                if any(not resolution["roles"][i]["exact_probed"] or
+                       resolution["roles"][i]["exact_df"] != 0 or
+                       resolution["roles"][i]["claim_saturated"] for i in unknown):
+                    raise ValueError("Missing or incomplete exact posting probe for an unknown")
                 field = {r["index"]: r for r in frontier["occurrences"]}
                 if missing["indices"] != unknown or any(
                         not field[i]["open"] or field[i]["readings"] or "reading" in field[i] for i in unknown):
@@ -448,6 +534,7 @@ if __name__ == "__main__":
     parser.add_argument("--salience", action="store_true", help="Run salience-only verification")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--gloss", action="store_true", help="Check glossary readings and unsupported prompts")
+    modes.add_argument("--ordered", action="store_true", help="Check ordered continuations and a reversed control")
     modes.add_argument("--geonames", metavar="WITNESS", help="Check country properties and unsupported combinations")
     modes.add_argument("--subtags", metavar="WITNESS", help="Check language subtag properties and scope isolation")
     parser.add_argument("prompts", nargs="*", help="One or more prompts to verify")
@@ -457,9 +544,9 @@ if __name__ == "__main__":
         parser.error("Select a live witness for the dialogue test")
     if selected and (args.salience or args.prompts):
         parser.error("Witness checks supply their own prompts")
-    if args.gloss and (args.salience or args.prompts):
-        parser.error("Gloss checks supply their own prompts")
-    if not selected and not args.gloss and not args.prompts:
+    if (args.gloss or args.ordered) and (args.salience or args.prompts):
+        parser.error("Gloss and ordered checks supply their own prompts")
+    if not selected and not args.gloss and not args.ordered and not args.prompts:
         parser.error("Supply prompts, --geonames WITNESS or --subtags WITNESS")
 
     executable = args.engine or discover_engine()
@@ -471,6 +558,8 @@ if __name__ == "__main__":
         sys.exit(bool(check_bindings(executable, database, selected, bool(args.subtags), args.dialogue)))
     if args.gloss:
         sys.exit(check_gloss(executable, database))
+    if args.ordered:
+        sys.exit(check_ordered(executable, database))
     if args.salience:
         sys.exit(bool(sum(salience_turn(executable, database, p) for p in args.prompts)))
     out_root = Path(args.out) if args.out else Path(work) / f"logs/live-forward-{int(time.time())}"

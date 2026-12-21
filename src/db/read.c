@@ -87,7 +87,12 @@ static Hold *holders_scoped(PGconn *pg,const lp_id *keys,int nkeys,int floor,int
 static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int standing,int *hub,int *nout,PGresult **owner){
     lp_vec(Hold) out={0};
     for(int row=0;row<PQntuples(rows);row++){
-        int ordinal=each?(int)col_i64(rows,row,0):0;
+        int64_t source=each?col_i64(rows,row,0):0;
+        if(each==1 && (source<1 || source>nkeys)){
+            fprintf(stderr,"holder ordinal outside requested key batch\n");
+            PQclear(rows);exit(1);
+        }
+        int ordinal=(int)source;
         int col_base=each?1:0;
         int claim=(int)col_i16(rows,row,col_base+4);
         if(each && col_bool(rows,row,6)){

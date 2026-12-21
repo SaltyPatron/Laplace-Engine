@@ -1,5 +1,138 @@
 #include "program_joint.h"
 
+static int complete_claims(const State *st,const lp_idmap *keys,const int *hub){
+    if (!st->witness_positions || !keys || !hub) return 0;
+    for (size_t k=0;k<lp_idmap_count(st->witness_positions);k++){
+        const WitnessPositions *w=lp_idmap_at(st->witness_positions,k);
+        if (!bit_any(&w->positions) && !bit_any(&w->span)) continue;
+        int64_t i=lp_idmap_find(keys,lp_idmap_key(st->witness_positions,k));
+        if (i<0 || hub[2*i]) return 0;
+    }
+    return 1;
+}
+
+/* A predicate hit need not be linked via an endpoint. For claims with
+ * interior arguments, overestimate by counting every possible reading
+ * of every vertex, including mutually exclusive readings. */
+int lp_joint_claim_bound(const State *st,const lp_idmap *keys,const int *hub,
+                         const Hold *rows,int nrows,Bits anchors){
+    if (!complete_claims(st,keys,hub)) return INT_MAX;
+    int words=position_words(st), best=0, need=bit_count_and(&anchors,&anchors);
+    uint64_t *seen=lp_alloc((size_t)words*sizeof *seen);
+    for (int r=0;r<nrows && best<need;r++){
+        if (!rows[r].claim) continue;
+        lp_path path=lp_path_of(rows[r].path,(size_t)rows[r].path_len);
+        if (!path.n || rows[r].src<0 || (size_t)rows[r].src>=lp_idmap_count(keys)){
+            best=INT_MAX;
+            break;
+        }
+        /* In a binary or ternary claim only the endpoints can be
+         * returned. Neither can testify to its own occurrence. Match
+         * both choices with the same run consumption as admission. */
+        if (path.n<=3 && lp_path_len(path)<=3){
+            lp_id ends[]={lp_path_id(path,0),lp_path_id(path,path.n-1)};
+            for (int e=0;e<2;e++){
+                Bits covered;
+                tuple_support_runs(st,&ends[e],&ends[1-e],tuple_packed(path),&covered);
+                int count=bit_count_and(&covered,&anchors);
+                if (count>best) best=count;
+            }
+            continue;
+        }
+        memset(seen,0,(size_t)words*sizeof *seen);
+        for (size_t v=0;v<path.n;v++){
+            lp_id key=lp_path_id(path,v);
+            const WitnessPositions *w=lp_idmap_lookup(st->witness_positions,&key);
+            if (!w) continue;
+            for (int j=0;j<words;j++)
+                seen[j]|=bit_word(&w->positions,j)|bit_word(&w->span,j);
+        }
+        int count=0;
+        for (int j=0;j<words;j++) count+=__builtin_popcountll(seen[j]&bit_word(&anchors,j));
+        if (count>best) best=count;
+    }
+    lp_free(seen);
+    return best;
+}
+
+/* Joint admission requires either one covering evidence record or the
+ * complete ordered suffix. JOIN can already have produced a composite
+ * proof. A description and its independent operator can add support in
+ * one sentence, so defer close cases until ATTEND binds their senses. */
+void lp_joint_finish(State *st,const Field *fd,JointPlan *p,int attended){
+    if (!p->required || p->first>=0 || p->bound>=p->required || envelope_hit(st)) return;
+    for (int i=0;i<fd->n;i++){
+        const Cell *x=fd->c+i;
+        if (!(x->evidence_conf>0.0)) continue;
+        int n=bit_count_and(&x->evidence_support,&p->anchors);
+        if (n>p->bound) p->bound=n;
+    }
+    if (p->bound>=p->required) return;
+    int first=lp_program_joint_first(st,p->anchors,NULL,NULL,NULL);
+    if (first<0 || first>=st->ntraj-1) return;
+    if (st->fw->ngloss_reading && p->bound>=p->required-p->bound){
+        int same=1;
+        for (int i=0;i<st->nocc;i++)
+            if (bit_test(&p->anchors,i) && st->sentence[i]!=st->sentence[first]) same=0;
+        if (same && (!attended || lp_program_lexical_coverage(st,fd,p->anchors)>=p->required)) return;
+    }
+    p->first=first;
+    p->count=follows(st,&p->next,first);
+    p->impossible=!p->count && !envelope_hit(st);
+}
+
+void lp_joint_plan(State *st,const Field *fd,const lp_idmap *keys,const int *hub,
+                   const Hold *rows,int nrows,JointPlan *p){
+    if (st->ntraj!=st->nocc || st->fw->tie==FW_TIE_ASK || envelope_hit(st)) return;
+    Bits anchors={0};
+    double mean=lp_mean_composed_role(st);
+    for (int i=0;i<st->nocc;i++){
+        if (st->polarity[i]<0 || st->oov_occ[i]) return;
+        if (!lp_is_anchor_occ(st,i,mean)) continue;
+        /* Contextual lift cannot promote a below-floor occurrence. */
+        if (!bit_test(&st->open,i)) return;
+        bit_set(st->pool,&anchors,i);
+    }
+    int need=bit_count_and(&anchors,&anchors);
+    if (need<2) return;
+    const lp_highway *hw=lp_highway_map(NULL);
+    if (lp_program_anchors_coordinated(st,hw) || lp_program_activity_possible(st,hw,anchors)) return;
+    p->anchors=anchors;
+    p->required=need;
+    p->bound=lp_joint_claim_bound(st,keys,hub,rows,nrows,anchors);
+    lp_joint_finish(st,fd,p,0);
+}
+
+/* An unresolved position can still be part of a witnessed ordered
+ * continuation in the active scope. Check its actual ordinal, including
+ * any repeated ID. Preserve the entire open set for normal admission. */
+void lp_joint_unknown_suffix(State *st,JointPlan *p,Bits *unknown){
+    if (!bit_any(unknown) || st->ntraj!=st->nocc || envelope_hit(st)) return;
+    Bits anchors={0};
+    double mean=lp_mean_composed_role(st);
+    for (int i=0;i<st->nocc;i++){
+        if (st->polarity[i]<0) return;
+        if (bit_test(&st->open,i) && lp_is_anchor_occ(st,i,mean)) bit_set(st->pool,&anchors,i);
+    }
+    if (lp_program_anchors_coordinated(st,lp_highway_map(NULL))) return;
+    int first=lp_program_suffix_first(st,anchors);
+    if (first<0 || first>=st->ntraj-1) return;
+    if (p->first<0){
+        p->first=first;
+        p->count=follows(st,&p->next,first);
+    }
+    if (envelope_hit(st) || p->first!=first) return;
+    for (int j=0;j<p->count;j++){
+        const Next *next=p->next+j;
+        if (!next->times || lp_id_eq(&next->path,&(lp_id){{0}})) continue;
+        Bits covered=lp_follow_positions(st,st->ntraj,next->len);
+        if (bit_count_and(&covered,unknown)==bit_count_and(unknown,unknown)){
+            *unknown=(Bits){0};
+            return;
+        }
+    }
+}
+
 /* A SCAN edge can supply new evidence only through tuple_support_runs.
  * That call requires its source to be an indexed witness position, and
  * takes coverage from one claim, never a union across hops. The complete
@@ -9,13 +142,7 @@
  * gives no bound. Observation saturation is unrelated to this proof. */
 int lp_scan_claim_coverage(const State *st, const lp_idmap *keys, const int *hub,
                            const Hold *rows, int nrows){
-    if (!st->witness_positions || !keys || !hub) return INT_MAX;
-    for (size_t k=0;k<lp_idmap_count(st->witness_positions);k++){
-        const WitnessPositions *w=lp_idmap_at(st->witness_positions,k);
-        if (!bit_any(&w->positions) && !bit_any(&w->span)) continue;
-        int64_t i=lp_idmap_find(keys,lp_idmap_key(st->witness_positions,k));
-        if (i<0 || hub[2*i]) return INT_MAX;
-    }
+    if (!complete_claims(st,keys,hub)) return INT_MAX;
     int best=0;
     for (int i=0;i<nrows;i++){
         if (!rows[i].claim) continue;

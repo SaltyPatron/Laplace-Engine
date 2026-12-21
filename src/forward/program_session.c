@@ -1,5 +1,5 @@
 /* Session turn witnessing, deterministic NDJSON receipts, and CLI commands (`laplace said`, `laplace turn`). */
-#include "program_internal.h"
+#include "internal_firmware.h"
 #include <unistd.h>
 #include <inttypes.h>
 
@@ -77,7 +77,34 @@ static void receipt_slots(FILE *R, uint64_t mask){
     fputc(']', R);
 }
 
-void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st){
+/* Summarize the actual scoped holder batches before releasing their
+ * borrowed paths. Repeated occurrences share one count by identity.
+ * Never enumerate keys supplied only by earlier discourse. */
+static void receipt_postings(FILE *R,const Retrieval *batch){
+    typedef struct { int claims,stood,observations; } Counts;
+    Counts *counts=lp_zalloc((size_t)batch->nkeys*sizeof *counts);
+    for (int i=0;i<batch->nrows;i++){
+        const Hold *row=batch->rows+i;
+        Counts *c=counts+row->src;
+        if (row->claim) { c->claims++; c->stood+=row->stood!=0; }
+        else c->observations++;
+    }
+    fputs(",\"postings\":[",R);
+    int comma=0;
+    for (int i=0;i<batch->nkeys;i++){
+        if (batch->positions[i]==-2) continue;
+        const Counts *c=counts+i;
+        fprintf(R,"%s{\"claims\":%d,\"standing_claims\":%d,\"observations\":%d,\"claim_saturated\":%s,\"observation_saturated\":%s",
+                comma++?",":"",c->claims,c->stood,c->observations,
+                batch->hub[2*i]?"true":"false",batch->hub[2*i+1]?"true":"false");
+        receipt_id(R,"id",lp_idmap_key(batch->keys,(size_t)i));
+        fputc('}',R);
+    }
+    fputc(']',R);
+    lp_free(counts);
+}
+
+void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st,const Retrieval *batch){
     if (!R) return;
     fputs("{\"event\":\"resolve\"", R);
     if (firmware_id) receipt_id(R, "firmware_id", firmware_id);
@@ -97,16 +124,17 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
         fprintf(R, ",\"prompt_tier\":%u,\"scoped\":%s,\"fan\":%d,\"hops\":%d,\"roles\":[",
                 st->prompt_tier, st->witness_scoped ? "true" : "false", st->fw->fan, st->fw->hops);
         for (int i = 0; i < st->nocc; i++) {
+            int64_t k=batch ? lp_idmap_find(batch->keys,&st->occ[i]) : -1;
             if (i) fputc(',', R);
             fprintf(R, "{\"index\":%d,\"offset\":%zu,\"length\":%zu,\"sentence\":%u", i, st->occ_off[i], st->occ_len[i], st->sentence[i]);
             receipt_id(R, "id", &st->occ[i]);
             fprintf(R, ",\"tier\":%u,\"exact_probed\":%s,\"salience\":%.17g,\"info_bits\":%.17g",
-                    st->occ_tier[i], st->key_probed[i] ? "true" : "false", st->salience[i], st->info_bits[i]);
+                    st->occ_tier[i], k>=0 ? "true" : "false", st->salience[i], st->info_bits[i]);
             if (i < st->nsalience && st->salience_rows) {
                 const LpSalienceRow *row = &st->salience_rows[i];
                 fprintf(R, ",\"span_lift\":%.17g,\"loss_contrast\":%.17g", row->span_lift, row->loss_contrast);
             }
-            if (st->key_probed[i]) fprintf(R, ",\"claim_saturated\":%s", st->key_saturated[i] ? "true" : "false");
+            if (k>=0) fprintf(R, ",\"claim_saturated\":%s", batch->hub[2*k] ? "true" : "false");
             if (st->df_ready) fprintf(R, ",\"exact_df\":%" PRId64, st->df_exact[i]);
             if (st->has_occ_lower[i]) {
                 receipt_id(R, "alternative_id", &st->occ_lower[i]);
@@ -128,11 +156,12 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
         for (size_t j=0;j<st->parents.n;j++) {
             const PromptParent *p=st->parents.v+j;
             fprintf(R,"%s{\"begin\":%d,\"end\":%d,\"tier\":%u,\"exact_probed\":%s",
-                    j?",":"",p->begin,p->end,p->tier,p->probed ? "true" : "false");
+                    j?",":"",p->begin,p->end,p->tier,batch && lp_idmap_find(batch->keys,&p->id)>=0 ? "true" : "false");
             receipt_id(R,"id",&p->id);
             fputc('}',R);
         }
         fputc(']',R);
+        if (batch) receipt_postings(R,batch);
     }
     receipt_end(R);
 }
@@ -242,19 +271,24 @@ void lp_program_receipt_obligations(FILE *R, int step, const State *st, const Bi
         fprintf(R, "{\"index\":%d,\"offset\":%zu,\"length\":%zu,\"sentence\":%u", i, st->occ_off[i], st->occ_len[i], st->sentence[i]);
         receipt_id(R, "id", &st->occ[i]);
         fprintf(R, ",\"anchor\":%d,\"focus\":%d,\"support\":%d,\"direct\":%d,"
-                   "\"strand\":%d,\"walk\":%d,\"beside\":%d,\"open\":%d}",
+                   "\"strand\":%d,\"walk\":%d,\"beside\":%d,\"ordered\":%d,\"open\":%d}",
                 receipt_bit(anchors,i), receipt_bit(focus,i), x && receipt_bit(&x->support,i),
                 x && receipt_bit(&x->direct_support,i), receipt_bit(&sel->by[CH_STRAND],i),
                 receipt_bit(&sel->by[CH_WALK],i), receipt_bit(&sel->by[CH_BESIDE],i),
+                lp_verified_follow(sel) && i>=st->ntraj-1-sel->cont,
                 receipt_bit(&st->open,i));
     }
     fputc(']',R);
     receipt_end(R);
 }
 
-void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *id, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text, double grounds, int continuity, double confidence){
+void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *sel, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text){
     if (!R) return;
-    fprintf(R, "{\"event\":\"step\",\"step\":%d,\"kind\":", step); lp_fput_json(R, kind); receipt_id(R, "id", id);
+    fprintf(R, "{\"event\":\"step\",\"step\":%d,\"kind\":", step); lp_fput_json(R, kind); receipt_id(R, "id", &sel->id);
+    if (lp_verified_follow(sel)){
+        receipt_id(R,"ordered_path",&sel->ordered_path);
+        fprintf(R,",\"ordered_matches\":%" PRId64,sel->times);
+    }
     if (claim) receipt_id(R, "claim_id", claim); else fputs(",\"claim_id\":null", R);
     const lp_id *navigation = cell && !lp_id_eq(&cell->claim_id, &(lp_id){{0}}) ? &cell->claim_id : NULL;
     if (navigation) receipt_id(R, "navigation_claim", navigation);
@@ -307,7 +341,7 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const lp_id *i
         receipt_id(R, "trajectory_second", &cell->trajectory[1]);
     }
     fputs(",\"text\":", R); lp_fput_json(R, text);
-    fprintf(R, ",\"grounds\":%.6g,\"continuity\":%d,\"confidence\":%.6g", grounds, continuity, confidence); receipt_end(R);
+    fprintf(R, ",\"grounds\":%.6g,\"continuity\":%d,\"confidence\":%.6g", sel->grounds/1000.0, sel->cont, sel->conf); receipt_end(R);
 }
 
 void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *decision_id, const char *text, const char *disposition){
@@ -388,7 +422,7 @@ int cmd_said(int argc, char **argv){
     lp_id program_id = lp_program_compute_program_id(CTX[0], &pr.id, &fw.id.image_id, &handle.id, held > 0 ? held : held ? 0 : ordinal);
     char ti[33], pi[33], ri[33]; lp_id_hex(&turn.id, ti); lp_id_hex(&pr.id, pi); lp_id_hex(&resp.id, ri);
     printf("RESOLVE    prompt %s, tier %d; response %s, tier %d; session \"%s\" of %s, %d turn%s before it\n", pi, pr.tier, ri, resp.tier, session, user, nturn, nturn == 1 ? "" : "s");
-    lp_program_receipt_resolve(rcp, &fw.id.image_id, &program_id, &pr.id, &resp.id, user, session, held > 0 ? held : held ? 0 : ordinal, nturn, NULL);
+    lp_program_receipt_resolve(rcp, &fw.id.image_id, &program_id, &pr.id, &resp.id, user, session, held > 0 ? held : held ? 0 : ordinal, nturn, NULL,NULL);
     if (held) {
         if (held > 0) printf("WITNESS    turn %s is held by the session, at %d: nothing is witnessed again\n", ti, held);
         else printf("WITNESS    turn %s is held by the session: nothing is witnessed again\n", ti);
