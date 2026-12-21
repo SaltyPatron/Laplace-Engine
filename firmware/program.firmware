@@ -184,6 +184,10 @@ for pull
   # Frame numbers and Unihan stroke measures can be read on their
   # subjects. Sharing their decimal spelling supplies no other claim.
   property ili "verb frame" * "radical-stroke count" * "total strokes" * "alternate total strokes"
+  # PropBank numbers are local to a roleset or a particular predication.
+  # Retain the argument and head assignments without treating the ordinal
+  # itself as a link to all other frames with that ordinal.
+  property * number * "argument number" * "head slot"
   # UCD mappings relate forms in either direction. Keep these edges
   # lateral unless the mapping itself is an explicit prompt occurrence.
   lateral Case_Folding Simple_Case_Folding NFKC_Casefold NFKC_Simple_Casefold Decomposition_Mapping
