@@ -12,12 +12,12 @@ files $LAPLACE_SRC/Laplace
 files $LAPLACE_SRC/Laplace-Native
 files $LAPLACE_SRC/Laplace-postgres
 files $LAPLACE_SRC/Laplace-Engine
-files $LAPLACE_SRC/Laplace-Prototype
 files $LAPLACE_SRC/Laplace-MCP
 files $LAPLACE_SRC/Laplace-UCI
 files $LAPLACE_SRC/Laplace-Operations
-files $LAPLACE_SRC/Laplace-Wiki
-files $LAPLACE_SRC/Laplace-Conventional
+files $LAPLACE_SRC/ScriptWriter
+files $LAPLACE_SRC/Salty-Suite
+files $LAPLACE_SRC/code-search
 ignore .gitignore
 except */seeds/operational/* */third_party/* */upstream/* */tests/fixtures/* */test-data/*
 # a working tree: each whole reading is what the workspace says now, and supersedes the readings before it, so a file
