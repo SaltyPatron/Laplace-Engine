@@ -477,7 +477,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         nnear=retrieval.nnear;
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st,
                         initial.owner ? &retrieval : NULL);
-        lp_free(seq_of); forward_holders_free(&phrases); forward_holders_free(&initial);
+        if (fw.evidence_layers && !projection.active && !plan.impossible && !envelope_hit(st))
+            st->predicate_ends=lp_layer_predicate_ends(st,uniq,hub,hh,nh);
+        lp_free(seq_of);
         lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
 
         if (req->receipt_out) {
@@ -549,6 +551,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             fprintf(req->receipt_out,"{\"event\":\"joint_plan\",\"evidence_bound\":%d,\"required\":%d,\"suffix_first\":%d,\"successors\":%d,\"impossible\":%s}\n",
                     plan.bound,plan.required,plan.first,plan.count,plan.impossible?"true":"false");
         lp_internal_expand(&internal,st,req,&fd,!projection.active && !ungrounded_oov && !plan.impossible,want_times);
+        if (st->predicate_ends) { lp_idmap_free(st->predicate_ends); st->predicate_ends=NULL; }
+        lp_vec_free(&st->predicate_hits);
+        forward_holders_free(&phrases); forward_holders_free(&initial);
     }
 
     double t_fol0 = now();
@@ -948,6 +953,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         if (!step && !projection.active && fw.nearest<0)
             lp_program_shape_proposals(st,pp,np);
+        /* Use only the attested source sense of the elected proof. Sharing a
+         * concept with a more common reading cannot lend it that usage. */
+        for (int z=0;z<np;z++) {
+            pp[z].source_uses=0;
+            if (!st->lexical.has_usage || pp[z].kind!=P_CHAIN || !fd.m) continue;
+            const Cell *x=cell_find(&fd,&pp[z].id);
+            if (!x || x->activity_evidence || lp_id_eq(&x->lexical_source,&(lp_id){{0}})) continue;
+            const Cell *sense=cell_find(&fd,&x->lexical_from);
+            if (sense) pp[z].source_uses=sense->best_uses;
+        }
         if (projection.active || !st->rd) lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
         if (np > 0 && !projection.active && st->rd) {
             size_t npre = (size_t)np;

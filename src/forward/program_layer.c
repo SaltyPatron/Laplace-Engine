@@ -157,6 +157,85 @@ uint64_t lp_program_record_place(const Hold *h,const lp_id *subject,const lp_id 
     return lp_ewkb_visit(h->path,(size_t)h->path_len,record_span,&r,NULL) && r.contains_subject ? r.place : 0;
 }
 
+/* A non-prompt source can supply tuple evidence only through an interior
+ * prompt occurrence (note_run_evidence). Index both ends while the initial
+ * claim postings are still alive. Claim saturation invalidates the index,
+ * observation saturation does not. Never use a prefix as a negative. */
+lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
+                                  const Hold *rows,int n){
+    if (!st->occurrence_keys || !st->witness_positions || !keys || !hub) return NULL;
+    for (size_t i=0;i<lp_idmap_count(st->occurrence_keys);i++){
+        const Bits *positions=lp_idmap_at(st->occurrence_keys,i);
+        int active=0;
+        for (int w=0;w<position_words(st) && !active;w++)
+            for (uint64_t live=bit_word(positions,w);live;live&=live-1)
+                if (st->role[w*64+__builtin_ctzll(live)]>0.0) { active=1; break; }
+        if (!active) continue;
+        int64_t k=lp_idmap_find(keys,lp_idmap_key(st->occurrence_keys,i));
+        if (k<0 || hub[2*k]) return NULL;
+    }
+    lp_idmap *ends=lp_idmap_sized(sizeof(size_t)),*seen=lp_idmap_new();
+    for (int i=0;i<n;i++){
+        if (!rows[i].claim || !rows[i].stood) continue;
+        lp_path path=endpoint_path(rows+i);
+        if (!path.n || !lp_match_predicate_runs(st,tuple_packed(path),NULL,NULL,NULL)) continue;
+        bool fresh;
+        lp_idmap_put(seen,&rows[i].entity,&fresh);
+        if (!fresh) continue;
+        lp_id pair[]={lp_path_id(path,0),lp_path_id(path,path.n-1)};
+        if (lp_id_eq(pair,pair+1)) continue;
+        for (int side=0;side<2;side++) {
+            size_t *head=lp_idmap_get(ends,pair+side,&fresh);
+            lp_push(&st->predicate_hits,((PredicateHit){rows+i,fresh?0:*head}));
+            *head=st->predicate_hits.n;
+        }
+    }
+    lp_idmap_free(seen);
+    return ends;
+}
+
+/* EXPAND builds testimony. WALK and SCAN still navigate the full indexed
+ * graph, including unexpanded sources. Do not mark their adjacency read.
+ * A projected definition, a class activity and a typed lexicalization
+ * each have an independent route to evidence without a predicate hit. */
+static int full_operand(const State *st,const Cell *x){
+    if (!st->predicate_ends || x->lexical_conf>0 || x->activity_origin ||
+        lp_idmap_find(st->witness_positions,&x->id)>=0) return 1;
+    return st->fw->nactivity && bit_count_and(&x->direct_support,&LAYER_ANCHORS)>=2;
+}
+
+/* Scatter fresh reads back to their original force order. A predicate
+ * posting may be owned by multiple occurrences, but each endpoint gets
+ * the claim once. Recheck the same path filters in project_endpoints. */
+static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches){
+    lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
+    int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0;
+    size_t reuse=0;
+    for (int i=0;i<n;i++) {
+        if (!partial[2*i]) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
+        const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
+        for (size_t k=*head;k;k=st->predicate_hits.v[k-1].next) reuse++;
+    }
+    EndpointRows wave=read_endpoints(st,fetch,nf,matches);
+    lp_free(fetch);
+    for (int r=0;r<wave.n;r++) wave.rows[r].src=slot[wave.rows[r].src];
+    lp_free(slot);
+    if (!reuse) return wave;
+    if (reuse>(size_t)(INT_MAX-wave.n)) { st->path_error=1; return wave; }
+    wave.rows=lp_realloc(wave.rows,(wave.n+reuse)*sizeof *wave.rows);
+    for (int i=0;i<n;i++) if (partial[2*i]) {
+        const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
+        for (size_t k=*head;k;k=st->predicate_hits.v[k-1].next) {
+            wave.rows[wave.n]=*st->predicate_hits.v[k-1].row;
+            wave.rows[wave.n++].src=i;
+        }
+    }
+    if (wave.n>1) lp_sort(wave.rows,(size_t)wave.n,sizeof(Hold),hold_order);
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out,"[TIME] layer indexed=%d predicate_only=%d reused_rows=%zu\n",nf,n-nf,reuse);
+    return wave;
+}
+
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
@@ -175,7 +254,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         }
     }
     Cell **c = malloc(sizeof(Cell *) * (size_t)(fd->n ? fd->n : 1));
-    int m = 0;
+    int m = 0, navigation_only=0;
     for (int z = 0; z < fd->n; z++) {
         Cell *x = &fd->c[z];
         if (x->layer != round - 1 || x->onward==ROUTE_PROPERTY || x->hub || x->lateral_hop || !(x->force > 0) ||
@@ -184,8 +263,12 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
              (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
         if (lp_prompt_first(st,&x->id)>=0 || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
             (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
+        if (!full_operand(st,x) && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
         c[m++] = x;
     }
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out,"[TIME] layer[%d] evidence_index=%s operands=%d navigation_only=%d\n",
+                round,st->predicate_ends?"complete":"unrestricted",m,navigation_only);
     if (!m) { free(c); return 0; }
     LAYER_ST = st;
     lp_sort(c, (size_t)m, sizeof(Cell *), by_force_layer);
@@ -205,7 +288,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     lp_rating *cr = malloc(sizeof(lp_rating) * (size_t)m);
     lp_id *ccid_snap = malloc(sizeof(lp_id) * (size_t)m);
     uint8_t *chas_r = malloc((size_t)m);
+    int *partial=lp_zalloc((size_t)m*2*sizeof *partial);
     for (int i = 0; i < m; i++) {
+        partial[2*i]=!full_operand(st,c[i]);
         keys[i] = c[i]->id; vias[i] = c[i]->via; crels[i] = c[i]->rel;
         sup[i] = c[i]->support; nsup[i] = c[i]->neg_support; dsup[i] = c[i]->direct_support;
         fo[i] = c[i]->force; cconf[i] = c[i]->chain_conf; lat[i] = c[i]->lateral_hop ? 1 : 0;
@@ -214,7 +299,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
     }
     free(c);
-    EndpointRows wave=read_endpoints(st,keys,m,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
+    EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -236,7 +321,8 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     }
     lp_index_internal_heads(st, h, nh);
     EndpointBatch batch=project_endpoints(st,keys,m,h,nh,NULL,fw->breadth,"layer");
-    walk_seed_batch(st,keys,m,h,nh,NULL,&batch);
+    walk_seed_batch(st,keys,m,h,nh,partial,&batch);
+    lp_free(partial);
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     double *role_mul = malloc(sizeof(double) * (size_t)m);
     for (int i = 0; i < m; i++) role_mul[i] = 0.0;

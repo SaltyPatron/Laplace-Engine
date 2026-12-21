@@ -73,6 +73,7 @@ typedef struct {
     size_t nheads, head_capacity;
 } Cell;
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
+typedef struct { const Hold *row; size_t next; } PredicateHit;
 typedef struct { lp_id id; int begin, end; uint8_t tier; } PromptParent;
 typedef lp_vec(PromptParent) PromptParents;
 typedef struct { lp_id id; size_t offset, length; uint8_t tier; unsigned sentence; } PromptSegment;
@@ -162,6 +163,8 @@ typedef struct {
     lp_vec(ActivityProof *) activities;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
+    lp_idmap *predicate_ends; /* endpoints joined against complete prompt predicates during EXPAND */
+    lp_vec(PredicateHit) predicate_hits;
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
@@ -784,7 +787,7 @@ typedef struct {
     lp_id chain_claim, ordered_path;
     int kind, grounds, cont;
     double conf, force;
-    int64_t meeting_df;
+    int64_t meeting_df, source_uses;
     int64_t times;
     int occ, agree;
     long cooc, walk;
@@ -902,6 +905,7 @@ void lp_program_activities(State *, Field *, const lp_highway *, Bits, const Des
 int lp_program_activity_possible(State *,const lp_highway *,Bits);
 int lp_program_lexical_coverage(const State *,const Field *,Bits);
 /* program_layer.c */
+lp_idmap *lp_layer_predicate_ends(State *,const lp_idmap *,const int *,const Hold *,int);
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 void heads_say(State *st, lp_idmap *hm, const char *label);
 void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);

@@ -206,6 +206,23 @@ static void test_session_projection(lp_text *text){
     positive=negative=(Bits){0};
     assert(lp_match_predicate_runs(st,tuple_packed(p),&positive,&negative,&pull));
     assert(positive.w[0]==3 && negative.w[0]==4 && pull==0.96875);
+    /* The same packed claim arrives on both postings. Each endpoint
+     * receives a single borrowed row. A saturated claim list invalidates
+     * the join even when its visible rows would have sufficed. */
+    lp_idmap *keys=lp_idmap_new();
+    lp_idmap_put(keys,&response,NULL);
+    Hold hits[2]={{.claim=1,.stood=1,.path=ewkb,.path_len=(int)len}};
+    hits[1]=hits[0]; hits[1].src=1;
+    int hubs[4]={0,1,0,1};
+    assert(!lp_layer_predicate_ends(st,keys,hubs,hits,2));
+    lp_idmap_put(keys,&control,NULL);
+    hubs[2]=1;
+    assert(!lp_layer_predicate_ends(st,keys,hubs,hits,2));
+    hubs[2]=0;
+    lp_idmap *ends=lp_layer_predicate_ends(st,keys,hubs,hits,2);
+    assert(ends && lp_idmap_count(ends)==2 && st->predicate_hits.n==2);
+    assert(lp_idmap_find(ends,&response)>=0 && lp_idmap_find(ends,&control)>=0);
+    lp_idmap_free(ends); lp_idmap_free(keys); lp_vec_free(&st->predicate_hits);
     for (int j=0;j<3;j++) st->role[j]=1;
     lp_idmap_free(st->occurrence_keys);
     lp_idmap_free(st->witness_positions);

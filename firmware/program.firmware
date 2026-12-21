@@ -166,6 +166,17 @@ for pull
   # tuple carries no such restriction, even when the bytes coincide.
   property language value:I language value:M language value:S
   property language value:C language value:E language value:H language value:L
+  # IANA Suppress-Script and CLDR language.scripts assign script codes.
+  # WN-LMF Count assigns a corpus frequency. Both kinds of value remain
+  # readable without continuing through every subject with that value.
+  property * "suppress script" * "used with" * language * "count of usages"
+  # Frame numbers and Unihan stroke measures can be read on their
+  # subjects. Sharing their decimal spelling supplies no other claim.
+  property ili "verb frame" * "radical-stroke count" * "total strokes" * "alternate total strokes"
+  # UCD mappings relate forms in either direction. Keep these edges
+  # lateral unless the mapping itself is an explicit prompt occurrence.
+  lateral Case_Folding Simple_Case_Folding NFKC_Casefold NFKC_Simple_Casefold Decomposition_Mapping
+  lateral Lowercase_Mapping Simple_Lowercase_Mapping Titlecase_Mapping Simple_Titlecase_Mapping Uppercase_Mapping Simple_Uppercase_Mapping
   # Infer a possible activity from a class and a witnessed verb phrase.
   # Form, upward class edge, predicate membership and permitted activity heads.
   activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
@@ -196,7 +207,10 @@ for pull
   up @wn-lmf/Sense
   # A fork's prior uses observed counts of the lexicalization, then the witness's order.
   usages wordnet-cntlist tag_cnt
-  # Each layer processes the entire eligible frontier of the previous round.
+  # Expand the complete set of testimony operands from the previous round.
+  # Navigation-only operands stay in the field for WALK and SCAN.
+  # With evidence_layers off, EXPAND propagates their navigation votes too.
+  evidence_layers on
   rounds 3
   breadth 64
   # Measure proposal and continuation paths directly, without centroid preselection.

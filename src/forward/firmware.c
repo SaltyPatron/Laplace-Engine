@@ -212,6 +212,10 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", file_path, line); }
         else if (!strcmp(tok, "multitier")) rc = parse_toggle(file_path, line, tok, &fw.multi_tier, err, err_cap);
         else if (!strcmp(tok, "combine")) rc = parse_toggle(file_path, line, tok, &fw.combine_clauses, err, err_cap);
+        else if (!strcmp(tok, "evidence_layers")) {
+            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: evidence_layers requires for pull\n",file_path,line);
+            else rc=parse_toggle(file_path,line,tok,&fw.evidence_layers,err,err_cap);
+        }
         else if (!strcmp(tok, "top")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "always")) fw.top_within = 0;
@@ -720,6 +724,7 @@ int cmd_firmware(int argc, char **argv){
     fputs(",\"nearest\":",stdout);
     if (fw.nearest>=0) printf("%d",fw.nearest); else fputs("null",stdout);
     printf(",\"rounds\":%d,\"breadth\":%d",fw.rounds,fw.breadth);
+    printf(",\"evidence_layers\":%s",fw.evidence_layers?"true":"false");
     printf(",\"restart\":%.17g,\"sure\":%.17g,\"lift\":%.17g,\"tie\":\"%s\",\"seed\":\"%s\"",
            fw.restart, fw.sure, fw.lift,
            (fw.tie >= 0 && fw.tie < 3) ? TIES[fw.tie] : "first",

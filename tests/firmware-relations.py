@@ -64,6 +64,11 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
     run("firmware", "--firmware", str(fw), expected=2)
     fw.write_text("for pull\nelect lexical grounds\n", encoding="utf-8")
     assert policy()["elect"] == ["lexical", "grounds"]
+    assert policy()["evidence_layers"] is False
+    fw.write_text("for pull\nevidence_layers on\n", encoding="utf-8")
+    assert policy()["evidence_layers"] is True
+    fw.write_text("for pull\nevidence_layers invalid\n", encoding="utf-8")
+    run("firmware", "--firmware", str(fw), expected=2)
     fw.write_text("for pull\ninternal bank unknown-bank\n", encoding="utf-8")
     run("firmware", "--firmware", str(fw), expected=2)
     for invalid in ("@wn-lmf/missing", "@missing/Sense", "@wn-lmf", "@/Sense", "@wn-lmf/"):
@@ -78,6 +83,7 @@ default = json.loads(run("firmware", "--firmware", str(profiles / "program.firmw
 assert default["up"][0]["name"] == "@wn-lmf/Sense", default
 assert default["chains"] == [], default
 assert default["elect"] == "grounds shared continuity lexical agree cooccur confidence walks shape heads".split()
+assert default["evidence_layers"] is True
 assert default["internal_banks"] == ["deprel", "vnrole"], default
 deductive = json.loads(run("firmware", "--firmware", str(profiles / "deductive.firmware")))
 assert deductive["firmware_id"] != default["firmware_id"]

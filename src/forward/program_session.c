@@ -326,6 +326,7 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *se
         } else {
             receipt_id(R, "lexical_source_claim", &cell->lexical_source);
             receipt_id(R, "lexical_source_sense", &cell->lexical_from);
+            fprintf(R,",\"lexical_source_uses\":%" PRId64 ",\"meeting_df\":%" PRId64,sel->source_uses,sel->meeting_df);
             if (!lp_id_eq(&cell->reading_claim,&(lp_id){{0}})) {
                 receipt_id(R, "reading_claim", &cell->reading_claim);
                 receipt_id(R, "reading_concept", &cell->reading_concept);

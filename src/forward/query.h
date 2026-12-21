@@ -33,7 +33,7 @@ typedef struct {
     double lift;                                      /* how much more often than its base rate a word must be observed beside an occurrence to ground it */
     int elect[FW_E_KEYS], nelect;                     /* the election order: the evidence keys a proposal is compared by, first to last */
     int tie, seed_session;                            /* what a real tie gets (first, draw, ask); whether the seed holds the session and turn */
-    int ooda_rounds, multi_tier, combine_clauses;
+    int ooda_rounds, multi_tier, combine_clauses, evidence_layers;
     int min_tier, max_tier;
     char verifier[64];
     char require_mask_bank[FW_NAMES][32], require_mask_val[FW_NAMES][64]; int nrequire_mask;
