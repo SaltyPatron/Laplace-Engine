@@ -823,7 +823,7 @@ typedef struct {
     int active, ordinal;
     Prop proposal;
     const char *reason;
-    int prior_stored;
+    int prior_stored, attested_surface;
     Ids operation_claims;
     char *prior_answer;
     size_t prior_length;
@@ -832,6 +832,7 @@ void lp_program_history_admit(State *,const LpForwardRequest *,lp_id,const char 
 void lp_program_history_free(struct LpHistoryIndex *);
 struct FrameInput;
 FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE *);
+FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
 FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, FILE *);
 void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
 

@@ -240,8 +240,8 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires one declaration under for pull\n", file_path, line);
             else {
                 rc = names_chk(fw.frame, &fw.nframe, FB_COUNT, file_path, line, err, err_cap);
-                if (!rc && fw.nframe != FB_COUNT)
-                    rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires %d vocabulary operands\n", file_path, line, FB_COUNT);
+                if (!rc && fw.nframe != FB_COUNT && fw.nframe != FB_OCCURRENCE)
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: frames requires %d or %d vocabulary operands\n", file_path, line, FB_OCCURRENCE, FB_COUNT);
             }
         } else if (!strcmp(tok, "agreement")) {
             if (in != FW_PULL || !fw.nframe || fw.nagreement)

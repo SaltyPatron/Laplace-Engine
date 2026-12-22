@@ -1190,9 +1190,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             tl = tx ? strlen(tx) : 0;
         }
         int echo_skip = !local_value && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
-        /* A verified scalar is typed by the producing operation. Its same
+        /* A verified scalar or attested surface is typed by the producing operation. Its same
          * bytes can independently be a lexical tuple in another record. */
-        if (!echo_skip && sel.kind!=P_COMPUTED && lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
+        if (!echo_skip && sel.kind!=P_COMPUTED && !(local_value && projection.attested_surface) &&
+            lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
         if (!echo_skip && lp_program_is_raw_uri_artifact(tx, tl, req->prompt_text, req->prompt_len)) echo_skip = 1;
         if (echo_skip) {
             free(tx);

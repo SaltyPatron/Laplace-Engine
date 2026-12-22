@@ -17,7 +17,8 @@ extern const char *const lp_election_key[FW_E_KEYS];
 #define FW_TAKES 16
 #define FW_WEIGHS 128
 enum { FB_PREDICATE, FB_LEMMA, FB_SENSE, FB_SLOT, FB_ALIAS, FB_PRON_TYPE, FB_INTERROGATIVE,
-       FB_AUX, FB_PASSIVE_AUX, FB_DET, FB_VOICE, FB_PASSIVE, FB_AGENT, FB_CASE, FB_ARG_PREFIX, FB_NULL_ARGUMENT, FB_COUNT };
+       FB_AUX, FB_PASSIVE_AUX, FB_DET, FB_VOICE, FB_PASSIVE, FB_AGENT, FB_CASE, FB_ARG_PREFIX, FB_NULL_ARGUMENT,
+       FB_OCCURRENCE, FB_SURFACE, FB_COUNT };
 typedef struct {
     char path[4200];
     double k, lambda;                                 /* how far below its rating a standing must hold; the tax on a hop */

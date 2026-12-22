@@ -259,13 +259,6 @@ static void index_examples(Evidence *e, Clause *clauses, int nc){
     lp_idmap_free(words); lp_idmap_free(senses); lp_idmap_free(slots); lp_idmap_free(examples);
 }
 
-static const Strand *edge(const Strands *set, lp_id a, lp_id r, lp_id b){
-    for (size_t i = 0; i < set->n; i++) {
-        const Strand *x = &set->v[i];
-        if (eq(x->a,a) && eq(x->rel,r) && eq(x->b,b)) return x;
-    }
-    return NULL;
-}
 static const Strand *slot_of(const Evidence *e, lp_id sense, lp_id slot){
     return edge(&e->slots, sense, e->schema[FB_SLOT], slot);
 }
@@ -856,10 +849,6 @@ discard:
     lp_vec_free(&match.evidence);
 }
 
-static void write_id(FILE *r,const char *k,lp_id id){
-    char h[33]; lp_id_hex(&id,h);
-    fprintf(r,",\"%s\":\"%s\"",k,h);
-}
 static void write_frame(FILE *r,const Evidence *e,const char *name,const Frame *f){
     fprintf(r,",\"%s\":{\"predicate_index\":%d",name,f->verb);
     write_id(r,"sense",f->sense);

@@ -1,6 +1,7 @@
 /* The internal image is installed with the Engine. A caller-selected
  * personality cannot replace it or issue its instructions. */
 #include "internal_firmware.h"
+#include "program_evidence.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -119,7 +120,10 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
             couple_ingest_holds(st,fd,rows,n,v->hub,lp_idmap_keys(v->keys),v->sequence,v->nkeys,v->positions,R_CLAIM);
             break;
         case LP_OP_BIND:
-            v->projection=lp_program_frames(st,v->history,st->stored_count!=0,req->receipt_out);
+            if (!v->history->current)
+                v->projection=lp_program_observation(st,rows,n,req->receipt_out);
+            if (!v->projection.active)
+                v->projection=lp_program_frames(st,v->history,st->stored_count!=0,req->receipt_out);
             break;
         case LP_OP_REPLY:
             replied=1;

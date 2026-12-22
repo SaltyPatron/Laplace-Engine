@@ -196,7 +196,7 @@ for pull
   # Form, upward class edge, predicate membership and permitted activity heads.
   activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
   # Attested construction vocabulary. A slot's alias is scoped to its sense.
-  frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*"
+  frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"
   agreement Gender Masc Gender Fem Number Sing Number Plur
   # Pull asks for complete observation lists up to fan. Longer lists are
   # flagged in frontier.occurrences as observation_saturated. Taking a

@@ -14,13 +14,6 @@ typedef lp_vec(Category) Categories;
 static double strength(const Strand *s){
     return s ? lp_cond_series(s->confidence,s->policy_weight) : 1.0;
 }
-static const Strand *edge(const Strands *links, lp_id a, lp_id rel, lp_id b){
-    for (size_t i=0; i<links->n; i++){
-        const Strand *x=&links->v[i];
-        if (eq(x->a,a) && eq(x->rel,rel) && eq(x->b,b)) return x;
-    }
-    return NULL;
-}
 static int permitted_action(const Firmware *fw, lp_id rel){
     for (int i=ACTION; i<fw->nactivity; i++) if (eq(fw->id.activity[i],rel)) return 1;
     return 0;

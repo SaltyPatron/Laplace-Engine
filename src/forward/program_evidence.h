@@ -124,4 +124,17 @@ static inline void probe(Evidence *e, const lp_id *ids, int n, uint8_t *yes){
     free(rs);
 }
 
+static inline const Strand *edge(const Strands *set, lp_id a, lp_id r, lp_id b){
+    for (size_t i = 0; i < set->n; i++) {
+        const Strand *x = &set->v[i];
+        if (eq(x->a,a) && eq(x->rel,r) && eq(x->b,b)) return x;
+    }
+    return NULL;
+}
+
+static inline void write_id(FILE *r,const char *k,lp_id id){
+    char h[33]; lp_id_hex(&id,h);
+    fprintf(r,",\"%s\":\"%s\"",k,h);
+}
+
 #endif
