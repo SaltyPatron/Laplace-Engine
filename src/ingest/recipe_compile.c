@@ -488,6 +488,12 @@ static void compile_semantic_paths(Say *say, const char *recipe){
     compile_mentions(say);
     for (int i = 0; i < say->nthing; i++) {
         path_register(say, say->thing[i].tier);
+        FieldAlignment *v=&say->thing[i].alignment;
+        if (v->length) {
+            say->has_field_axes=1;
+            path_register(say,v->source); path_register(say,v->surface);
+            path_register(say,v->first); path_register(say,v->last);
+        }
         for (int j = 0; j < say->thing[i].n; j++) { path_register(say, say->thing[i].name[j]); path_register(say, say->thing[i].form[j].path); compile_key_forms(&say->thing[i].form[j]); }
     }
     register_att_paths(say, say->att, say->natt); register_att_paths(say, say->pair, say->npair);

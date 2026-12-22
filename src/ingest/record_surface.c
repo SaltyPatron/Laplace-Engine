@@ -42,6 +42,95 @@ static int number(const uint8_t *bytes, uint32_t length, uint32_t *at, uint32_t 
     }
     *out=n; return *at>begin;
 }
+/* A publisher's delimited field axis is independent of the UAX #29 path
+ * used to identify the original surface. Compare nonempty fields byte for
+ * byte without rewriting either value or searching for a matching word. */
+typedef struct { const uint8_t *p; uint32_t remaining; } FieldCursor;
+static int field_next(FieldCursor *cursor,const FieldAlignment *v,FieldCursor *field){
+    const uint8_t *sep=(const uint8_t *)v->separator;
+    while (cursor->remaining>=v->length && !memcmp(cursor->p,sep,v->length)) {
+        cursor->p+=v->length; cursor->remaining-=v->length;
+    }
+    if (!cursor->remaining) return 0;
+    field->p=cursor->p;
+    while (cursor->remaining && (cursor->remaining<v->length || memcmp(cursor->p,sep,v->length))) {
+        cursor->p++; cursor->remaining--;
+    }
+    field->remaining=(uint32_t)(cursor->p-field->p);
+    return 1;
+}
+static int field_ordinal(const SemanticValue *value,uint32_t *ordinal){
+    uint32_t at=0;
+    return value && number(value->val,value->vlen,&at,ordinal) && at==value->vlen;
+}
+typedef struct FieldAxis {
+    const FieldAlignment *format;
+    FieldCursor *fields;
+    size_t count;
+    struct FieldAxis *next;
+} FieldAxis;
+static FieldAxis *find_axis(FieldAxis *axis,const FieldAlignment *v){
+    for (;axis;axis=axis->next)
+        if (v->length==axis->format->length && !memcmp(v->separator,axis->format->separator,v->length)) return axis;
+    return NULL;
+}
+/* Allocate in the record frame before individual compositions can restore
+ * their scratch marks. All annotations on one source share its field index. */
+void record_prepare_field_axes(RecordWorker *k,const SemanticRecord *t){
+    size_t bytes=t->count*sizeof *k->field_axes;
+    k->field_axes=scratch_alloc(bytes);
+    memset(k->field_axes,0,bytes);
+    for (int i=0;i<k->s->nthing;i++) {
+        const Thing *th=&k->s->thing[i];
+        const FieldAlignment *v=&th->alignment;
+        if (!v->length) continue;
+        for (uint32_t g=0;g<t->count;g++) {
+            if (t->n[g].kind!=S_GROUP || !record_field_matches(&t->n[g],th->tier)) continue;
+            const SemanticValue *source=scalar(t,record_select_first(t,(int32_t)g,v->source));
+            if (!source) continue;
+            FieldAxis **head=&k->field_axes[source-t->n];
+            if (find_axis(*head,v)) continue;
+            FieldAxis *axis=scratch_alloc(sizeof *axis);
+            *axis=(FieldAxis){.format=v,.next=*head};
+            *head=axis;
+            FieldCursor input={source->val,source->vlen},field;
+            size_t capacity=0;
+            while (field_next(&input,v,&field)) {
+                if (axis->count==capacity) {
+                    capacity=capacity ? capacity*2 : 8;
+                    FieldCursor *grown=scratch_alloc(capacity*sizeof *grown);
+                    if (axis->count) memcpy(grown,axis->fields,axis->count*sizeof *grown);
+                    axis->fields=grown;
+                }
+                axis->fields[axis->count++]=field;
+            }
+        }
+    }
+}
+int record_fields_aligned(const RecordWorker *k,const SemanticRecord *t,int32_t scope,const FieldAlignment *v){
+    const SemanticValue *source=scalar(t,record_select_first(t,scope,v->source));
+    const SemanticValue *form=scalar(t,record_select_first(t,scope,v->surface));
+    int32_t at=record_select_first(t,scope,v->first);
+    if (!source || !form || at<0) return 0;
+    const FieldAxis *axis=find_axis(k->field_axes[source-t->n],v);
+    if (!axis) return 0;
+    FieldCursor expected={form->val,form->vlen}, b;
+    int list=!v->last[0] && t->n[at].kind==S_GROUP;
+    if (list) at=record_field_first(&t->n[at]);
+    do {
+        uint32_t first,last;
+        if (!field_ordinal(scalar(t,at),&first)) return 0;
+        last=first;
+        if (v->last[0] && (!field_ordinal(scalar(t,record_select_first(t,scope,v->last)),&last) || last<first)) return 0;
+        if (last>=axis->count) return 0;
+        for (size_t next=first;next<=last;next++) {
+            FieldCursor a=axis->fields[next];
+            if (!field_next(&expected,v,&b) || a.remaining!=b.remaining || memcmp(a.p,b.p,a.remaining)) return 0;
+        }
+        at=list ? record_field_next(&t->n[at]) : -1;
+    } while (at>=0);
+    return !field_next(&expected,v,&b);
+}
 static int index_row(const SemanticValue *value, SurfaceRow *row){
     if (!value) return 0;
     uint32_t at=0;

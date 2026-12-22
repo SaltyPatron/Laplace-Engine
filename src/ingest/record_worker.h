@@ -64,6 +64,7 @@ typedef struct { const Recipe *r; const Say *s; Events ev; Refs things, meta; ui
                  SayScratch output;
                  const SemanticRecord *tc_tree; uint32_t tc_n; Ref *tc, *text_products; uint8_t *ts, *uk, *text_ready;
                  SurfacePosition *surface_positions;
+                 struct FieldAxis **field_axes;
                  long selfcp;                                                /* the code point the part being read is, or -1 */
                  Ref fabout; int has_fabout;                                 /* what the page is about, where its about line names it */
                  Hw *hw; struct HwRec *hr; size_t nhr, chr; int worker; int32_t wide_of; KeyRank kr; int16_t *dm;

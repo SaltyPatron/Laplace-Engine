@@ -272,6 +272,26 @@ int say_says(Recipe *r, const char *path, char *tok){
              * as the position its line ends in) */
             if (!strcmp(nm, "product") && p->n && !p->lit[p->n - 1]) { if (!name_next(&at, p->product[p->n - 1], sizeof p->product[0])) { fprintf(stderr, "%s: thing TIER NAME product PRODUCT\n", path); return -1; } continue; }
             if (!strcmp(nm, "space") && p->n && !p->lit[p->n - 1]) { char ch[8]; if (!name_next(&at, ch, sizeof ch) || strlen(ch) != 1) { fprintf(stderr, "%s: thing TIER NAME space CHAR\n", path); return -1; } p->space[p->n - 1] = ch[0]; continue; }
+            /* Validate publisher-provided zero-based ordinals against a
+             * declared field axis. No punctuation or script rules apply. */
+            if (!strcmp(nm,"verify-fields")) {
+                FieldAlignment *v=&p->alignment;
+                char op[16];
+                int valid=p->n && !v->length &&
+                    name_next(&at,v->source,sizeof v->source) &&
+                    name_next(&at,v->surface,sizeof v->surface) &&
+                    name_next(&at,v->first,sizeof v->first) &&
+                    name_next(&at,op,sizeof op);
+                if (valid && !strcmp(op,"through"))
+                    valid=name_next(&at,v->last,sizeof v->last) && name_next(&at,op,sizeof op);
+                if (!valid || strcmp(op,"by") || !name_next(&at,v->separator,sizeof v->separator) ||
+                    !v->separator[0] || strlen(v->separator)>=sizeof v->separator-1 || name_next(&at,op,sizeof op)) {
+                    fprintf(stderr,"%s: thing TIER ... verify-fields SOURCE SURFACE INDEX [through LAST] by SEPARATOR\n",path);
+                    return -1;
+                }
+                v->length=(uint8_t)strlen(v->separator);
+                continue;
+            }
             if (!strcmp(nm,"required")) {
                 if (!p->resolved || !p->n || p->lit[p->n-1]) { fprintf(stderr,"%s: required follows a resolved selector\n",path); return -1; }
                 p->required[p->n-1]=1; continue;

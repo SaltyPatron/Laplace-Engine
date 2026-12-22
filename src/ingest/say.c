@@ -8,6 +8,7 @@
 #include "file_metadata.h"
 #include "recipe_program.h"
 #include "record_worker.h"
+#include "record_surface.h"
 #include "record_select.h"
 #include "record_diagnostics.h"
 #include "record_values.h"
@@ -383,6 +384,7 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
     }
     const PairBinding *prev_pair = record_selection_pair(k->pair.active ? &k->pair : NULL);
     Tls previous = tls_save(t, k->dm, s, &k->bindings);
+    if (s->has_field_axes) record_prepare_field_axes(k,t);
     record_index_keys(k, t);
     if (s->nadmission && !record_admit_references(k,t,root,!bind_keys)) {
         k->binding_phase=binding_phase; tls_back(&previous); record_selection_pair(prev_pair); scratch_restore(record_mark); return;

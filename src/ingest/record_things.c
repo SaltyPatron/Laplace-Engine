@@ -96,6 +96,11 @@ static Ref thing_operand(const Thing *thing,Ref value,const Say *program,const S
     return value;
 }
 static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const Thing *th, Ref *out, int depth){
+    if (th->alignment.length && !record_fields_aligned(k,t,g,&th->alignment)) {
+        record_obligation_note(k,'t',&record_diagnostic_labels[DIAG_UNALIGNED],
+                               t->n[g].name,t->n[g].nlen,NULL,0);
+        return 0;
+    }
     if (k->s->surface.thing==(uint8_t)(th-k->s->thing+1)) return record_surface_text(k,t,g,out);
     const SemanticValue *x = &t->n[g]; Ref p[8]; {
         if (record_selector_code(th->name[0])->special == SELECT_SELF) { if (!record_entity(k, t, g, out)) return 0; out->said = 0; return 1; }        /* the thing is its content: the part itself, whole */

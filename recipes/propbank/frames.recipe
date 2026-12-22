@@ -22,6 +22,13 @@ refer arg.type role under ^roleset/id matching ^[RC-]*ARG([0-9]+)$
 always
 content arg.type
 thing example text
+# Source token ordinals are zero-based. A predicate can occupy several
+# nonadjacent positions. Keep that ordered list separate from an inclusive
+# argument span. Both observations are scoped to the exact example text.
+part relloc by space
+content rel.relloc arg.start arg.end
+thing propbank preserve ^example/text literal "token positions" rel/relloc verify-fields ^example/text rel/rel rel/relloc by " "
+thing arg ^example/text literal "token span" start end verify-fields ^example/text arg start through end by " "
 when resource is VerbNet
 type class vnclass node
 always
@@ -40,7 +47,7 @@ type alias.pos upos vocabulary propbank-pos
 type argalias.pos upos vocabulary propbank-pos
 content id lemma name descr f n resource rolelink alias argalias type text arg rel slots slot head dep token.pos token mapping source target
 # bookkeeping, read by nothing: which releases a roleset is in use in, a link's version, confidence and how it was made
-omit usagenotes inuse version confidence lexlink.src start end relloc note
+omit usagenotes inuse version confidence lexlink.src note
 content example.src
 
 # What each part a claim is made of means (Laplace-Engine#32), in the words of PropBank's frameset.dtd, never an
@@ -108,9 +115,23 @@ relation "example source" example.src
 relation "usage example" example
 holds roleset example
 attest example name src
-attest arg f
-relate arg type to arg
+# Sentence projections retain the wording independently of whether the
+# publisher located it. No occurrence is inferred from a matching substring.
+attest rel . of ^example/text
+relate arg type to arg of ^example/text
+relation "predicate occurrence" propbank
+relation "sense" roleset.id
+relation "lemma" predicate.lemma
+relation "surface form" arg
+holds example propbank
+relate propbank ^roleset/id to ^roleset/id
+relate propbank ^predicate/lemma to ^predicate/lemma
 attest rel .
+attest arg . f
+relate arg type to . of ^propbank
+when start is ?
+attest arg f of ^example/text
+always
 
 # the highway: rolesets by their ids, and the VerbNet classes and FrameNet frames their links name
 types pbroleset "PropBank roleset" roleset
