@@ -273,6 +273,8 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             else if (v && !strcmp(v, "witness")) rc = names_chk(fw.refuse_witness, &fw.nrefuse_witness, FW_NAMES, file_path, line, err, err_cap);
             else rc = fw_fail(err, err_cap, 2, "%s:%d: refuse predicate NAME... | witness NAME...\n", file_path, line);
         } else if (!strcmp(tok, "lateral")) rc = names_chk(fw.lateral_relation, &fw.nlateral_relation, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "specialize")) rc = names_chk(fw.specialize_relation, &fw.nspecialize_relation, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "generalize")) rc = names_chk(fw.generalize_relation, &fw.ngeneralize_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "negate")) rc = names_chk(fw.negate, &fw.nnegate, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "negate_relation")) rc = names_chk(fw.negate_relation, &fw.nnegate_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "scope_stop")) rc = names_chk(fw.scope_stop, &fw.nscope_stop, FW_NAMES, file_path, line, err, err_cap);
@@ -446,6 +448,52 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", file_path, line);
                 else { FIELD(fw.forbid_mask_bank[fw.nforbid_mask],bk); FIELD(fw.forbid_mask_val[fw.nforbid_mask],val); fw.nforbid_mask++; }
             }
+        } else if (!strcmp(tok, "operation")) {
+            char *not_rel = strtok(NULL, " \t\r\n"), *def_rel = strtok(NULL, " \t\r\n");
+            if (in != FW_PULL || !not_rel || !def_rel || not_rel[0] != '@' || def_rel[0] != '@')
+                rc = fw_fail(err, err_cap, 2, "%s:%d: operation @RECIPE/NOTATION @RECIPE/DEFINITION under for pull\n", file_path, line);
+            else { FIELD(fw.operation_notation, not_rel); FIELD(fw.operation_definition, def_rel); }
+        } else if (!strcmp(tok, "novelty")) {
+            double na = 0.0, nf = 0.0;
+            NUM(na); NUM(nf);
+            if (na < 0.0 || na > 1.0 || nf < 0.0 || nf > 1.0)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: novelty ANCHOR FLOOR must be in [0, 1]\n", file_path, line);
+            else { fw.novelty_anchor = na; fw.novelty_floor = nf; }
+        } else if (!strcmp(tok, "planner")) {
+            char *key; int any = 0;
+            while ((key = strtok(NULL, " \t\r\n")) && key[0] != '#') {
+                double val = 0.0;
+                rc = parse_number(file_path, line, key, &val, err, err_cap);
+                if (rc) goto done;
+                if (val < 0.0) { rc = fw_fail(err, err_cap, 2, "%s:%d: planner %s must be >= 0\n", file_path, line, key); goto done; }
+                if (!strcmp(key, "relax")) fw.planner_w_relax = val;
+                else if (!strcmp(key, "intersect")) fw.planner_w_intersect = val;
+                else if (!strcmp(key, "extend")) fw.planner_w_extend = val;
+                else if (!strcmp(key, "discriminate")) fw.planner_w_discriminate = val;
+                else if (!strcmp(key, "emit")) {
+                    if (val > 1.0) { rc = fw_fail(err, err_cap, 2, "%s:%d: planner emit must be in [0, 1]\n", file_path, line); goto done; }
+                    fw.planner_emit_floor = val;
+                } else {
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: unknown planner key %s (relax, intersect, extend, discriminate, emit)\n", file_path, line, key);
+                    goto done;
+                }
+                any = 1;
+            }
+            if (!any) rc = fw_fail(err, err_cap, 2, "%s:%d: planner (relax|intersect|extend|discriminate|emit N)...\n", file_path, line);
+        } else if (!strcmp(tok, "voice")) {
+            char *kind = strtok(NULL, " \t\r\n");
+            char *msg = strtok(NULL, "\r\n");
+            if (msg) {
+                while (*msg == ' ' || *msg == '\t') msg++;
+                size_t ml = strlen(msg);
+                while (ml && (msg[ml - 1] == ' ' || msg[ml - 1] == '\t')) msg[--ml] = 0;
+                if (ml >= 2 && msg[0] == '"' && msg[ml - 1] == '"') { msg[ml - 1] = 0; msg++; }
+            }
+            if (!kind || !msg || !*msg)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: voice ambiguous|tie \"TEXT\"\n", file_path, line);
+            else if (!strcmp(kind, "ambiguous")) FIELD(fw.ask_ambiguous, msg);
+            else if (!strcmp(kind, "tie")) FIELD(fw.ask_tie, msg);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: unknown voice kind %s (ambiguous, tie)\n", file_path, line, kind);
         } else if (!strcmp(tok, "default") || !strcmp(tok, "search") || !strcmp(tok, "variant") || !strcmp(tok, "eval")) {
             /* Modality law/search policy lines (e.g. unified chess.firmware) are parsed by their modality loader. */
         } else {
@@ -476,6 +524,14 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
     fw_heap->walks = 64; fw_heap->steps = 4; fw_heap->walk_fan = 0; fw_heap->nearest = -1; fw_heap->rounds = 2; fw_heap->breadth = 64;
     fw_heap->restart = 0.25; fw_heap->sure = 2.0; fw_heap->lift = 2.0; fw_heap->tie = FW_TIE_FIRST;
     fw_heap->ooda_rounds = 0; fw_heap->salience_floor = 0.0; fw_heap->multi_tier = 1; fw_heap->combine_clauses = 1;
+    fw_heap->novelty_anchor = 0.25; fw_heap->novelty_floor = 1e-4;
+    fw_heap->planner_w_relax = 1.0; fw_heap->planner_w_intersect = 1.15;
+    fw_heap->planner_w_extend = 0.95; fw_heap->planner_w_discriminate = 1.0;
+    fw_heap->planner_emit_floor = 0.18;
+    snprintf(fw_heap->ask_ambiguous, sizeof fw_heap->ask_ambiguous,
+             "Multiple interpretations match the prompt; please specify the intended sense.");
+    snprintf(fw_heap->ask_tie, sizeof fw_heap->ask_tie,
+             "Multiple equally supported readings found (%%s vs %%s); which did you intend?");
     {
         static const int E[] = { FW_E_GROUNDS, FW_E_CONTINUITY, FW_E_AGREE, FW_E_HEADS, FW_E_COOCCUR, FW_E_WALKS, FW_E_SHAPE, FW_E_CONFIDENCE, FW_E_SHARED };
         memcpy(fw_heap->elect, E, sizeof E); fw_heap->nelect = (int)(sizeof E / sizeof E[0]);
@@ -517,167 +573,6 @@ Firmware firmware_for(const char *path, int op){
     return fw;
 }
 
-int firmware_relation_id(lp_text *c,const char *path,const char *name,lp_id *out,char *err,size_t err_cap){
-    const char *text = name;
-    if (!strncmp(name,"@id:",4)) {
-        if (strlen(name+4)==32 && lp_id_unhex(name+4,out)) return 0;
-        return fw_fail(err,err_cap,2,"%s: invalid relation handle %s\n",path,name);
-    }
-    if (name[0] == '@') {
-        const char *slash = strchr(name + 1, '/');
-        if (!slash || slash == name + 1 || !slash[1])
-            return fw_fail(err, err_cap, 2, "%s: invalid relation reference %s; use @RECIPE/FIELD\n", path, name);
-        Recipe *r; int nr = recipes_load_declarations(laplace_recipes(), &r); text = NULL;
-        for (int i = 0; i < nr; i++) {
-            if (!r[i].broken && strlen(r[i].name) == (size_t)(slash - name - 1)
-                && !memcmp(r[i].name, name + 1, (size_t)(slash - name - 1))) {
-                text = say_relation(&r[i], slash + 1);
-                break;
-            }
-        }
-        if (!text)
-            return fw_fail(err, err_cap, 2, "%s: %s does not name a loaded recipe's declared relation\n", path, name);
-    }
-    *out = entity_named(c, text, NULL, 0, NULL).id;
-    return 0;
-}
-
-static int firmware_name_chk(lp_text *c,const Firmware *fw,const char *name,lp_id *out,char *err,size_t err_cap){
-    return firmware_relation_id(c,fw->path,name,out,err,err_cap);
-}
-
-const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id){
-    if (!hw || !fw->ninternal_bank) return NULL;
-    const lp_bank *bank = lp_highway_bank_of(hw, id, NULL);
-    if (!bank) return NULL;
-    for (int i = 0; i < fw->ninternal_bank; i++)
-        if (bank == lp_highway_bank(hw, fw->internal_bank[i])) return fw->internal_bank[i];
-    return NULL;
-}
-
-int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
-    if (fw->id.ready) return 0;
-    lp_text *c = lp_text_new(lp_tier0_map(NULL));
-    if (!c) return fw_fail(err, err_cap, 1, "cannot open ICU's break iterators\n");
-    #define NAMED(name) (entity_named(c, (name), NULL, 0, NULL).id)
-    int rc = 0;
-    if (fw->ninternal_bank || fw->nrequire_mask || fw->nforbid_mask) {
-        const lp_highway *hw = lp_highway_map(NULL);
-        for (int i = 0; i < fw->ninternal_bank; i++) {
-            if (!hw || !lp_highway_bank(hw, fw->internal_bank[i])) {
-                lp_text_free(c);
-                return fw_fail(err, err_cap, 2, "%s: highway bank unavailable: %s\n", fw->path, fw->internal_bank[i]);
-            }
-        }
-        lp_mask256_zero(&fw->id.require_mask_bits);
-        lp_mask256_zero(&fw->id.forbid_mask_bits);
-        for (int kind = 0; kind < 2; kind++) {
-            int n = kind == 0 ? fw->nrequire_mask : fw->nforbid_mask;
-            lp_mask256 *dst = kind == 0 ? &fw->id.require_mask_bits : &fw->id.forbid_mask_bits;
-            for (int i = 0; i < n; i++) {
-                const char *bn = kind == 0 ? fw->require_mask_bank[i] : fw->forbid_mask_bank[i];
-                const char *vn = kind == 0 ? fw->require_mask_val[i] : fw->forbid_mask_val[i];
-                const lp_bank *bk = hw ? lp_highway_bank(hw, bn) : NULL;
-                if (!bk || !bk->list) {
-                    lp_text_free(c);
-                    return fw_fail(err, err_cap, 2, "%s: unknown mask bank: %s\n", fw->path, bn);
-                }
-                int32_t slot = -1;
-                for (uint32_t s = 0; s < bk->list->count; s++) {
-                    const char *id_str = lp_highway_identifier(hw, bk->list, s);
-                    if (id_str && !strcmp(id_str, vn)) { slot = (int32_t)s; break; }
-                }
-                if (slot < 0 || !lp_mask256_put(dst, bk, (uint32_t)slot)) {
-                    lp_text_free(c);
-                    return fw_fail(err, err_cap, 2, "%s: unknown value %s in mask bank %s\n", fw->path, vn, bn);
-                }
-            }
-        }
-    }
-    for (int i = 0; !rc && i < fw->nframe; i++)
-        rc = firmware_name_chk(c, fw, fw->frame[i], &fw->id.frame[i], err, err_cap);
-    for (int i = 0; !rc && i < fw->nagreement; i++)
-        rc = firmware_name_chk(c, fw, fw->agreement[i], &fw->agreement_ids[i], err, err_cap);
-    for (int i = 0; !rc && i < fw->nrefuse_predicate; i++)
-        rc = firmware_name_chk(c,fw,fw->refuse_predicate[i],&fw->id.refuse[i],err,err_cap);
-    for (int i = 0; !rc && i < fw->nonly_predicate; i++)
-        rc = firmware_name_chk(c,fw,fw->only_predicate[i],&fw->id.only[i],err,err_cap);
-    for (int i = 0; i < fw->nrefuse_witness; i++) fw->id.refuse_witness[i] = NAMED(fw->refuse_witness[i]);
-    for (int i=0;!rc && i<fw->nproperty;i+=2) {
-        const lp_highway *hw=lp_highway_map(NULL);
-        int slot=i/2;
-        const char *spec=fw->property[i+1];
-        fw->slot[slot].any_subject=!strcmp(fw->property[i],"*");
-        fw->slot[slot].subjects=hw && !fw->slot[slot].any_subject ? lp_highway_list(hw,fw->property[i]) : NULL;
-        if (fw->slot[slot].any_subject && (!strncmp(spec,"axis:",5) || !strncmp(spec,"value:",6)))
-            rc=fw_fail(err,err_cap,2,"%s: untyped property requires an explicit predicate\n",fw->path);
-        else if (!fw->slot[slot].subjects && !fw->slot[slot].any_subject)
-            rc=fw_fail(err,err_cap,2,"%s: unknown property subject list %s\n",fw->path,fw->property[i]);
-        else if (!strncmp(spec,"axis:",5)) {
-            char *end=NULL;
-            long pos=strtol(spec+5,&end,10);
-            if (pos<2 || pos>=INT_MAX || !end || *end!=':' ||
-                !(fw->slot[slot].axis=lp_highway_list(hw,end+1)))
-                rc=fw_fail(err,err_cap,2,"%s: expected axis:POSITION:LIST, got %s\n",fw->path,spec);
-            else fw->slot[slot].position=(size_t)pos;
-        } else {
-            fw->slot[slot].binary=!strncmp(spec,"value:",6);
-            if (fw->slot[slot].binary) spec+=6;
-            if (!*spec) rc=fw_fail(err,err_cap,2,"%s: empty property value\n",fw->path);
-            else rc=firmware_name_chk(c,fw,spec,&fw->slot[slot].predicate,err,err_cap);
-        }
-    }
-    for (int i = 0; !rc && i < fw->nlateral_relation; i++) rc = firmware_name_chk(c, fw, fw->lateral_relation[i], &fw->id.lateral[i], err, err_cap);
-    for (int i = 0; i < fw->nnegate; i++) fw->id.negate[i] = NAMED(fw->negate[i]);
-    for (int i = 0; !rc && i < fw->nnegate_relation; i++) rc = firmware_name_chk(c, fw, fw->negate_relation[i], &fw->id.negate_relation[i], err, err_cap);
-    for (int i = 0; i < fw->nscope_stop; i++) fw->id.scope_stop[i] = NAMED(fw->scope_stop[i]);
-    for (int i = 0; i < fw->nweigh; i++) fw->id.weigh[i] = NAMED(fw->weigh_name[i]);
-    if (fw->role_by[0]) fw->id.role_by = NAMED(fw->role_by);
-    for (int i = 0; i < fw->nrole; i++) fw->id.role[i] = NAMED(fw->role_name[i]);
-    for (int a = 0; !rc && a < fw->nalt; a++)
-        for (int i = 0; !rc && i < fw->nchain[a]; i++)
-            rc = firmware_name_chk(c, fw, fw->chain[a][i], &fw->id.chain[a][i], err, err_cap);
-    /* An explicit answer chain may navigate an internal bank, but may
-     * not designate that same relation as its answer-producing step. */
-    for (int a = 0; !rc && fw->ninternal_bank && a < fw->nalt; a++) {
-        int last = fw->nchain[a] - 1;
-        if (last < 0) continue;
-        const lp_highway *hw = lp_highway_map(NULL);
-        const char *name = firmware_internal_bank(fw, hw, &fw->id.chain[a][last]);
-        if (name) rc = fw_fail(err, err_cap, 2, "%s: chain ends in internal bank %s\n", fw->path, name);
-    }
-    for (int i = 0; !rc && i < fw->nup; i++)
-        rc = firmware_name_chk(c, fw, fw->up[i], &fw->id.up[i], err, err_cap);
-    for (int i = 0; !rc && i < fw->ngloss_predicate; i++)
-        rc = firmware_name_chk(c, fw, fw->gloss_predicate[i], &fw->id.gloss_rel[i], err, err_cap);
-    for (int i = 0; !rc && i < fw->ngloss_reading; i++)
-        rc = firmware_name_chk(c, fw, fw->gloss_reading[i], &fw->gloss_reading_id[i], err, err_cap);
-    for (int i = 0; !rc && i < fw->nactivity; i++)
-        rc = firmware_name_chk(c, fw, fw->activity[i], &fw->id.activity[i], err, err_cap);
-    for (int i = 0; !rc && i < fw->nsense_predicate; i++)
-        rc = firmware_name_chk(c, fw, fw->sense_predicate[i], &fw->id.sense_rel[i], err, err_cap);
-    for (int i = 0; i < 2; i++) if (fw->language[i][0]) fw->id.language[i] = NAMED(fw->language[i]);
-    if (fw->prevalence[0] && !fw->prevalence_pair) fw->id.prevalence = NAMED(fw->prevalence);
-    #undef NAMED
-    if (!rc) {
-        size_t sz = 0; const void *bytes = lp_map_file(fw->path, 0, &sz);
-        if (!bytes) rc = fw_fail(err, err_cap, 1, "%s: cannot map firmware bytes\n", fw->path);
-        else {
-            fw->id.image_id = lp_text_decompose(c, (const uint8_t *)bytes, sz, NULL, NULL).id;
-            lp_unmap_file(bytes, sz);
-        }
-    }
-    lp_text_free(c);
-    if (!rc) fw->id.ready = 1;
-    return rc;
-}
-
-const Firmware *firmware_ids(Firmware *fw){
-    char err[1024] = "";
-    int rc = firmware_ids_checked(fw, err, sizeof err);
-    if (rc) { fputs(err, stderr); exit(rc); }
-    return fw;
-}
 
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap){
     if (!out) return 2;
@@ -688,147 +583,3 @@ int firmware_load_checked(const char *path, int op, Firmware *out, char *err, si
     return 0;
 }
 
-static void binding_json(const char *name, const lp_id *id){
-    char hex[33]; lp_id_hex(id, hex); fputs("{\"name\":", stdout); lp_fput_json(stdout, name);
-    printf(",\"entity\":\"%s\"}", hex);
-}
-
-static void json_str_list(const char *key, char (*items)[96], int n){
-    printf(",\"%s\":[", key);
-    for (int i = 0; i < n; i++) {
-        if (i) putchar(',');
-        lp_fput_json(stdout, items[i]);
-    }
-    putchar(']');
-}
-
-int cmd_firmware(int argc, char **argv){
-    const char *path = NULL, *operation = "pull";
-    const char *routes = NULL;
-    int want_json = 0;
-    int a = opts(argc, argv, (const Opt[]){ { .flag="--firmware", .kind='s', .at=&path },
-        { .flag="--operation", .kind='s', .at=&operation },
-        { .flag="--routes", .kind='s', .at=&routes },
-        { .flag="--json", .kind='b', .at=&want_json }, { 0 } });
-    (void)want_json;
-    int op = 0; while (op < FW_OPS && strcmp(OPS[op], operation)) op++;
-    if (a != argc || op == FW_OPS || (routes && op != FW_PULL)) { fprintf(stderr, "usage: laplace firmware [--firmware FILE] [--operation hop|search|translate|follows|pull] [--routes FILE (pull only)] [--json]\n"); return 2; }
-    Firmware fw = firmware_for(path, op); tier0_open(NULL); firmware_ids(&fw);
-    if (routes && firmware_routes(&fw,routes)) return 1;
-    static const char *const SHAPES[] = { "frechet", "outliers", "dtw", "edr" };
-    static const char *const TIES[] = { "first", "draw", "ask" };
-    char fid[33]; lp_id_hex(&fw.id.image_id, fid);
-    printf("{\"firmware_id\":\"%s\"", fid);
-    if (want_json) { fputs(",\"path\":", stdout); lp_fput_json(stdout, fw.path); }
-    fputs(",\"operation\":", stdout); lp_fput_json(stdout, operation);
-    printf(",\"k\":%.17g,\"lambda\":%.17g,\"fan\":",fw.k,fw.lambda);
-    if (!fw.fan) fputs("null",stdout);
-    else printf("%d",fw.fan);
-    printf(",\"hops\":%d,\"fact\":%.17g,\"emit\":%d,\"enough\":%.17g",fw.hops,fw.fact,fw.emit,fw.enough);
-    printf(",\"top_within\":%.17g,\"order\":\"%s\",\"shape\":\"%s\",\"shape_n\":%.17g",
-           fw.top_within, fw.order_witness ? "witness" : "standing",
-           (fw.shape >= 0 && fw.shape < 4) ? SHAPES[fw.shape] : "frechet", fw.shape_n);
-    printf(",\"walks\":%d,\"steps\":%d,\"walk_fan\":",fw.walks,fw.steps);
-    if (fw.walk_fan) printf("%d",fw.walk_fan); else fputs("null",stdout);
-    fputs(",\"nearest\":",stdout);
-    if (fw.nearest>=0) printf("%d",fw.nearest); else fputs("null",stdout);
-    printf(",\"rounds\":%d,\"breadth\":%d",fw.rounds,fw.breadth);
-    printf(",\"evidence_layers\":%s",fw.evidence_layers?"true":"false");
-    printf(",\"restart\":%.17g,\"sure\":%.17g,\"lift\":%.17g,\"tie\":\"%s\",\"seed\":\"%s\"",
-           fw.restart, fw.sure, fw.lift,
-           (fw.tie >= 0 && fw.tie < 3) ? TIES[fw.tie] : "first",
-           fw.seed_session ? "session" : "observation");
-    printf(",\"ooda_rounds\":%d,\"salience_floor\":%.17g,\"multi_tier\":%s,\"combine_clauses\":%s",
-           fw.ooda_rounds, fw.salience_floor,
-           fw.multi_tier ? "true" : "false", fw.combine_clauses ? "true" : "false");
-    fputs(",\"prevalence\":", stdout); lp_fput_json(stdout, fw.prevalence);
-    fputs(",\"role_by\":", stdout); lp_fput_json(stdout, fw.role_by);
-    fputs(",\"up\":[", stdout);
-    for (int i=0; i<fw.nup; i++) { if (i) putchar(','); binding_json(fw.up[i], &fw.id.up[i]); }
-    fputs("],\"chains\":[", stdout);
-    for (int a_=0; a_<fw.nalt; a_++) { if (a_) putchar(','); putchar('[');
-        for (int i=0; i<fw.nchain[a_]; i++) { if (i) putchar(','); binding_json(fw.chain[a_][i], &fw.id.chain[a_][i]); }
-        putchar(']'); }
-    fputs("],\"frames\":[", stdout);
-    for (int i = 0; i < fw.nframe; i++) { if (i) putchar(','); lp_fput_json(stdout, fw.frame[i]); }
-    fputs("],\"agreement\":[", stdout);
-    for (int i = 0; i < fw.nagreement; i++) { if (i) putchar(','); lp_fput_json(stdout, fw.agreement[i]); }
-    fputs("],\"elect\":[", stdout);
-    for (int i = 0; i < fw.nelect; i++) { if (i) putchar(','); lp_fput_json(stdout, lp_election_key[fw.elect[i]]); }
-    fputs("],\"internal_banks\":[", stdout);
-    for (int i = 0; i < fw.ninternal_bank; i++) { if (i) putchar(','); lp_fput_json(stdout, fw.internal_bank[i]); }
-    putchar(']');
-    json_str_list("refuse_predicate", fw.refuse_predicate, fw.nrefuse_predicate);
-    json_str_list("only_predicate", fw.only_predicate, fw.nonly_predicate);
-    json_str_list("refuse_witness", fw.refuse_witness, fw.nrefuse_witness);
-    json_str_list("property", fw.property, fw.nproperty);
-    json_str_list("lateral_relation", fw.lateral_relation, fw.nlateral_relation);
-    json_str_list("negate", fw.negate, fw.nnegate);
-    json_str_list("negate_relation", fw.negate_relation, fw.nnegate_relation);
-    json_str_list("scope_stop", fw.scope_stop, fw.nscope_stop);
-    json_str_list("gloss_predicate", fw.gloss_predicate, fw.ngloss_predicate);
-    json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
-    json_str_list("sense_predicate", fw.sense_predicate, fw.nsense_predicate);
-    json_str_list("activity", fw.activity, fw.nactivity);
-    fputs(",\"weigh\":[", stdout);
-    for (int i = 0; i < fw.nweigh; i++) {
-        if (i) putchar(',');
-        fputs("{\"name\":", stdout); lp_fput_json(stdout, fw.weigh_name[i]);
-        printf(",\"weight\":%.17g}", fw.weigh[i]);
-    }
-    fputs("],\"roles\":[", stdout);
-    for (int i = 0; i < fw.nrole; i++) {
-        if (i) putchar(',');
-        fputs("{\"name\":", stdout); lp_fput_json(stdout, fw.role_name[i]);
-        printf(",\"weight\":%.17g}", fw.role[i]);
-    }
-    fputs("],\"require_mask\":[", stdout);
-    for (int i = 0; i < fw.nrequire_mask; i++) {
-        if (i) putchar(',');
-        fputs("{\"bank\":", stdout); lp_fput_json(stdout, fw.require_mask_bank[i]);
-        fputs(",\"value\":", stdout); lp_fput_json(stdout, fw.require_mask_val[i]); putchar('}');
-    }
-    fputs("],\"forbid_mask\":[", stdout);
-    for (int i = 0; i < fw.nforbid_mask; i++) {
-        if (i) putchar(',');
-        fputs("{\"bank\":", stdout); lp_fput_json(stdout, fw.forbid_mask_bank[i]);
-        fputs(",\"value\":", stdout); lp_fput_json(stdout, fw.forbid_mask_val[i]); putchar('}');
-    }
-    printf("],\"min_tier\":%d,\"max_tier\":%d,\"verifier\":", fw.min_tier, fw.max_tier);
-    lp_fput_json(stdout, fw.verifier[0] ? fw.verifier : "none");
-    puts("}"); return 0;
-}
-
-const char *const lp_election_key[FW_E_KEYS] = {
-    "grounds", "continuity", "agree", "cooccur", "walks", "shape", "confidence", "shared", "heads", "lexical"
-};
-
-void firmware_say(const Firmware *fw, int op){
-    printf("firmware   %s   for %s: k %g, lambda %g, fan ",fw->path,OPS[op],fw->k,fw->lambda);
-    if (op==FW_SEARCH && !fw->fan) fputs("cost-bounded",stdout);
-    else if (!fw->fan) fputs("all",stdout);
-    else printf("%d",fw->fan);
-    printf(", hops %d, top %s",fw->hops,fw->top_within > 0 ? "within" : "always");
-    if (fw->top_within > 0) printf(" %g", fw->top_within);
-    if (fw->fact <= 1.0) printf(", a fact at trust %g", fw->fact);
-    if (fw->nrefuse_predicate) { printf(", refuses"); for (int i = 0; i < fw->nrefuse_predicate; i++) printf(" %s", fw->refuse_predicate[i]); }
-    if (fw->ninternal_bank) {
-        printf(", internal banks");
-        for (int i = 0; i < fw->ninternal_bank; i++) printf(" %s", fw->internal_bank[i]);
-    }
-    if (fw->nweigh) printf(", weighs %d kinds of strand", fw->nweigh);
-    if (op == FW_PULL) {
-        static const char *T[] = { "first", "draw", "ask" };
-        printf(", rounds %d of breadth %d, walks %d of %d steps",fw->rounds,fw->breadth,fw->walks,fw->steps);
-        if (fw->walk_fan) printf(" (worker block at most %d)",fw->walk_fan);
-        else fputs(" (automatic worker blocks)",stdout);
-        if (fw->nearest>0) printf(", approximate centroid shortlist %d",fw->nearest);
-        else fputs(fw->nearest ? ", direct curve comparison" : ", form disabled",stdout);
-        printf(", restart %g, sure %g, lift %g, a tie: %s, seed: %s, ooda %d, multitier %d, combine %d",
-               fw->restart, fw->sure, fw->lift, T[fw->tie],
-               fw->seed_session ? "session" : "observation", fw->ooda_rounds, fw->multi_tier, fw->combine_clauses);
-    }
-    if (fw->nonly_predicate) { printf(", only the heads"); for (int i = 0; i < fw->nonly_predicate; i++) printf(" %s", fw->only_predicate[i]); }
-    if (fw->nrefuse_witness) { printf(", refuses what is witnessed by"); for (int i = 0; i < fw->nrefuse_witness; i++) printf(" %s", fw->refuse_witness[i]); }
-    printf("\n");
-}

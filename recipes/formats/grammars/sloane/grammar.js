@@ -14,7 +14,19 @@ module.exports = grammar({
     start: $ => token(prec(1, /\*\*\* START[^\r\n]*(\r?\n)+/)),
     end: $ => token(prec(1, /(\r?\n)*\*\*\* END[^\r\n]*\r?\n/)),
     back: $ => /[^\r\n]*\r?\n/,
-    entry: $ => seq($.term, optional($.qualifier), repeat(choice($._unit, $._nl, $._para)), $._break),
+    entry: $ => seq(
+      $.term,
+      optional($.qualifier),
+      optional(seq(
+        choice($._nl, $._para),
+        choice(seq($.defn, optional($.synonyms)), $.synonyms),
+        repeat(seq($._para, repeat(choice($._unit, $._nl))))
+      )),
+      $._break
+    ),
+    // Opening definition paragraph (wrapped lines until blank line or Synonyms).
+    defn: $ => seq($._defn_unit, repeat(choice($._defn_unit, seq($._nl, $._defn_unit)))),
+    _defn_unit: $ => choice($.crossref, $.see_bare, $.text, $.other),
     // The term is what the line writes before its first full stop; the rest of the line (its stop, "adj.") qualifies it.
     term: $ => /[^\r\n.]+/,
     qualifier: $ => /\.[^\r\n]*/,

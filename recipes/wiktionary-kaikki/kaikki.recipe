@@ -52,7 +52,7 @@ relation "alternative form of" alt_of
 relation "inflected form of" form_of
 relation "compound of" compound_of
 relation "homophone" homophones
-relation "hyphenation" hyphenation
+relation "hyphenation" hyphenation hyphenations
 relation "abbreviation" abbreviations
 relation "anagram" anagrams
 relation "proverb" proverbs
@@ -72,7 +72,8 @@ relation "sense" sense
 relation "note" note
 relation "taxonomic name" taxonomic
 relation "additional text" extra
-relation "wikipedia" wikipedia wiktionary
+relation "wikipedia" wikipedia
+relation "wiktionary" wiktionary
 relation "wikidata" wikidata
 relation "redirects to" redirect redirects
 relation "ipa" ipa

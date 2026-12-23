@@ -34,9 +34,17 @@ static Ref blocks_of(Ref *r, size_t n){
 
 static RecordPipeline *source_pending;
 static int source_active;
+static int source_defer_reads;
+static int source_defer_reads_used;
 void say_source_begin(void){
     if (source_active || source_pending) { fputs("a semantic source session is already active\n", stderr); exit(2); }
     source_active = 1;
+    __atomic_store_n(&source_defer_reads, 0, __ATOMIC_RELEASE);
+    source_defer_reads_used = 0;
+}
+void say_source_defer_reads(int on){
+    __atomic_store_n(&source_defer_reads, on ? 1 : 0, __ATOMIC_RELEASE);
+    if (on) source_defer_reads_used = 1;
 }
 
 static void page_about(RecordPipeline *pipeline, const SRecords *records){
@@ -122,6 +130,8 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
             lane_bounds[lanes] = count;
         }
         const Layout *layout = records->layout;
+        int use_tls = (lanes == 1);
+        size_t tls_win_mark = use_tls ? scratch_mark() : 0;
         double t1 = prof ? now() : 0;
         #pragma omp taskloop if(lanes > 1) grainsize(1) shared(batch, prepared, lane_bounds)
         for (uint32_t lane = 0; lane < lanes; lane++) {
@@ -131,7 +141,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
             uint32_t begin = lane_bounds[lane], end = lane_bounds[lane + 1];
             SayScratch previous = {0};
             if (bind_keys) {
-                previous = scratch_enter(&prepared[lane].arena);
+                if (!use_tls) previous = scratch_enter(&prepared[lane].arena);
                 prepared[lane].count = end - begin;
                 prepared[lane].record = scratch_alloc((end - begin) * sizeof(PreparedRecord));
                 memset(prepared[lane].record, 0, (end - begin) * sizeof(PreparedRecord));
@@ -152,12 +162,12 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
                     __atomic_store_n(&pipeline->failed, 1, __ATOMIC_RELEASE);
                 }
             }
-            if (bind_keys) scratch_leave(&prepared[lane].arena, previous);
+            if (bind_keys && !use_tls) scratch_leave(&prepared[lane].arena, previous);
             record_selection_pair(prev_pair);
             table_reading_file(previous_file);
         }
         if (prof) tp_collect += now() - t1;
-        if (pipeline->failed) break;
+        if (pipeline->failed) { if (use_tls) scratch_restore(tls_win_mark); break; }
         if (bind_keys) {
             /* Resolve declarations to a fixed point before producing claims.
              * The native table publishes only monotone improvements at a
@@ -172,10 +182,10 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
                     const File *previous_file = table_reading_file(pipeline->file);
                     const PairBinding *prev_pair = record_selection_pair(pipeline->pair.active ? &pipeline->pair : NULL);
                     RecordWorker *worker = &pipeline->workers[lane]; reset_record_worker(pipeline, worker);
-                    SayScratch previous = scratch_enter(&prepared[lane].arena);
+                    SayScratch previous = use_tls ? (SayScratch){0} : scratch_enter(&prepared[lane].arena);
                     for (uint32_t i = 0; i < prepared[lane].count; i++)
                         if (prepared[lane].record[i].record.count) record_bind_declarations(worker, &prepared[lane].record[i]);
-                    scratch_leave(&prepared[lane].arena, previous);
+                    if (!use_tls) scratch_leave(&prepared[lane].arena, previous);
                     record_selection_pair(prev_pair);
                     table_reading_file(previous_file);
                 }
@@ -187,16 +197,17 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
              * Evaluate the compiled operands after that dependency barrier;
              * the source bytes and each native AST were visited only once. */
             double te = prof ? now() : 0;
+            int defer_now = cross_record && __atomic_load_n(&source_defer_reads, __ATOMIC_ACQUIRE);
             #pragma omp taskloop if(lanes > 1) grainsize(1) shared(prepared)
             for (uint32_t lane = 0; lane < lanes; lane++) {
                 const File *previous_file = table_reading_file(pipeline->file);
                 const PairBinding *prev_pair = record_selection_pair(pipeline->pair.active ? &pipeline->pair : NULL);
                 RecordWorker *worker = &pipeline->workers[lane]; reset_record_worker(pipeline, worker);
                 RecordWorker *evaluation = &pipeline->evaluators[lane];
-                SayScratch previous = scratch_enter(&prepared[lane].arena);
+                SayScratch previous = use_tls ? (SayScratch){0} : scratch_enter(&prepared[lane].arena);
                 for (uint32_t i = 0; i < prepared[lane].count; i++) {
                     PreparedRecord *record = &prepared[lane].record[i];
-                    if (!record->record.count || record->reserve || pipeline->key_gaps) continue;
+                    if (!record->record.count || record->reserve || pipeline->key_gaps || defer_now) continue;
                     reset_record_worker(pipeline, evaluation); evaluation->defer_missing = (uint8_t)cross_record;
                     evaluation->kr = record->rank; evaluation->bindings = record->bindings;
                     record_execute(evaluation, &record->record, 0, record->ordinal, 0);
@@ -207,7 +218,7 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
                     record->meta_count = worker->meta.n - record->meta_at;
                     record_prepared_clear(record);
                 }
-                scratch_leave(&prepared[lane].arena, previous);
+                if (!use_tls) scratch_leave(&prepared[lane].arena, previous);
                 record_selection_pair(prev_pair);
                 table_reading_file(previous_file);
             }
@@ -253,8 +264,9 @@ static void read_record_window(RecordPipeline *pipeline, SRecords *records, uint
         }
         record_selection_pair(window_pair);
         if (prof) { tp_merge += now() - tm; tm = now(); }
-        if (bind_keys) deferred_finish(pipeline, 0);
+        if (bind_keys && !(cross_record && __atomic_load_n(&source_defer_reads, __ATOMIC_ACQUIRE))) deferred_finish(pipeline, 0);
         if (prof) tp_dfin += now() - tm;
+        if (use_tls) scratch_restore(tls_win_mark);
         for (uint32_t lane = 0; lane < MAX_RECORD_LANES; lane++) prepared[lane].arena.used = prepared[lane].arena.stack_used = 0;
     }
     if (prof) fprintf(stderr, "[PROF] window recs=%llu wins=%llu biters=%llu next=%.3fs collect=%.3fs bind=%.3fs dbind=%.3fs exec=%.3fs merge=%.3fs dfin=%.3fs\n",
@@ -271,14 +283,20 @@ static size_t memory_input_read(void *context, uint8_t *out, size_t capacity){
     input->at += n; return n;
 }
 static int input_fill(const SInput *input, lp_buf *buffer, size_t target, size_t quantum, int *ended){
+    /* Ramp read allocations from 64 KiB up to quantum so thousands of small
+     * XML/TSV files (PropBank, FrameNet) stay in user heap instead of issuing
+     * a 32 MiB OS VirtualAlloc/VirtualFree per 4 KiB file. */
+    size_t step = buffer->n ? quantum : (size_t)(64u << 10);
+    if (step > quantum) step = quantum;
     while (!*ended && buffer->n < target) {
-        size_t room = target - buffer->n; if (room > quantum) room = quantum;
+        size_t room = target - buffer->n; if (room > step) room = step;
         size_t before = buffer->n; uint8_t *out = lp_buf_room(buffer, room);
         size_t n = input->read(input->context, out, room);
         if (n > room) { fputs("record input exceeded its supplied buffer\n", stderr); return 0; }
         buffer->n = before + n;
         if (input->error && input->error(input->context)) return 0;
         if (!n) *ended = 1;
+        else if (step < quantum) { step *= 2; if (step > quantum) step = quantum; }
     }
     return 1;
 }
@@ -369,8 +387,13 @@ static void read_records(RecordPipeline *pipeline){
         pipeline->source = buffer.b; pipeline->length = buffer.n;
         records.ordinal = ordinal; page_about(pipeline, &records);
         double tw0 = rprof ? now() : 0;
-        if (omp_in_parallel()) read_record_window(pipeline, &records, byte_at);
-        else {
+        int tiny_window = ended && consumed == buffer.n && buffer.n < (64u << 10);
+        if (omp_in_parallel() || pipeline->worker_count <= 1 || tiny_window) {
+            uint32_t saved_workers = pipeline->worker_count;
+            if (tiny_window && !omp_in_parallel()) pipeline->worker_count = 1;
+            read_record_window(pipeline, &records, byte_at);
+            pipeline->worker_count = saved_workers;
+        } else {
             #pragma omp parallel
             {
                 #pragma omp single
@@ -396,7 +419,9 @@ static void read_records(RecordPipeline *pipeline){
         }
         s_records_close(&records);
         double td0 = rprof ? now() : 0;
-        if (!pipeline->failed && ended && consumed == buffer.n) deferred_finish(pipeline, !source_active || !has_cross_record_keys(pipeline->say) || pipeline->result->hw != NULL);
+        if (!pipeline->failed && ended && consumed == buffer.n &&
+            !__atomic_load_n(&source_defer_reads, __ATOMIC_ACQUIRE))
+            deferred_finish(pipeline, !source_active || !has_cross_record_keys(pipeline->say) || pipeline->result->hw != NULL);
         if (rprof) rt_eof_dfin += now() - td0;
         if (pipeline->file->emit && !pipeline->failed) {
             RecordWorker *result = pipeline->result;
@@ -520,9 +545,10 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
         if (f->has_lineage) table_pin(&f->lineage.id);
     }
     /* Streaming files stay outside an outer OpenMP region so emit/load can open
-     * its own parallel loops, while read_records opens a parallel region per
-     * window and still dispatches across all worker lanes. */
-    uint32_t workers = omp_in_parallel() ? 1u : (uint32_t)omp_get_max_threads();
+     * its own parallel loops, while read_records opens a parallel region only
+     * for non-trivial windows (>= 64 KiB) so thousands of tiny files avoid
+     * spawning/barriering a 32-thread team per 4 KiB file. */
+    uint32_t workers = (omp_in_parallel() || (!input && n < (64u << 10))) ? 1u : (uint32_t)omp_get_max_threads();
     if (!workers) workers = 1;
     if (workers > MAX_RECORD_LANES) workers = MAX_RECORD_LANES;
     PairBinding pair = {0};
@@ -536,14 +562,7 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
     *part = (RecordWorker){.r=r, .s=sy, .pair=pair, .hw=hw}; record_worker_outputs(part);
     *pipeline = (RecordPipeline){.recipe=r, .file=f, .say=sy, .source=src, .length=n, .input=input,
         .result=part, .workers=lanes, .worker_count=workers, .filename=fname, .stem=fstem, .file_scope=file_scope, .names_file=names_file, .pair=pair};
-    if (f->emit || omp_in_parallel()) read_records(pipeline);
-    else {
-        #pragma omp parallel
-        {
-            #pragma omp master
-            read_records(pipeline);
-        }
-    }
+    read_records(pipeline);
     record_workers_free(lanes, workers); pipeline->workers = NULL;
     if (pipeline->failed) {
         file_read_failed(f,"record processing failed");
@@ -565,22 +584,71 @@ static int pending_file_order(const void *a, const void *b){
 static int source_drain(source_file_ready_fn ready, void *context, int final){
     RecordPipeline *head = __atomic_exchange_n(&source_pending, NULL, __ATOMIC_ACQ_REL);
     size_t count = 0; for (RecordPipeline *p = head; p; p = p->next) count++;
+    int force_poll = source_defer_reads_used;
+    source_defer_reads_used = 0;
     uint32_t max_eval = 1;
     for (RecordPipeline *p = head; p; p = p->next) if (p->worker_count > max_eval) max_eval = p->worker_count;
+    int par_files = (count >= 16 && !omp_in_parallel());
+    uint32_t par_threads = par_files ? (uint32_t)omp_get_max_threads() : 1u;
+    if (par_threads > (uint32_t)count) par_threads = (uint32_t)count;
+    if (par_threads < 1u) par_threads = 1u;
+    if (par_files && par_threads > max_eval) max_eval = par_threads;
     RecordPipeline **files = count ? malloc(count * sizeof *files) : NULL;
     RecordWorker *evaluation = count ? calloc(max_eval, sizeof *evaluation) : NULL;
     if (count && (!files || !evaluation)) { perror("source continuations"); exit(2); }
     size_t at = 0; for (RecordPipeline *p = head; p; p = p->next) { files[at++] = p; p->evaluators = evaluation; }
     if (count) lp_sort(files, count, sizeof *files, pending_file_order);
+    if (force_poll && !final) {
+        for (size_t i = 0; i < count; i++) {
+            DeferredRecords *dr = &files[i]->deferred;
+            dr->bound_revision = 0; dr->bind_backoff = 0;
+            dr->evaluated_revision = 0; dr->eval_backoff = 0;
+            for (DeferredJob *j = dr->first; j; j = j->next) j->tried = 0;
+        }
+    }
+    size_t par_chunk = count >= (size_t)par_threads * 16u ? 16u : 1u;
     uint64_t before;
     do {
         before = keys_revision();
-        for (size_t i = 0; i < count; i++) deferred_bind(files[i], final);
+        if (par_files && par_threads > 1u) {
+            #pragma omp parallel for num_threads(par_threads) schedule(dynamic, par_chunk)
+            for (size_t i = 0; i < count; i++) {
+                int tid = omp_get_thread_num();
+                const File *prev_file = table_reading_file(files[i]->file);
+                const PairBinding *prev_pair = record_selection_pair(files[i]->pair.active ? &files[i]->pair : NULL);
+                uint32_t saved_wc = files[i]->worker_count;
+                files[i]->evaluators = &evaluation[tid];
+                files[i]->worker_count = 1u;
+                deferred_bind(files[i], final);
+                files[i]->worker_count = saved_wc;
+                files[i]->evaluators = evaluation;
+                record_selection_pair(prev_pair);
+                table_reading_file(prev_file);
+            }
+        } else {
+            for (size_t i = 0; i < count; i++) deferred_bind(files[i], final);
+        }
     } while (keys_revision() != before);
+    if (par_files && par_threads > 1u) {
+        #pragma omp parallel for num_threads(par_threads) schedule(dynamic, par_chunk)
+        for (size_t i = 0; i < count; i++) {
+            int tid = omp_get_thread_num();
+            const File *prev_file = table_reading_file(files[i]->file);
+            const PairBinding *prev_pair = record_selection_pair(files[i]->pair.active ? &files[i]->pair : NULL);
+            uint32_t saved_wc = files[i]->worker_count;
+            files[i]->evaluators = &evaluation[tid];
+            files[i]->worker_count = 1u;
+            deferred_finish(files[i], final);
+            files[i]->worker_count = saved_wc;
+            files[i]->evaluators = evaluation;
+            record_selection_pair(prev_pair);
+            table_reading_file(prev_file);
+        }
+    }
     int failed = 0;
     for (size_t i = 0; i < count; i++) {
         RecordPipeline *pipeline = files[i]; File *file = pipeline->file;
-        deferred_finish(pipeline, final);
+        if (!(par_files && par_threads > 1u)) deferred_finish(pipeline, final);
         if (file->emit) {
             RecordWorker *result = pipeline->result;
             if (file->emit(file->emit_context, result->things.c, result->things.n,

@@ -80,7 +80,18 @@ static PreparedRecord *journal_restore(const DeferredRecords *deferred, const De
 }
 DeferredJob *deferred_job(DeferredRecords *records){
     DeferredJob *job = records->free;
-    if (job) records->free = job->next; else job = arena_alloc(&records->jobs, sizeof *job);
+    if (job) {
+        records->free = job->next;
+    } else {
+        if (!records->slabs || records->slabs->used >= DEFERRED_JOB_SLAB) {
+            DeferredJobSlab *slab = malloc(sizeof *slab);
+            if (!slab) { perror("deferred job slab"); exit(2); }
+            slab->next = records->slabs;
+            slab->used = 0;
+            records->slabs = slab;
+        }
+        job = &records->slabs->items[records->slabs->used++];
+    }
     *job = (DeferredJob){.operands=-1, .products=-1};
     if (records->last) records->last->next = job; else records->first = job;
     records->last = job; return job;
@@ -173,11 +184,10 @@ void deferred_bind(RecordPipeline *pipeline, int final){
     if (lanes <= 1 || nbatch <= 1) {
         RecordWorker *worker = &pipeline->evaluators[0];
         for (DeferredJob *job = records->first; job; job = job->next) if (!job->ready && job->operands >= 0) {
-            records->read.used = records->read.stack_used = 0;
-            SayScratch previous = scratch_enter(&records->read);
+            size_t mark = scratch_mark();
             PreparedRecord *record = journal_restore(records, job);
             reset_record_worker(pipeline, worker); record_bind_keys(worker, record, final);
-            scratch_leave(&records->read, previous);
+            scratch_restore(mark);
         }
     } else {
         DeferredJob **batch = malloc(sizeof(*batch) * nbatch);
@@ -260,8 +270,7 @@ void deferred_finish(RecordPipeline *pipeline, int final){
     if (lanes <= 1 || nbatch <= 1) {
         RecordWorker *worker = &pipeline->evaluators[0];
         for (DeferredJob *job = records->first; job; job = job->next) if (!pipeline->key_gaps && !job->ready && job->operands >= 0 && (final || job->tried != revision)) {
-            records->read.used = records->read.stack_used = 0;
-            SayScratch previous = scratch_enter(&records->read);
+            size_t mark = scratch_mark();
             PreparedRecord *record = journal_restore(records, job);
             reset_record_worker(pipeline, worker); worker->defer_missing = (uint8_t)!final;
             worker->kr = record->rank; worker->bindings = record->bindings;
@@ -271,7 +280,7 @@ void deferred_finish(RecordPipeline *pipeline, int final){
                 journal_products(records, job, worker->things.c, worker->things.n, worker->meta.c, worker->meta.n);
                 worker->things.n = worker->meta.n = 0; record_merge(pipeline->result, worker);
             }
-            scratch_leave(&records->read, previous);
+            scratch_restore(mark);
         }
     } else {
         DeferredJob **batch = malloc(sizeof(*batch) * nbatch);
@@ -325,7 +334,8 @@ void deferred_finish(RecordPipeline *pipeline, int final){
 void deferred_close(DeferredRecords *records){
     lp_buf_free(&records->operands_buf);
     lp_buf_free(&records->products_buf);
-    arena_release(&records->jobs); arena_release(&records->read); *records = (DeferredRecords){0};
+    for (DeferredJobSlab *s = records->slabs, *next; s; s = next) { next = s->next; free(s); }
+    *records = (DeferredRecords){0};
 }
 void pending_outputs(RecordPipeline *pipeline){
     RecordWorker *result = pipeline->result; File *file = pipeline->file;

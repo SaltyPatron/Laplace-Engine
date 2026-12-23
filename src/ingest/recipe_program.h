@@ -24,15 +24,16 @@ typedef struct { char list[32], path[160], as[4][64]; int nas; regex_t re; int h
 typedef struct Dis Dis;
 enum { RECIPE_ARGUMENT_BYTES = 256 };
 typedef struct { char name[64]; uint16_t length, tier_id, scope_key; uint8_t within, local, constructor, pair_scoped; lp_id domain; const Dis *constructor_value; } TargetCode;
-struct Dis { char name[64]; int what; char arg[RECIPE_ARGUMENT_BYTES], under[64]; uint8_t key_radix, index_base, pair_scoped; KSpec k; uint32_t when;
+struct Dis { char name[64]; int what; char arg[RECIPE_ARGUMENT_BYTES], under[64]; uint8_t key_radix, index_base, pair_scoped; KSpec k; uint64_t when;
                  struct { uint8_t off, len, wild, note; } whole, part; uint8_t el_l; const char *text;
                  TargetCode *targets; uint8_t ntargets; uint16_t name_length, arg_length, text_length;
                  DiagnosticLabel *road_label, *statement_label; uint32_t name_slot, part_slot, parent_slot; };   /* k: of a type, how its key is written; whole, part, el_l: its name as matched, split once (dis_parse); text: what a relation line words it as */
 enum { KEY_PARENT = 1, KEY_CONTENT_SCOPE = 2, KEY_NUMERIC = 4 }; /* transient binding namespaces */
-typedef struct { char tier[32], name[64], scope[32], under[64]; uint8_t key_radix, pair_scoped; uint32_t when; uint16_t tier_length, tier_id; lp_id source_domain, domain, parent_domain; } Pair;
+typedef struct { char tier[32], name[64], scope[32], under[64]; uint8_t key_radix, pair_scoped; uint64_t when; uint16_t tier_length, tier_id; lp_id source_domain, domain, parent_domain; } Pair;
 typedef char AttName[RECIPE_ARGUMENT_BYTES];
-typedef struct { char tier[32]; AttName *name; size_t first; int n; uint32_t when; AttName with, of; int file; } Att; /* with: content qualifying a judgment; file: a field identifier is local to its source file */
-typedef struct { char tier[32], rel[64], to[64]; uint32_t when; char with[64], of[64]; int alone; } Rel;     /* alone: where what it is to names nothing, the relation alone */
+typedef struct { char tier[32]; AttName *name; size_t first; int n; uint64_t when; AttName with, of; int file; } Att; /* with: content qualifying a judgment; file: a field identifier is local to its source file */
+typedef struct { char tier[32], rel[64], to[64]; uint64_t when; char with[64], of[64]; int alone; } Rel;     /* alone: where what it is to names nothing, the relation alone */
+typedef struct { char tier[32], bank[32], slot[64]; uint64_t when; } Mark;
 /* of: constituent things in source order; resolved: selectors in recipe order.
  * required rejects an unresolved operand; preserve retains nested tuple roles. */
 typedef struct {
@@ -53,8 +54,8 @@ typedef struct {
     uint8_t thing, linear, preserve_spacing;
     const lp_layout *flags; const lp_field *white_space;
 } SurfaceProgram;
-typedef struct { char tier[32]; uint32_t when; const lp_trust_class *class; uint16_t length; } Dependence;
-typedef struct { int what; char tier[32], say[64]; KSpec a, b; uint32_t when; } HwLine;       /* what: 1 types, 2 keyed, 3 alias, 4 maps */
+typedef struct { char tier[32]; uint64_t when; const lp_trust_class *class; uint16_t length; } Dependence;
+typedef struct { int what; char tier[32], say[64]; KSpec a, b; uint64_t when; } HwLine;       /* what: 1 types, 2 keyed, 3 alias, 4 maps */
 typedef struct PathProgram PathProgram;
 typedef struct DisProgram DisProgram;
 typedef struct KeyProjection KeyProjection;
@@ -65,6 +66,7 @@ typedef struct { Layout lay; Dis dis[256]; int ndis; HwLine hw[32]; int nhw;
                  Att *att; size_t att_capacity; int natt;
                  AttName *att_names; size_t att_names_capacity, natt_names;
                  Att pair[8]; int npair; Att hold[16]; int nhold; Rel rel[16]; int nrel;
+                 Mark mark[64]; int nmark;
                  Att itself[8]; int nitself;                                 /* a TIER's thing is itself what is attested: a tuple is the claim it is */
                  Dependence dependence[8]; int ndependence;
                  Att together[8]; int ntogether;                             /* a TIER whose claims are said together: one record, witnessed once, its claims within it */
@@ -78,8 +80,8 @@ typedef struct { Layout lay; Dis dis[256]; int ndis; HwLine hw[32]; int nhw;
                  Dis val[256]; int nval;                                     /* value LIST NAME...: what a part means in a claim; arg: its road class's list, "" for none the highway holds */
                  Dis defaults[256]; int ndefaults;                           /* indexed field defaults; literals or compiled sibling selectors */
                  Score score[4]; int nscore; Score games[4]; int ngames; char strict[4][32]; int nstrict;   /* strict TIER: a TIER read must attest, its score a number on its scale */
-                  Where where[16]; int nwhere; uint32_t whole, now;   /* whole: outermost conditions; now: conditions on the current declaration */
-                 struct { char field[64]; const Dis *reference; uint32_t when; } admission[8]; int nadmission; /* closed exported domains, checked before any product/key is published */
+                  Where where[64]; int nwhere; uint64_t whole, now;   /* whole: outermost conditions; now: conditions on the current declaration */
+                 struct { char field[64]; const Dis *reference; uint64_t when; } admission[8]; int nadmission; /* closed exported domains, checked before any product/key is published */
                  /* a record's layers down its rows and its tree by head, where the recipe gives them (layers, tree): parts of the
                   * record's path beside the claims it says (record_of) */
                  struct { char tier[32], row[32], field[16][64]; int count; } layers[8]; int nlayers;

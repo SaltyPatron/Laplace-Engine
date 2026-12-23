@@ -9,7 +9,7 @@ witness Library of Congress
 format xml
 
 thing * rdf:about
-omit xmlns xmlns:* rdf:datatype lclang xml:lang rdf:parseType
+omit xmlns xmlns:* rdf:datatype lclang xml:lang rdf:parseType madsrdf:adminMetadata skos:changeNote cs:changeReason cs:createdDate cs:creatorName cs:subjectOfChange ri:recordChangeDate ri:recordContentSource ri:recordStatus
 content *
 # A property element is the RDF property its QName names. RDF 1.1 XML Syntax, 2.1: "RDF/XML uses XML QNames as defined in
 # Namespaces in XML to represent IRIs." "The IRI represented by a QName is determined by appending the local name part
@@ -17,7 +17,6 @@ content *
 #   <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
 #    ... xmlns:skos="http://www.w3.org/2004/02/skos/core#" ...>
 #   <madsrdf:MADSScheme ... xmlns:madsrdf="http://www.loc.gov/mads/rdf/v1#">
-#   xmlns:cs="http://purl.org/vocab/changeset/schema#", xmlns:ri="http://id.loc.gov/ontologies/RecordInfo#" (iso639-2.rdf)
 # Each property is the relation its vocabulary defines, given as its IRI; that the file writes it under a prefix is
 # the notation Laplace-Engine#20 resolves.
 relation "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" rdf:type
@@ -26,17 +25,8 @@ relation "http://www.w3.org/2000/01/rdf-schema#comment" rdfs:comment
 relation "http://www.loc.gov/mads/rdf/v1#authoritativeLabel" madsrdf:authoritativeLabel
 relation "http://www.loc.gov/mads/rdf/v1#code" madsrdf:code
 relation "http://www.loc.gov/mads/rdf/v1#hasTopMemberOfMADSScheme" madsrdf:hasTopMemberOfMADSScheme
-relation "http://www.loc.gov/mads/rdf/v1#adminMetadata" madsrdf:adminMetadata
 relation "http://www.w3.org/2004/02/skos/core#prefLabel" skos:prefLabel
 relation "http://www.w3.org/2004/02/skos/core#notation" skos:notation
 relation "http://www.w3.org/2004/02/skos/core#hasTopConcept" skos:hasTopConcept
-relation "http://www.w3.org/2004/02/skos/core#changeNote" skos:changeNote
-relation "http://purl.org/vocab/changeset/schema#changeReason" cs:changeReason
-relation "http://purl.org/vocab/changeset/schema#createdDate" cs:createdDate
-relation "http://purl.org/vocab/changeset/schema#creatorName" cs:creatorName
-relation "http://purl.org/vocab/changeset/schema#subjectOfChange" cs:subjectOfChange
-relation "http://id.loc.gov/ontologies/RecordInfo#recordChangeDate" ri:recordChangeDate
-relation "http://id.loc.gov/ontologies/RecordInfo#recordContentSource" ri:recordContentSource
-relation "http://id.loc.gov/ontologies/RecordInfo#recordStatus" ri:recordStatus
 attest * */
 holds * * via

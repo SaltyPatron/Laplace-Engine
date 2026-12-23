@@ -1,0 +1,34 @@
+# WN-LMF relType enumeration aligned to WordNet's canonical relation vocabulary
+# (wordnet-pointer.tsv) so Open English WordNet, OMW lexicons, and Princeton
+# WordNet 3.0 collide on the exact same BLAKE3 predicate identities.
+list wnpointer
+antonym antonym
+hypernym hypernym
+instance_hypernym "instance hypernym"
+hyponym hyponym
+instance_hyponym "instance hyponym"
+holo_member "member holonym"
+holo_substance "substance holonym"
+holo_part "part holonym"
+mero_member "member meronym"
+mero_substance "substance meronym"
+mero_part "part meronym"
+attribute attribute
+derivation "derivationally related form"
+domain_topic "domain of synset - TOPIC"
+has_domain_topic "member of this domain - TOPIC"
+domain_region "domain of synset - REGION"
+has_domain_region "member of this domain - REGION"
+domain_usage "domain of synset - USAGE"
+has_domain_usage "member of this domain - USAGE"
+entails entailment
+causes cause
+also "also see"
+similar "similar to"
+participle "participle of verb"
+pertainym pertainym
+is_caused_by is_caused_by
+is_entailed_by is_entailed_by
+exemplifies exemplifies
+is_exemplified_by is_exemplified_by
+other other

@@ -7,6 +7,8 @@ witness Unicode Character Database
 # The standard that defines these properties.
 class StandardsDerived
 root $LAPLACE_DATA/UCD/Public/UCD/latest
+# Exclude package READMEs, conformance test-vector suites, and legacy Japanese carrier Shift-JIS tables.
+except */ReadMe.txt */ucdxml.readme.txt */EmojiSources.txt */BidiCharacterTest.txt */GraphemeBreakTest.txt */WordBreakTest.txt */SentenceBreakTest.txt */LineBreakTest.txt */NormalizationTest.txt */LinkDetectionTest.txt */LinkFormattingTest.txt
 # Measured when it was loaded: 20,147,624 compositions from 239 MB, at 750 bytes each with their indexes and standings.
 room 64
 # The codepoints themselves are what this source is of: its ingest records every one of them, tier 0, before anything else.

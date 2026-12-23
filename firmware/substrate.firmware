@@ -1,0 +1,66 @@
+# Shared substrate grammar, lexicalization, property, and operation bindings.
+# Included by personality firmwares via `include substrate.firmware` so schema-
+# level navigation declarations stay in one place while each personality profile
+# owns its own k, lambda, hops, elect, tie, refuse, lateral, and voice policy.
+
+role by UPOS
+role 1 NOUN ADJ NUM
+role 0.75 PROPN
+role 0.5 VERB ADV ADP PART
+role 0.25 PRON DET CCONJ PUNCT
+role 0.15 SCONJ
+role 0.10 AUX
+
+for translate
+  lexicalization wn-lmf Sense language synset
+  gloss wn-lmf Definition
+  equivalent iso-639-3 Part1 Part2b Part2t
+  usages wordnet-cntlist tag_cnt
+
+for pull
+  # Witnessed notation and definition relations for closed expression evaluation (APPLY).
+  operation @latex-math-notation/notation @openmath-symbols/symbol
+  # Occurrence relations guide search without justifying an answer on their own.
+  internal bank deprel vnrole
+  # Schema-level property bindings: sharing a classification or ordinal does not bind subjects.
+  property ili a
+  property ili "rdf:type"
+  property ili "is lexicalized"
+  property * "programming language" * "algorithm category" * domain * typecode
+  property fnlu axis:3:upos
+  property language value:I language value:M language value:S
+  property language value:C language value:E language value:H language value:L
+  property * "suppress script" * "used with" * language * "count of usages"
+  property * "original language" * "named entity" * proper * "numeric value"
+  property * "missing word after" * promoted * "metalinguistic mention"
+  property * depictive * resultative * exclamative * "temporal adjunct"
+  property * upos * deprel * "enhanced dependencies" * "empty nodes"
+  property * "MCR base concept flag" * "WordNet sense frequency" * "WordNet synset relation count"
+  property * ontology * lexname * "thematic role"
+  property ili "verb frame" * "radical-stroke count" * "total strokes" * "alternate total strokes"
+  property * Numeric_Value * "Unihan Core 2020" * Age * Block * General_Category * Line_Break
+  property * "emoji version" * "accounting numeral" * "primary numeric value" * "other numeric value"
+  property * number * "argument number" * "head slot"
+  # UCD form mappings stay lateral unless explicitly requested.
+  lateral Case_Folding Simple_Case_Folding NFKC_Casefold NFKC_Simple_Casefold Decomposition_Mapping
+  lateral Lowercase_Mapping Simple_Lowercase_Mapping Titlecase_Mapping Simple_Titlecase_Mapping Uppercase_Mapping Simple_Uppercase_Mapping
+  # Downward taxonomic/partonomic specialization pairs for multi-anchor concept intersection:
+  # [parent, specialize_rel, child] and [child, generalize_rel, parent] narrow from parent -> child.
+  specialize hyponym "instance hyponym" instance_hyponym "part meronym" mero_part "member meronym" mero_member "substance meronym" mero_substance
+  generalize hypernym "instance hypernym" instance_hypernym "part holonym" holo_part "member holonym" holo_member "substance holonym" holo_substance
+  # Activity, frame, and agreement vocabularies.
+  activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
+  frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"
+  agreement Gender Masc Gender Fem Number Sing Number Plur
+  # Lexicalization, gloss, language, and concordance priors.
+  lexicalization wn-lmf Sense language synset
+  gloss wn-lmf Definition
+  gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
+  gloss_reading i26268 i26267 i26382 i71937 i67944 i71150 i26303 i71909 i29358 i34335
+  sense_predicate reference "words in the synset" lemma synonym
+  language language language
+  equivalent iso-639-3 Part1 Part2b Part2t
+  up @wn-lmf/Sense
+  usages wordnet-cntlist tag_cnt
+  evidence_layers on
+  novelty 0.25 0.0001

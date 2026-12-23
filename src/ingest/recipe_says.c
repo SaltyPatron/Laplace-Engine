@@ -446,8 +446,8 @@ int say_says(Recipe *r, const char *path, char *tok){
         if (!name_next(&at, s->tree_tier, sizeof s->tree_tier) || !name_next(&at, s->tree_row, sizeof s->tree_row) || !name_next(&at, s->tree_head, sizeof s->tree_head) || !name_next(&at, s->tree_rel, sizeof s->tree_rel)) { fprintf(stderr, "%s: tree TIER ROW HEAD REL\n", path); return -1; }
         return 1; }
     if ((!strcmp(tok, "where") || !strcmp(tok, "when")) && LAID) { char op[16]; int when = tok[2] == 'e' && tok[3] == 'n'; at = strtok(NULL, "\r\n");
-        if (!name_next(&at, nm, sizeof nm) || !name_next(&at, op, sizeof op) || s->nwhere == 16) { fprintf(stderr, "%s: %s NAME is VALUE | is-not VALUE | matches PATTERN\n", path, tok); return -1; }
-        if (when) s->now = 1u << s->nwhere; else s->whole |= 1u << s->nwhere;
+        if (!name_next(&at, nm, sizeof nm) || !name_next(&at, op, sizeof op) || s->nwhere == 64) { fprintf(stderr, "%s: %s NAME is VALUE | is-not VALUE | matches PATTERN\n", path, tok); return -1; }
+        if (when) s->now = UINT64_C(1) << s->nwhere; else s->whole |= UINT64_C(1) << s->nwhere;
         Where *x = &s->where[s->nwhere++]; snprintf(x->name, sizeof x->name, "%s", nm); x->op = !strcmp(op, "is") ? 0 : !strcmp(op, "is-not") ? 1 : !strcmp(op, "matches") ? 2 : -1;
         while (at && (*at == ' ' || *at == '\t')) at++; snprintf(x->val, sizeof x->val, "%s", at ? at : ""); { size_t l = strlen(x->val); while (l && (x->val[l - 1] == '\n' || x->val[l - 1] == '\r' || x->val[l - 1] == ' ')) x->val[--l] = 0; }
         if (x->op < 0 || (x->op == 2 && regcomp(&x->re, x->val, REG_EXTENDED | REG_NOSUB))) { fprintf(stderr, "%s: where NAME is VALUE | is-not VALUE | matches PATTERN (the pattern must compile)\n", path); return -1; }
@@ -587,6 +587,20 @@ invalid_prefix:
             length=perf_fold(l->field[i].say,strlen(l->field[i].say),folded); lp_strmap_put(s->perf,folded,length,NULL);
         }
         return 1; }
+    if (!strcmp(tok, "mark") && LAID) {
+        char bk[32], sl[64], extra[16];
+        at = strtok(NULL, "\r\n");
+        if (!name_next(&at, a2, sizeof a2) || !name_next(&at, bk, sizeof bk) || !name_next(&at, sl, sizeof sl) || name_next(&at, extra, sizeof extra)) {
+            fprintf(stderr, "%s: mark TIER BANK SLOT\n", path); return -1;
+        }
+        if (s->nmark == 64) { fprintf(stderr, "%s: more than 64 mark declarations\n", path); return -1; }
+        Mark *m = &s->mark[s->nmark++]; memset(m, 0, sizeof *m);
+        snprintf(m->tier, sizeof m->tier, "%s", a2);
+        snprintf(m->bank, sizeof m->bank, "%s", bk);
+        snprintf(m->slot, sizeof m->slot, "%s", sl);
+        m->when = s->now;
+        return 1;
+    }
     if (!strcmp(tok, "attest") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2)) { fprintf(stderr, "%s: attest TIER NAME... [of NAME] [with NAME]\n", path); return -1; }
         lp_reserve((void **)&s->att,&s->att_capacity,(size_t)s->natt+1,sizeof *s->att);
         Att *x = &s->att[s->natt++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;

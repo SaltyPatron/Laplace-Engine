@@ -7,8 +7,6 @@ class UserCuratedResource
 root $LAPLACE_DATA/Mathlib4
 files $LAPLACE_DATA/Mathlib4/repo/Mathlib
 files $LAPLACE_DATA/Mathlib4/repo/lake-manifest.json
-files $LAPLACE_DATA/Mathlib4/repo/lean-toolchain
-files $LAPLACE_DATA/Mathlib4/repo/LICENSE
 files $LAPLACE_DATA/Mathlib4/projection/authors.tsv
 reads lake-project
 after unicode openmath unicode-math

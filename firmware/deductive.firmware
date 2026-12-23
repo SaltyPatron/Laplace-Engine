@@ -6,13 +6,7 @@ top always
 order standing
 fact 0.85
 
-role by UPOS
-role 1 NOUN ADJ NUM
-role 0.75 PROPN
-role 0.5 VERB ADV ADP PART
-role 0.25 PRON DET CCONJ PUNCT
-role 0.15 SCONJ
-role 0.10 AUX
+include substrate.firmware
 
 for hop
   # A single edge fixes the depth. Show every eligible claim unless a page is requested.
@@ -22,14 +16,6 @@ for search
 
 for pull
   fan 4096
-  lexicalization wn-lmf Sense language synset
-  gloss wn-lmf Definition
-  gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
-  sense_predicate reference "words in the synset" lemma synonym
-  language language language
-  equivalent iso-639-3 Part1 Part2b Part2t
-  up @wn-lmf/Sense
-  usages wordnet-cntlist tag_cnt
   rounds 3
   breadth 64
   # Measure proposal and continuation paths directly, without centroid preselection.
@@ -38,11 +24,12 @@ for pull
   restart 0.25
   sure 2.5
   lift 2.5
-  elect grounds confidence continuity agree heads shared cooccur walks shape
+  elect grounds lexical confidence continuity agree heads shared cooccur walks shape
   tie ask
   seed observation
   ooda 2
-  salience 0.10
+  salience 0.20
+  planner relax 0.8 intersect 1.25 extend 1.0 discriminate 1.35 emit 0.10
   multitier on
   combine on
   refuse predicate BNC PENN GF PT NER WSL Target Other Sent Verb Noun Adj Prep Adv UPOS XPOS "part of speech" DEPREL FEATS MISC LEMMA type n f itype "identifier vocabulary" "pronunciation" "pronunciation of a form" "variety of language" "other form" identifies "syntactic behaviour" "referenced identifier" "declared identifier" "implemented by" "parameter signature" "declaration signature" "declared members"
@@ -52,7 +39,7 @@ for pull
   negate_relation antonym excludes contradicts
   scope_stop . ; : ? ! ,
   emit 48
-  enough 0.2
+  enough 0.30
   take fact
   take segment
   take attestations 4

@@ -1,0 +1,4 @@
+grammar wndb_gloss
+node definition text as definition trim
+node example text as example trim
+node attribution text as attribution trim

@@ -19,10 +19,14 @@ content *
 
 # A Turtle predicate is an RDF property, of the source's own relation inventory (RDF 1.1 Turtle, 2.4: "The token 'a'
 # in the predicate position of a Turtle triple represents the IRI http://www.w3.org/1999/02/22-rdf-syntax-ns#type").
-# These are predicate VALUES in the RDF statement, not XML tags or TSV column
-# names. Retain the source's own relation inventory and the literal's language;
-# do not replace either with English invented by a recipe author.
+# Expand the Turtle syntactic shorthand 'a' to canonical rdf:type so it never collides with the English word "a",
+# while retaining skos:definition and each literal's language verbatim.
+when predicate is a
+relation "rdf:type" predicate
+always
+when predicate is-not a
 value - predicate
+always
 when predicate matches ^(a|skos:definition)$
 relate property predicate to object_list
 always

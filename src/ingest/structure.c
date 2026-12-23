@@ -136,6 +136,7 @@ int cursor_project(const Layout *layout, TSNode root, const GInput *input, s_vis
                         .flags=frame->name_flags};
         if (frame->count_omitted) { children = 0; goto after_rule; }
         if (rule && (rule->trim || (rule->what == G_TEXT && layout->g.trim))) field.flags |= S_FIELD_TRIM;
+        if (rule && (rule->unwrap || (rule->what == G_TEXT && layout->g.unwrap))) field.flags |= S_FIELD_UNWRAP;
         if (rule && (rule->compiled.flags & 1u)) field.flags |= S_FIELD_SAME_TIER;
         if (rule && (rule->compiled.flags & 2u)) field.flags |= S_FIELD_RECORD;
         if (rule && rule->alias_tier && rule->alias_tier <= layout->ntier) { field.tier = rule->alias_tier - 1u; field.flags |= S_FIELD_TIER; }

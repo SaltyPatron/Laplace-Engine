@@ -7,8 +7,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 MCP_NATIVE = ROOT.parent / "Laplace-MCP" / "native"
 
-ALLOWED_PQ = {"pg_contract.c", "pg_plan.c", "pg.c"}
-ALLOWED_SQL = {"sql_catalog.def", "pg_contract.c", "pg_plan.c"}
+ALLOWED_PQ = {"pg_contract.c", "pg_ddl.c", "pg_plan.c", "pg.c"}
+ALLOWED_SQL = {"sql_catalog.def", "pg_contract.c", "pg_ddl.c", "pg_plan.c"}
 
 PQ_CALL_RE = re.compile(
     r"\b(PQexec|PQexecParams|PQprepare|PQexecPrepared|PQsendQuery|"

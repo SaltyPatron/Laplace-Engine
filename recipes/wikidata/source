@@ -6,5 +6,6 @@ category reference
 witness Wikidata
 class UserCuratedResource
 root $LAPLACE_DATA/Wikidata
+except */cartridges/*
 held "Wikidata JSONL dump not staged on this host"
 after unicode iso-639

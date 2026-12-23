@@ -9,14 +9,6 @@ tier record by \n
 
 thing record head relation tail
 content head relation tail
-content split rec_* p_valid_model
+omit split p_valid_model rec_*
 itself record
 score record p_valid_model
-relation "release split" split
-relation "model validity probability" p_valid_model
-relation "recall flag 0.5" rec_0.5
-relation "recall flag 0.6" rec_0.6
-relation "recall flag 0.7" rec_0.7
-relation "recall flag 0.8" rec_0.8
-relation "recall flag 0.9" rec_0.9
-attest record split p_valid_model rec_*

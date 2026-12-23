@@ -21,7 +21,7 @@ node frame group kind
 node index_pointer group kind
 node field text trim
 node template_text text raw
-node gloss text raw
+node gloss text trim
 node header skip
 node words_end skip
 node pointers_end skip

@@ -3,6 +3,7 @@ records entry
 node entry group as entry
 node term text as term trim
 node qualifier text as qualifier
+node defn text as defn trim unwrap
 node text text as text trim
 node crossref text as crossref
 node synonym text as synonym trim

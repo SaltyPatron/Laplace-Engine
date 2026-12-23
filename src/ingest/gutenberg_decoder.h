@@ -555,7 +555,6 @@ static void *pg_open_tsv(const char *path){
         if (!ok) { free(raw); free(out); return NULL; }
     }
 
-    size_t title_len = strlen(meta.title), ebook_len = strlen(meta.ebook);
     size_t pos = bs, para_start = bs;
     int in_para = 0;
     while (pos < be) {
@@ -563,10 +562,7 @@ static void *pg_open_tsv(const char *path){
         pg_next_line(raw, be, pos, &ls, &le, &next_pos);
         if (pg_is_blank(raw, ls, le)) {
             if (in_para && ls > para_start) {
-                if (!pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.title, title_len) ||
-                    !pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t", 4) ||
-                    !pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.ebook, ebook_len) ||
-                    !pg_buf_append(&out, &out_n, &out_cap, "\t", 1) ||
+                if (!pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t\t", 5) ||
                     !pg_append_tsv_norm(&out, &out_n, &out_cap, raw + para_start, ls - para_start) ||
                     !pg_buf_append(&out, &out_n, &out_cap, "\n", 1)) {
                     free(raw); free(out); return NULL;
@@ -580,10 +576,7 @@ static void *pg_open_tsv(const char *path){
         pos = next_pos;
     }
     if (in_para && be > para_start) {
-        if (!pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.title, title_len) ||
-            !pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t", 4) ||
-            !pg_append_tsv_norm(&out, &out_n, &out_cap, (const uint8_t *)meta.ebook, ebook_len) ||
-            !pg_buf_append(&out, &out_n, &out_cap, "\t", 1) ||
+        if (!pg_buf_append(&out, &out_n, &out_cap, "\t\t\t\t\t", 5) ||
             !pg_append_tsv_norm(&out, &out_n, &out_cap, raw + para_start, be - para_start) ||
             !pg_buf_append(&out, &out_n, &out_cap, "\n", 1)) {
             free(raw); free(out); return NULL;

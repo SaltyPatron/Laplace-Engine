@@ -42,13 +42,16 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
         const char *arg=word(&p);
         if (!arg) { why="missing operand"; break; }
         if (version && !strcmp(op,spec[LP_OP_APPLY].name)) {
-            const char *notation=word(&p), *definition=word(&p);
-            if (!notation || !definition || notation[0]!='@' || definition[0]!='@' ||
-                strlen(notation)>=sizeof out->notation || strlen(definition)>=sizeof out->definition) {
-                why="expected notation and definition relation references"; break;
+            const char *notation=word(&p);
+            if (notation) {
+                const char *definition=word(&p);
+                if (!definition || notation[0]!='@' || definition[0]!='@' ||
+                    strlen(notation)>=sizeof out->notation || strlen(definition)>=sizeof out->definition) {
+                    why="expected notation and definition relation references"; break;
+                }
+                strcpy(out->notation,notation);
+                strcpy(out->definition,definition);
             }
-            strcpy(out->notation,notation);
-            strcpy(out->definition,definition);
         }
         if (word(&p)) { why="unexpected operand"; break; }
         if (!version) {
@@ -63,17 +66,27 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
         int cond=!strcmp(arg,"always")?ALWAYS:!strcmp(arg,"unresolved")?UNRESOLVED:
                  !strcmp(arg,"reachable")?REACHABLE:0;
         if (!(spec[k].guards & cond)) { why="invalid condition"; break; }
-        if (k==LP_OP_APPLY && seen) { why="APPLY requires the original observation"; break; }
+        if (k==LP_OP_RESOLVE && seen) { why="RESOLVE must precede all other operations"; break; }
+        if (k==LP_OP_APPLY && (seen & ~HAS(RESOLVE))) { why="APPLY requires the original observation"; break; }
         if (seen & (1u<<k)) { why="duplicate operation"; break; }
         if ((seen & spec[k].requires)!=spec[k].requires) { why="missing input"; break; }
-        if ((seen & HAS(ATTEND)) && !(spec[k].requires & HAS(ATTEND))) { why="expired posting input"; break; }
+        if ((seen & HAS(ATTEND)) && !(spec[k].requires & (HAS(ATTEND)|HAS(ORIENT)|HAS(ROUTE)|HAS(PROPOSE)|HAS(STEER)|HAS(SELECT)|HAS(REALIZE)))) {
+            why="expired posting input"; break;
+        }
         if ((seen & HAS(COVER)) && (k==LP_OP_JOIN || k==LP_OP_REPLY || k==LP_OP_APPLY)) { why="coverage already computed"; break; }
         seen|=1u<<k;
         out->code[out->count++]=(InternalInstruction){(uint8_t)k,(uint8_t)cond};
         if (k==LP_OP_ATTEND) out->split=out->count;
+        if (k==LP_OP_EXPAND || k==LP_OP_WALK || k==LP_OP_CONTEXT || k==LP_OP_SPECTRUM)
+            out->expand_end=out->count;
+        if (k==LP_OP_PROPOSE) out->step_start=out->count-1;
+        if (k==LP_OP_WITNESS) out->step_end=out->count-1;
     }
     lp_free(bytes);
     if (!why && !out->split) why="missing ATTEND";
+    if (!why && out->expand_end<out->split) out->expand_end=out->split;
+    if (!why && !out->step_start) out->step_start=out->count;
+    if (!why && !out->step_end) out->step_end=out->count;
     if (!why) return 0;
     snprintf(err,cap,"internal firmware line %zu: %s",line,why);
     *out=(InternalFirmware){0};
@@ -102,8 +115,15 @@ FrameProjection lp_internal_prepare(const InternalFirmware *image,State *st,cons
         char hex[33]; lp_id_hex(&image->image,hex);
         fprintf(req->receipt_out,"{\"event\":\"internal\",\"version\":1,\"image\":\"%s\"}\n",hex);
     }
-    if (image->code[0].op==LP_OP_APPLY && enabled(image,0,!envelope_hit(st),0,req->receipt_out))
-        return lp_program_apply(image,st,req);
+    for (int pc=0;pc<image->split;pc++) {
+        uint8_t op=image->code[pc].op;
+        if (op==LP_OP_RESOLVE) {
+            enabled(image,pc,!envelope_hit(st),0,req->receipt_out);
+        } else if (op==LP_OP_APPLY) {
+            if (enabled(image,pc,!envelope_hit(st),0,req->receipt_out))
+                return lp_program_apply(image,st,req);
+        } else break;
+    }
     return (FrameProjection){.ordinal=-1};
 }
 
@@ -112,7 +132,9 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
     int n=v->nrows;
     int joined=0,replied=0;
     v->plan.first=-1;
-    for (int pc=image->code[0].op==LP_OP_APPLY;pc<image->split;pc++) {
+    int start=0;
+    while (start<image->split && (image->code[start].op==LP_OP_RESOLVE || image->code[start].op==LP_OP_APPLY)) start++;
+    for (int pc=start;pc<image->split;pc++) {
         int pending=!v->projection.active && !envelope_hit(st);
         if (!enabled(image,pc,pending,pending && v->need_field,req->receipt_out)) continue;
         switch (image->code[pc].op) {
@@ -174,11 +196,42 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
     }
 }
 
+static int field_covers_open_anchors(const State *st,const Field *fd){
+    Bits req={0};
+    double mean=lp_mean_composed_role(st);
+    for (int i=0;i<st->nocc;i++){
+        if (!st->composed[i] || !bit_test(&st->open,i) || st->polarity[i]<0) continue;
+        if (lp_is_anchor_occ(st,i,mean)) bit_set(st->pool,&req,i);
+    }
+    int need=bit_count_and(&req,&req);
+    if (need<=0) return 0;
+    const lp_highway *hw=lp_highway_map(NULL);
+    for (int z=0;z<fd->n;z++){
+        const Cell *x=fd->c+z;
+        if (x->layer==0 && !x->lateral_hop && !x->hub && x->onward!=ROUTE_PROPERTY &&
+            x->lexical_conf>0.0 && bit_count_and(&x->lexical_support,&req)>0)
+            return 0;
+    }
+    for (int z=0;z<fd->n;z++){
+        const Cell *x=fd->c+z;
+        if (!x->has_r || x->lateral_hop || !(x->evidence_conf>0.0)) continue;
+        if (!lp_program_is_realizable_answer_cell(st,hw,x)) continue;
+        if (lp_program_is_lexical_tuple_id(st,hw,&x->id)) continue;
+        Bits sup=x->direct_support;
+        bit_intersect(st->pool,&sup,&x->evidence_support);
+        if (bit_count_and(&sup,&req)>=need) return 1;
+    }
+    return 0;
+}
+
 void lp_internal_expand(const InternalFirmware *image,State *st,const LpForwardRequest *req,Field *fd,int pending,int times){
     double layers=0,walk=0,ctx=0;
     st->npos=st->nocc;
-    for (int pc=image->split;pc<image->count;pc++) {
-        if (!enabled(image,pc,pending && !envelope_hit(st),0,req->receipt_out)) continue;
+    int covered=pending && field_covers_open_anchors(st,fd);
+    for (int pc=image->split;pc<image->expand_end;pc++) {
+        uint8_t op=image->code[pc].op;
+        int op_pending=pending && !envelope_hit(st) && (op!=LP_OP_EXPAND || !covered);
+        if (!enabled(image,pc,op_pending,0,req->receipt_out)) continue;
         double t=now();
         switch (image->code[pc].op) {
         case LP_OP_EXPAND:
@@ -208,4 +261,74 @@ void lp_internal_expand(const InternalFirmware *image,State *st,const LpForwardR
     }
     if (times && st->trace_out)
         fprintf(st->trace_out,"[TIME] layers=%.1fms walk=%.1fms context=%.1fms\n",layers*1000,walk*1000,ctx*1000);
+}
+
+void lp_internal_plan(const InternalFirmware *image,PlanState *ps,int pending,FILE *receipt_out){
+    for (int pc=image->expand_end;pc<image->step_start;pc++) {
+        uint8_t op=image->code[pc].op;
+        int reach=(op==LP_OP_SCAN) ? lp_stage_scan_reachable(ps) : 1;
+        if (!enabled(image,pc,pending,reach,receipt_out)) continue;
+        switch (op) {
+        case LP_OP_ORIENT: lp_stage_orient(ps); break;
+        case LP_OP_ROUTE:  lp_stage_route(ps);  break;
+        case LP_OP_SCAN:   lp_stage_scan(ps);   break;
+        default: return;
+        }
+    }
+}
+
+void lp_internal_report_skipped(const InternalFirmware *image, FILE *receipt_out){
+    if (!receipt_out) return;
+    for (int pc = image->split; pc < image->step_start; pc++)
+        fprintf(receipt_out, "{\"event\":\"instruction\",\"pc\":%d,\"opcode\":%d,\"op\":\"%s\",\"execute\":false}\n",
+                pc, image->code[pc].op, spec[image->code[pc].op].name);
+}
+
+void lp_internal_report_executed(const InternalFirmware *image, FILE *receipt_out,
+                                 int ran_expand, int ran_walk, int ran_ctx, int ran_spec,
+                                 int ran_orient, int ran_route, int ran_scan){
+    if (!receipt_out) return;
+    for (int pc = image->split; pc < image->step_start; pc++) {
+        uint8_t op = image->code[pc].op;
+        int ran = (op == LP_OP_EXPAND) ? ran_expand :
+                  (op == LP_OP_WALK) ? ran_walk :
+                  (op == LP_OP_CONTEXT) ? ran_ctx :
+                  (op == LP_OP_SPECTRUM) ? ran_spec :
+                  (op == LP_OP_ORIENT) ? ran_orient :
+                  (op == LP_OP_ROUTE) ? ran_route :
+                  (op == LP_OP_SCAN) ? ran_scan : 0;
+        fprintf(receipt_out, "{\"event\":\"instruction\",\"pc\":%d,\"opcode\":%d,\"op\":\"%s\",\"execute\":%s}\n",
+                pc, op, spec[op].name, ran ? "true" : "false");
+    }
+}
+
+int lp_internal_step(const InternalFirmware *image,StepState *ss,FILE *receipt_out){
+    for (int pc=image->step_start;pc<image->step_end;pc++) {
+        uint8_t op=image->code[pc].op;
+        int pend=(op==LP_OP_RECOUPLE) ? lp_stage_recouple_pending(ss) : 1;
+        if (!enabled(image,pc,pend,1,receipt_out)) continue;
+        switch (op) {
+        case LP_OP_PROPOSE:  if (!lp_stage_propose(ss)) return 0; break;
+        case LP_OP_STEER:    if (!lp_stage_steer(ss))   return 0; break;
+        case LP_OP_SELECT:   if (!lp_stage_select(ss))  return 0; break;
+        case LP_OP_REALIZE: {
+            int rc=lp_stage_realize(ss);
+            if (rc==0) return 0;
+            if (rc==2) return 1;
+            break;
+        }
+        case LP_OP_RECOUPLE: lp_stage_recouple(ss); break;
+        default: return 0;
+        }
+    }
+    return 1;
+}
+
+int lp_internal_witness(const InternalFirmware *image,WitnessState *ws,int pending,int reachable,FILE *receipt_out){
+    for (int pc=image->step_end;pc<image->count;pc++) {
+        if (image->code[pc].op!=LP_OP_WITNESS) continue;
+        if (!enabled(image,pc,pending,reachable,receipt_out)) return 0;
+        return lp_stage_witness(ws);
+    }
+    return 0;
 }

@@ -133,7 +133,7 @@ static GUnit decode_unit(const GDecodePlan *plan, unsigned depth, const uint8_t 
             else if (n == 4 && !memcmp(name, "apos", 4)) cp = '\'';
             else if (n > 1 && name[0] == '#') {
                 unsigned i = 1, base = 10; cp = 0;
-                if (i < n && name[i] == 'x') { base = 16; i++; }
+                if (i < n && (name[i] == 'x' || name[i] == 'X')) { base = 16; i++; }
                 if (i == n) return g_unit(at, -1);
                 for (; i < n; i++) { int d = hex_digit(name[i]); if (d < 0 || (unsigned)d >= base || cp > (UINT32_MAX - (unsigned)d) / base) return g_unit(at, -1); cp = cp * base + (unsigned)d; }
             }

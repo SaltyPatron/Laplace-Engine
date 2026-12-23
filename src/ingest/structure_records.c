@@ -474,34 +474,50 @@ static int is_blank_line_end(const uint8_t *src, uint32_t cut, uint32_t limit){
     if (!blank) return 0;
     return cut == limit || (src[cut] != '\n' && src[cut] != '\r');
 }
-static int flat_split_kind(const Layout *layout){
+static int is_unescaped_nl(const uint8_t *src, uint32_t nl_pos, uint8_t esc){
+    if (!esc) return 1;
+    uint32_t bs = 0;
+    for (uint32_t p = nl_pos; p > 0 && src[p - 1] == esc; p--) bs++;
+    return (bs & 1u) == 0;
+}
+static int flat_split_kind(const Layout *layout, uint8_t *out_esc){
+    *out_esc = 0;
     if (!layout->g.compiled || layout->g.unresolved) return 0;
     if (layout->g.scope_count || layout->g.has_context) return 0;
     if (layout->g.retain_syntax || layout->nlevels || layout->g.record_name_count) return 0;
-    if (layout->g.quoted || layout->g.escaped) return 0;
+    if (layout->g.quoted) return 0;
     if (layout->g.record_children && layout->g.record_fallback.capture[0]) return 0;
     if (layout->ntier >= 1) {
         const STier *t0 = &layout->tier[0];
-        if (t0->header || t0->skip || t0->continued || t0->quoted || t0->escaped) return 0;
-        if (layout->ntier > 1 && (layout->tier[1].quoted || layout->tier[1].escaped)) return 0;
-        if (t0->seplen == 1 && t0->sep[0] == '\n') return 1;
-        if (t0->seplen == 2 && t0->sep[0] == '\n' && t0->sep[1] == '\n') return 2;
+        if (t0->header || t0->continued || t0->quoted) return 0;
+        if (layout->ntier > 1 && layout->tier[1].quoted) return 0;
+        uint8_t esc = (uint8_t)(layout->g.escaped ? layout->g.escaped :
+            (layout->ntier > 1 && layout->tier[1].escaped ? layout->tier[1].escaped : t0->escaped));
+        if (t0->seplen == 1 && t0->sep[0] == '\n') { *out_esc = esc; return 1; }
+        if (t0->seplen == 2 && t0->sep[0] == '\n' && t0->sep[1] == '\n' && !esc && !t0->skip) return 2;
         return 0;
     }
+    if (layout->g.escaped) return 0;
     if (!strcmp(layout->g.language, "conllu") || !strcmp(layout->g.language, "lp_conllu_records") ||
         !strcmp(layout->g.language, "brown_tagged")) return 2;
     if (!strcmp(layout->g.language, "wndb") || !strcmp(layout->g.language, "unicode_breaks") ||
         !strcmp(layout->g.language, "emoji_palette") || !strcmp(layout->g.language, "lp_bidi_character")) return 1;
     return 0;
 }
-static uint32_t find_safe_window_end(const uint8_t *src, uint32_t length, int split_kind){
+static uint32_t find_safe_window_end(const uint8_t *src, uint32_t length, int split_kind, uint8_t esc){
     if (split_kind == 1) {
-        /* Locate end of last complete line, then step back one line for lookahead. */
+        /* Locate end of last complete unescaped line, then step back one line for lookahead. */
         uint32_t p = length;
-        while (p > 0 && src[p - 1] != '\n') p--;
+        while (p > 0) {
+            if (src[p - 1] == '\n' && is_unescaped_nl(src, p - 1, esc)) break;
+            p--;
+        }
         if (p < 2) return 0;
         uint32_t q = p - 1;
-        while (q > 0 && src[q - 1] != '\n') q--;
+        while (q > 0) {
+            if (src[q - 1] == '\n' && is_unescaped_nl(src, q - 1, esc)) break;
+            q--;
+        }
         return q;
     }
     /* Blank-line delimited records (\n\n or \r\n\r\n): keep final complete record as lookahead. */
@@ -514,12 +530,20 @@ static uint32_t find_safe_window_end(const uint8_t *src, uint32_t length, int sp
     }
     return 0;
 }
-static uint32_t find_next_cut(const uint8_t *src, uint32_t start, uint32_t win_end, uint32_t prev_cut, int split_kind){
+static uint32_t find_next_cut(const uint8_t *src, uint32_t start, uint32_t win_end, uint32_t prev_cut, int split_kind, uint8_t esc){
     if (split_kind == 1) {
-        const uint8_t *nl = memchr(src + start, '\n', (size_t)(win_end - start));
-        if (!nl) return 0;
-        uint32_t cut = (uint32_t)(nl - src) + 1u;
-        return (cut > prev_cut && cut < win_end) ? cut : 0;
+        uint32_t pos = start;
+        while (pos < win_end) {
+            const uint8_t *nl = memchr(src + pos, '\n', (size_t)(win_end - pos));
+            if (!nl) return 0;
+            uint32_t idx = (uint32_t)(nl - src);
+            if (is_unescaped_nl(src, idx, esc)) {
+                uint32_t cut = idx + 1u;
+                return (cut > prev_cut && cut < win_end) ? cut : 0;
+            }
+            pos = idx + 1u;
+        }
+        return 0;
     }
     for (uint32_t p = start < 2 ? 2 : start; p < win_end; p++) {
         if (is_blank_line_end(src, p, win_end) && p > prev_cut) return p;
@@ -549,9 +573,10 @@ static void parse_flat_chunk(const Layout *layout, const uint8_t *source, uint32
 static int records_parallel_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length, int final, uint32_t *out_prefix){
     int max_t = omp_in_parallel() ? omp_get_num_threads() : omp_get_max_threads();
     if (max_t <= 1 || length < (256u << 10) || length > UINT32_MAX) return 0;
-    int split_kind = flat_split_kind(layout);
+    uint8_t esc = 0;
+    int split_kind = flat_split_kind(layout, &esc);
     if (!split_kind) return 0;
-    uint32_t win_end = final ? (uint32_t)length : find_safe_window_end(source, (uint32_t)length, split_kind);
+    uint32_t win_end = final ? (uint32_t)length : find_safe_window_end(source, (uint32_t)length, split_kind, esc);
     if (win_end < (256u << 10)) return 0;
     uint32_t K = (uint32_t)max_t;
     if (K > S_SCOPE_CHUNKS) K = S_SCOPE_CHUNKS;
@@ -562,7 +587,7 @@ static int records_parallel_open(SRecords *records, const Layout *layout, const 
     cuts[nc++] = 0;
     for (uint32_t c = 1; c < K; c++) {
         uint32_t target = (uint32_t)((uint64_t)win_end * c / K);
-        uint32_t cut = find_next_cut(source, target, win_end, cuts[nc - 1], split_kind);
+        uint32_t cut = find_next_cut(source, target, win_end, cuts[nc - 1], split_kind, esc);
         if (cut && cut > cuts[nc - 1] && cut < win_end) cuts[nc++] = cut;
     }
     cuts[nc++] = win_end;

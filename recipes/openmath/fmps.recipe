@@ -9,3 +9,5 @@ relation "formal property" expression
 relation "top operator" head_symbol
 attest row expression
 attest row head_symbol of expression
+mark row math_kind formula
+mark row math_proof openmath_cd

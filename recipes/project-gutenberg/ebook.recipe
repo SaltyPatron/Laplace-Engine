@@ -11,23 +11,15 @@ tier row by \n
 header
 tier field by \t
 
-content title author release_date ebook paragraph
-type language language node
+content title author language paragraph
+omit release_date ebook
 
 thing row paragraph
 thing row title
-thing row literal "Project Gutenberg eBook" ebook
 relation "title" title
 relation "author" author
 relation "language" language
-relation "release date" release_date
-relation "Project Gutenberg eBook" ebook
 
 when paragraph matches ^$
-attest row author language release_date ebook
-always
-
-when paragraph matches .
-attest row title ebook
-attest row author language release_date of title
+attest row author language of title
 always

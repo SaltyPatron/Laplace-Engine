@@ -13,9 +13,17 @@ thing rdf_literal value lang_tag
 thing rdf_literal value datatype
 thing rdf_literal value
 type lang_tag language node
+when subject matches ^http://wordnet-rdf\.princeton\.edu/wn30/
+type subject ili matching ^http://wordnet-rdf\.princeton\.edu/wn30/([0-9]+-[a-z])$ optional
+always
 content *
-# A statement's predicate is an RDF property (rdfs:subClassOf, owl:sameAs, lemon:entry, ...): a relation of the RDF
-# vocabularies the file writes, as written: [subject, property, object] (Laplace-Engine#32). These files write every
-# IRI whole; the resolution of a prefixed name to the IRI it abbreviates is Laplace-Engine#20.
+# A statement's predicate is an RDF property (rdfs:subClassOf, owl:sameAs, lemon:entry, ...): expand Turtle shorthand
+# 'a' and full RDF type IRI to canonical rdf:type (RDF 1.1 Turtle, 2.4) so it never collides with the English word "a".
+when predicate matches ^(a|http://www\.w3\.org/1999/02/22-rdf-syntax-ns#type)$
+relation "rdf:type" predicate
+always
+when predicate is-not a
+when predicate is-not http://www.w3.org/1999/02/22-rdf-syntax-ns#type
 value - predicate
+always
 relate property predicate to object_list

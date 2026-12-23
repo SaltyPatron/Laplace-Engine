@@ -1146,7 +1146,10 @@ static void test_firmware_suite(void){
     InternalFirmware image;
     char error[192];
     assert(!lp_internal_load(CTX[0],&image,error,sizeof error));
-    assert(image.count==LP_INTERNAL_COUNT && image.split>0);
+    assert(image.count==LP_INTERNAL_COUNT && image.split>0 && image.expand_end>=image.split);
+    assert(image.code[0].op==LP_OP_RESOLVE && image.code[1].op==LP_OP_APPLY);
+    assert(image.code[image.count-1].op==LP_OP_WITNESS);
+    assert(image.notation[0]==0 && image.definition[0]==0);
     const char *cases[]={
         "internal 1\nCOUPLE always\nBIND always\nCOVER always\nATTEND always\nCONTEXT unresolved\nWALK unresolved\n",
         "internal 1\nATTEND always\n",
@@ -1157,6 +1160,7 @@ static void test_firmware_suite(void){
         "internal 2\nCOUPLE always\n",
         "internal 1\nUNKNOWN always\n",
         "internal 1\nCOUPLE always\nBIND always\nCOVER always\n",
+        "internal 1\nCOUPLE always\nRESOLVE always\nBIND always\nCOVER always\nATTEND always\n",
         "for pull\ntake segment\n"
     };
     for (size_t i=0;i<sizeof cases/sizeof *cases;i++) {
@@ -1278,7 +1282,9 @@ static void test_astar_heuristic(void){
         lp_id_codepoint((uint32_t)(0x40 + i), &nodes[i].id);
         memcpy(nodes[i].pt, goal_pts[i], sizeof goal_pts[i]);
     }
-    edges[0][deg[0]++] = 1; edges[1][deg[1]++] = 2; edges[2][deg[2]++] = 3;
+    /* Add off-axis decoy branches BEFORE the goal branch so deterministic
+     * insertion-index tie-breaking cannot let uniform-cost search hit the goal
+     * before depth-3 decoys by edge-order coincidence. */
     for (int d = 0; d < 18; d++) {
         int idx = 4 + d;
         lp_id_codepoint((uint32_t)(0x50 + d), &nodes[idx].id);
@@ -1288,6 +1294,7 @@ static void test_astar_heuristic(void){
         if (d < 3) edges[0][deg[0]++] = idx;
         else { int p = 4 + (d - 3) % 12; if (deg[p] < 4) edges[p][deg[p]++] = idx; }
     }
+    edges[0][deg[0]++] = 1; edges[1][deg[1]++] = 2; edges[2][deg[2]++] = 3;
     double cost_u = 0.0, cost_a1 = 0.0, cost_a2 = 0.0;
     lp_id ord_u[22], ord_a1[22], ord_a2[22];
     int n_u = 0, n_a1 = 0, n_a2 = 0;
@@ -1699,6 +1706,7 @@ static void cleanup_test_witnesses(PGconn *pg, const char *const *names, size_t 
         PGresult *q = db_call(pg, LP_SQL_FORGET_WITNESSES, &fa);
         args_free(&fa); PQclear(q);
         db_tx(pg, LP_SQL_TX_COMMIT);
+        db_ddl_end_maintenance(pg);
     }
     free(ids); free(records);
 }

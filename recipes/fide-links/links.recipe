@@ -9,7 +9,7 @@ match *.json
 format json
 
 thing Links literal FIDE FideId
-metadata UpdatedAt CuratedBy
+omit UpdatedAt CuratedBy
 content Notes
 relation "identity link note" Notes
 attest Links Notes

@@ -13,10 +13,8 @@ continued
 
 thing record Subtag
 thing record Tag
-metadata File-Date
+omit File-Date Added Deprecated
 content *
-relation "registry addition date" Added
-relation "registry deprecation date" Deprecated
 # Type and Scope are values of the registry's own lists. RFC 5646:
 #   3.1.3: "The field 'Type' contains the string identifying the record type in which it appears." ("language",
 #          "extlang", "script", "region", "variant", "grandfathered", "redundant")

@@ -8,6 +8,7 @@
 #include "ingest_internal.h"
 #include "zip_input.h"
 #include "chess_cache.h"
+#include "math_cache.h"
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -34,6 +35,7 @@ PGconn *ingest_pg_try(PGconn **slot, const char *conninfo){
 typedef struct {
     const char *conninfo; int threads; Fold *fold; LoadStats *stats;
     uint64_t budget, flushes;
+    int defer_flush;
     Ref *roots; size_t nroots, croots;
     Events events;
     File **complete; size_t ncomplete, ccomplete;
@@ -77,6 +79,11 @@ static void stream_window_root(StreamWindow *window, const Ref *root){
     }
     window->roots[window->nroots++] = *root;
 }
+static int stream_window_over_budget(const StreamWindow *window){
+    uint64_t resident = table_resident_bytes() + window->croots * sizeof *window->roots
+        + window->events.cap * sizeof *window->events.e + window->ccomplete * sizeof *window->complete;
+    return resident >= window->budget;
+}
 static int stream_window_add(StreamWindow *window, File *file){
     if (file->known || file->skipped) return 0;
     fold_events(window->fold, file, 1);
@@ -94,9 +101,8 @@ static int stream_window_add(StreamWindow *window, File *file){
         }
         window->complete[window->ncomplete++] = file;
     }
-    uint64_t resident = table_resident_bytes() + window->croots * sizeof *window->roots
-        + window->events.cap * sizeof *window->events.e + window->ccomplete * sizeof *window->complete;
-    return resident >= window->budget ? stream_window_flush(window) : 0;
+    if (window->defer_flush) return 0;
+    return stream_window_over_budget(window) ? stream_window_flush(window) : 0;
 }
 typedef struct {
     const char *conninfo; int threads, show, loading; File *file; Fold *fold; LoadStats *stats;
@@ -475,7 +481,7 @@ int cmd_ingest(int argc, char **argv){
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
     #define CLOSE_BATCH_PG() do { finish_window(&window); if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
     if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo)) { CLOSE_BATCH_PG(); return 1; }
-    if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);}   /* what of the chess perf-cache it holds: asked once, when chess first wants it */
+    if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);math_cache_database(conninfo,db_recorded);}   /* what of the chess/math perf-caches it holds: asked once, when first wanted */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
     /* What was read of a file is kept for its content; a file read to its end gets its trunk. */
     #define WHOLE(F) do { File *f_ = (F); if (!f_->partial) file_close(f_); } while (0)
@@ -534,13 +540,41 @@ int cmd_ingest(int argc, char **argv){
         }
         int ordered = declares_keys && reads_keys;
         if (ordered) {
-            /* Source-rank declarations must arrive in canonical file order.
-             * Each file's grammar records still run on all worker lanes. */
-            for (int i = a0; i < b0; i++) {
-                if (files[i].known || files[i].skipped) continue;
-                progress_file("file-start", &files[i]);
-                decompose_file(CTX[0], &files[i]); bytes += files[i].bytes; done++;
-                if (!files[i].partial && (files[i].incomplete || files[i].invalid)) { b0 = i + 1; break; }
+            /* Publish source-rank declarations across files first (keys_field_put is
+             * lock-free and canonical-rank ordered by file->order), deferring cross-record
+             * reads until source_drain resolves the full fixed point in parallel. */
+            int active_ord = 0;
+            for (int i = a0; i < b0; i++)
+                if (!files[i].known && !files[i].skipped) active_ord++;
+            if (active_ord >= 16 && threads > 1) {
+                int n_batch = b0 - a0;
+                int *ord_idx = malloc(sizeof(int) * (size_t)n_batch);
+                for (int i = a0; i < b0; i++) ord_idx[i - a0] = i;
+                by_size_of = size; lp_sort(ord_idx, (size_t)n_batch, sizeof(int), by_size);
+                int ord_threads = active_ord < threads ? active_ord : threads;
+                int ord_chunk = active_ord >= ord_threads * 16 ? 4 : 1;
+                say_source_defer_reads(1);
+                #pragma omp parallel for num_threads(ord_threads) schedule(dynamic, ord_chunk)
+                for (int o = 0; o < n_batch; o++) {
+                    int i = ord_idx[o];
+                    if (files[i].known || files[i].skipped) continue;
+                    progress_file("file-start", &files[i]);
+                    decompose_file(CTX[omp_get_thread_num()], &files[i]);
+                }
+                say_source_defer_reads(0);
+                free(ord_idx);
+                for (int i = a0; i < b0; i++) {
+                    if (files[i].known || files[i].skipped) continue;
+                    bytes += files[i].bytes; done++;
+                }
+                if (progress_console()) fprintf(stderr, "\r  %d/%d files  %.1f MB  %.1f MB/s  %'llu nodes   ", done, nfiles, bytes / 1e6, bytes / 1e6 / (now() - t), (unsigned long long)table_count());
+            } else {
+                for (int i = a0; i < b0; i++) {
+                    if (files[i].known || files[i].skipped) continue;
+                    progress_file("file-start", &files[i]);
+                    decompose_file(CTX[0], &files[i]); bytes += files[i].bytes; done++;
+                    if (!files[i].partial && (files[i].incomplete || files[i].invalid)) { b0 = i + 1; break; }
+                }
             }
             t_dec += now() - td;
         } else {
@@ -681,7 +715,17 @@ int cmd_ingest(int argc, char **argv){
         progress_file("progress", &files[a0]);
         for (int i = a0; i < b0; i++) if (files[i].partial) { free(files[i].ev.e); files[i].ev = (Events){0}; }
         td = now(); double database_before = completion.database_seconds;
-        if (say_source_poll(source_file_ready, &completion)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source dependency completion failed"); return 1; }
+        /* Keep the active NODE[] table intact while source_drain invokes
+         * source_file_ready across all already-materialized pending files;
+         * flushing mid-loop via table_handoff() would empty NODE[] before
+         * subsequent files in the same drain fold their claims and roots. */
+        window.defer_flush = 1;
+        int poll_rc = say_source_poll(source_file_ready, &completion);
+        window.defer_flush = 0;
+        if (poll_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source dependency completion failed"); return 1; }
+        if (do_load && stream_window_over_budget(&window) && stream_window_flush(&window)) {
+            CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1;
+        }
         t_dec += now() - td - (completion.database_seconds - database_before);
         {
             uint64_t fail_inc = 0; int fail_inv = 0; int bad_idx = a0;
@@ -721,7 +765,10 @@ int cmd_ingest(int argc, char **argv){
         a0 = b0;
     }
     double source_finish = now(), database_before = completion.database_seconds;
-    if (say_source_end(source_file_ready, &completion)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source finalization failed"); return 1; }
+    window.defer_flush = 1;
+    int end_rc = say_source_end(source_file_ready, &completion);
+    window.defer_flush = 0;
+    if (end_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source finalization failed"); return 1; }
     t_dec += now() - source_finish - (completion.database_seconds - database_before);
     if (do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "final stream window flush failed"); return 1; }
     if (do_load) printf("\n  streaming persistence: %'llu shared working windows, resident budget %'llu bytes\n",

@@ -262,6 +262,7 @@ int  recipe_record_streamable(const Recipe *);
 void attest_input(const Recipe *, File *, const struct SInput *);
 typedef int (*source_file_ready_fn)(void *, File *);
 void say_source_begin(void);
+void say_source_defer_reads(int on);
 int say_source_poll(source_file_ready_fn, void *);
 int say_source_end(source_file_ready_fn, void *);
 int say_has_keys(const Recipe *);

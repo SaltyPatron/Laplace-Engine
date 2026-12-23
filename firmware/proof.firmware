@@ -7,13 +7,7 @@ top always
 order standing
 fact 0.85
 
-role by UPOS
-role 1 NOUN ADJ NUM
-role 0.75 PROPN
-role 0.5 VERB ADV ADP PART
-role 0.25 PRON DET CCONJ PUNCT
-role 0.15 SCONJ
-role 0.10 AUX
+include substrate.firmware
 
 for hop
   # A single edge fixes the depth. Show every eligible claim unless a page is requested.

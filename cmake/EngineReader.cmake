@@ -24,10 +24,10 @@ function(laplace_define_engine_reader engine_src)
     add_library(Laplace::ts_runtime ALIAS ts_runtime)
   endif()
 
-  foreach(f db/read.c db/read_ids.c db/read_text.c db/pg.c db/pg_plan.c db/pg_contract.c db/walk.c
+  foreach(f db/read.c db/read_ids.c db/read_text.c db/pg.c db/pg_plan.c db/pg_contract.c db/pg_ddl.c db/walk.c
             core/traj_field.c
             math/math_cache.c math/proof_search.c
-            chess/chess_rules.c chess/chess_tablebase.c chess/chess_search.c ${LAPLACE_ENGINE_READER_HEADERS})
+            chess/chess_rules.c chess/chess_content.c chess/chess_tablebase.c chess/chess_search.c ${LAPLACE_ENGINE_READER_HEADERS})
     if(NOT EXISTS "${engine_src}/${f}")
       message(FATAL_ERROR "laplace_define_engine_reader: missing ${f} at '${engine_src}'")
     endif()
@@ -41,11 +41,13 @@ function(laplace_define_engine_reader engine_src)
       "${engine_src}/db/pg.c"
       "${engine_src}/db/pg_plan.c"
       "${engine_src}/db/pg_contract.c"
+      "${engine_src}/db/pg_ddl.c"
       "${engine_src}/db/walk.c"
       "${engine_src}/core/traj_field.c"
       "${engine_src}/math/math_cache.c"
       "${engine_src}/math/proof_search.c"
       "${engine_src}/chess/chess_rules.c"
+      "${engine_src}/chess/chess_content.c"
       "${engine_src}/chess/chess_tablebase.c"
       "${engine_src}/chess/chess_search.c")
     set_target_properties(laplace_engine_reader PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME engine_reader)

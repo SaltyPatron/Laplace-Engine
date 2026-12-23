@@ -7,6 +7,5 @@ class UserCuratedResource
 root $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12
 files $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12/lean
 files $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12/preprints
-files $LAPLACE_DATA/OpenAI-Math/erh-2026-12-12/LICENSE
 reads pdf
 after unicode

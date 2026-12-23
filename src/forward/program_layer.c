@@ -32,8 +32,12 @@ static const Cell *gloss_operator(const State *st, const Field *fd, const Cell *
  * Activity origins are accounted for separately. */
 int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
     int best=0,extra=0;
+    Bits spec_union={0};
+    int allow_spec=(st->fw->nspecialize_relation || st->fw->ngeneralize_relation);
     for (int i=0;i<fd->n;i++){
         const Cell *origin=fd->c+i;
+        if (allow_spec && origin->spec_conf>0.0)
+            bit_union(st->pool,&spec_union,&origin->spec_support);
         if (!(origin->lexical_conf>0.0)) continue;
         int n=bit_count_and(&origin->lexical_support,&anchors);
         if (n>best) best=n;
@@ -44,7 +48,9 @@ int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
         int n=bit_count_and(&op->lexical_support,&anchors);
         if (n>extra) extra=n;
     }
-    return best>INT_MAX-extra ? INT_MAX : best+extra;
+    int direct=best>INT_MAX-extra ? INT_MAX : best+extra;
+    int spec_n=allow_spec ? bit_count_and(&spec_union,&anchors) : 0;
+    return spec_n>direct ? spec_n : direct;
 }
 
 /* Join the prompt's witnessed sense to an independently attested
@@ -83,6 +89,7 @@ static void project_evidence(const State *st, const Field *fd, Cell *value, cons
     value->evidence_predicate = 0;
     value->lateral_hop = 0;
     value->onward=ROUTE_OPEN;
+    if (origin->inlang) value->inlang = 1;
     bit_union(st->pool, &value->direct_support, &support);
     bit_union(st->pool, &value->support, &support);
 }
@@ -133,6 +140,24 @@ static int by_force_layer(const void *a, const void *b){
     if (wx != wy) return wx > wy ? -1 : 1;
     if (x->force != y->force) return x->force > y->force ? -1 : 1;
     return memcmp(&x->id, &y->id, 16);
+}
+
+void lp_layer_sort_cells(const State *st, const Field *fd, const Cell **sorted){
+    memset(&LAYER_ANCHORS, 0, sizeof LAYER_ANCHORS);
+    double mean_r = lp_mean_composed_role(st);
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i] || !bit_test(&st->open, i)) continue;
+        if (lp_is_anchor_occ(st, i, mean_r)) bit_set(st->pool, &LAYER_ANCHORS, i);
+    }
+    if (!bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS)) {
+        for (int i = 0; i < st->nocc; i++) {
+            if (st->composed[i] && bit_test(&st->open, i))
+                bit_set(st->pool, &LAYER_ANCHORS, i);
+        }
+    }
+    LAYER_ST = st;
+    for (int i = 0; i < fd->n; i++) sorted[i] = &fd->c[i];
+    lp_sort(sorted, (size_t)fd->n, sizeof(const Cell *), by_force_layer);
 }
 
 typedef struct {
@@ -201,6 +226,8 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
 enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS };
 static int operand_read(const State *st,const Cell *x){
     if (!st->predicate_ends || x->lexical_conf>0 || x->activity_origin ||
+        ((st->fw->nspecialize_relation || st->fw->ngeneralize_relation) && x->spec_conf>0.0 &&
+         bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2) ||
         lp_idmap_find(st->witness_positions,&x->id)>=0) return ALL_ENDPOINTS;
     /* Shared support nominates a possible description. It cannot bind the
      * same positions to every unrelated neighbour of that description. */
@@ -258,39 +285,76 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
     return wave;
 }
 
-int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
+static int is_gloss_reading_cell_id(const State *st, const lp_id *id){
+    for (int j = 0; j < st->fw->ngloss_reading; j++) {
+        if (lp_id_eq(id, &st->fw->gloss_reading_id[j])) return 1;
+    }
+    return 0;
+}
+
+int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *heads_out, const Bits *target_occ){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
     memset(&LAYER_ANCHORS, 0, sizeof LAYER_ANCHORS);
-    double mean_r = lp_mean_composed_role(st);
-    for (int i = 0; i < st->nocc; i++) {
-        if (!st->composed[i] || !bit_test(&st->open, i)) continue;
-        if (lp_is_anchor_occ(st, i, mean_r))
-            bit_set(st->pool, &LAYER_ANCHORS, i);
+    int use_slice = 0;
+    if (target_occ && bit_any(target_occ)) {
+        LAYER_ANCHORS = *target_occ;
+        bit_intersect(st->pool, &LAYER_ANCHORS, &st->open);
+        use_slice = bit_any(&LAYER_ANCHORS);
     }
-    if (!bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS)) {
+    if (!use_slice) {
+        double mean_r = lp_mean_composed_role(st);
         for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && bit_test(&st->open, i))
+            if (!st->composed[i] || !bit_test(&st->open, i)) continue;
+            if (lp_is_anchor_occ(st, i, mean_r))
                 bit_set(st->pool, &LAYER_ANCHORS, i);
         }
+        if (!bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS)) {
+            for (int i = 0; i < st->nocc; i++) {
+                if (st->composed[i] && bit_test(&st->open, i))
+                    bit_set(st->pool, &LAYER_ANCHORS, i);
+            }
+        }
     }
+    int multi_anchor = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS) >= 2;
+    int can_spec = multi_anchor && (fw->nspecialize_relation || fw->ngeneralize_relation);
     Cell **c = malloc(sizeof(Cell *) * (size_t)(fd->n ? fd->n : 1));
-    int m = 0, navigation_only=0;
-    for (int z = 0; z < fd->n; z++) {
-        Cell *x = &fd->c[z];
-        if (x->layer != round - 1 || x->onward==ROUTE_PROPERTY || x->hub || x->lateral_hop || !(x->force > 0) ||
-            (!x->segment && x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
-            (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
-             (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
-        if (lp_prompt_first(st,&x->id)>=0 || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
-            (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
-        if (operand_read(st,x)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
-        c[m++] = x;
+    int m = 0, navigation_only = 0, sliced_out = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int enforce_slice = (pass == 0 && use_slice);
+        m = 0; navigation_only = 0; sliced_out = 0;
+        for (int z = 0; z < fd->n; z++) {
+            Cell *x = &fd->c[z];
+            int is_spec_operand = (can_spec && round <= 2 && x->spec_conf > 0.0 &&
+                                   bit_count_and(&x->spec_support, &LAYER_ANCHORS) > 0 &&
+                                   is_highway_concept_id(hw, st, &x->id));
+            if (x->layer != round - 1 || x->onward==ROUTE_PROPERTY || x->hub ||
+                (x->lateral_hop && !is_spec_operand) || !(x->force > 0) ||
+                (!x->segment && x->traj_votes > 0 && !x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
+                (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
+                 (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
+            if (lp_prompt_first(st,&x->id)>=0 || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
+                (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
+            if (enforce_slice) {
+                int touches_slice = bit_count_and(&x->support, &LAYER_ANCHORS) > 0 ||
+                                    bit_count_and(&x->neg_support, &LAYER_ANCHORS) > 0 ||
+                                    bit_count_and(&x->direct_support, &LAYER_ANCHORS) > 0 ||
+                                    bit_count_and(&x->lexical_support, &LAYER_ANCHORS) > 0 ||
+                                    (is_spec_operand && bit_count_and(&x->spec_support, &LAYER_ANCHORS) > 0) ||
+                                    is_gloss_reading_cell_id(st, &x->id) ||
+                                    (st->predicate_ends && lp_idmap_find(st->predicate_ends, &x->id) >= 0 &&
+                                     bit_count_and(&x->support, &st->open) >= 2);
+                if (!touches_slice) { sliced_out++; continue; }
+            }
+            if (operand_read(st,x)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
+            c[m++] = x;
+        }
+        if (m > 0 || !enforce_slice) break;
     }
     if (lp_program_cli_times && st->trace_out)
-        fprintf(st->trace_out,"[TIME] layer[%d] evidence_index=%s operands=%d navigation_only=%d\n",
-                round,st->predicate_ends?"complete":"unrestricted",m,navigation_only);
+        fprintf(st->trace_out,"[TIME] layer[%d] evidence_index=%s operands=%d navigation_only=%d sliced_out=%d\n",
+                round,st->predicate_ends?"complete":"unrestricted",m,navigation_only,sliced_out);
     if (!m) { free(c); return 0; }
     LAYER_ST = st;
     lp_sort(c, (size_t)m, sizeof(Cell *), by_force_layer);
@@ -310,6 +374,9 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     lp_rating *cr = malloc(sizeof(lp_rating) * (size_t)m);
     lp_id *ccid_snap = malloc(sizeof(lp_id) * (size_t)m);
     uint8_t *chas_r = malloc((size_t)m);
+    Bits *spec_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
+    double *spec_c = calloc((size_t)(m ? m : 1), sizeof(double));
+    uint8_t *spec_only = calloc((size_t)(m ? m : 1), 1);
     int *partial=lp_zalloc((size_t)m*2*sizeof *partial);
     for (int i = 0; i < m; i++) {
         partial[2*i]=operand_read(st,c[i]);
@@ -319,6 +386,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         cbridge[i] = c[i]->bridge ? 1 : 0;
         cseg[i] = (c[i]->segment && !c[i]->has_r && !c[i]->routes[R_CLAIM] && !c[i]->routes[R_LAYER] && !c[i]->routes[R_SCAN]) ? 1 : 0;
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
+        spec_sup[i] = c[i]->spec_support; spec_c[i] = c[i]->spec_conf; spec_only[i] = c[i]->lateral_hop ? 1 : 0;
     }
     free(c);
     EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
@@ -345,7 +413,6 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
     EndpointBatch batch=project_endpoints(st,keys,m,h,nh,NULL,fw->breadth,"layer");
     walk_seed_batch(st,keys,m,h,nh,partial,&batch);
     lp_free(partial);
-    lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     double *role_mul = malloc(sizeof(double) * (size_t)m);
     for (int i = 0; i < m; i++) role_mul[i] = 0.0;
     for (int r = 0; r < nh; r++) {
@@ -360,13 +427,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
                         role_mul[s] = fw->role[ri];
                 }
             }
-            continue;
         }
-        lp_id rel_k = rn.relation;
-        uint8_t sr_key[20];
-        memcpy(sr_key, &s, 4);
-        memcpy(sr_key + 4, rel_k.b, 16);
-        (*(int *)lp_strmap_get(rel_deg, sr_key, 20, NULL))++;
     }
     for (int i = 0; i < m; i++) if (role_mul[i] > 0.0) fo[i] *= role_mul[i];
     free(role_mul);
@@ -399,11 +460,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
             if (claim_foreign && !claim_inlang) continue;
         }
         lp_id rel = rn.n >= 3 ? rn.relation : keys[s];
-        uint8_t sr_key[20];
-        memcpy(sr_key, &s, 4);
-        memcpy(sr_key + 4, rel.b, 16);
-        const int *pdeg = lp_strmap_lookup(rel_deg, sr_key, 20);
-        int rdeg = (pdeg && *pdeg > 0) ? *pdeg : 1;
+        int rdeg = (rn.n >= 3 && rn.rel_deg > 0) ? (int)rn.rel_deg : 1;
         int flip = fw->nnegate_relation && lp_path_middle_any(path,fw->id.negate_relation,fw->nnegate_relation);
         double lat_mul = is_lateral_hop_rel(st, &rel) ? fw->lambda : 1.0;
         double edge_c = batch.rows[r].confidence;
@@ -413,8 +470,57 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int has_pred_occ = lp_match_predicate_runs(st, tuple_packed(path), &pred_sup, &pred_nsup, &src_fo);
         double sw = batch.rows[r].weight;
         double conf = lp_cond_series(lp_cond_series(edge_c, sw), lp_cond_series(lat_mul, src_fo)) / (double)rdeg;
+        int is_spec_edge = (can_spec && rn.n == 3 && !flip && h[r].matches > 0 &&
+                            h[r].r.rating > LP_GLICKO_RATING && sw > 0 &&
+                            spec_c[s] > 0.0 && is_highway_concept_id(hw, st, &rn.to) &&
+                            ((other == 2 && is_specialize_rel(st, &rel)) ||
+                             (other == 0 && is_generalize_rel(st, &rel))));
+        if (spec_only[s] && !is_spec_edge) continue;
         int before = fd->n; Cell *x = cell(fd, &rn.to);
         int is_new = (fd->n > before);
+        int spec_converged = 0;
+        if (is_spec_edge) {
+            Bits pspec = spec_sup[s];
+            bit_intersect(st->pool, &pspec, &LAYER_ANCHORS);
+            if (bit_any(&pspec)) {
+                int prev_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
+                double edge_sc = lp_cond_series(spec_c[s], lp_cond_series(edge_c, sw));
+                bit_union(st->pool, &x->spec_support, &pspec);
+                int new_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
+                if (new_sp > prev_sp) {
+                    x->spec_conf = (prev_sp > 0 && x->spec_conf > 0.0)
+                        ? lp_cond_series(x->spec_conf, edge_sc) : edge_sc;
+                    x->spec_claim = h[r].entity;
+                    if (!is_new && x->layer < round) { x->layer = round; fresh_n++; }
+                } else {
+                    x->spec_conf = lp_cond_parallel(x->spec_conf, edge_sc);
+                }
+                if (new_sp >= 2 && x->spec_conf > 0.0) {
+                    spec_converged = 1;
+                    int cur_lc = bit_count_and(&x->lexical_support, &LAYER_ANCHORS);
+                    if (new_sp > cur_lc || (new_sp == cur_lc && x->spec_conf > x->lexical_conf)) {
+                        x->lexical_support = x->spec_support;
+                        x->lexical_conf = x->spec_conf;
+                        x->origin_claim = h[r].entity;
+                        x->origin_sense = (lp_id){{0}};
+                    }
+                    x->lateral_hop = 0;
+                    x->onward = ROUTE_OPEN;
+                    bit_union(st->pool, &x->direct_support, &x->spec_support);
+                    bit_union(st->pool, &x->support, &x->spec_support);
+                    if (!x->has_r || new_sp > prev_sp || x->spec_conf > x->chain_conf) {
+                        x->r = h[r].r; x->has_r = 1; x->via = keys[s]; x->rel = rel; x->claim_id = h[r].entity;
+                    }
+                    if (x->spec_conf > x->chain_conf) x->chain_conf = x->spec_conf;
+                }
+            }
+            if (spec_only[s]) {
+                if (is_new) { x->layer = round; x->lateral_hop = spec_converged ? 0 : 1; fresh_n++; }
+                x->force = lp_cond_parallel(x->force, conf);
+                x->routes[R_LAYER]++;
+                continue;
+            }
+        }
         int first_claim = (!x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN] && !x->routes[R_DISCOURSE]);
         int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
         int is_gloss_subj = (rn.n >= 3 && other == 0 && is_gloss_rel(st, &rel));
@@ -458,7 +564,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         int nary_sibling_spray = (rn.n >= 4 && (other!=0) && !lp_id_eq(&rn.relation, &vias[s]));
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
-        int edge_lat = lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0);
+        int edge_lat = spec_converged ? 0 : (lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0));
         int was_property=x->onward==ROUTE_PROPERTY;
         lp_note_onward(x,edge_lat,rn.property);
         note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
@@ -614,6 +720,7 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         lp_idmap *concepts=lp_idmap_new();
         for (int i = 0; i < m; i++) {
             if (lat[i] || !is_highway_concept_id(hw, st, &keys[i])) continue;
+            if (use_slice && !bit_count_and(&sup[i], &LAYER_ANCHORS) && !bit_count_and(&dsup[i], &LAYER_ANCHORS)) continue;
             bool fresh; lp_idmap_put(concepts,&keys[i],&fresh);
             if (!fresh) continue;
             ckeys[nc] = keys[i]; csup[nc] = sup[i]; cdsup[nc] = dsup[i];
@@ -780,9 +887,13 @@ int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
         lp_idmap_free(concepts);
         free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(ccid); free(cchr);
     }
-    lp_strmap_free(rel_deg);
+    free(spec_sup); free(spec_c); free(spec_only);
     free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r);
     return fresh_n;
+}
+
+int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out){
+    return lp_program_layer_round_sliced(st, fd, round, heads_out, NULL);
 }
 
 void heads_say(State *st, lp_idmap *hm, const char *label){
@@ -808,354 +919,3 @@ void heads_say(State *st, lp_idmap *hm, const char *label){
     fprintf(st->trace_out,"\n"); free(ord);
 }
 
-typedef struct { State *st; const lp_id *word; int last_hold, last_n; } ForkCtx;
-/* Structural arity is independent of the number of candidate branches. */
-static size_t fork_parts(Reader *reader,const lp_id *id,Ids *scratch){
-    size_t n=reader_parts(reader,id,NULL,0);
-    if (!n) return 0;
-    lp_vec_reserve(scratch,n);
-    return reader_parts(reader,id,scratch->v,n);
-}
-static int fork_choice(void *vc, const Claim *cl, int n){
-    ForkCtx *fc = vc; State *st = fc->st; const Firmware *fw = st->fw;
-    lp_id *ends = malloc(sizeof(lp_id) * (size_t)n);
-    for (int k = 0; k < n; k++) ends[k] = cl[k].part[cl[k].np - 1];
-    lp_idmap **rec = calloc((size_t)n, sizeof *rec);
-    for (int k = 0; k < n; k++) { bool f; rec[k] = lp_idmap_new(); lp_idmap_put(rec[k], &ends[k], &f); }
-    Ids keys={0}, scratch={0}; lp_vec(int) branch={0};
-    reader_prefetch_direct(st->rd,ends,(size_t)n);
-    for (int k=0;k<n;k++) { lp_push(&keys,ends[k]); lp_push(&branch,k); }
-    for (int k=0;k<n;k++) {
-        size_t np=fork_parts(st->rd,&ends[k],&scratch);
-        for (size_t v=0;v<np;v++) {
-            lp_id child=scratch.v[v];
-            if (lp_tier0_codepoint(T0,&child)>=0 || lp_id_eq(&child,fc->word) || table_find(&child)) continue;
-            bool fresh; lp_idmap_put(rec[k],&child,&fresh);
-            if (fresh) { lp_push(&keys,child); lp_push(&branch,k); }
-        }
-    }
-    Ids rv = { 0 };
-    for (size_t at=0;at<keys.n;) {
-        size_t len=keys.n-at; if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
-        int m1=0;
-        Hold *c1=holds_capped_scoped(st->pg,keys.v+at,(int)len,-1,0,1,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,NULL,&m1);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)m1;
-        for (int r=0;r<m1;r++) {
-            int src=c1[r].src;
-            if (src<0 || (size_t)src>=len || !c1[r].claim) continue;
-            size_t pos=at+(size_t)src;
-            path_into(&rv,lp_path_of(c1[r].path,(size_t)c1[r].path_len));
-            int other=lp_tuple_other(rv.v,rv.n,&keys.v[pos]);
-            if (other>=0) lp_idmap_put(rec[branch.v[pos]],&rv.v[other],NULL);
-        }
-        holds_free(c1,m1); at+=len;
-    }
-    lp_vec_free(&rv);
-    /* Each identity is expanded at most once per branch. Prefetch the
-     * whole next level, including branches with repeated descendants. */
-    size_t *done=calloc((size_t)n,sizeof *done);
-    for (;;) {
-        keys.n=0;
-        for (int k=0;k<n;k++) for (size_t i=done[k];i<lp_idmap_count(rec[k]);i++)
-            lp_push(&keys,*lp_idmap_key(rec[k],i));
-        if (!keys.n) break;
-        reader_prefetch_direct(st->rd,keys.v,keys.n);
-        for (int k=0;k<n;k++) {
-            size_t end=lp_idmap_count(rec[k]);
-            for (size_t i=done[k];i<end;i++) {
-                lp_id id=*lp_idmap_key(rec[k],i);
-                size_t np=fork_parts(st->rd,&id,&scratch);
-                for (size_t v=0;v<np;v++) if (lp_tier0_codepoint(T0,&scratch.v[v])<0)
-                    lp_idmap_put(rec[k],&scratch.v[v],NULL);
-            }
-            done[k]=end;
-        }
-    }
-    free(done);
-
-    /* RESOLVE supplies full frequencies or fails the turn. No composed keys
-     * means no frequency evidence. This comparison uses postings and
-     * claim walks only, never the size of the structural context map. */
-    double *hold = calloc((size_t)n, sizeof(double)), *walks = calloc((size_t)n, sizeof(double)), *score = calloc((size_t)n, sizeof(double));
-    for (int k = 0; k < n; k++) {
-        size_t cnt = lp_idmap_count(rec[k]); double norm = sqrt((double)(cnt ? cnt : 1));
-        for (int j = 0; j < st->npos; j++) {
-            if (!st->composed[j] || st->oov_occ[j] || st->role[j] <= 0.0 || lp_id_eq(&st->occ[j], fc->word)) continue;
-            if (lp_prompt_first(st,&st->occ[j])!=j) continue;
-            double info = st->df_ready ? log((1.0 + st->df_max) / (1.0 + st->df[j])) : 0.0;
-            if (info > 0.0 && lp_idmap_find(rec[k], &st->occ[j]) >= 0) hold[k] += st->role[j] * info;
-            for (size_t i = 0; i < cnt; i++) walks[k] += st->role[j] * visits(st, lp_idmap_key(rec[k], i), j);
-        }
-        hold[k] /= norm; walks[k] /= norm;
-        int rank = cl[k].position > 0 ? cl[k].position : k + 1;
-        score[k] = -log((double)rank) + hold[k];
-    }
-
-    double *prev = calloc((size_t)n, sizeof(double)); double ptotal = 0.0;
-    if (st->lexical.has_usage) {
-        int64_t *uses = calloc((size_t)n, sizeof(int64_t));
-        if (n && require_probes(st,1)) {
-            standings_of_ids(st->pg, ends, n, st->witness_scope, st->nwitness_scope, st->witness_scoped, NULL, uses, NULL);
-            st->trips++;
-            st->work.db_probes++;
-        }
-        for (int branch = 0; branch < n; branch++) { prev[branch] = (double)uses[branch]; ptotal += prev[branch]; }
-        free(uses);
-    } else if (fw->prevalence[0]) {
-        keys.n=branch.n=0;
-        for (int k=0;k<n;k++) {
-            size_t np=fork_parts(st->rd,&ends[k],&scratch);
-            for (size_t v=0;v<np;v++) {
-                lp_id child=scratch.v[v];
-                if (lp_id_eq(&child,fc->word) || lp_tier0_codepoint(T0,&child)>=0) continue;
-                lp_push(&keys,child); lp_push(&branch,k);
-            }
-        }
-        Ids pv={0};
-        for (size_t at=0;at<keys.n;) {
-            size_t len=keys.n-at; if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
-            int n2=0;
-            Hold *h2=holds_both_scoped(st->pg,keys.v+at,(int)len,fc->word,
-                st->witness_scope,st->nwitness_scope,st->witness_scoped,&n2);
-            st->trips++;
-            for (int r=0;r<n2;r++) {
-                int src=h2[r].src;
-                if (src<0 || (size_t)src>=len || !h2[r].claim || !h2[r].stood) continue;
-                size_t pos=at+(size_t)src;
-                path_into(&pv,lp_path_of(h2[r].path,(size_t)h2[r].path_len));
-                if (pv.n!=(fw->prevalence_pair?2:3) || !lp_id_eq(&pv.v[0],fc->word) ||
-                    (!fw->prevalence_pair && !lp_id_eq(&pv.v[1],&fw->id.prevalence)) ||
-                    !lp_id_eq(&pv.v[pv.n-1],&keys.v[pos])) continue;
-                prev[branch.v[pos]]+=(double)h2[r].matches; ptotal+=(double)h2[r].matches;
-            }
-            holds_free(h2,n2); at+=len;
-        }
-        lp_vec_free(&pv);
-    }
-    if (ptotal > 0.0) for (int k = 0; k < n; k++) score[k] = log((1.0 + prev[k]) / (1.0 + ptotal)) + hold[k];
-
-    double *inlang = calloc((size_t)n, sizeof(double));
-    if (st->nlang) {
-        Ids sub={0};
-        keys.n=branch.n=0;
-        for (int k=0;k<n;k++) {
-            size_t np=fork_parts(st->rd,&ends[k],&scratch);
-            for (size_t v=0;v<np;v++) if (lp_tier0_codepoint(T0,&scratch.v[v])<0) {
-                lp_push(&keys,scratch.v[v]); lp_push(&branch,k);
-            }
-        }
-        reader_prefetch_direct(st->rd,keys.v,keys.n);
-        size_t words=0;
-        for (size_t i=0;i<keys.n;i++) {
-            size_t ns=fork_parts(st->rd,&keys.v[i],&sub), atoms=0;
-            while (atoms<ns && lp_tier0_codepoint(T0,&sub.v[atoms])>=0) atoms++;
-            if (!ns || atoms!=ns) continue;
-            keys.v[words]=keys.v[i]; branch.v[words++]=branch.v[i];
-        }
-        lp_vec_free(&sub);
-        size_t *known=calloc((size_t)n,sizeof *known);
-        for (size_t at=0;at<words;) {
-            size_t len=words-at; if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
-            WordLanguage *flags=calloc(len,sizeof *flags);
-            word_languages(st,keys.v+at,(int)len,flags);
-            for (size_t i=0;i<len;i++) if (flags[i].known) {
-                int k=branch.v[at+i];
-                known[k]++; inlang[k]+=flags[i].matches;
-            }
-            free(flags); at+=len;
-        }
-        for (int k=0;k<n;k++) if (known[k]) inlang[k]/=(double)known[k];
-        free(known);
-    }
-    lp_vec_free(&keys); lp_vec_free(&branch); lp_vec_free(&scratch);
-
-    int best = 0;
-    for (int k = 1; k < n; k++) {
-        double tol = fw->sure * sqrt((walks[k] + walks[best]) / 4.0);
-        if (inlang[k] > inlang[best] || (inlang[k] == inlang[best] && (score[k] > score[best] || (score[k] == score[best] && walks[k] > walks[best] + tol))))
-            best = k;
-    }
-    int told = 0;
-    for (int k = 0; k < n; k++) {
-        if (k != best && (inlang[best] > inlang[k] || (inlang[best] == inlang[k] && (score[best] > score[k] || walks[best] > walks[k] + fw->sure * sqrt((walks[k] + walks[best]) / 4.0)))))
-            told++;
-    }
-    int pick = told == n - 1 ? best : -1;
-    fc->last_hold = (int)(hold[best] * 1000 + 0.5); fc->last_n = n;
-    for (int k = 0; k < n; k++) lp_idmap_free(rec[k]);
-    free(rec); free(ends); free(hold); free(walks); free(score); free(inlang); free(prev);
-    return pick;
-}
-
-int chain_from(State *st, const lp_id *word, const lp_id *reading, lp_id *answer, ClaimStanding *last){
-    int alt; ForkCtx fc = { st, word, 0, 0 };
-    int steps = chain_follow(st->pg, st->rd, (Firmware *)st->fw, word, reading, NULL, fork_choice, &fc, answer, last, &alt);
-    return alt >= 0 && steps > 0;
-}
-
-void lp_spectral_field_free(SpectralField *sf){
-    if (!sf) return;
-    lp_idmap_free(sf->idx_of);
-    lp_free(sf->Y);
-    memset(sf, 0, sizeof *sf);
-}
-
-void lp_spectral_field_build(State *st, const Field *fd){
-    if (!st) return;
-    lp_spectral_field_free(&st->spectral);
-    if (!fd || fd->n <= 0) return;
-
-    const Firmware *fw = st->fw;
-    const lp_highway *hw = lp_highway_map(NULL);
-    if (!fw) { st->spectral_error=-1; return; }
-    lp_idmap *raw_map=lp_idmap_sized(sizeof(double));
-
-    for (int j = 0; j < st->nocc; j++) {
-        if (!st->composed[j] || !(st->role[j] > 0.0)) continue;
-        if (!bit_test(&st->open, j)) continue;
-        bool fresh = false;
-        double *mass=lp_idmap_get(raw_map,&st->occ[j],&fresh);
-        *mass=fresh ? st->role[j] : lp_cond_parallel(*mass,st->role[j]);
-    }
-
-    if (fd->n > 0) {
-        memset(&LAYER_ANCHORS, 0, sizeof LAYER_ANCHORS);
-        double mean_r = lp_mean_composed_role(st);
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i] || !bit_test(&st->open, i)) continue;
-            if (lp_is_anchor_occ(st, i, mean_r)) bit_set(st->pool, &LAYER_ANCHORS, i);
-        }
-        if (!bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS)) {
-            for (int i = 0; i < st->nocc; i++) {
-                if (st->composed[i] && bit_test(&st->open, i))
-                    bit_set(st->pool, &LAYER_ANCHORS, i);
-            }
-        }
-        LAYER_ST = st;
-        const Cell **sorted = lp_alloc(sizeof *sorted * (size_t)fd->n);
-        for (int i = 0; i < fd->n; i++) sorted[i] = &fd->c[i];
-        lp_sort(sorted, (size_t)fd->n, sizeof(const Cell *), by_force_layer);
-        for (int i = 0; i < fd->n; i++) {
-            const Cell *x = sorted[i];
-            if (x->hub || !(x->force > 0.0)) continue;
-            if (lp_id_eq(&x->id, &st->prompt) || lp_id_eq(&x->id, &st->handle)) continue;
-            if (st->nocc > 1 && lp_tier0_codepoint(T0, &x->id) >= 0) continue;
-            lp_idmap_put(raw_map,&x->id,NULL);
-        }
-        lp_free(sorted);
-    }
-
-    if (lp_idmap_count(raw_map)>INT_MAX) { lp_idmap_free(raw_map); st->spectral_error=-2; return; }
-    int nr=(int)lp_idmap_count(raw_map);
-    if (nr<3) { lp_idmap_free(raw_map); return; }
-    const lp_id *raw_nodes=lp_idmap_keys(raw_map);
-    lp_strmap *pairs=lp_strmap_sized(sizeof(double));
-    double hop_keep=lp_clamp01(1.0-fw->lambda);
-    double lam=lp_clamp01(fw->lambda);
-
-    for (int r = 0; r < nr; r++) {
-        const Cell *x = cell_find(fd, &raw_nodes[r]);
-        if (x) {
-            int64_t iv = lp_idmap_find(raw_map, &x->via);
-            if (iv >= 0 && iv < nr && (int)iv != r) {
-                double edge_g = x->chain_conf > 0.0 ? x->chain_conf : (x->has_r && fw ? lp_confidence(&x->r, fw->k) : x->force);
-                if (x->lateral_hop) edge_g = lp_cond_series(edge_g, lam);
-                lp_spectral_edge(pairs,r,(int)iv,edge_g);
-            } else if (!lp_id_eq(&x->via, &(lp_id){{0}})) {
-                const Cell *vx = cell_find(fd, &x->via);
-                if (vx) {
-                    int64_t iv2 = lp_idmap_find(raw_map, &vx->via);
-                    if (iv2 >= 0 && iv2 < nr && (int)iv2 != r) {
-                        double g1 = vx->chain_conf > 0.0 ? vx->chain_conf : vx->force;
-                        double g2 = x->chain_conf > 0.0 ? x->chain_conf : x->force;
-                        double g = lp_cond_series(g1, g2);
-                        if (x->lateral_hop || vx->lateral_hop) g = lp_cond_series(g, lam);
-                        lp_spectral_edge(pairs,r,(int)iv2,g);
-                    }
-                }
-            }
-            for (int j = 0; j < st->nocc; j++) {
-                if (!st->composed[j] || !bit_test(&st->open, j)) continue;
-                int64_t ij = lp_idmap_find(raw_map, &st->occ[j]);
-                if (ij < 0 || ij >= nr || (int)ij == r) continue;
-                int has_dir = bit_test(&x->direct_support, j) != 0;
-                int has_sup = bit_test(&x->support, j) != 0;
-                if (has_dir || has_sup) {
-                    double g = lp_cond_series(st->role[j], x->force);
-                    if (!has_dir || x->lateral_hop) g = lp_cond_series(g, lam);
-                    lp_spectral_edge(pairs,r,(int)ij,g);
-                }
-            }
-        }
-        for (int j = 0; j < st->nocc; j++) {
-            if (!st->composed[j] || !bit_test(&st->open, j)) continue;
-            int64_t ij = lp_idmap_find(raw_map, &st->occ[j]);
-            if (ij < 0 || ij >= nr || (int)ij == r) continue;
-            if (fw && fw->walks > 0 && fw->steps > 0) {
-                int v = visits(st, &raw_nodes[r], j);
-                if (v > 0) {
-                    double gw = lp_cond_series(st->role[j], (double)v / (double)(fw->walks * fw->steps));
-                    lp_spectral_edge(pairs,r,(int)ij,gw);
-                }
-            }
-            if (st->ctx_n[j] > 0) {
-                int b = beside(st, j, &raw_nodes[r]);
-                if (b >= 2) {
-                    double gb = lp_cond_series(st->role[j], (double)b / (double)st->ctx_n[j]);
-                    lp_spectral_edge(pairs,r,(int)ij,gb);
-                }
-            }
-        }
-        int list; uint32_t slot;
-        if (lp_reading_of(hw,&raw_nodes[r],&list,&slot)) {
-            for (size_t b = 0; b < hw->nlists; b++) {
-                if (b == (size_t)list) continue;
-                int b_bank = 0;
-                for (size_t bk = 0; bk < hw->nbanks; bk++) b_bank |= (hw->bank[bk].list == &hw->list[b]);
-                if (b_bank) continue;
-                const lp_edge *edges = NULL;
-                size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
-                for (size_t e = 0; e < ne; e++) {
-                    const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[e].to);
-                    if (!rec) continue;
-                    int64_t it = lp_idmap_find(raw_map, &rec->id);
-                    if (it < 0 || it >= nr || (int)it == r) continue;
-                    lp_spectral_edge(pairs,r,(int)it,hop_keep);
-                }
-            }
-        }
-    }
-
-    lp_spectral_solve(st,raw_map,pairs);
-}
-
-double lp_spectral_commute_cond(const SpectralField *sf, const lp_id *a, const lp_id *b){
-    if (!sf || !sf->ready || !a || !b) return 0.0;
-    if (lp_id_eq(a, b)) return 1.0;
-    int64_t ia = lp_idmap_find(sf->idx_of, a), ib = lp_idmap_find(sf->idx_of, b);
-    if (ia < 0 || ib < 0 || ia >= sf->n || ib >= sf->n) return 0.0;
-    /* The projection estimates resistance within a component. Connectivity
-     * itself is exact, even when the projection omits null modes. */
-    if (*lp_idmap_value(sf->idx_of,(size_t)ia) != *lp_idmap_value(sf->idx_of,(size_t)ib) || sf->fiedler_mode<0) return 0.0;
-    double r_eff = 0.0; int used = 0;
-    for (int m = sf->fiedler_mode; m < sf->k; m++) {
-        double d = sf->Y[(size_t)ia * (size_t)sf->k + (size_t)m] - sf->Y[(size_t)ib * (size_t)sf->k + (size_t)m];
-        double d2 = d * d;
-        r_eff += d2 / sf->lambda[m];
-        used++;
-    }
-    if (!used || !isfinite(r_eff)) return 0.0;
-    return 1.0 / (1.0 + r_eff);
-}
-
-double lp_spectral_basin_align(const SpectralField *sf, const lp_id *id){
-    if (!sf || !sf->ready || !id || sf->k < 1 || sf->fiedler_mode < 0 || sf->fiedler_mode >= sf->k) return 1.0;
-    if (sf->basin_pos > 0.0 && sf->basin_neg > 0.0) return 1.0;
-    if (!(sf->basin_pos > 0.0) && !(sf->basin_neg > 0.0)) return 1.0;
-    int64_t ix = lp_idmap_find(sf->idx_of, id);
-    if (ix < 0 || ix >= sf->n) return 1.0;
-    double u0 = sf->Y[(size_t)ix * (size_t)sf->k + (size_t)sf->fiedler_mode];
-    if (u0 * sf->dom_basin >= -1e-9) return 1.0;
-    return lp_clamp01(sf->fiedler_gap);
-}

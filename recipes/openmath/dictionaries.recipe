@@ -4,10 +4,77 @@ tier row by \n
 header
 tier field by \t
 thing row url
-content url name description version date status
+content url name description
+omit version date status
 relation "label" name
 relation "definition" description
-relation "dictionary version" version
-relation "publication date" date
-relation "OpenMath status" status
-attest row name description version date status
+attest row name description
+mark row math_proof openmath_cd
+when name is alg1
+mark row math_domain algebra
+always
+when name is arith1
+mark row math_domain algebra
+always
+when name is calculus1
+mark row math_domain calculus
+always
+when name is complex1
+mark row math_domain complex_analysis
+mark row math_form complex_valued
+always
+when name is integer1
+mark row math_domain number_theory
+always
+when name is limit1
+mark row math_domain calculus
+mark row math_form limit
+always
+when name is linalg1
+mark row math_domain linear_algebra
+mark row math_form matrix
+always
+when name is linalg2
+mark row math_domain linear_algebra
+mark row math_form matrix
+mark row math_form vector
+always
+when name is logic1
+mark row math_domain logic
+always
+when name is multiset1
+mark row math_domain set_theory
+mark row math_form set_theoretic
+always
+when name is nums1
+mark row math_domain number_theory
+always
+when name is piece1
+mark row math_form piecewise
+always
+when name is quant1
+mark row math_domain logic
+always
+when name is s_data1
+mark row math_domain statistics
+always
+when name is s_dist1
+mark row math_domain probability
+mark row math_domain statistics
+mark row math_form probabilistic
+always
+when name is set1
+mark row math_domain set_theory
+mark row math_form set_theoretic
+always
+when name is setname1
+mark row math_domain set_theory
+mark row math_form set_theoretic
+always
+when name is transc1
+mark row math_form transcendental
+always
+when name is veccalc1
+mark row math_domain calculus
+mark row math_form vector
+always

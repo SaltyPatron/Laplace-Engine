@@ -2,9 +2,10 @@ name roget-thesaurus
 match rogets-thesaurus-of-english-words-and-phrases.txt
 format roget
 trim
+unwrap
 
 thing head title
 thing item word
-content number title label word bracket reference other
+content number title label word bracket brace reference paren_ref bare_num other
 relation "related word" item
 holds head item

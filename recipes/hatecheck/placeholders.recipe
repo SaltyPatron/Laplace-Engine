@@ -10,7 +10,7 @@ tier row by \n
 header
 quoted
 tier field by ,
-part Values by ,
+part Values by , padded
 
 thing row Placeholder
 content Placeholder Values

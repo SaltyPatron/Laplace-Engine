@@ -215,7 +215,7 @@ size_t xml_unescape(const uint8_t *s, size_t n, uint8_t *o){
         const char *e = (const char *)s + i + 1; size_t el = j - i - 1; uint32_t cp = 0; int ok = 1;
         if (el == 2 && !memcmp(e, "lt", 2)) cp = '<'; else if (el == 2 && !memcmp(e, "gt", 2)) cp = '>';
         else if (el == 3 && !memcmp(e, "amp", 3)) cp = '&'; else if (el == 4 && !memcmp(e, "apos", 4)) cp = '\''; else if (el == 4 && !memcmp(e, "quot", 4)) cp = '"';
-        else if (el > 1 && e[0] == '#') cp = (uint32_t)(e[1] == 'x' ? strtoul(e + 2, NULL, 16) : strtoul(e + 1, NULL, 10));
+        else if (el > 1 && e[0] == '#') cp = (uint32_t)((e[1] == 'x' || e[1] == 'X') ? strtoul(e + 2, NULL, 16) : strtoul(e + 1, NULL, 10));
         else ok = 0;
         if (!ok || cp >= LP_NCP) { o[k++] = s[i++]; continue; }
         k += lp_utf8_put(cp, o + k);

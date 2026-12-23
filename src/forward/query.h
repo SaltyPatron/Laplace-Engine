@@ -40,11 +40,17 @@ typedef struct {
     char require_mask_bank[FW_NAMES][32], require_mask_val[FW_NAMES][64]; int nrequire_mask;
     char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
+    double novelty_anchor, novelty_floor;             /* QR residual thresholds for multi-step anti-repetition */
+    double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor; /* closed-loop deficit planner weights */
+    char ask_ambiguous[192], ask_tie[192];            /* voice strings for ambiguous/tie clarification (Sequence/Firmware.md 18.13) */
+    char operation_notation[96], operation_definition[96]; /* recipe-declared notation & definition relations for APPLY */
     char refuse_predicate[FW_NAMES][96], refuse_witness[FW_NAMES][96]; int nrefuse_predicate, nrefuse_witness;
     /* Alternating subject lists and property selectors. Pairs are checked
      * together before the firmware is activated. */
     char property[FW_NAMES][96]; int nproperty;
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
+    char specialize_relation[FW_NAMES][96]; int nspecialize_relation;
+    char generalize_relation[FW_NAMES][96]; int ngeneralize_relation;
     char negate[FW_NAMES][96], negate_relation[FW_NAMES][96], scope_stop[FW_NAMES][96]; int nnegate, nnegate_relation, nscope_stop;
     char only_predicate[FW_NAMES][96]; int nonly_predicate;
     char frame[FB_COUNT][96]; int nframe;
@@ -64,7 +70,7 @@ typedef struct {
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
     struct { const lp_list *subjects, *axis; size_t position; int binary, any_subject; lp_id predicate; } slot[FW_NAMES/2];
-    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
+    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */
 typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t matches; double conf; int position; } Claim;   /* a claim is a tuple: a pair, three parts, or a longer path */

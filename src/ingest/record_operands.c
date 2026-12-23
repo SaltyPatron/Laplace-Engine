@@ -23,7 +23,9 @@ static uint32_t semantic_variable(SemanticRecord *record, const PathProgram *pro
         .nlen=field->name_length, .vlen=field->value_length, .extent=id, .parent=parent,
         .kind=field->kind, .tier=(uint8_t)(tier < 255 ? tier : 255),
         .join=(uint8_t)((field->flags & S_FIELD_LIST) ? S_PIECES : (field->flags & S_FIELD_JOIN) != 0),
-        .trim=(uint8_t)((field->flags & S_FIELD_TRIM) != 0), .context=(uint8_t)((field->flags & S_FIELD_CONTEXT) != 0),
+        .trim=(uint8_t)((field->flags & S_FIELD_TRIM) != 0),
+        .unwrap=(uint8_t)((field->flags & S_FIELD_UNWRAP) != 0),
+        .context=(uint8_t)((field->flags & S_FIELD_CONTEXT) != 0),
         .scalar=(uint8_t)((field->flags & S_FIELD_PAYLOAD) != 0),
         .capture=(uint8_t)((field->flags & S_FIELD_CAPTURE) != 0)};
     if (parent >= 0) {
@@ -86,6 +88,7 @@ static void join_text(SemanticValue *value, const SField *field){
     }
     text_fragment(value->text, field->value, field->value_length);
     value->trim |= (uint8_t)((field->flags & S_FIELD_TRIM) != 0);
+    value->unwrap |= (uint8_t)((field->flags & S_FIELD_UNWRAP) != 0);
 }
 
 static void finish_text(RecordWorker *sink, SemanticValue *value){
@@ -99,11 +102,25 @@ static void finish_text(RecordWorker *sink, SemanticValue *value){
         }
         value->val = text; value->vlen = used; value->text = NULL;
     }
+    if (value->unwrap && value->vlen && (memchr(value->val, '\n', value->vlen) || memchr(value->val, '\r', value->vlen))) {
+        uint8_t *buf = scratch_alloc(value->vlen);
+        uint32_t out = 0;
+        for (uint32_t i = 0; i < value->vlen; ) {
+            if (value->val[i] == '\r' || value->val[i] == '\n') {
+                while (i < value->vlen && (value->val[i] == '\r' || value->val[i] == '\n' || value->val[i] == ' ' || value->val[i] == '\t')) i++;
+                if (out > 0 && buf[out - 1] != ' ' && i < value->vlen) buf[out++] = ' ';
+            } else {
+                buf[out++] = value->val[i++];
+            }
+        }
+        value->val = buf; value->vlen = out;
+    }
     if (value->trim) {
         while (value->vlen && (value->val[0] == ' ' || value->val[0] == '\t')) { value->val++; value->vlen--; }
         while (value->vlen && (value->val[value->vlen - 1] == ' ' || value->val[value->vlen - 1] == '\t' || value->val[value->vlen - 1] == '\r')) value->vlen--;
     }
     value->trim = 0;
+    value->unwrap = 0;
 
 }
 
@@ -199,7 +216,8 @@ int record_collect_fields(void *sink, int event, const SField *field){
         SemanticValue *root = &record->n[0];
         root->name = field->name; root->nlen = field->name_length; root->val = field->value; root->vlen = field->value_length;
         root->kind = field->kind; root->join = (uint8_t)((field->flags & S_FIELD_LIST) ? S_PIECES : (field->flags & S_FIELD_JOIN) != 0);
-        root->trim = (uint8_t)((field->flags & S_FIELD_TRIM) != 0); variable = 0; collector->merged_root = 1;
+        root->trim = (uint8_t)((field->flags & S_FIELD_TRIM) != 0);
+        root->unwrap = (uint8_t)((field->flags & S_FIELD_UNWRAP) != 0); variable = 0; collector->merged_root = 1;
     } else if (event == S_FIELD && field->kind == S_TEXT && (field->flags & S_FIELD_JOIN)) {
         int32_t previous = record_field_last(&record->n[parent]);
         if (previous >= 0 && record->n[previous].kind == S_TEXT && record->n[previous].join == 1) {

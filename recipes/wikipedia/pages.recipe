@@ -5,8 +5,7 @@ format xml
 split page siteinfo
 
 thing page title
-metadata sitename dbname base generator case ns timestamp model format
-omit xmlns xmlns:* xsi:* xml:space bytes id parentid sha1 minor restrictions comment origin contributor
+omit sitename dbname base generator case ns timestamp model format xmlns xmlns:* xsi:* xml:space bytes id parentid sha1 minor restrictions comment origin contributor
 content *
 
 relation "article body" revision.text

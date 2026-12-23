@@ -126,6 +126,39 @@ attest macro_definition macro_name macro_body macro_copy argument_count argument
 attest environment_definition environment_name environment_begin environment_end argument_count argument_spec environment_copy
 attest theorem_definition theorem_title environment_name theorem_counter environment_options
 attest formula .
+mark formula math_kind formula
+mark theorem_definition math_kind theorem
+mark math_environment math_kind formula
+when environment_name is definition
+mark environment math_kind definition
+always
+when environment_name is theorem
+mark environment math_kind theorem
+always
+when environment_name is lemma
+mark environment math_kind lemma
+always
+when environment_name is corollary
+mark environment math_kind corollary
+always
+when environment_name is proposition
+mark environment math_kind proposition
+always
+when environment_name is conjecture
+mark environment math_kind conjecture
+always
+when environment_name is axiom
+mark environment math_kind axiom
+always
+when environment_name is proof
+mark environment math_kind proof
+always
+when environment_name is equation
+mark math_environment math_kind equation
+always
+when environment_name is align
+mark math_environment math_kind equation
+always
 attest section_unit heading_text label_definition.label_name label_reference.label_name citation.citation_keys
 attest environment environment_name environment_options label_definition.label_name label_reference.label_name citation.citation_keys
 attest math_environment . environment_name label_definition.label_name label_reference.label_name citation.citation_keys

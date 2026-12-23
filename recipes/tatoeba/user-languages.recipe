@@ -15,8 +15,6 @@ content Username
 content Lang "Skill level"
 # Tatoeba's Download sentences page names Details only in "Fields and structure" without documenting
 # its meaning (and real exports carry free-form user notes/spam there); omit it to avoid unresolved obligations.
-content Details
-relation "self-reported language details" Details
-attest row Details with Username
+omit Details
 relation "self-reported skill levels" "Skill level"
 attest row "Skill level" with Username

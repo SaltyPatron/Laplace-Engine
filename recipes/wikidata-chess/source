@@ -1,0 +1,12 @@
+name wikidata-chess
+category chess
+# Wikidata Chess Cartridge: official FIDE <-> Chess.com / Lichess player crosswalk
+# (P1440, P3654, P8976), chess titles (P2962), ECO openings (P9838), PGN/FEN items
+# (P5286/P6648), Chess Programming Wiki (P11768), and chess concepts/tactics (Q718).
+witness Wikidata Chess
+class UserCuratedResource
+root $LAPLACE_DATA/Wikidata/cartridges/chess
+files $LAPLACE_DATA/Wikidata/cartridges/chess/entities.jsonl
+files $LAPLACE_DATA/Wikidata/cartridges/chess/qualifiers.tsv
+files $LAPLACE_DATA/Wikidata/cartridges/chess/deprecated.tsv
+after unicode iso-639 fide

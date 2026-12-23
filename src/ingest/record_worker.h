@@ -29,7 +29,7 @@ typedef struct {
     const uint8_t *name, *val;
     uint32_t nlen, vlen, arity, extent, operand;
     int32_t parent;
-    uint8_t kind, tier, join, trim, context, scalar, capture, has_syntax;
+    uint8_t kind, tier, join, trim, unwrap, context, scalar, capture, has_syntax;
     const Ref *syntax;
     uint32_t dropped_first;
     TextRun *text;

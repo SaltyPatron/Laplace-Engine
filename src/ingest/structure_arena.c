@@ -162,6 +162,7 @@ int layout_says(Layout *l, const char *path, char *tok){
             else { fprintf(stderr, "%s: part NAME by SEPARATOR [is IS] [pieces N] [space CHAR] [padded] [grammar NAME]\n", path); return -1; } }
         return 1; }
     if (!strcmp(tok, "trim")) { l->g.trim = 1; return 1; }
+    if (!strcmp(tok, "unwrap")) { l->g.unwrap = 1; return 1; }
     if (!strcmp(tok, "remark-content")) {
         char *group = strtok(NULL, " \t\r\n"), *text = strtok(NULL, " \t\r\n");
         if (!group || !text || strtok(NULL, " \t\r\n")) return -1;
@@ -329,7 +330,7 @@ int layout_says(Layout *l, const char *path, char *tok){
             else if (!strcmp(w, "same-tier")) r->compiled.flags |= 1u;
             else if (!strcmp(w, "required")) r->compiled.flags |= 4u;
             else if (!strcmp(w, "optional")) r->compiled.flags |= 8u;
-            else if (!strcmp(w, "raw")) r->raw = 1; else if (!strcmp(w, "join")) r->join = 1; else if (!strcmp(w, "list")) r->list = 1; else if (!strcmp(w, "kind")) r->kind = 1; else if (!strcmp(w, "trim")) r->trim = 1;
+            else if (!strcmp(w, "raw")) r->raw = 1; else if (!strcmp(w, "join")) r->join = 1; else if (!strcmp(w, "list")) r->list = 1; else if (!strcmp(w, "kind")) r->kind = 1; else if (!strcmp(w, "trim")) r->trim = 1; else if (!strcmp(w, "unwrap")) r->unwrap = 1;
             else if (into == 1 && r->nname < 4) str_set(r->name[r->nname++], 64, w); else if (into == 2) str_set(r->text, sizeof r->text, w);
             else { fprintf(stderr, "%s: node %s: %s is not something a node's line says\n", path, ty, w); return -1; } }
         if ((into >= 3 && into != 8) || (into == 8 && !r->ncontext) || (into == 1 && !r->nname) || (into == 2 && !r->text[0])) { fprintf(stderr, "%s: node %s: missing rule argument\n", path, ty); return -1; }

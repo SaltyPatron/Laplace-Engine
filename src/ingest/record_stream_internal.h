@@ -14,12 +14,19 @@ typedef struct DeferredJob {
     int64_t operands, products; uint64_t tried; uint8_t ready, key_gap;
 } DeferredJob;
 
+enum { DEFERRED_JOB_SLAB = 64 };
+typedef struct DeferredJobSlab {
+    struct DeferredJobSlab *next;
+    uint32_t used;
+    DeferredJob items[DEFERRED_JOB_SLAB];
+} DeferredJobSlab;
+
 typedef struct {
     lp_buf operands_buf, products_buf;
     DeferredJob *first, *last, *free;
+    DeferredJobSlab *slabs;
     uint64_t waiting, bound_revision, evaluated_revision;
     uint32_t bind_backoff, eval_backoff;
-    SayScratch jobs, read;
 } DeferredRecords;
 
 typedef struct RecordPipeline {

@@ -10,4 +10,5 @@ class StructuredCorpus
 zip *.txt.zip OpenSubtitles.*-*.*
 # Pair recipes bind both ISO language identities and keep line keys pair-local.
 root $LAPLACE_DATA/OpenSubtitles
+except */README */LICENSE README LICENSE
 after unicode iso-639

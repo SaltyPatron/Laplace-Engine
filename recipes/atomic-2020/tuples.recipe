@@ -9,6 +9,7 @@ match train.tsv dev.tsv test.tsv
 tier row by \n
 names head relation tail
 quoted
+empty none
 tier field by \t
 
 thing row head

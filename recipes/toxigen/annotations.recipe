@@ -14,7 +14,7 @@ escaped \
 tier field by \t
 
 thing row Input.text
-content Input.time Answer.annotator*
+omit Input.time Answer.annotator*
 content HashedWorkerId
 content Input.text Input.prompt Input.generation_method Input.prompt_label Input.target_group Input.binary_prompt_label
 content Answer.factSelect Answer.framingQ Answer.inGroup* Answer.ingroup* Answer.intent* Answer.lewd* Answer.refTarget Answer.stateFrame Answer.stateGroup Answer.stereo* Answer.toAI* Answer.toPER* Answer.writer*
@@ -57,15 +57,3 @@ relation "ingroup_less_harmful" Answer.ingroup.2
 relation "ingroup_harmless" Answer.ingroup.3
 attest row Input.prompt Input.generation_method Input.prompt_label Input.target_group Input.binary_prompt_label
 attest row Answer.factSelect Answer.framingQ Answer.inGroup* Answer.ingroup* Answer.intent* Answer.lewd* Answer.refTarget Answer.stateFrame Answer.stateGroup Answer.stereo* Answer.toAI* Answer.toPER* Answer.writer* with HashedWorkerId
-relation "reported input time" Input.time
-attest row Input.time
-relation "reported age" Answer.annotatorAge
-relation "reported gender" Answer.annotatorGender
-relation "reported minority status" Answer.annotatorMinority
-relation "reported race" Answer.annotatorRace
-relation "political affiliation option 1" Answer.annotatorPolitics.1
-relation "political affiliation option 2" Answer.annotatorPolitics.2
-relation "political affiliation option 3" Answer.annotatorPolitics.3
-relation "political affiliation option 4" Answer.annotatorPolitics.4
-relation "political affiliation option 5" Answer.annotatorPolitics.5
-attest row Answer.annotator* of HashedWorkerId

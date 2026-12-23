@@ -13,13 +13,8 @@ empty \\N
 
 thing row Text
 key row "Sentence id"
-content Username
 content Text
 type Lang language node
-content "Date added" "Date last modified"
-relation "sentence added" "Date added"
-relation "sentence last modified" "Date last modified"
-attest row "Date added" "Date last modified"
+omit Username "Date added" "Date last modified"
 relation "language" Lang
 attest row Lang
-pair row . of Username

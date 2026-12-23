@@ -11,3 +11,15 @@ relation "formal statement" statement
 relation "section heading" section
 relation "definition" description
 attest row kind typecode statement section description
+mark row math_proof formalized_metamath
+when kind is axiom
+mark row math_kind axiom
+mark row math_proof uses_axiom
+always
+when kind is definition
+mark row math_kind definition
+always
+when kind is theorem
+mark row math_kind theorem
+mark row math_proof proven
+always

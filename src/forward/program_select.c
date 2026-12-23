@@ -1,0 +1,232 @@
+#include "program_stages.h"
+#include "program_evidence.h"
+
+int lp_stage_steer(StepState *ss){
+    State *st = ss->st;
+    Field *fd = ss->fd;
+    const lp_highway *hw = ss->hw;
+    Firmware *fw = ss->fw_ptr;
+    Prop *pp = ss->pp;
+    int np = ss->np;
+
+    for (int z = 0; z < np; z++) {
+        pp[z].source_uses = 0;
+        if (pp[z].kind != P_CHAIN || !fd->m) continue;
+        const Cell *x = cell_find(fd, &pp[z].id);
+        if (!x) continue;
+        if (!pp[z].best_pos && x->best_pos) pp[z].best_pos = x->best_pos;
+        if (x->activity_evidence || lp_id_eq(&x->lexical_source, &(lp_id){{0}})) continue;
+        const Cell *sense = cell_find(fd, &x->lexical_from);
+        if (sense) {
+            if (st->lexical.has_usage) pp[z].source_uses = sense->best_uses;
+            if (!pp[z].best_pos && sense->best_pos) pp[z].best_pos = sense->best_pos;
+        }
+    }
+    if (ss->projection->active || !st->rd) lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
+    if (np > 0 && !ss->projection->active && st->rd) {
+        size_t npre = (size_t)np;
+        lp_id *top_ids = lp_alloc(npre * sizeof *top_ids);
+        uint64_t reader_before = reader_trips(st->rd);
+        lp_program_prefetch_proposals(st, fd, pp, npre, top_ids);
+        lp_sort(pp, npre, sizeof *pp, lp_program_elect);
+        for (size_t z = 0; z < npre; z++) top_ids[z] = pp[z].id;
+
+        const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
+        if (lang_list) {
+            for (size_t z = 0; z < npre; z++) {
+                if (pp[z].grounds <= 0 || lp_verified_follow(&pp[z])) continue;
+                if (lp_highway_slot(hw, lang_list, &pp[z].id) >= 0) { pp[z].grounds = 0; continue; }
+                lp_id lparts[2];
+                if (reader_field(st->rd, &pp[z].id, 2, 1, &lparts[1]) &&
+                    lp_highway_slot(hw, lang_list, &lparts[1]) >= 0 &&
+                    reader_field(st->rd, &pp[z].id, 2, 0, &lparts[0])) {
+                    int matched_l = (st->nlang == 0);
+                    for (int y = 0; y < st->nlang && !matched_l; y++)
+                        matched_l = lp_id_eq(&lparts[1], &st->lang[y]);
+                    if (!matched_l) { pp[z].grounds = 0; continue; }
+                    pp[z].id = lparts[0];
+                    top_ids[z] = lparts[0];
+                    pp[z].inlang = 1;
+                }
+            }
+            /* Batch-prefetch any unwrapped lparts[0] targets in one probe before
+             * lp_program_is_lexical_tuple_id and REALIZE inspect their children. */
+            reader_prefetch_direct(st->rd, top_ids, npre);
+            if (st->nlang > 0 && st->pg && npre > 0 && fw->language[0][0]) {
+                const lp_id lp_lang_rel = fw->id.language[0];
+                Ids lq_ids = {0};
+                lp_vec(size_t) candidate = {0};
+                for (size_t z = 0; z < npre; z++) {
+                    if (pp[z].grounds <= 0 || pp[z].inlang) continue;
+                    for (int y = 0; y < st->nlang; y++) {
+                        lp_id t1[3] = { lp_lang_rel, st->lang[y], top_ids[z] };
+                        lp_id t2[3] = { top_ids[z], lp_lang_rel, st->lang[y] };
+                        lp_id_compose(t1, 3, lp_vec_add(&lq_ids));
+                        lp_id_compose(t2, 3, lp_vec_add(&lq_ids));
+                        lp_push(&candidate, z); lp_push(&candidate, z);
+                    }
+                }
+                for (size_t at = 0; at < lq_ids.n;) {
+                    size_t len = lq_ids.n - at;
+                    if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+                    if (!require_probes(st, 1)) break;
+                    uint8_t *present = lp_alloc(len);
+                    lp_rating *rs = lp_alloc(len * sizeof *rs);
+                    standings_of_ids(st->pg, lq_ids.v + at, (int)len, st->witness_scope, st->nwitness_scope,
+                                     st->witness_scoped, rs, NULL, present);
+                    st->trips++; st->work.db_probes++;
+                    for (size_t k = 0; k < len; k++) if (present[k]) {
+                        st->work.rows_scanned++;
+                        if (rs[k].rating > LP_GLICKO_RATING) pp[candidate.v[at + k]].inlang = 1;
+                    }
+                    lp_free(rs); lp_free(present);
+                    at += len;
+                }
+                lp_vec_free(&lq_ids); lp_vec_free(&candidate);
+            }
+        }
+        uint64_t reads = reader_trips(st->rd) - reader_before;
+        st->trips += reads;
+        st->work.db_probes += reads;
+
+        /* Only probe candidate posting counts (FW_E_SHARED) when at least two
+         * surviving candidates are tied on all higher-priority election criteria. */
+        int compare_shared = 0;
+        for (int k = 0; k < fw->nelect; k++) compare_shared |= fw->elect[k] == FW_E_SHARED;
+        if (compare_shared && st->pg && npre > 1) {
+            lp_sort(pp, npre, sizeof *pp, lp_program_elect);
+            size_t tied_shared = 1;
+            while (tied_shared < npre && lp_program_tied_before(&pp[0], &pp[tied_shared], fw, FW_E_SHARED))
+                tied_shared++;
+            if (tied_shared > 1) {
+                if (!require_probes(st, 1)) {
+                    lp_free(top_ids); lp_free(pp); ss->pp = NULL; ss->np = 0;
+                    ss->disposition = "truncated: candidate salience budget exhausted";
+                    return 0;
+                }
+                double t_cs0 = now();
+                for (size_t z = 0; z < tied_shared; z++) {
+                    top_ids[z] = pp[z].id;
+                    const Cell *x = cell_find(fd, &pp[z].id);
+                    if (x && !lp_id_eq(&x->lexical_source, &(lp_id){{0}}))
+                        top_ids[z] = x->lexical_concept;
+                }
+                lp_idmap *concepts = lp_idmap_new();
+                for (size_t z = 0; z < tied_shared; z++) lp_idmap_put(concepts, &top_ids[z], NULL);
+                st->work.db_probes++;
+                int ncsal = (int)lp_idmap_count(concepts);
+                LpPostingStats *csal = lp_alloc((size_t)ncsal * sizeof *csal);
+                posting_stats_of(st->pg, lp_idmap_keys(concepts), ncsal, NULL, NULL, csal);
+                st->trips++;
+                st->work.rows_scanned += (uint64_t)ncsal;
+                if (ss->want_times && st->trace_out && ss->step == 0)
+                    fprintf(st->trace_out, "[TIME] cand_salience(%zu)=%.1fms\n", tied_shared, (now() - t_cs0) * 1000.0);
+                for (size_t z = 0; z < tied_shared; z++) {
+                    size_t row = (size_t)lp_idmap_find(concepts, top_ids + z);
+                    pp[z].meeting_df = csal[row].df;
+                }
+                lp_idmap_free(concepts);
+                lp_free(csal);
+            }
+        }
+
+        lp_free(top_ids);
+        if (ss->step > 0 && ss->n_basis > 0) {
+            for (size_t z = 0; z < npre; z++) {
+                if (pp[z].grounds <= 0) continue;
+                double vz[LP_NOVELTY_DIM];
+                if (lp_program_build_prop_novelty_vec(st, fd, &pp[z], vz)) {
+                    double nov = lp_program_novelty_qr_residual(ss->basis_Q, ss->n_basis, vz);
+                    const Cell *cxn = cell_find(fd, &pp[z].id);
+                    int fresh_open_anc = cxn && !cxn->lateral_hop && bit_count_and(&cxn->direct_support, &ss->anchor_mask) > 0;
+                    if (nov <= (fresh_open_anc ? fw->novelty_anchor : fw->novelty_floor)) pp[z].grounds = 0;
+                    else if (!fresh_open_anc) pp[z].grounds = (int)((double)pp[z].grounds * (nov * nov) + 0.5);
+                }
+            }
+        }
+
+        lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
+        lp_idmap *uniq_pp = lp_idmap_new();
+        int keep_n = 0;
+        for (int z = 0; z < np; z++) {
+            if (lp_program_is_lexical_tuple_id(st, hw, &pp[z].id)) {
+                lp_idmap_put(ss->skipped, &pp[z].id, NULL);
+                continue;
+            }
+            bool fresh = false;
+            lp_idmap_put(uniq_pp, &pp[z].id, &fresh);
+            if (!fresh) continue;
+            pp[keep_n++] = pp[z];
+        }
+        lp_idmap_free(uniq_pp);
+        np = keep_n;
+        if (!np) {
+            lp_free(pp); ss->pp = NULL; ss->np = 0;
+            if (!ss->nemit && strncmp(ss->disposition, "abstained:", 10) != 0)
+                ss->disposition = !envelope_hit(st) ? "abstained: no grounded answer in substrate" : ss->disposition;
+            return 0;
+        }
+        if (fw->nearest < 0 && np > 1) {
+            int tied_shape = 1;
+            while (tied_shape < np && lp_program_tied_before(&pp[0], &pp[tied_shape], fw, FW_E_SHAPE))
+                tied_shape++;
+            if (tied_shape > 1) {
+                lp_program_shape_proposals(st, pp, tied_shape);
+                lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
+            }
+        }
+        if (st->trace_out && ss->step == 0) {
+            int preview = np < 5 ? np : 5;
+            fprintf(st->trace_out, "           candidates=%d showing=%d\n", np, preview);
+            for (int dz = 0; dz < preview; dz++) {
+                char id[33]; id_text(&pp[dz].id, id);
+                fprintf(st->trace_out, "           cand %d: %s g=%d cont=%d agr=%d hds=%zu cooc=%ld wk=%ld conf=%.3f meeting_df=%lld f=%.5f inl=%d\n",
+                        dz + 1, id, pp[dz].grounds, pp[dz].cont, pp[dz].agree, pp[dz].heads,
+                        pp[dz].cooc, pp[dz].walk, pp[dz].conf, (long long)pp[dz].meeting_df, pp[dz].force, pp[dz].inlang);
+            }
+        }
+    }
+    ss->np = np;
+    if (!pp[0].grounds && (ss->nemit == 0 || bit_count_and(&st->open, &st->open))) {
+        lp_free(pp); ss->pp = NULL; ss->np = 0;
+        if (!ss->nemit) ss->disposition = "abstained: what follows grounds nothing that is owed";
+        return 0;
+    }
+    return 1;
+}
+
+int lp_stage_select(StepState *ss){
+    State *st = ss->st;
+    Firmware *fw = ss->fw_ptr;
+    Prop *pp = ss->pp;
+    int np = ss->np;
+
+    int *tied = lp_alloc((size_t)np * sizeof *tied);
+    int nt = 0;
+    for (int z = 0; z < np; z++) if (!z || lp_program_cannot_tell(&pp[0], &pp[z], fw)) tied[nt++] = z;
+    int pick = 0;
+    if (nt > 1) {
+        if (fw->tie == FW_TIE_DRAW) pick = tied[(int)(draw(st, 0x5e1ec7u, (uint32_t)ss->step, 0) * nt)];
+        else if (fw->tie == FW_TIE_ASK && !ss->nemit) {
+            reader_want(st->rd, &pp[tied[0]].id);
+            reader_want(st->rd, &pp[tied[1]].id);
+            char *t0 = reader_text(st->rd, &pp[tied[0]].id, 0);
+            char *t1 = reader_text(st->rd, &pp[tied[1]].id, 0);
+            const char *ask = fw->ask_tie;
+            size_t capacity = strlen(ask) + strlen(t0) + strlen(t1) + 4;
+            char *askbuf = xrealloc(NULL, capacity);
+            snprintf(askbuf, capacity, ask, t0, t1);
+            free(t0); free(t1); lp_free(tied); lp_free(pp); ss->pp = NULL; ss->np = 0;
+            if (envelope_hit(st)) { free(askbuf); return 0; }
+            lp_program_append_out(&ss->out_buf, &ss->outn, askbuf, 0, fw->combine_clauses);
+            free(askbuf);
+            ss->disposition = "ambiguous: proposals the evidence cannot tell apart, and the firmware asks";
+            return 0;
+        }
+    }
+    ss->sel = pp[pick];
+    ss->nt = nt;
+    lp_free(tied); lp_free(pp); ss->pp = NULL; ss->np = 0;
+    return 1;
+}
+

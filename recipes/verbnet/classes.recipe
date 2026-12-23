@@ -7,6 +7,8 @@ name verbnet-classes
 # description, examples, syntax and semantics, whole. What is no thing speaks of the nearest thing it is inside.
 match *.xml
 format xml
+trim
+unwrap
 
 thing VNCLASS ID
 thing VNSUBCLASS ID

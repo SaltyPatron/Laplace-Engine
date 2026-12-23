@@ -17,9 +17,10 @@ module.exports = grammar({
       field('headword', $.headword), '\n',
       repeat($.blank),
       field('signature', $.signature),
-      repeat(choice($.synonyms, $.body, $.blank)))),
-    // Project Gutenberg's text has CR LF line ends; the token takes the CR, which a node's trim drops.
-    headword: $ => /[A-Z][A-Z0-9 '\-;().,&]*\r/,
+      repeat(choice($.defn, $.note_para, $.synonyms, $.body, $.blank)))),
+    // Project Gutenberg's text has CR LF line ends; the token takes the CR (longest match over body tokens),
+    // which a node's trim drops. Match Unicode uppercase letters so headwords like ÆGIS / ÆGEAN are included.
+    headword: $ => /[\p{Lu}][\p{Lu}0-9 '\-;().,&]*\r/,
     signature: $ => choice(
       seq(repeat1($._signed), $._newline),
       seq(repeat($._signed), alias($.etymology_open, $.etymology))),
@@ -59,6 +60,14 @@ module.exports = grammar({
     etym_newline: $ => /\r?\n/,
     // Text does not begin with a semicolon or a full stop, which part and end a Syn. list.
     text: $ => /([^\r\n\[(Ss;.]|S[^ey\r\n\[(]|s[^e\r\n\[(]|[Ss]e[^e\r\n\[(]|[Ss]ee[^ \r\n\[(]|Sy[^n\r\n\[(]|Syn[^.\r\n\[(]|[Ss]\r|[Ss]e\r|[Ss]ee\r)([^\r\n\[(Ss]|S[^ey\r\n\[(]|s[^e\r\n\[(]|[Ss]e[^e\r\n\[(]|[Ss]ee[^ \r\n\[(]|Sy[^n\r\n\[(]|Syn[^.\r\n\[(]|[Ss]\r|[Ss]e\r|[Ss]ee\r)*/,
+    // A Defn: paragraph runs across wrapped lines until a blank line.
+    defn: $ => seq($.defn_mark, $.defn_text, optional($._newline)),
+    defn_mark: $ => token(prec(3, 'Defn: ')),
+    defn_text: $ => /[^\r\n]+(\r?\n[^\r\n]+)*/,
+    // A Note: paragraph runs across wrapped lines until a blank line; kept as content, not definition.
+    note_para: $ => seq($.note_mark, $.note_text, optional($._newline)),
+    note_mark: $ => token(prec(3, 'Note: ')),
+    note_text: $ => /[^\r\n]+(\r?\n[^\r\n]+)*/,
     // A Syn. list: the synonyms parted by semicolons, to the full stop that ends the list. What follows is discussion.
     synonyms: $ => seq($.syn_mark, $.synonym, repeat(seq($._semi, $.synonym)), optional('.'), optional($._newline)),
     syn_mark: $ => token(prec(3, /Syn\.(\r?\n)?[ ]*-+ ?/)),

@@ -71,7 +71,8 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     int16_t claim=LP_KIND_CLAIM;
     Args args={0};
     arg_ids(&args,keys,(size_t)nk);
-    arg_null(&args);
+    if (fw->fan > 0) arg_i64(&args,fw->fan);
+    else arg_null(&args);
     arg_i16_array(&args,&claim,1);
     const bool equiv=mode==EQUIVALENCES;
     arg_ids(&args,fw->id.refuse,equiv ? 0 : (size_t)fw->nrefuse_predicate);
@@ -221,6 +222,36 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
         workers+=active;
     }
     if (invalid) st->path_error=1;
+    if (accepted > 0) {
+        uint32_t *src_cnt = lp_zalloc((size_t)(nk > 0 ? nk : 1) * sizeof *src_cnt);
+        lp_strmap *rel_cnt = lp_strmap_sized(sizeof(uint32_t));
+        for (int r = 0; r < nh; r++) {
+            if (!batch.rows[r].n) continue;
+            int s = h[r].src;
+            src_cnt[s]++;
+            lp_id rel = batch.rows[r].n >= 3 ? batch.rows[r].relation : keys[s];
+            uint8_t sr_key[20];
+            memcpy(sr_key, &s, 4);
+            memcpy(sr_key + 4, rel.b, 16);
+            bool fresh = false;
+            uint32_t *cnt = lp_strmap_get(rel_cnt, sr_key, 20, &fresh);
+            if (fresh) *cnt = 0;
+            (*cnt)++;
+        }
+        for (int r = 0; r < nh; r++) {
+            if (!batch.rows[r].n) continue;
+            int s = h[r].src;
+            lp_id rel = batch.rows[r].n >= 3 ? batch.rows[r].relation : keys[s];
+            uint8_t sr_key[20];
+            memcpy(sr_key, &s, 4);
+            memcpy(sr_key + 4, rel.b, 16);
+            const uint32_t *cnt = lp_strmap_lookup(rel_cnt, sr_key, 20);
+            batch.rows[r].src_deg = src_cnt[s];
+            batch.rows[r].rel_deg = (cnt && *cnt > 0) ? *cnt : 1u;
+        }
+        lp_strmap_free(rel_cnt);
+        lp_free(src_cnt);
+    }
     batch.refused=refused;
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] %s projection=%.1fms keys=%d rows=%d endpoints=%d properties=%d workers=%d\n",

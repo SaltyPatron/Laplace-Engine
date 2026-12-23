@@ -9,5 +9,5 @@ thing row sequence
 codepoints sequence
 content name
 # File header: "Format: Name of Sequence; Code Point Sequence for USI".
-relation "Name of Sequence" name
+relation "sequence name" name
 attest row name

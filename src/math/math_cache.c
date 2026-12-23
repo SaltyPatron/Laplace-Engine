@@ -1,15 +1,13 @@
 /* The math perf-cache (LPPC0001, laplace/perfcache.h): deterministic, content-addressed,
- * memory-mapped ROM for mathematical constants, Unicode TR #25 math symbols and classes,
- * LaTeX math commands, OpenMath Content Dictionary symbols, and deterministic LaTeX <->
- * Unicode <-> OpenMath <-> MathClass crosswalks with 0 DB trips.
+ * memory-mapped ROM built strictly from the data-source tables (Unicode-Math, OpenMath,
+ * LaTeX-Math), storing only composed (tier >= 1) records and O(1) crosswalk pairs with
+ * 0 DB trips and zero hardcoded symbol/alias lists in C.
  *
  * Sections (records first, then pairs):
- *   constant        DENSE   canonical mathematical constants, sets, and core operators
- *   math_class      DENSE   the 15 Unicode TR #25 MathClass names
- *   unicode_symbol  SPARSE  Unicode TR #25 math symbols (Unicode-Math/projection/classes.tsv)
- *   latex_cmd       SPARSE  LaTeX math commands & notations (latex_commands.tsv + notation.tsv)
- *   openmath_sym    SPARSE  OpenMath Content Dictionary URIs and short cd#symbol handles
- *   math_triple     SPARSE  composed canonical crosswalk triples [a, rel, b]
+ *   math_class      SPARSE  distinct MathClass names read from Unicode-Math/projection/classes.tsv
+ *   unicode_symbol  SPARSE  composed (tier >= 1) Unicode TR #25 math sequences
+ *   latex_cmd       SPARSE  composed (tier >= 1) LaTeX math commands & notations
+ *   openmath_sym    SPARSE  composed (tier >= 1) OpenMath CD URIs and cd#symbol handles
  *   crosswalk       PAIRS   deterministic (id, tag_id) -> target_id crosswalk table */
 #include "reader.h"
 #include "math_cache.h"
@@ -25,49 +23,23 @@ static const lp_tier0_record *mc_t0(void){
 }
 
 enum {
-    MS_CONSTANT = 0,
-    MS_MATH_CLASS,
+    MS_MATH_CLASS = 0,
     MS_UNICODE_SYM,
     MS_LATEX_CMD,
     MS_OPENMATH_SYM,
-    MS_MATH_TRIPLE,
     MS_CROSSWALK,
     MS_NSECTIONS
 };
 
 static const char *const MATH_SECTION[MS_NSECTIONS] = {
-    "constant", "math_class", "unicode_symbol", "latex_cmd",
-    "openmath_sym", "math_triple", "crosswalk"
+    "math_class", "unicode_symbol", "latex_cmd", "openmath_sym", "crosswalk"
 };
 
-static const char *const MATH_CONSTANTS[] = {
-    "0", "1", "2", "e", "i",
-    "\xCF\x80",       /* π */
-    "\xCF\x84",       /* τ */
-    "\xCF\x86",       /* φ */
-    "\xCE\xB3",       /* γ */
-    "\xE2\x88\x9E",   /* ∞ */
-    "\xE2\x88\x85",   /* ∅ */
-    "\xE2\x84\x95",   /* ℕ */
-    "\xE2\x84\xA4",   /* ℤ */
-    "\xE2\x84\x9A",   /* ℚ */
-    "\xE2\x84\x9D",   /* ℝ */
-    "\xE2\x84\x82",   /* ℂ */
-    "\xE2\x84\xB5",   /* ℵ */
-    "\xE2\x84\x8F",   /* ℏ */
-    "pi", "tau", "phi", "gamma", "euler", "infinity", "emptyset",
-    "aleph", "hbar", "zeta", "Gamma", "Re", "Im",
-    "sin", "cos", "tan", "exp", "log", "ln", "sqrt",
-    "sum", "prod", "int", "lim", "gcd", "lcm"
-};
-#define N_MATH_CONSTANTS (sizeof(MATH_CONSTANTS) / sizeof(MATH_CONSTANTS[0]))
-
-static const char *const MATH_CLASSES[] = {
-    "Normal", "Alphabetic", "Binary", "Closing", "Diacritic",
-    "Fence", "GlyphPart", "Large", "Opening", "Punctuation",
-    "Relation", "Space", "Unary", "Vary", "Special"
-};
-#define N_MATH_CLASSES (sizeof(MATH_CLASSES) / sizeof(MATH_CLASSES[0]))
+static const char *canonical_math_class(const char *name){
+    if (!strcmp(name, "Normal")) return "Ordinary";
+    if (!strcmp(name, "GlyphPart")) return "Glyph_Part";
+    return name;
+}
 
 /* ---- canonical decomposition helpers ---- */
 static lp_tier0_record rec_from_ref(lp_ref r, uint32_t slot){
@@ -83,11 +55,6 @@ static lp_tier0_record rec_from_ref(lp_ref r, uint32_t slot){
 
 static lp_ref decompose_text_ref(lp_text *tx, const char *s, size_t len){
     return lp_text_decompose(tx, (const uint8_t *)s, len, NULL, NULL);
-}
-
-static lp_ref compose_triple_ref(lp_ref a, lp_ref b, lp_ref c){
-    lp_ref parts[3] = { a, b, c };
-    return lp_ref_compose(parts, 3, lp_tier_above(parts, 3));
 }
 
 typedef struct {
@@ -190,12 +157,36 @@ const char *math_cache_path(void){
     return lp_perfcache_beside_tier0("LAPLACE_MATH_CACHE", ".math", path, sizeof path);
 }
 
+static int mc_loading;
+static char *mc_conninfo;
+static uint8_t *(*mc_recorded_fn)(const char *, const lp_id *, uint64_t);
+static uint8_t *mc_held;
+static int mc_held_done;
+static pthread_mutex_t mc_held_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void math_cache_database(const char *conninfo, uint8_t *(*recorded_fn)(const char *, const lp_id *, uint64_t)){
+    pthread_mutex_lock(&mc_held_mu);
+    mc_loading = recorded_fn != NULL;
+    mc_recorded_fn = recorded_fn;
+    free(mc_conninfo);
+    mc_conninfo = conninfo ? strdup(conninfo) : NULL;
+    free(mc_held);
+    mc_held = NULL;
+    __atomic_store_n(&mc_held_done, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&mc_held_mu);
+}
+
 void math_cache_reset(void){
     pthread_mutex_lock(&mc_mu);
     MC = NULL;
     memset(MSEC, 0, sizeof MSEC);
     __atomic_store_n(&mc_done, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&mc_mu);
+    pthread_mutex_lock(&mc_held_mu);
+    free(mc_held);
+    mc_held = NULL;
+    __atomic_store_n(&mc_held_done, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&mc_held_mu);
 }
 
 const lp_perfcache *math_cache_map(void){
@@ -224,6 +215,49 @@ const lp_tier0_record *math_cache_find(const lp_id *id, const lp_section **sec_o
     const lp_perfcache *c = math_cache_map();
     if (!c || !id) return NULL;
     return lp_perfcache_find(c, id, sec_out);
+}
+
+static const uint8_t *mc_held_records(void){
+    if (!__atomic_load_n(&mc_held_done, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_lock(&mc_held_mu);
+        if (!mc_held_done) {
+            const lp_perfcache *c = math_cache_map();
+            if (mc_loading && c && c->nrec > 0) {
+                uint8_t *h = calloc(c->nrec, 1);
+                lp_idmap *ask = lp_idmap_new();
+                for (size_t i = 0; i < c->nrec; i++) {
+                    if (c->rec[i].pad) lp_idmap_put(ask, &c->rec[i].id, NULL);
+                    else h[i] = 1;
+                }
+                size_t n = lp_idmap_count(ask);
+                uint8_t *hit = (n && mc_recorded_fn) ? mc_recorded_fn(mc_conninfo, lp_idmap_keys(ask), (uint64_t)n) : NULL;
+                size_t found = 0;
+                for (size_t i = 0; i < c->nrec; i++) {
+                    if (c->rec[i].pad) {
+                        int64_t at = lp_idmap_find(ask, &c->rec[i].id);
+                        if (at >= 0 && hit && hit[at]) { h[i] = 1; found++; }
+                    }
+                }
+                fprintf(stderr, "\n  math cache: the database holds %zu of its %zu composed records\n", found, c->nrec);
+                free(hit);
+                lp_idmap_free(ask);
+                mc_held = h;
+            }
+            __atomic_store_n(&mc_held_done, 1, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&mc_held_mu);
+    }
+    return mc_held;
+}
+
+int math_cache_admitted(const lp_id *id){
+    if (!mc_loading || !id) return 0;
+    const lp_perfcache *c = math_cache_map();
+    if (!c) return 0;
+    const uint8_t *h = mc_held_records();
+    if (!h) return 0;
+    const lp_tier0_record *x = lp_perfcache_find(c, id, NULL);
+    return x && x->pad && h[x - c->rec];
 }
 
 static bool pair_lookup(const lp_id *a, const lp_id *tag, lp_id *out){
@@ -279,28 +313,15 @@ static int math_build_collect(const char *data_root, MathBuild *b){
     lp_text *tx = t0 ? lp_text_new(t0) : NULL;
     if (!tx) { fputs("math-cache: cannot initialize Native text context\n", stderr); return 1; }
 
-    lp_ref rel_latex_cmd = decompose_text_ref(tx, "latex_command", 13);
-    lp_ref rel_notation  = decompose_text_ref(tx, "notation", 8);
     lp_id tag_u = decompose_text_ref(tx, "unicode", 7).id;
     lp_id tag_l = decompose_text_ref(tx, "latex", 5).id;
     lp_id tag_o = decompose_text_ref(tx, "openmath", 8).id;
     lp_id tag_c = decompose_text_ref(tx, "math_class", 10).id;
 
-    /* 1. Dense: constants */
-    for (uint32_t i = 0; i < (uint32_t)N_MATH_CONSTANTS; i++) {
-        lp_ref r = decompose_text_ref(tx, MATH_CONSTANTS[i], strlen(MATH_CONSTANTS[i]));
-        rec_push(&b->sec[MS_CONSTANT], rec_from_ref(r, i));
-    }
-    /* 2. Dense: Unicode TR #25 MathClass names */
-    for (uint32_t i = 0; i < (uint32_t)N_MATH_CLASSES; i++) {
-        lp_ref r = decompose_text_ref(tx, MATH_CLASSES[i], strlen(MATH_CLASSES[i]));
-        rec_push(&b->sec[MS_MATH_CLASS], rec_from_ref(r, i));
-    }
-
     char path[4096], line[8192];
     char *cols[16];
 
-    /* 3. Unicode-Math/projection/classes.tsv: symbol, codepoint, math_class, math_class_name, ... */
+    /* 1. Unicode-Math/projection/classes.tsv: symbol, codepoint, math_class, math_class_name, ... */
     snprintf(path, sizeof path, "%s/Unicode-Math/projection/classes.tsv", data_root);
     FILE *f = fopen(path, "r");
     if (f) {
@@ -310,15 +331,17 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             if (first) { first = 0; continue; }
             size_t nc = split_tsv(line, cols, 8);
             if (nc < 4 || !cols[0][0] || !cols[3][0]) continue;
+            const char *cname = canonical_math_class(cols[3]);
             lp_ref sym = decompose_text_ref(tx, cols[0], strlen(cols[0]));
-            lp_ref cls = decompose_text_ref(tx, cols[3], strlen(cols[3]));
-            rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
+            lp_ref cls = decompose_text_ref(tx, cname, strlen(cname));
+            if (cls.tier > 0) rec_push(&b->sec[MS_MATH_CLASS], rec_from_ref(cls, 0));
+            if (sym.tier > 0) rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
             pair_push(&b->pairs, sym.id, tag_c, cls.id);
         }
         fclose(f);
     }
 
-    /* 4. Unicode-Math/projection/latex_commands.tsv: symbol, command, tex_class, description */
+    /* 2. Unicode-Math/projection/latex_commands.tsv: symbol, command, tex_class, description */
     snprintf(path, sizeof path, "%s/Unicode-Math/projection/latex_commands.tsv", data_root);
     f = fopen(path, "r");
     if (f) {
@@ -330,17 +353,15 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             if (nc < 2 || !cols[0][0] || !cols[1][0]) continue;
             lp_ref sym = decompose_text_ref(tx, cols[0], strlen(cols[0]));
             lp_ref cmd = decompose_text_ref(tx, cols[1], strlen(cols[1]));
-            lp_ref tri = compose_triple_ref(cmd, rel_latex_cmd, sym);
-            rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
-            rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(cmd, 0));
-            rec_push(&b->sec[MS_MATH_TRIPLE], rec_from_ref(tri, 0));
+            if (sym.tier > 0) rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
+            if (cmd.tier > 0) rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(cmd, 0));
             pair_push(&b->pairs, cmd.id, tag_u, sym.id);
             pair_push(&b->pairs, sym.id, tag_l, cmd.id);
         }
         fclose(f);
     }
 
-    /* 4b. Unicode-Math/projection/tex_aliases.tsv: symbol, command */
+    /* 3. Unicode-Math/projection/tex_aliases.tsv: symbol, command */
     snprintf(path, sizeof path, "%s/Unicode-Math/projection/tex_aliases.tsv", data_root);
     f = fopen(path, "r");
     if (f) {
@@ -352,49 +373,15 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             if (nc < 2 || !cols[0][0] || !cols[1][0]) continue;
             lp_ref sym = decompose_text_ref(tx, cols[0], strlen(cols[0]));
             lp_ref cmd = decompose_text_ref(tx, cols[1], strlen(cols[1]));
-            lp_ref tri = compose_triple_ref(cmd, rel_latex_cmd, sym);
-            rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
-            rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(cmd, 0));
-            rec_push(&b->sec[MS_MATH_TRIPLE], rec_from_ref(tri, 0));
+            if (sym.tier > 0) rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
+            if (cmd.tier > 0) rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(cmd, 0));
             pair_push(&b->pairs, cmd.id, tag_u, sym.id);
             pair_push(&b->pairs, sym.id, tag_l, cmd.id);
         }
         fclose(f);
     }
 
-    /* 4c. Standard LaTeX short Greek/operator aliases (unicode-math-table uses \mupzeta / \mitzeta;
-     * bind classic \alpha..\omega and core operators to their canonical Unicode codepoints). */
-    static const struct { const char *cmd; const char *sym; } STD_LATEX[] = {
-        { "\\alpha", "\xCE\xB1" }, { "\\beta", "\xCE\xB2" }, { "\\gamma", "\xCE\xB3" }, { "\\delta", "\xCE\xB4" },
-        { "\\epsilon", "\xCE\xB5" }, { "\\zeta", "\xCE\xB6" }, { "\\eta", "\xCE\xB7" }, { "\\theta", "\xCE\xB8" },
-        { "\\iota", "\xCE\xB9" }, { "\\kappa", "\xCE\xBA" }, { "\\lambda", "\xCE\xBB" }, { "\\mu", "\xCE\xBC" },
-        { "\\nu", "\xCE\xBD" }, { "\\xi", "\xCE\xBE" }, { "\\pi", "\xCF\x80" }, { "\\rho", "\xCF\x81" },
-        { "\\sigma", "\xCF\x83" }, { "\\tau", "\xCF\x84" }, { "\\upsilon", "\xCF\x85" }, { "\\phi", "\xCF\x86" },
-        { "\\chi", "\xCF\x87" }, { "\\psi", "\xCF\x88" }, { "\\omega", "\xCF\x89" },
-        { "\\Gamma", "\xCE\x93" }, { "\\Delta", "\xCE\x94" }, { "\\Theta", "\xCE\x98" }, { "\\Lambda", "\xCE\x9B" },
-        { "\\Xi", "\xCE\x9E" }, { "\\Pi", "\xCE\xA0" }, { "\\Sigma", "\xCE\xA3" }, { "\\Phi", "\xCE\xA6" },
-        { "\\Psi", "\xCE\xA8" }, { "\\Omega", "\xCE\xA9" },
-        { "\\infty", "\xE2\x88\x9E" }, { "\\partial", "\xE2\x88\x82" }, { "\\nabla", "\xE2\x88\x87" },
-        { "\\sum", "\xE2\x88\x91" }, { "\\prod", "\xE2\x88\x8F" }, { "\\int", "\xE2\x88\xAB" },
-        { "\\forall", "\xE2\x88\x80" }, { "\\exists", "\xE2\x88\x83" }, { "\\in", "\xE2\x88\x88" },
-        { "\\notin", "\xE2\x88\x89" }, { "\\subset", "\xE2\x8A\x82" }, { "\\subseteq", "\xE2\x8A\x86" },
-        { "\\cup", "\xE2\x88\xAA" }, { "\\cap", "\xE2\x88\xA9" }, { "\\emptyset", "\xE2\x88\x85" },
-        { "\\leq", "\xE2\x89\xA4" }, { "\\geq", "\xE2\x89\xA5" }, { "\\neq", "\xE2\x89\xA0" },
-        { "\\approx", "\xE2\x89\x88" }, { "\\equiv", "\xE2\x89\xA1" }, { "\\pm", "\xC2\xB1" },
-        { "\\times", "\xC3\x97" }, { "\\cdot", "\xC2\xB7" }, { "\\sqrt", "\xE2\x88\x9A" },
-        { "\\Rightarrow", "\xE2\x87\x92" }, { "\\iff", "\xE2\x87\x94" }
-    };
-    for (size_t i = 0; i < sizeof(STD_LATEX) / sizeof(STD_LATEX[0]); i++) {
-        lp_ref cmd = decompose_text_ref(tx, STD_LATEX[i].cmd, strlen(STD_LATEX[i].cmd));
-        lp_ref sym = decompose_text_ref(tx, STD_LATEX[i].sym, strlen(STD_LATEX[i].sym));
-        lp_ref tri = compose_triple_ref(cmd, rel_latex_cmd, sym);
-        rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
-        rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(cmd, 0));
-        rec_push(&b->sec[MS_MATH_TRIPLE], rec_from_ref(tri, 0));
-        pair_push(&b->pairs, cmd.id, tag_u, sym.id);
-    }
-
-    /* 5. OpenMath/projection/symbols.tsv: id, dictionary, symbol, role, description, ... */
+    /* 4. OpenMath/projection/symbols.tsv: id, dictionary, symbol, role, description, ... */
     snprintf(path, sizeof path, "%s/OpenMath/projection/symbols.tsv", data_root);
     f = fopen(path, "r");
     if (f) {
@@ -405,13 +392,13 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             size_t nc = split_tsv(line, cols, 8);
             if (nc < 3 || !cols[0][0]) continue;
             lp_ref uri = decompose_text_ref(tx, cols[0], strlen(cols[0]));
-            rec_push(&b->sec[MS_OPENMATH_SYM], rec_from_ref(uri, 0));
+            if (uri.tier > 0) rec_push(&b->sec[MS_OPENMATH_SYM], rec_from_ref(uri, 0));
             if (cols[1][0] && cols[2][0]) {
                 char short_id[256];
                 int sl = snprintf(short_id, sizeof short_id, "%s#%s", cols[1], cols[2]);
                 if (sl > 0 && (size_t)sl < sizeof short_id) {
                     lp_ref sh = decompose_text_ref(tx, short_id, (size_t)sl);
-                    rec_push(&b->sec[MS_OPENMATH_SYM], rec_from_ref(sh, 0));
+                    if (sh.tier > 0) rec_push(&b->sec[MS_OPENMATH_SYM], rec_from_ref(sh, 0));
                     pair_push(&b->pairs, sh.id, tag_o, uri.id);
                 }
             }
@@ -419,7 +406,7 @@ static int math_build_collect(const char *data_root, MathBuild *b){
         fclose(f);
     }
 
-    /* 6. LaTeX-Math/notation.tsv: id, notation */
+    /* 5. LaTeX-Math/notation.tsv: id, notation */
     snprintf(path, sizeof path, "%s/LaTeX-Math/notation.tsv", data_root);
     f = fopen(path, "r");
     if (f) {
@@ -431,17 +418,15 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             if (nc < 2 || !cols[0][0] || !cols[1][0]) continue;
             lp_ref om  = decompose_text_ref(tx, cols[0], strlen(cols[0]));
             lp_ref not = decompose_text_ref(tx, cols[1], strlen(cols[1]));
-            lp_ref tri = compose_triple_ref(om, rel_notation, not);
-            rec_push(&b->sec[MS_OPENMATH_SYM], rec_from_ref(om, 0));
-            rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(not, 0));
-            rec_push(&b->sec[MS_MATH_TRIPLE], rec_from_ref(tri, 0));
+            if (om.tier > 0) rec_push(&b->sec[MS_OPENMATH_SYM], rec_from_ref(om, 0));
+            if (not.tier > 0) rec_push(&b->sec[MS_LATEX_CMD], rec_from_ref(not, 0));
             pair_push(&b->pairs, om.id, tag_l, not.id);
             pair_push(&b->pairs, not.id, tag_o, om.id);
         }
         fclose(f);
     }
 
-    for (int i = MS_UNICODE_SYM; i <= MS_MATH_TRIPLE; i++) finalize_sparse(&b->sec[i]);
+    for (int i = MS_MATH_CLASS; i < MS_CROSSWALK; i++) finalize_sparse(&b->sec[i]);
     finalize_pairs(&b->pairs);
     lp_text_free(tx);
     return 0;
@@ -593,7 +578,7 @@ int cmd_math_cache(int argc, char **argv){
     size_t off = 0;
     for (int i = 0; i < MS_CROSSWALK; i++) {
         snprintf(sections[i].name, sizeof sections[i].name, "%s", MATH_SECTION[i]);
-        sections[i].kind = (i <= MS_MATH_CLASS) ? LP_PERFCACHE_DENSE : LP_PERFCACHE_SPARSE;
+        sections[i].kind = LP_PERFCACHE_SPARSE;
         sections[i].count = (uint32_t)b.sec[i].n;
         if (b.sec[i].n > 0) {
             memcpy(all + off, b.sec[i].v, b.sec[i].n * sizeof(lp_tier0_record));
@@ -616,10 +601,10 @@ int cmd_math_cache(int argc, char **argv){
     }
     math_cache_reset();
     char hex[65]; print_hex32(fp, hex);
-    printf("math-cache written: %s (%zu records: %zu constants, %zu classes, %zu unicode, %zu latex, %zu openmath, %zu triples; %zu crosswalk pairs; %zu sources; fp=%s)\n",
+    printf("math-cache written: %s (%zu records: %zu classes, %zu unicode, %zu latex, %zu openmath; %zu crosswalk pairs; %zu sources; fp=%s)\n",
            path, total_rec,
-           b.sec[MS_CONSTANT].n, b.sec[MS_MATH_CLASS].n, b.sec[MS_UNICODE_SYM].n,
-           b.sec[MS_LATEX_CMD].n, b.sec[MS_OPENMATH_SYM].n, b.sec[MS_MATH_TRIPLE].n,
+           b.sec[MS_MATH_CLASS].n, b.sec[MS_UNICODE_SYM].n,
+           b.sec[MS_LATEX_CMD].n, b.sec[MS_OPENMATH_SYM].n,
            b.pairs.n, b.files_read, hex);
     math_build_free(&b);
     return 0;

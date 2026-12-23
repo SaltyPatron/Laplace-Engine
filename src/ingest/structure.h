@@ -120,7 +120,7 @@ typedef struct {
     const Layout *inner;
 } CompiledRule;
 typedef struct {
-    char type[48]; int what, raw, join, list, kind, trim;
+    char type[48]; int what, raw, join, list, kind, trim, unwrap;
     char name[4][64]; int nname; char text[64];
     char context[4][64]; uint8_t ncontext, context_level;
     char capture[48]; uint16_t capture_length; const SNameBindings *capture_bindings;
@@ -142,7 +142,7 @@ typedef struct { char count[64], group[48], member[8][48]; uint8_t nmember, radi
 typedef struct { char open[48], close[48], empty[48], name[64]; GPath identity; } GScope;
 enum { G_RULE_CAPACITY = 128 };
 typedef struct {
-    GRule rule[G_RULE_CAPACITY]; int n, resolve, trim; uint8_t quoted, escaped, padded, gaps;
+    GRule rule[G_RULE_CAPACITY]; int n, resolve, trim, unwrap; uint8_t quoted, escaped, padded, gaps;
     uint16_t grammar_id;
     uint32_t symbol_count, *sym_rule_offset;
     uint16_t *sym_rules;
@@ -199,7 +199,7 @@ void layout_bind_names(Layout *layout, s_compile_name_fn compile, const void *pr
 enum { S_OPEN = 1, S_FIELD, S_CLOSE, S_FINISH };
 enum { S_FIELD_JOIN = 1, S_FIELD_LIST = 2, S_FIELD_TRIM = 4, S_FIELD_ALIAS = 8, S_FIELD_DERIVED = 16,
        S_FIELD_SAME_TIER = 32, S_FIELD_PARTS = 64, S_FIELD_TIER = 128, S_FIELD_CONTEXT = 256, S_FIELD_RECORD = 512,
-       S_FIELD_PAYLOAD = 1024, S_FIELD_CAPTURE = 2048, S_FIELD_SYNTAX = 4096 };
+       S_FIELD_PAYLOAD = 1024, S_FIELD_CAPTURE = 2048, S_FIELD_SYNTAX = 4096, S_FIELD_UNWRAP = 8192 };
 enum { S_VISIT_OK = 1, S_VISIT_RELEASE = 2, S_VISIT_SKIP = 4, S_VISIT_RETAIN = 8 };
 typedef struct {
     TSNode source;

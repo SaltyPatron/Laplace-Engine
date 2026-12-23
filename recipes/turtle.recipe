@@ -16,6 +16,11 @@ content *
 # Turtle: "The token 'a' in the predicate position of a Turtle triple represents the IRI
 # http://www.w3.org/1999/02/22-rdf-syntax-ns#type"). A prefixed name, and the a written for rdf:type, are recorded as
 # written: their resolution to the IRI they abbreviate is Laplace-Engine#20 (Laplace-Engine#32).
+when predicate is a
+relation "rdf:type" predicate
+always
+when predicate is-not a
 value - predicate
+always
 relate property predicate to object_list
 pair rdf_literal lang_tag datatype

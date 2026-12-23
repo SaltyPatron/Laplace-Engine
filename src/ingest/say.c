@@ -178,6 +178,19 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
         Ref S; int has = -1; int off; float sc = score_of(s, t, (int32_t)g, &off); if (off && strict_tier(s, x)) score_off = 1; k->score = s->nitself ? 1.0f : sc; k->qualified = 0;      /* the score is the attested tuple's, where there is one; what is said of it is said outright */
         uint64_t e0 = k->ev.n; k->grp.n = 0;
         record_emit_layers(k,t,(int32_t)g);
+        if (HW && s->nmark) {
+            for (int a = 0; a < s->nmark; a++) {
+                const Mark *mk = &s->mark[a];
+                if (!record_field_matches(x, mk->tier) || !record_conditions_match(s, t, (int32_t)g, mk->when)) continue;
+                if (has < 0) has = record_subject(k, t, (int32_t)g, &S);
+                if (!has) break;
+                const lp_bank *bank = lp_highway_bank(HW, mk->bank);
+                if (!bank) continue;
+                Ref sv = record_text((const uint8_t *)mk->slot, strlen(mk->slot));
+                int64_t sl = lp_highway_slot(HW, bank->list, &sv.id);
+                if (sl >= 0) table_mark_bank(&S.id, bank, (uint32_t)sl);
+            }
+        }
         for (int a = 0; a < s->nitself; a++) { if (!record_field_named(x, s->itself[a].tier, strlen(s->itself[a].tier)) || !record_conditions_match(s, t, (int32_t)g, s->itself[a].when)) continue;
             Ref X; if (!record_thing(k, t, (int32_t)g, &X, 0)) break;
             int32_t *who; int nw = qualifiers(s, t, (int32_t)g, s->itself[a].with, &who), was = k->qualified; Ref wv = k->qualifier;
@@ -441,18 +454,35 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
     record_publish_keys(k, t, root, 0);
     /* A named curated record holds its thing and its claims. Composing all
      * packaging fields beside that thing would record pointers and JSON keys
-     * as another entity of it. Unnamed records retain their content tree. */
+     * as another entity of it. Curated structured recipes whose outer record
+     * root is a packaging wrapper (e.g. XML document/frameset, Turtle statement,
+     * CoNLL-U sentence with surface/layers, JSON container) never compose raw
+     * packaging fields as content; their claims and surface/layer axes are
+     * placed directly by record_build_provenance. Pure content/syntax recipes
+     * (no declared things, or syntax-captured records) retain their content tree. */
     Ref T; int whole=0;
     if (speaks) {
         int32_t subject_root = root;
-        if (!t->n[subject_root].nlen && !t->n[subject_root].capture) {
+        int named = 0;
+        for (;;) {
+            for (int i=0; i<s->nthing && !named; i++)
+                named = record_field_named(&t->n[subject_root], s->thing[i].tier, strlen(s->thing[i].tier));
+            if (named || t->n[subject_root].capture || t->n[subject_root].kind != S_GROUP) break;
             int32_t only = record_field_first(&t->n[subject_root]);
-            if (only >= 0 && record_field_next(&t->n[only]) < 0 && t->n[only].kind == S_GROUP)
-                subject_root = only;
+            if (only < 0 || record_field_next(&t->n[only]) >= 0 || t->n[only].kind != S_GROUP) break;
+            if (!t->n[subject_root].nlen) { subject_root = only; continue; }
+            int child_named = 0;
+            for (int i=0; i<s->nthing && !child_named; i++)
+                child_named = record_field_named(&t->n[only], s->thing[i].tier, strlen(s->thing[i].tier));
+            if (!child_named) break;
+            subject_root = only;
+            named = 1;
+            break;
         }
-        int named=0;
-        for (int i=0; i<s->nthing && !named; i++) named=record_field_named(&t->n[subject_root],s->thing[i].tier,strlen(s->thing[i].tier));
-        whole=named ? record_held_thing(k,t,subject_root,&T)>0 : record_entity(k,t,root,&T);
+        if (named)
+            whole = record_held_thing(k, t, subject_root, &T) > 0;
+        else if (!s->nthing || t->n[root].capture || s->lay.g.retain_syntax)
+            whole = record_entity(k, t, root, &T);
     }
     record_build_provenance(k, t, root, ev0, whole ? &T : NULL);
     k->binding_phase = binding_phase;

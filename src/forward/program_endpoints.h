@@ -20,6 +20,7 @@ LexicalRows read_lexical_rows(State *, const lp_id *concepts, int count);
 typedef struct {
     lp_id to, relation;
     int n, other, property;
+    uint32_t rel_deg, src_deg;
     double confidence, weight;
 } Endpoint;
 typedef struct { Endpoint *rows; int refused; } EndpointBatch;

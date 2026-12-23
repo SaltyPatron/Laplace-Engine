@@ -8,6 +8,10 @@ format britannica
 thing article headword
 # A reference is "See"/"see" and the headword it names: parted so that only the name is said.
 part crossref by | is space
-content headword lead text other See see
+content headword summary lead text other See see
+relation "definition" summary
 relation "see also" See see
+when summary matches [a-z].*[.,;:]
+attest article summary
+always
 attest article crossref

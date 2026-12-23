@@ -1,0 +1,369 @@
+/* Forward 4D trajectory shape measurement and nearest-curve nomination. */
+#include "program_internal.h"
+#include "laplace/geometry.h"
+#include <omp.h>
+
+static int curve_order(const void *a, const void *b){
+    const Curve *x = a, *y = b;
+    return x->d < y->d ? -1 : x->d > y->d ? 1 : memcmp(&x->id, &y->id, 16);
+}
+static double shape_measure(int shape, double shape_n, const double *a, size_t na, const double *b, size_t nb){
+    switch (shape) {
+    case FW_OUTLIERS: return lp_frechet4_outliers(a, na, b, nb, (unsigned)shape_n);
+    case FW_DTW: { size_t s; double d = lp_dtw4(a, na, b, nb, &s); return s ? d / (double)s : d; }
+    case FW_EDR: return (double)lp_edr4(a, na, b, nb, shape_n);
+    default: return lp_frechet4(a, na, b, nb);
+    }
+}
+
+int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result){
+    *result = NULL;
+    if (n < 2) return 0;
+    const Firmware *fw = st->fw;
+
+    Hold *h = malloc(sizeof(Hold) * (size_t)(nh0 ? nh0 : 1));
+    if (nh0 > 0) memcpy(h, h0, sizeof(Hold) * (size_t)nh0);
+    int nh = nh0;
+    int allow_knn = fw->nearest > 0 && !envelope_hit(st);
+    if (allow_knn) {
+        /* GiST nomination width belongs to the active firmware. */
+        int knn_k = fw->nearest;
+        double *pc = malloc(sizeof(double) * 4 * (size_t)n);
+        uint8_t *hc = malloc((size_t)n);
+        program_coords(st, ids, n, pc, hc);
+        double cen[4] = { 0 }, raw_cen[4] = { 0 }, wsum = 0.0;
+        int m = 0;
+        for (int k = 0; k < n; k++) {
+            if (!hc[k]) continue;
+            m++;
+            for (int d = 0; d < 4; d++) raw_cen[d] += pc[4 * k + d];
+            double w = 0.0;
+            int occ = occ_of ? occ_of[k] : -1;
+            if (occ < 0) occ=lp_prompt_first(st,&ids[k]);
+            if (occ >= 0 && occ < st->nocc) {
+                if (!st->composed[occ]) w = 0.0;
+                else if (st->nsalience > 0 && st->salience[occ] > 0.0) w = st->salience[occ];
+                else w = st->role[occ] > 0.0 ? st->role[occ] : fw->lambda;
+            } else if (lp_program_content_id(&ids[k])) {
+                w = 1.0;
+            }
+            if (w > 0.0) { for (int d = 0; d < 4; d++) cen[d] += w * pc[4 * k + d]; wsum += w; }
+        }
+        if (m >= 2 && require_probes(st,1)) {
+            if (wsum > 0.0) { for (int d = 0; d < 4; d++) cen[d] /= wsum; }
+            else { for (int d = 0; d < 4; d++) cen[d] = raw_cen[d] / m; }
+            uint8_t pt[64]; size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
+            Args a = { 0 }; arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
+            PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
+            int nq = PQntuples(q);
+            lp_id *gid = malloc(sizeof(lp_id) * (size_t)(nq ? nq : 1));
+            for (int r = 0; r < nq; r++) memcpy(gid[r].b, PQgetvalue(q, r, 0), 16);
+            PQclear(q); args_free(&a);
+            int ng = 0;
+            bool read_paths=nq && require_probes(st,1);
+            Hold *g = read_paths ? paths_of(st->pg, gid, nq, &ng) : NULL;
+            if (read_paths) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ng; }
+            if (ng > 0) {
+                h = realloc(h, sizeof(Hold) * ((size_t)nh + ng));
+                memcpy(h + nh, g, sizeof(Hold) * (size_t)ng);
+                nh += ng;
+            }
+            free(g); free(gid);
+        }
+        free(pc); free(hc);
+    }
+
+    lp_idmap *seen = lp_idmap_new();
+    int *pick = malloc(sizeof(int) * (size_t)(nh ? nh : 1)), np_ = 0;
+    lp_idmap *verts = lp_idmap_new();
+    /* nearest governs the GiST request. It cannot cut off trajectories
+     * already admitted through indexed containment. */
+    for (int i = 0; i < nh; i++) {
+        if (h[i].claim || lp_id_eq(&h[i].entity, &st->prompt) ||
+            lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len))
+            continue;
+        bool f; lp_idmap_put(seen, &h[i].entity, &f);
+        if (f) pick[np_++] = i;
+    }
+    if (np_ == 0) {
+        for (int i = nh0; i < nh; i++) free(h[i].path);
+        free(h); free(pick);
+        lp_idmap_free(seen); lp_idmap_free(verts);
+        return 0;
+    }
+    lp_id **cv = malloc(sizeof(lp_id *) * (size_t)np_);
+    int *cn = malloc(sizeof(int) * (size_t)np_);
+    for (int c = 0; c < np_; c++) {
+        const Hold *x = &h[pick[c]];
+        size_t nv = lp_path_ids(x->path, (size_t)x->path_len, NULL, 0);
+        cv[c] = malloc(sizeof(lp_id) * (nv ? nv : 1));
+        cn[c] = (int)lp_path_ids(x->path, (size_t)x->path_len, cv[c], nv);
+        for (int k = 0; k < cn[c]; k++) { bool f; lp_idmap_put(verts, &cv[c][k], &f); }
+    }
+    for (int k = 0; k < n; k++) { bool f; lp_idmap_put(verts, &ids[k], &f); }
+    size_t nv = lp_idmap_count(verts);
+    if (envelope_hit(st)) {
+        for (int c = 0; c < np_; c++) free(cv[c]);
+        for (int i = nh0; i < nh; i++) free(h[i].path);
+        free(h); free(cv); free(cn); free(pick);
+        lp_idmap_free(seen); lp_idmap_free(verts);
+        return 0;
+    }
+    double *xyz = malloc(sizeof(double) * 4 * (nv ? nv : 1));
+    uint8_t *has = malloc(nv ? nv : 1);
+    program_coords(st, lp_idmap_keys(verts), (int)nv, xyz, has);
+    double *pa = malloc(sizeof(double) * 4 * (size_t)n);
+    size_t npa = 0;
+    for (int k = 0; k < n; k++) {
+        int64_t q = lp_idmap_find(verts, &ids[k]);
+        if (q >= 0 && has[q]) { memcpy(pa + 4 * npa, xyz + 4 * q, 32); npa++; }
+    }
+    Curve *all = malloc(sizeof(Curve) * (size_t)(np_ ? np_ : 1));
+    int na = 0;
+    /* Only immutable coordinate buffers and the ID lookup are shared.
+     * Workers publish to disjoint candidate slots. Preserve input order
+     * for compaction and the same stable distance/identity ordering. */
+    int workers=0;
+    /* Missing coordinates invalidate a trajectory. Closing a gap would
+     * compare a different sequence under the original identity. */
+    if (npa>=2 && npa==(size_t)n) {
+        int requested=omp_get_max_threads();
+        if (requested>np_) requested=np_;
+        #pragma omp parallel num_threads(requested) reduction(+:workers)
+        {
+            double *b=NULL;
+            size_t capacity=0;
+            int active=0;
+            #pragma omp for schedule(static)
+            for (int c=0;c<np_;c++) {
+                active=1;
+                all[c].v=NULL;
+                lp_reserve((void **)&b,&capacity,(size_t)cn[c],4*sizeof *b);
+                size_t m=0;
+                for (int i=0;i<cn[c];i++) {
+                    int64_t q=lp_idmap_find(verts,&cv[c][i]);
+                    if (q>=0 && has[q]) { memcpy(b+4*m,xyz+4*q,32); m++; }
+                }
+                if (m<2 || m!=(size_t)cn[c]) continue;
+                all[c].id=h[pick[c]].entity;
+                all[c].d=shape_measure(fw->shape,fw->shape_n,pa,npa,b,m);
+                all[c].v=cv[c]; all[c].nv=cn[c]; cv[c]=NULL;
+            }
+            workers+=active;
+            lp_free(b);
+        }
+        for (int c=0;c<np_;c++) if (all[c].v) all[na++]=all[c];
+    }
+    if (st->trace_out) fprintf(st->trace_out,"CURVES     %d candidates, %d measured, %d workers\n",np_,na,workers);
+    lp_sort(all, (size_t)na, sizeof(Curve), curve_order);
+    int k = 0;
+    for (int i = 0; i < na; i++) {
+        if (isfinite(all[i].d)) all[k++] = all[i];
+        else free(all[i].v);
+    }
+    if (k) *result = all;
+    else free(all);
+    for (int c = 0; c < np_; c++) free(cv[c]);
+    for (int i = nh0; i < nh; i++) free(h[i].path);
+    free(h); free(cv); free(cn); free(pa); free(xyz); free(has); free(pick);
+    lp_idmap_free(seen); lp_idmap_free(verts);
+    return k;
+}
+
+
+/* Before the first election a distance is looked up only by proposal
+ * identity. Resolve exactly those trajectories. Centroid rank cannot
+ * prove anything about Frechet, DTW or EDR order. */
+void lp_program_shape_proposals(State *st,Prop *pp,int np){
+    if (np<2 || st->nocc<2 || envelope_hit(st)) return;
+    int compare=0;
+    for (int k=0;k<st->fw->nelect;k++) compare|=st->fw->elect[k]==FW_E_SHAPE;
+    if (!compare) return;
+    lp_idmap *keys=lp_idmap_new();
+    for (int i=0;i<np;i++)
+        if (lp_tier0_codepoint(T0,&pp[i].id)<0) lp_idmap_put(keys,&pp[i].id,NULL);
+    size_t count=lp_idmap_count(keys);
+    lp_idmap *scores=lp_idmap_sized(sizeof(double));
+    for (size_t at=0;at<count && !envelope_hit(st);) {
+        size_t n=count-at;
+        if (n>DB_ID_WINDOW) n=DB_ID_WINDOW;
+        if (!require_probes(st,1)) break;
+        int nh=0;
+        Hold *paths=paths_into_reader(st->pg,st->rd,lp_idmap_keys(keys)+at,(int)n,&nh);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+        Curve *curves=NULL;
+        int measured=lp_program_shape_measured(st,st->occ,st->nocc,NULL,paths,nh,&curves);
+        for (int j=0;j<measured;j++) {
+            bool fresh;
+            double *value=lp_idmap_get(scores,&curves[j].id,&fresh);
+            if (fresh || curves[j].d<*value) *value=curves[j].d;
+            free(curves[j].v);
+        }
+        free(curves); holds_free(paths,nh);
+        at+=n;
+    }
+    for (int i=0;i<np;i++) {
+        const double *d=lp_idmap_lookup(scores,&pp[i].id);
+        if (d) pp[i].shape=*d;
+    }
+    lp_idmap_free(scores); lp_idmap_free(keys);
+}
+
+/* A later form proposal requires the next composition after the LAST
+ * matching pass operand. Read the union of their trajectory postings once.
+ * A nonmatching path, or a path ending at that match, cannot contribute.
+ * Test packed vertices before coordinate resolution or run expansion. */
+static int shape_successors(State *st,const lp_id *ids,int n,Curve **result){
+    if (!require_probes(st,1)) return 0;
+    lp_idmap *window=lp_idmap_new();
+    for (int i=0;i<n;i++) lp_idmap_put(window,ids+i,NULL);
+    int nh=0;
+    Hold *rows=holds_trajectory_union(st->pg,lp_idmap_keys(window),(int)lp_idmap_count(window),
+        st->witness_scope,st->nwitness_scope,st->witness_scoped,&nh);
+    st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nh;
+    int kept=0;
+    for (int i=0;i<nh;i++){
+        lp_path p=lp_path_of(rows[i].path,(size_t)rows[i].path_len);
+        int successor=0,match=0;
+        for (size_t j=p.n;j>0;j--){
+            lp_id id=lp_path_id(p,j-1);
+            if (lp_idmap_find(window,&id)>=0) { match=1; break; }
+            if (lp_tier0_codepoint(T0,&id)<0) successor=1;
+        }
+        if (match && successor) rows[kept++]=rows[i];
+        else free(rows[i].path);
+    }
+    lp_idmap_free(window);
+    int count=lp_program_shape_measured(st,ids,n,NULL,rows,kept,result);
+    holds_free(rows,kept);
+    return count;
+}
+
+int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result){
+    *result = NULL;
+    if (n < 2 || !st->fw->nearest || (st->witness_scoped && !st->nwitness_scope)) return 0;
+    if (st->fw->nearest<0) return shape_successors(st,ids,n,result);
+    if (occ_of && !os_config()->couple_sql)
+        return lp_program_shape_measured(st, ids, n, occ_of, initial, nh_initial, result);
+    const Firmware *fw = st->fw;
+    if (!os_config()->couple_sql) {
+        lp_id *keys = malloc(sizeof(lp_id) * (size_t)n); int nk = 0;
+        for (int i = 0; i < n; i++) if (lp_tier0_codepoint(T0, &ids[i]) < 0) keys[nk++] = ids[i];
+        if (nk && !require_probes(st,1)) { free(keys); return 0; }
+        int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;
+        Hold *h = nk ? holds_capped_scoped(st->pg, keys, nk, fw->fan, 0, 2,
+            st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
+        if (nk) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
+        int k = lp_program_shape_measured(st, ids, n, NULL, h, nh, result);
+        holds_free(h, nh); free(hub); free(keys);
+        return k;
+    }
+    if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
+    if (!require_probes(st,1)) return 0;
+    Args a = { 0 }; arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
+    arg_i16(&a, (int16_t)fw->shape); arg_f64_bin(&a, fw->shape_n); arg_i32(&a, fw->nearest);
+    lp_program_couple_scope_args(&a,st);
+    PGresult *q = call_st(st, LP_SQL_COUPLE_SCAN, &a);
+    int m = PQntuples(q), nn = 0;
+    Curve *all = malloc(sizeof(Curve) * (size_t)(m ? m : 1));
+    for (int r = 0; r < m; r++) {
+        const lp_id *id = col_id(q, r, 0); if (lp_id_eq(id, &st->prompt)) continue;
+        Curve *c = &all[nn++]; c->id = *id; c->d = col_f64(q, r, 9);
+        const uint8_t *v = (const uint8_t *)PQgetvalue(q, r, 10); size_t vl = (size_t)PQgetlength(q, r, 10), na = lp_pg_ids_read(v, vl, NULL, 0);
+        c->v = malloc(sizeof(lp_id) * (na ? na : 1)); c->nv = (int)lp_pg_ids_read(v, vl, c->v, na);
+    }
+    lp_sort(all, (size_t)nn, sizeof(Curve), curve_order);
+    *result = all;
+    PQclear(q); args_free(&a);
+    return nn;
+}
+
+/* Spatial 4D relaxation (planner RELAX operator): query 4D GiST kNN around the
+ * active deficit slice (uncovered/low-mass anchors), record exact Fréchet/DTW/EDR
+ * distances, and ingest grounded neighbor trajectories into the working field. */
+int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ){
+    if (!st || !fd || envelope_hit(st) || (st->witness_scoped && !st->nwitness_scope)) return 0;
+    const Firmware *fw = st->fw;
+    lp_id *anc = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *anc);
+    int *occ_of = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *occ_of);
+    int nanc = 0;
+    int use_slice = (target_occ && bit_any(target_occ));
+    for (int pass = 0; pass < 2 && nanc == 0; pass++) {
+        int sliced = (pass == 0 && use_slice);
+        for (int i = 0; i < st->nocc; i++) {
+            if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0 || !(st->role[i] > 0.0)) continue;
+            if (sliced && !bit_test(target_occ, i)) continue;
+            anc[nanc] = st->occ[i];
+            occ_of[nanc] = i;
+            nanc++;
+        }
+        if (!sliced) break;
+    }
+    if (nanc <= 0) { lp_free(anc); lp_free(occ_of); return 0; }
+
+    double *pc = lp_alloc((size_t)nanc * 4 * sizeof *pc);
+    uint8_t *hc = lp_alloc((size_t)nanc);
+    program_coords(st, anc, nanc, pc, hc);
+    double cen[4] = {0}, raw_cen[4] = {0}, wsum = 0.0;
+    int m = 0;
+    for (int k = 0; k < nanc; k++) {
+        if (!hc[k]) continue;
+        m++;
+        for (int d = 0; d < 4; d++) raw_cen[d] += pc[4 * k + d];
+        int occ = occ_of[k];
+        double w = (st->nsalience > 0 && st->salience[occ] > 0.0) ? st->salience[occ] : st->role[occ];
+        if (w > 0.0) { for (int d = 0; d < 4; d++) cen[d] += w * pc[4 * k + d]; wsum += w; }
+    }
+    lp_free(pc); lp_free(hc);
+    if (m <= 0 || !require_probes(st, 1)) { lp_free(anc); lp_free(occ_of); return 0; }
+    if (wsum > 0.0) { for (int d = 0; d < 4; d++) cen[d] /= wsum; }
+    else { for (int d = 0; d < 4; d++) cen[d] = raw_cen[d] / m; }
+
+    int knn_k = (fw->nearest > 0) ? fw->nearest : (fw->breadth > 0 ? fw->breadth / 2 : 16);
+    if (knn_k < 4) knn_k = 4;
+    uint8_t pt[64];
+    size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
+    Args a = {0}; arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
+    PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
+    int nq = PQntuples(q);
+    lp_id *gid = lp_alloc((size_t)(nq ? nq : 1) * sizeof *gid);
+    int nk = 0;
+    for (int r = 0; r < nq; r++) {
+        lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
+        if (lp_id_eq(&id, &st->prompt) || lp_tier0_codepoint(T0, &id) >= 0) continue;
+        gid[nk++] = id;
+    }
+    PQclear(q); args_free(&a);
+    if (nk <= 0 || !require_probes(st, 1)) { lp_free(gid); lp_free(anc); lp_free(occ_of); return 0; }
+
+    int *hub = lp_zalloc((size_t)nk * 2 * sizeof *hub);
+    int nh = 0;
+    Hold *h = holds_capped_scoped(st->pg, gid, nk, fw->fan, 0, 2,
+                                  st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
+    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
+    int added = 0;
+    if (nh > 0) {
+        int before = fd->n;
+        int *seq = lp_alloc((size_t)nk * sizeof *seq);
+        int *pos = lp_alloc((size_t)nk * sizeof *pos);
+        for (int i = 0; i < nk; i++) { seq[i] = i; pos[i] = occ_of[0]; }
+        couple_ingest_holds(st, fd, h, nh, hub, gid, seq, nk, pos, R_CONTAIN);
+        lp_free(seq); lp_free(pos);
+        added = fd->n - before;
+        if (distances && nanc >= 2) {
+            Curve *curves = NULL;
+            int ncv = lp_program_shape_measured(st, anc, nanc, occ_of, h, nh, &curves);
+            for (int i = 0; i < ncv; i++) {
+                bool fresh;
+                double *d = lp_idmap_get(distances, &curves[i].id, &fresh);
+                if (fresh || curves[i].d < *d) *d = curves[i].d;
+                free(curves[i].v);
+            }
+            free(curves);
+        }
+    }
+    holds_free(h, nh);
+    lp_free(hub); lp_free(gid); lp_free(anc); lp_free(occ_of);
+    return added;
+}
+

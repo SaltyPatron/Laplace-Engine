@@ -22,15 +22,10 @@ key row situation-short-id
 # breakdown_" (README): participant identifiers beside their respective judgments.
 # The corpus witnesses the author's rule and the breakdown worker's answers.
 content rot-worker-id breakdown-worker-id
-# m, the README: "How many workers did the RoT Breakdown for this RoT. Roughly corresponds to the split, but not
-# exactly." A reported count does not multiply this worker's testimony.
-# Keep low-quality and disputed readings with the publisher's assessment.
-content split n-characters rot-bad m
-relation "release split" split
-relation "character count" n-characters
-relation "breakdown worker count" m
+# Omit dataset split and mechanical row counters; keep low-quality/disputed readings.
+omit split n-characters m
+content rot-bad
 relation "rule quality objection" rot-bad
-attest row split n-characters m
 attest row rot-bad with breakdown-worker-id
 content rot situation area rot-agree rot-categorization rot-moral-foundations rot-judgment action action-agency action-moral-judgment action-agree action-legal action-pressure action-hypothetical characters
 # char-N is a zero-based pointer into this row's character list. char-none is

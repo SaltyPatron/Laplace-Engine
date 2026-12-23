@@ -5,13 +5,7 @@ hops 10
 top within 15
 order standing
 
-role by UPOS
-role 1 NOUN ADJ NUM
-role 0.75 PROPN
-role 0.5 VERB ADV ADP PART
-role 0.25 PRON DET CCONJ PUNCT
-role 0.15 SCONJ
-role 0.10 AUX
+include substrate.firmware
 
 for hop
   # A single edge fixes the depth. Show every eligible claim unless a page is requested.
@@ -21,14 +15,6 @@ for search
 
 for pull
   fan 4096
-  lexicalization wn-lmf Sense language synset
-  gloss wn-lmf Definition
-  gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
-  sense_predicate reference "words in the synset" lemma synonym
-  language language language
-  equivalent iso-639-3 Part1 Part2b Part2t
-  up @wn-lmf/Sense
-  usages wordnet-cntlist tag_cnt
   shape outliers 2
   rounds 3
   breadth 64

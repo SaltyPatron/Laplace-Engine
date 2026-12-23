@@ -83,29 +83,22 @@ relation "functor" MISC.Functor
 # A treebank's own keys and positions: where a document, paragraph or sentence is in the treebank, and MISC's identifiers
 # and offsets of a token (its unit, lemma, occurrence, chunk, XML and tree node ids, its alignment to the raw text) are
 # how the treebank points at its own things, written nowhere. SpaceAfter is what the sentence's text already says.
-# Speakers and annotators are content named beside their sentence. The corpus
-# trunk remains the sole witness for every layer and annotation in its files.
-content note:speaker_id note:speaker note:annotator MISC.Annotator
-pair record . of note:speaker_id
-pair record . of note:speaker
-pair record . of note:annotator
-pair row ^ of MISC.Annotator
-# Keep the corpus locators with file metadata, outside shared sentence identity.
-metadata "newdoc id" "newpar id" sent_id
-metadata note:X_ID note:X_IDs note:parallel_id note:original_sent_id note:s_24_sent_id note:orig_file_sentence note:sound_url note:converted_from_file note:corpus_name note:gold_annotation note:auto note:conversation_id
+# Omit treebank-internal document/sentence/token locators, anonymous speaker/annotator IDs,
+# and undocumented private CoNLL-U notes/MISC keys so packaging IDs never enter entity/physicality.
+omit note:speaker_id note:speaker note:annotator MISC.Annotator
+omit "note:newdoc id" "note:newpar id" note:sent_id
+omit note:X_ID note:X_IDs note:parallel_id note:original_sent_id note:s_24_sent_id note:orig_file_sentence note:sound_url note:converted_from_file note:corpus_name note:gold_annotation note:auto note:conversation_id
 omit MISC.SpaceAfter
-metadata MISC.UI MISC.Ref MISC.ref MISC.LId MISC.LemmaId MISC.OccId MISC.ChunkId MISC.XmlId MISC.LvtbNodeId MISC.AlignBegin MISC.AlignEnd MISC.Entity MISC.KID MISC.Bridge
-# What the file writes about its own parts, not as their content: the file's metadata tree.
+omit MISC.UI MISC.Ref MISC.ref MISC.LId MISC.LemmaId MISC.OccId MISC.ChunkId MISC.XmlId MISC.LvtbNodeId MISC.AlignBegin MISC.AlignEnd MISC.Entity MISC.KID MISC.Bridge
 # Specific documented UD comments and MISC keys come FIRST so first-match
-# disposition keeps them as content/claims; any other treebank-specific sentence
-# comment (# genre = ..., # text_rus = ..., # child_age = ...) or treebank-private
-# MISC key falls through to metadata (while staying in the lossless MISC layer).
+# disposition keeps them as content/claims; any other undocumented treebank-private
+# sentence comment or MISC key falls through to omit.
 content note:translit note:text_en note:text_ortho note:text_orth note:text_transcription note:text_orig
 content MISC.Translit MISC.LTranslit MISC.Gloss MISC.LGloss MISC.MGloss MISC.MSeg MISC.Morf MISC.Analysis MISC.LDeriv MISC.LNumValue MISC.CorrectForm MISC.ModernForm MISC.MWE MISC.MWEPOS MISC.NamedEntity MISC.Proper MISC.Root MISC.Vform MISC.Tam MISC.Vib MISC.Stype MISC.Reduplication MISC.LUWPOS MISC.LUWBILabel MISC.BunsetuPositionType MISC.Subject MISC.TraditionalMood MISC.TraditionalTense MISC.Cxn MISC.CxnElt MISC.Functor MISC.Supersense MISC.Supersense[scene] MISC.Supersense[coding] MISC.PRel[config] MISC.MWECat MISC.MWELemma MISC.MWELen MISC.MWEString MISC.MWECat[weak] MISC.MWELemma[weak] MISC.MWELen[weak] MISC.MWEString[weak] MISC.Citation MISC.Depictive MISC.Resultative MISC.Exclamative MISC.Footnote MISC.FlatType MISC.Mentioned MISC.MissingWordAfter MISC.MissingWordsAfter MISC.Promoted MISC.Signature MISC.SpecialEncoding MISC.Superlocation MISC.TemporalNPAdjunct
 type MISC.Lang language node
 type MISC.OrigLang language node
-metadata note:*
-metadata MISC.*
+omit note:*
+omit MISC.*
 # What each column a claim is made of means (Laplace-Engine#32; the format page, universaldependencies.org/format.html),
 # never the column's name: UPOS a value of the UPOS road class ("Universal part-of-speech tag"): [forces, NOUN];
 # XPOS and LEMMA (below) the relations the format page words them as; FEATS each Name=Value of the feature inventory, the pair itself:

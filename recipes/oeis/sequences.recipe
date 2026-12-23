@@ -9,3 +9,4 @@ relation "definition" name
 relation "sequence prefix" prefix
 relation "sequence terms" terms
 attest row name prefix terms
+mark row math_kind sequence

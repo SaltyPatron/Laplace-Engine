@@ -13,9 +13,8 @@ format xml
 
 thing key name
 thing type name within
-omit xmlns xmlns:*
+omit xmlns xmlns:* since
 content *
-relation "since CLDR version" since
 relation "description" description
 relation "alias" alias
 relation "deprecated" deprecated

@@ -27,10 +27,10 @@ tier field by space
 type synset_offset ili as \0-{ss_type}
 thing row synset_offset
 # "word: ASCII form of a word as entered in the synset by the lexicographer, with spaces replaced by underscore
-# characters (_)": content, each a word of the synset in the order the synset lists them.
-# A selected word denotes this English sense, shared with WN-LMF and cntlist,
-# rather than every unrelated sense having the same spelling.
-thing sense word literal eng ^row/synset_offset
+# characters (_)". In data.adj a lemma may carry a trailing syntactic-position marker (p), (a), or (ip) (wndb.5WN);
+# strip that markup from the canonical lemma so adjective lemmas share identity with WN-LMF, UD, and dictionaries.
+thing sense word matching ^(.+)\((p|a|ip)\)$ space _ literal eng ^row/synset_offset
+thing sense word space _ literal eng ^row/synset_offset
 key sense word_index under ^row/synset_offset radix 16
 # one piece, in which the file writes _ for a space
 part word by \t space _
@@ -51,9 +51,12 @@ type lex_filenum lexfile
 value lexfile lex_filenum
 attest row lex_filenum
 # the gloss: "may contain a definition, one or more example sentences, or both" (wndb.5)
-content gloss
-relation "definition" gloss
-attest row gloss
+part gloss grammar wndb_gloss
+content definition example attribution
+relation "definition" definition
+relation "example" example
+relation "attribution" attribution
+attest gloss definition example attribution
 # A pointer: wndb.5, "pointer_symbol: the symbol for the pointer type" (the table in wninput.5WN: @ Hypernym,
 # ~ Hyponym, ! Antonym, ...), the relation as WordNet writes it, of WordNet's own inventory; "synset_offset ... pos" is
 # the synset it points to, as the synset's own offset and type are; "source/target ... 0000 means that pointer_symbol

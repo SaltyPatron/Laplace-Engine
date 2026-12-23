@@ -269,10 +269,27 @@ void record_build_provenance(RecordWorker *k, const SemanticRecord *t, int32_t r
     uint64_t most = 0; for (size_t i = 0; i < nr; i++) { uint64_t need = 24; for (uint64_t j = at[i]; j < at[i + 1]; j++) need += (k->ev.e[ord[j]].run ? k->ev.e[ord[j]].run : 1) + 2; if (need > most) most = need; }
     Ref *part = scratch_alloc(sizeof(Ref) * (most ? most : 24));              /* each claim said run times, with content/dependence qualifiers */
     for (size_t ri = 0; ri < nr; ri++) { int32_t r = recs[ri]; uint32_t np = 0; int mine = r == root;
-        int t_claim = 0;                                                      /* the thing is itself a claim it says: that claim's vertex stands for it */
-        if (mine && T) for (uint64_t j = at[ri]; j < at[ri + 1] && !t_claim; j++) t_claim = !memcmp(&k->ev.e[ord[j]].claim, &T->id, 16);
+        Ref row_buf[20];
+        uint32_t row_parts = mine ? record_rows(k, t, root, row_buf, 20) : 0;
+        int t_claim = 0;                                                      /* the thing is itself a claim it says, or is already carried by its sole unqualified claim */
+        if (mine && T) {
+            for (uint64_t j = at[ri]; j < at[ri + 1] && !t_claim; j++)
+                t_claim = !memcmp(&k->ev.e[ord[j]].claim, &T->id, 16);
+            if (!t_claim && !row_parts && at[ri + 1] - at[ri] == 1) {
+                const Event *only = &k->ev.e[ord[at[ri]]];
+                if (only->kind == EV_CLAIM && !only->has_qualifier && !only->has_dependence &&
+                    (!only->run || only->run == 1) && !only->games && !only->position) {
+                    uint32_t sp = 0;
+                    if (lp_outcome_of((double)only->score, &sp) == LP_OUTCOME_WIN && !sp) {
+                        const Node *cn = table_find_active(&only->claim);
+                        if (cn) for (uint32_t vi = 0; vi < cn->nv && !t_claim; vi++)
+                            t_claim = lp_id_eq(&VTX[cn->voff + vi].id, &T->id);
+                    }
+                }
+            }
+        }
         if (mine && T && !t_claim) { part[np] = *T; part[np].said = 0; part[np].outcome = 0; part[np].position = 0; part[np].spare = 0; np++; }
-        if (mine) np += record_rows(k, t, root, part + np, 20);
+        for (uint32_t rpi = 0; rpi < row_parts; rpi++) part[np++] = row_buf[rpi];
         uint32_t nclaims = 0, ones = 0;
         for (uint64_t j = at[ri]; j < at[ri + 1]; j++) { const Event *x = &k->ev.e[ord[j]]; if (x->kind != EV_CLAIM) continue;
             Ref c; if (!record_claim_vertex(x, &c)) continue;

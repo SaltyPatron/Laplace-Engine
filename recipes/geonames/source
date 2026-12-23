@@ -8,4 +8,5 @@ witness GeoNames Gazetteer
 # interface on our website https://www.geonames.org to correct inaccuracies and to add new records."
 class UserCuratedResource
 root $LAPLACE_DATA/GeoNames
+except */extracted/iso-languagecodes.txt
 after unicode iso-639

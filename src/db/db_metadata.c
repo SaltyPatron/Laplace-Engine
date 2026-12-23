@@ -192,8 +192,17 @@ void fold_events(Fold *f, const File *files, int nfiles){
         }
         if (!isfinite(trust) || trust < -1 || trust > 1) { fprintf(stderr,"invalid declared witness trust\n"); exit(1); }
         for (uint64_t i=0;i<file->ev.n;i++) {
-            const Event *event=&file->ev.e[i]; Node *node=table_find(&event->claim);
-            if (event->kind!=EV_CLAIM || !node || node->len<2) continue;
+            const Event *event=&file->ev.e[i];
+            if (event->kind!=EV_CLAIM) continue;
+            Node *node=table_find(&event->claim);
+            if (!node) {
+                if (lp_tier0_codepoint(T0,&event->claim)>=0 || (HW && lp_highway_find(HW,&event->claim))) continue;
+                char hx[33]; lp_id_hex(&event->claim,hx);
+                fprintf(stderr,"fold_events: claim %s in %s missing from active node table (refusing silent attestation loss)\n",
+                    hx, file->path ? file->path : "(unknown)");
+                exit(1);
+            }
+            if (node->len<2) continue;
             lp_id lineage=file->lineage.id; uint8_t has_lineage=(uint8_t)file->has_lineage; double observation_trust=trust;
             if (event->has_dependence) { lineage=event->dependence; has_lineage=1; observation_trust=event->dependence_trust; }
             uint8_t key[49]={0}; memcpy(key,event->claim.b,16); memcpy(key+16,source.id.b,16); key[48]=has_lineage;

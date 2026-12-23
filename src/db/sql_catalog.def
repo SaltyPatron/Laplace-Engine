@@ -44,24 +44,11 @@ LP_SQL(HOLDERS, 8,
 LP_SQL(HOLDERS_WITH_STANDINGS, 8,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::boolean, $4::smallint, $5::bigint, $6::smallint, $7::smallint[], $8::smallint)")
-/* The two kinds have independent posting sets. Resolve every testimony
- * through the claim-mask index. Only the structural nomination uses fan.
- * Structural nominations need no rating. Keep witness filtering inside
- * the scoped operator and bypass the standings join only without scope. */
+/* Single-pass forward holders: unbounded claims (bit 0) with standings
+ * plus fan-capped observations (bit 1) without standings. */
 LP_SQL(FORWARD_HOLDERS, 3,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
-    " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true,"
-    " (-1)::smallint, -1::bigint, 1::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])"
-    " UNION ALL"
-    " SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
-    " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true,"
-    " (-1)::smallint, $2::bigint, 2::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])"
-    " WHERE $3 IS NOT NULL"
-    " UNION ALL"
-    " SELECT ordinal, entity, path, tier, mask, kind, hub, NULL, NULL, NULL, NULL"
-    " FROM @extschema@.laplace_holders($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true,"
-    " (-1)::smallint, $2::bigint, 2::smallint, NULL::smallint[], 0::smallint)"
-    " WHERE $3 IS NULL")
+    " FROM @extschema@.laplace_forward_holders($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
 LP_SQL(JOINT_HOLDERS, 3,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], false,"
@@ -524,7 +511,8 @@ LP_SQL(SALIENCE_WITH_VARIANTS, 3,
     " FROM @extschema@.laplace_salience($1::@extschema@.blake3[], $2::@extschema@.blake3[])"
     " UNION ALL"
     " SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience, true"
-    " FROM @extschema@.laplace_salience_df($3::@extschema@.blake3[])")
+    " FROM @extschema@.laplace_salience_df($3::@extschema@.blake3[])"
+    " WHERE cardinality($3::@extschema@.blake3[]) > 0")
 
 /* Catalog and signatures are derived from the installed extension. */
 LP_SQL(READ_OPERATIONS, 2,
@@ -618,23 +606,17 @@ LP_SQL(INGEST_GENERATION, 0,
  * local rank is requested, so do not fetch its siblings for ranking. */
 LP_SQL(CLAIMS_GOAL_EDGES, 9,
     "SELECT i, entity, path, rating, deviation, volatility"
-    " FROM (VALUES (1::smallint),(2::smallint)) dirs(side)"
-    " CROSS JOIN LATERAL @extschema@.laplace_claims_each("
+    " FROM @extschema@.laplace_claims_each("
     " $1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
-    " dirs.side, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
-    " WHERE (dirs.side & $5::smallint) <> 0")
+    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])")
 /* On the last hop a source without a qualified connection to the goal
- * cannot finish. An opposite endpoint has a specific direction, so take
- * the union of first-to-last and last-to-first hits. Intersect those endpoint postings first. Rank the complete
- * competing strands of each surviving source in the caller, including ones
- * going elsewhere. Filtering those out here would promote an otherwise
- * out-of-fan goal. Retain original ordinals, including repeated inputs. */
+ * cannot finish. Use native endpoint=3 in one pass to qualify surviving
+ * origins before ranking their competing strands. */
 LP_SQL(CLAIMS_EACH_TO_GOAL, 9,
     "WITH hits AS ("
-    " SELECT DISTINCT i FROM (VALUES (1::smallint),(2::smallint)) dirs(side)"
-    " CROSS JOIN LATERAL @extschema@.laplace_claims_each("
+    " SELECT DISTINCT i FROM @extschema@.laplace_claims_each("
     " $1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
-    " dirs.side, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
+    " 3::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
     "), origins AS ("
     " SELECT array_agg(i ORDER BY i) AS ord,"
     " array_agg(($1::@extschema@.blake3[])[i::int] ORDER BY i) AS ids FROM hits"
@@ -658,11 +640,13 @@ LP_SQL(LEXICAL_HOLDERS, 5,
     " FROM unnest($2::@extschema@.blake3[]) WITH ORDINALITY l(id,i)"
     " CROSS JOIN LATERAL ("
     " SELECT ordinal, entity, path, kind FROM @extschema@.laplace_holders("
-    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[], 0::smallint)"
+    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[],"
+    " CASE WHEN $5::bigint=$4 THEN 2::smallint ELSE 0::smallint END)"
     " WHERE $3::@extschema@.blake3[] IS NULL AND NOT hub"
     " UNION ALL"
     " SELECT ordinal, entity, path, kind FROM @extschema@.laplace_holders_with_standings("
-    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])"
+    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[],"
+    " CASE WHEN $5::bigint=$4 THEN 2::smallint ELSE 0::smallint END, $3::@extschema@.blake3[])"
     " WHERE $3 IS NOT NULL AND NOT hub) h"
     " WHERE @extschema@.laplace_path_length(h.path)=$4::bigint"
     " AND ($5::bigint<>$4 OR @extschema@.laplace_path_ends(h.path, ($1::@extschema@.blake3[])[h.ordinal::int]))")
@@ -685,3 +669,17 @@ LP_SQL(BRIDGE_EVIDENCE, 3,
     " FROM @extschema@.laplace_standings_scoped($1,$2) WHERE $2 IS NOT NULL"
     " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, entity, path, mask"
     " FROM @extschema@.laplace_physicalities($3::@extschema@.blake3[])")
+/* Partition-pruned binary chess audit & opening-book reads (contract-owned). */
+LP_SQL(CHESS_MASKS_TIER, 3,
+    "SELECT entity, mask FROM @extschema@.physicality"
+    " WHERE tier >= $2::smallint AND tier <= $3::smallint AND entity = ANY($1::@extschema@.blake3[])")
+LP_SQL(CHESS_PATHS_TIER, 3,
+    "SELECT entity, @postgis@.ST_AsEWKB(path) FROM @extschema@.physicality"
+    " WHERE tier >= $2::smallint AND tier <= $3::smallint AND entity = ANY($1::@extschema@.blake3[])")
+LP_SQL(CHESS_NEIGHBORS4D_GEODESIC, 4,
+    "SELECT n.neighbor_id, n.geodesic"
+    " FROM @extschema@.laplace_neighbors4d(NULL::bytea, $1::float8, $2::float8, $3::float8, $4::float8,"
+    " NULL::float8[], 40, 0, NULL::float8, 0) n"
+    " WHERE n.tier = 4 ORDER BY n.geodesic ASC LIMIT 24")
+LP_SQL(CHESS_COMPARE_CURVES4D, 2,
+    "SELECT frechet, dtw, hausdorff FROM @extschema@.laplace_compare_curves4d($1::bytea, $2::bytea) LIMIT 1")

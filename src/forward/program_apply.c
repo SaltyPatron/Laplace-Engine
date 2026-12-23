@@ -20,8 +20,11 @@ FrameProjection lp_program_apply(const InternalFirmware *image,State *st,const L
     lp_id spelling,definition;
     char err[512];
     lp_idmap *claims=lp_idmap_new();
-    if (firmware_relation_id(st->c,"internal",image->notation,&spelling,err,sizeof err) ||
-        firmware_relation_id(st->c,"internal",image->definition,&definition,err,sizeof err)) {
+    const char *not_rel = st->fw->operation_notation[0] ? st->fw->operation_notation : image->notation;
+    const char *def_rel = st->fw->operation_definition[0] ? st->fw->operation_definition : image->definition;
+    if (!not_rel[0] || !def_rel[0] ||
+        firmware_relation_id(st->c,st->fw->path,not_rel,&spelling,err,sizeof err) ||
+        firmware_relation_id(st->c,st->fw->path,def_rel,&definition,err,sizeof err)) {
         out.reason="abstained: operation binding unavailable in loaded recipes";
         if (st->trace_out) fputs(err,st->trace_out);
         goto done;

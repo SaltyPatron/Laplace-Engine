@@ -61,6 +61,10 @@ typedef struct {
     lp_id reading_claim, reading_concept;
     Bits lexical_support;
     double lexical_conf;
+    /* Downward specialization provenance for multi-anchor concept intersection. */
+    Bits spec_support;
+    double spec_conf;
+    lp_id spec_claim;
     Bits trajectory_support, evidence_support;
     double evidence_conf;
     int evidence_predicate;
@@ -652,6 +656,18 @@ static inline int is_lateral_hop_rel(const State *st, const lp_id *rel){
     }
     return 0;
 }
+static inline int is_specialize_rel(const State *st, const lp_id *rel){
+    if (!st || !rel || !st->fw) return 0;
+    for (int i = 0; i < st->fw->nspecialize_relation; i++)
+        if (lp_id_eq(rel, &st->fw->id.specialize[i])) return 1;
+    return 0;
+}
+static inline int is_generalize_rel(const State *st, const lp_id *rel){
+    if (!st || !rel || !st->fw) return 0;
+    for (int i = 0; i < st->fw->ngeneralize_relation; i++)
+        if (lp_id_eq(rel, &st->fw->id.generalize[i])) return 1;
+    return 0;
+}
 static inline int is_neg_rel(const State *st, const lp_id *rel){
     if (!st || !st->fw || !rel) return 0;
     for (int i = 0; i < st->fw->nnegate_relation; i++)
@@ -792,8 +808,9 @@ typedef struct {
     lp_id id;
     lp_id chain_claim, ordered_path;
     int kind, grounds, cont;
-    double conf, force;
+    double conf, force, path_cost;
     int64_t meeting_df, source_uses;
+    uint64_t best_pos;
     int64_t times;
     int occ, agree;
     long cooc, walk;
@@ -877,7 +894,9 @@ void state_free(State *st);
 void lp_program_join_claims(State *, Field *, const Hold *, int, const lp_idmap *);
 int lp_program_case_key(State *, int, int, lp_id *);
 
-/* program_couple.c */
+/* program_couple.c / program_shape.c / program_follows.c */
+void lp_program_couple_scope_args(Args *args, const State *st);
+int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result);
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
 void lp_program_couple_joint_anchors(State *st, Field *fd,
@@ -890,6 +909,7 @@ int lp_program_suffix_counts(lp_idmap *,lp_path,lp_id,int,const lp_id *,const ui
 int follows(State *st, Next **result, int first);
 void lp_program_shape_proposals(State *,Prop *,int);
 int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
+int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ);
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);
 
@@ -912,8 +932,10 @@ void lp_program_activities(State *, Field *, const lp_highway *, Bits, const Des
 int lp_program_activity_possible(State *,const lp_highway *,Bits);
 int lp_program_lexical_coverage(const State *,const Field *,Bits);
 /* program_layer.c */
+void lp_layer_sort_cells(const State *st, const Field *fd, const Cell **sorted);
 lp_idmap *lp_layer_predicate_ends(State *,const lp_idmap *,const int *,const Hold *,int);
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
+int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *heads_out, const Bits *target_occ);
 void heads_say(State *st, lp_idmap *hm, const char *label);
 void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
 void lp_program_walk(State *st, int from, int to);
@@ -927,7 +949,7 @@ double lp_spectral_basin_align(const SpectralField *sf, const lp_id *id);
 
 /* program_orient.c */
 void lp_program_apply_refuse_witness_scope(State *st);
-void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc);
+void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bits *req_ops, int coordinated);
 void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R);
 int lp_program_orient(State *st, Field *fd, Bind *bind, const Readings *R, int *nambig);
 
@@ -936,6 +958,7 @@ void lp_program_set_elect_ctx(const Firmware *fw);
 void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *hw, const Bits *content_mask, int multi_anc_prompt, Prop *p);
 void lp_program_prefetch_proposals(const State *, const Field *, Prop *, size_t, lp_id *);
 int lp_program_elect(const void *a, const void *b);
+int lp_program_tied_before(const Prop *x, const Prop *y, const Firmware *fw, int stop_key);
 int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);

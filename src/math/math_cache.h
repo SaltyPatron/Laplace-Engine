@@ -18,6 +18,10 @@ void math_cache_reset(void);
 /* O(1) expected ID lookup in tier0.math (0 DB trips). */
 const lp_tier0_record *math_cache_find(const lp_id *id, const lp_section **sec_out);
 
+/* Bind the load database so prune() skips already-admitted math perfcache records. */
+void math_cache_database(const char *conninfo, uint8_t *(*recorded_fn)(const char *, const lp_id *, uint64_t));
+int math_cache_admitted(const lp_id *id);
+
 /* O(log n) deterministic crosswalk lookups (0 DB trips). */
 bool math_cache_latex_to_unicode(const lp_id *latex_id, lp_id *unicode_id_out);
 bool math_cache_unicode_to_latex(const lp_id *unicode_id, lp_id *latex_id_out);

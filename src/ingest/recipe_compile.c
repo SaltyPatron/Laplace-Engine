@@ -505,6 +505,7 @@ static void compile_semantic_paths(Say *say, const char *recipe){
     for (int i = 0; i < say->nrel; i++) {
         path_register(say, say->rel[i].tier); path_register(say, say->rel[i].rel); path_register(say, say->rel[i].to); path_register(say, say->rel[i].with); path_register(say, say->rel[i].of);
     }
+    for (int i = 0; i < say->nmark; i++) path_register(say, say->mark[i].tier);
     for (int i = 0; i < say->nkey; i++) {
         Pair *key = &say->key[i]; path_register(say, key->tier); path_register(say, key->name); path_register(say,key->scope); path_register(say,key->under);
         key->tier_length = (uint16_t)strlen(key->tier); key->tier_id = (uint16_t)(i + 1);

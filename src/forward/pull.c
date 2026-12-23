@@ -108,7 +108,9 @@ Claim *claims_like_n(PGconn *pg, const lp_id *part, const int *have, int np, int
     lp_id *keys = malloc(sizeof(lp_id) * (size_t)np); uint32_t nk = 0;
     for (int i = 0; i < np; i++) if (have[i]) keys[nk++] = part[i];
     if (!nk) { free(keys); return NULL; }
-    int nh = 0; Hold *h = holds_above(pg, keys, (int)nk, tier_max(pg, keys, (int)nk), 0, 1, &nh);
+    int floor = tier_max(pg, keys, (int)nk);
+    if (floor < 0) { free(keys); return NULL; }
+    int nh = 0; Hold *h = holds_above(pg, keys, (int)nk, floor, 0, 1, &nh);
     free(keys);
     int count = 0; Claim *c = claims_from_holds(h, nh, k, &count); int m = 0;
     for (int j = 0; j < count; j++) {

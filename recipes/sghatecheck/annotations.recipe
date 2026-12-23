@@ -23,8 +23,7 @@ omit "Unnamed: 0" "Unnamed: 0.1" index
 content c_testcase p_label p_value p_target t_case_local t_function t_gold t_direction annotation_common annotation_selected annotator_*
 omit c_order
 # The Tamil table's numeric c_group is an opaque source-local grouping ID.
-# Preserve that metadata without claiming it is a hate category or a judgment.
-metadata c_group
+omit c_group
 # As in testcases.recipe: the README's figure, "men (placeholder) + I hate {placeholder} (template) = I hate men (test
 # case)", and "Placeholders represent the target of each test case". The labels the set gives the case are values of
 # its own vocabularies.

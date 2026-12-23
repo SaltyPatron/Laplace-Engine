@@ -54,3 +54,21 @@ attest example_declaration signature implementation sorry_placeholder
 attest sorry_placeholder .
 attest formula .
 attest hyperlink destination link_label
+
+mark theorem_declaration math_kind theorem
+mark theorem_declaration math_proof formalized_lean
+mark def_declaration math_kind definition
+mark def_declaration math_proof formalized_lean
+mark structure_declaration math_kind structure
+mark structure_declaration math_proof formalized_lean
+mark inductive_declaration math_kind structure
+mark inductive_declaration math_proof formalized_lean
+mark instance_declaration math_kind instance
+mark instance_declaration math_proof formalized_lean
+mark axiom_declaration math_kind axiom
+mark axiom_declaration math_proof formalized_lean
+mark axiom_declaration math_proof uses_axiom
+mark example_declaration math_kind proof
+mark example_declaration math_proof formalized_lean
+mark sorry_placeholder math_proof has_sorry
+mark formula math_kind formula

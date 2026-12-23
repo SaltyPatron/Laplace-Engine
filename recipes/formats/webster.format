@@ -9,10 +9,14 @@ node etymology_text text as etymology_text trim
 node etymology_fragment text as etymology_fragment
 node note text as note
 node usage text as usage
+node defn_text text as defn trim unwrap
+node defn_mark skip
+node note_text text as note_para trim unwrap
+node note_mark skip
 node text text as text trim
 node crossref text as crossref
 node other text as other
-node synonym text as synonym trim
+node synonym text as synonym trim unwrap
 node syn_mark skip
 node blank skip
 node preface skip

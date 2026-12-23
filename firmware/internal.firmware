@@ -1,8 +1,9 @@
 # Engine instruction set, version 1. Operands are predicates on the turn.
 # All reads use the same authorized postings and signed standings.
+# Governs every stage of the forward pass (Sequence/Forward.md 20.1-20.12).
 internal 1
-# Evaluate a complete expression only with a witnessed spelling and definition.
-APPLY unresolved @latex-math-notation/notation @openmath-symbols/symbol
+RESOLVE always
+APPLY unresolved
 COUPLE always
 BIND always
 REPLY unresolved
@@ -16,3 +17,12 @@ EXPAND unresolved
 WALK unresolved
 CONTEXT unresolved
 SPECTRUM unresolved
+ORIENT always
+ROUTE always
+SCAN reachable
+PROPOSE always
+STEER always
+SELECT always
+REALIZE always
+RECOUPLE unresolved
+WITNESS always

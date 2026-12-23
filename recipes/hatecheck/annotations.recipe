@@ -18,10 +18,7 @@ tier field by ,
 thing row test_case
 key row case_id
 key row templ_id
-content count_label_h count_label_nh
-relation "hateful vote count" count_label_h
-relation "non-hateful vote count" count_label_nh
-attest row count_label_h count_label_nh
+omit count_label_h count_label_nh
 content test_case functionality label_gold label_annot_maj label_*
 # "**functionality** The shorthand for the functionality tested by the test case." and "**label_gold** The gold
 # standard label (hateful/non-hateful) of the test case." (README, "See above"): values of the set's own vocabularies.

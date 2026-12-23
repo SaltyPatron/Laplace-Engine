@@ -96,8 +96,28 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
         pos_g=lp_owed(st,&coverage,&st->open);
     } else if (x) {
         double gsum = 0.0;
+        int covers_required = !use_cmask ||
+            (bit_count_and(&x->evidence_support, content_mask) == bit_count_and(content_mask, content_mask));
         for (int w=0; w<position_words(st); w++) {
-            uint64_t m = bit_word(&u, w) & bit_word(&st->open, w) & (use_cmask ? bit_word(content_mask, w) : ~0ull);
+            uint64_t anchor_m = bit_word(&u, w) & bit_word(&st->open, w) & (use_cmask ? bit_word(content_mask, w) : ~0ull);
+            uint64_t m = anchor_m;
+            /* Once required anchors are satisfied, directly attested claim and
+             * predicate support (e.g. a prompt word matching an attested
+             * tuple's relation) grounds its own open obligation only when its
+             * role weight meets the firmware's salience floor—preventing
+             * sub-salience glue words ("a", "the") inside phrase claims from
+             * overriding lexical definitions or stronger standings. */
+            if (covers_required && x->evidence_conf > 0.0 && !x->lateral_hop) {
+                uint64_t extra = bit_word(&p->by[CH_STRAND], w) & bit_word(&st->open, w)
+                               & bit_word(&x->evidence_support, w) & bit_word(&x->direct_support, w)
+                               & ~anchor_m;
+                while (extra) {
+                    int b = __builtin_ctzll(extra), idx = w * 64 + b;
+                    double rw = (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 0.0;
+                    if (rw >= st->fw->salience_floor) m |= (1ull << b);
+                    extra &= extra - 1;
+                }
+            }
             while (m) {
                 int b = __builtin_ctzll(m), idx = w * 64 + b;
                 double rw = (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 1.0;
@@ -157,8 +177,36 @@ int lp_program_elect(const void *a, const void *b){
             return x->inlang > y->inlang ? -1 : 1;
     }
     if (x->inlang != y->inlang) return x->inlang > y->inlang ? -1 : 1;
+    if (x->source_uses != y->source_uses) return x->source_uses > y->source_uses ? -1 : 1;
+    if (ELECT->order_witness && x->best_pos != y->best_pos) {
+        if (x->best_pos && y->best_pos) return x->best_pos < y->best_pos ? -1 : 1;
+        return x->best_pos ? -1 : 1;
+    }
+    int fx = isfinite(x->path_cost), fy = isfinite(y->path_cost);
+    if (fx != fy) return fx ? -1 : 1;
+    if (fx && x->path_cost != y->path_cost) return x->path_cost < y->path_cost ? -1 : 1;
     if (x->force != y->force) return x->force > y->force ? -1 : 1;
     return memcmp(&x->id, &y->id, 16);
+}
+
+int lp_program_tied_before(const Prop *x, const Prop *y, const Firmware *fw, int stop_key){
+    double temp = fw->top_within;
+    for (int i = 0; i < fw->nelect; i++) {
+        int k = fw->elect[i];
+        if (k == stop_key) return 1;
+        if (k == FW_E_WALKS) {
+            if (fabs((double)x->walk - (double)y->walk) > fw->sure * sqrt((double)x->walk + (double)y->walk)) return 0;
+            continue;
+        }
+        if (k == FW_E_CONFIDENCE) {
+            if (fabs(x->conf - y->conf) > temp) return 0;
+            continue;
+        }
+        if (key_cmp(x, y, k)) return 0;
+        if (k == FW_E_GROUNDS && x->grounds > 0 && y->grounds > 0 && x->inlang != y->inlang)
+            return 0;
+    }
+    return 0;
 }
 
 int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw){

@@ -7,4 +7,5 @@ category reference
 witness Word Sense Disambiguation: A Unified Evaluation Framework
 class AcademicCurated
 root $LAPLACE_DATA/WSD/WSD_Evaluation_Framework/Training_Corpora/SemCor+OMSTI
+except */README */PROVENANCE.md
 after princeton-wordnet cili iso-639

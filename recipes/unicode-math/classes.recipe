@@ -11,3 +11,49 @@ relation "math class name" math_class_name
 relation "Unicode general category" general_category
 relation "Unicode name" unicode_name
 attest row codepoint math_class math_class_name general_category unicode_name
+
+when math_class is N
+mark row math_class Ordinary
+always
+when math_class is L
+mark row math_class Large
+always
+when math_class is B
+mark row math_class Binary
+always
+when math_class is R
+mark row math_class Relation
+always
+when math_class is O
+mark row math_class Opening
+always
+when math_class is C
+mark row math_class Closing
+always
+when math_class is P
+mark row math_class Punctuation
+always
+when math_class is A
+mark row math_class Alphabetic
+always
+when math_class is F
+mark row math_class Fence
+always
+when math_class is D
+mark row math_class Diacritic
+always
+when math_class is U
+mark row math_class Unary
+always
+when math_class is V
+mark row math_class Vary
+always
+when math_class is G
+mark row math_class Glyph_Part
+always
+when math_class is S
+mark row math_class Space
+always
+when math_class is X
+mark row math_class Special
+always

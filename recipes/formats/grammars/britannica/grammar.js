@@ -16,14 +16,16 @@ module.exports = grammar({
     start: $ => token(prec(1, /\*\*\* START[^\r\n]*(\r?\n)+/)),
     end: $ => token(prec(1, /(\r?\n)*\*\*\* END[^\r\n]*\r?\n/)),
     back: $ => /[^\r\n]*\r?\n/,
-    article: $ => seq($.headword, repeat($._unit), repeat(seq($._para, $.paragraph))),
+    article: $ => seq($.headword, optional(seq(optional($._head_sep), $.summary)), repeat(seq($._para, $.paragraph))),
+    _head_sep: $ => token(prec(2, choice(/,[ \t]+/, /\.[ \t]+/, /[ \t]+/))),
+    summary: $ => repeat1($._unit),
     // A paragraph that opens no article.
     paragraph: $ => seq($.lead, repeat($._unit)),
-    // The headword: capitals, with the commas and spaces of a name ("CATARGIU, LASCAR"), to the comma or bracket that opens the text.
-    headword: $ => /[A-Z][A-Z'\-]+( [A-Z][A-Z'\-]+)*(, [A-Z][A-Z'\-]+( [A-Z][A-Z'\-]+)*)*/,
-    lead: $ => /([^A-Z\r\n]|[A-Z][^A-Z\r\n])([^\r\nSs]|S[^e\r\n]|s[^e\r\n]|[Ss]e[^e\r\n]|[Ss]ee[^ \r\n])*/,
+    // The headword: Unicode capitals, with the commas and spaces of a name ("CATARGIU, LASCAR", "ANDÚJAR"), to the separator opening the text.
+    headword: $ => /[\p{Lu}][\p{Lu}'\-]+( [\p{Lu}][\p{Lu}'\-]+)*(, [\p{Lu}][\p{Lu}'\-]+( [\p{Lu}][\p{Lu}'\-]+)*)*/,
+    lead: $ => /([^\p{Lu}\r\n]|[\p{Lu}][^\p{Lu}\r\n])([^\r\nSs]|S[^e\r\n]|s[^e\r\n]|[Ss]e[^e\r\n]|[Ss]ee[^ \r\n])*/,
     _unit: $ => choice($.crossref, $.see_bare, $.text, $.other, $._nl),
-    crossref: $ => /[Ss]ee [A-Z][A-Z'\-]+( [A-Z][A-Z'\-]+)*/,
+    crossref: $ => /[Ss]ee [\p{Lu}][\p{Lu}'\-]+( [\p{Lu}][\p{Lu}'\-]+)*/,
     see_bare: $ => alias(/[Ss]ee /, $.text),
     text: $ => /([^\r\nSs]|S[^e\r\n]|s[^e\r\n]|[Ss]e[^e\r\n]|[Ss]ee[^ \r\n])+/,
     other: $ => token(prec(-1, /[^\r\n]/)),

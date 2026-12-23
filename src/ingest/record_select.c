@@ -352,8 +352,8 @@ static int where_matches_bytes(const Where *w, const uint8_t *v, size_t n){
     return same != (w->op == 1);
 }
 
-int record_conditions_match(const Say *s, const SemanticRecord *t, int32_t root, uint32_t which){
-    for (int i = 0; i < s->nwhere; i++) { if (!(which & (1u << i))) continue; const Where *w = &s->where[i];
+int record_conditions_match(const Say *s, const SemanticRecord *t, int32_t root, uint64_t which){
+    for (int i = 0; i < s->nwhere; i++) { if (!(which & (UINT64_C(1) << i))) continue; const Where *w = &s->where[i];
         if (lp_pair_is_token(w->name)) {
             const char *pv = lp_pair_token_value(selected_pair, w->name);
             if (!where_matches_bytes(w, (const uint8_t *)pv, strlen(pv))) return 0;

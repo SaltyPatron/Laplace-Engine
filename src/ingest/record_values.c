@@ -318,6 +318,14 @@ static int type_value(RecordWorker *k, const SemanticRecord *t, int32_t c, const
                 }
                 const lp_list *L = HW ? lp_highway_list(HW, target->name) : NULL; if (L && lp_highway_slot(HW, L, &v.id) >= 0) { *out = v; return 1; }
             } }
+        /* Pure source vocabularies (e.g. wnpointer, conceptnet_rel) map source
+         * markup to canonical relation text without a backing tier0.highway list.
+         * Unknown source symbols were already rejected above; do not emit false
+         * highway-miss obligations for validated vocabulary translations. */
+        if (d->k.vocabulary && d->k.node && d->ntargets == 1 && (!HW || !lp_highway_list(HW, d->targets[0].name))) {
+            *out = record_text(open_key, open_length);
+            return 1;
+        }
         /* Only explicit `node` declarations fall back to raw text when absent
          * from highway.bin. Pointer-backed types (WordNet offsets, % sense
          * keys) must never leak raw pointers into content (Conflicts.md S1, I5, I7).
@@ -390,6 +398,7 @@ int record_product(RecordWorker *k, const SemanticRecord *t, int32_t c, unsigned
                 if (j < x->vlen) {
                     if (o && !sp && (x->val[i + 1] == 'e' || x->val[i + 1] == 'p' || x->val[i + 1] == '/')) {
                         /* Keep word separation if closing/opening block tags touch adjacent words */
+                        buf[o++] = ' '; sp = 1;
                     }
                     i = j + 1; continue;
                 }

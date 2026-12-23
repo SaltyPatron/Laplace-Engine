@@ -7,8 +7,7 @@ tier record by \n
 
 thing record wikibase_item
 thing record title
-metadata timestamp create_timestamp language wiki
-omit page_id namespace version popularity_score incoming_links external_link coordinates_count defaultsort _type _id
+omit timestamp create_timestamp language wiki page_id namespace version popularity_score incoming_links external_link coordinates_count defaultsort _type _id
 content *
 
 relation "article title" title

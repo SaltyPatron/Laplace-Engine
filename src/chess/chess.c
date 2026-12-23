@@ -300,11 +300,58 @@ static void rv(RV *a, Ref x){
 static Ref comp(const Ref *k, size_t n){ Ref x = n == 1 ? k[0] : compose(k, (uint32_t)n, ref_above(k, n)); x.said = 0; return x; }
 static Ref comp_tuple(const Ref *k, size_t n){ Ref x = compose(k, (uint32_t)n, ref_above(k, n)); x.said = LP_SAID_TUPLE; return x; }
 
+static int span_has_ci(const char *hay, size_t hlen, const char *needle){
+    size_t nlen = strlen(needle);
+    if (!nlen || hlen < nlen) return 0;
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        size_t j = 0;
+        for (; j < nlen; j++) {
+            unsigned char a = (unsigned char)hay[i + j], b = (unsigned char)needle[j];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) break;
+        }
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
 typedef struct { RefCache *rc; RV nags, fide_claims; long errs; char err[160]; uint64_t plies, castles; } Rd;
+
+typedef struct {
+    uint8_t endgame_reached;
+    uint8_t syzygy_reached;
+    uint8_t underpromotion;
+    uint8_t castled_opposite;
+    uint8_t has_evals;
+    uint8_t saw_w_ahead;
+    uint8_t saw_b_ahead;
+    uint8_t w_queen_sac, b_queen_sac;
+    uint8_t w_exch_sac, b_exch_sac;
+    uint8_t w_minor_sac, b_minor_sac;
+} GameMaskStats;
+
+static void count_side_pieces(const Bd *b, int *wq, int *bq, int *wr, int *br, int *wmin, int *bmin){
+    *wq = *bq = *wr = *br = *wmin = *bmin = 0;
+    for (int s = 0; s < 64; s++) {
+        int8_t p = b->sq[s];
+        if (!p) continue;
+        int a = p > 0 ? p : -p;
+        if (p > 0) {
+            if (a == QUEEN) (*wq)++;
+            else if (a == ROOK) (*wr)++;
+            else if (a == BISHOP || a == KNIGHT) (*wmin)++;
+        } else {
+            if (a == QUEEN) (*bq)++;
+            else if (a == ROOK) (*br)++;
+            else if (a == BISHOP || a == KNIGHT) (*bmin)++;
+        }
+    }
+}
 
 static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
                   Ref *line, Ref *clocks, int *has_clocks, Ref *notes, int *has_notes, Ref *end,
-                  Ref **traj_out, size_t *ntraj_out){
+                  Ref **traj_out, size_t *ntraj_out, GameMaskStats *gstats){
     Bd b = *b0;
     RV traj = { 0 }, note_entries = { 0 };
     Ref P = r_position(r->rc, &b);
@@ -312,6 +359,11 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
     rv(&traj, P);
     *has_clocks = 0;
     *has_notes = 0;
+    if (gstats) memset(gstats, 0, sizeof *gstats);
+    int w_castle_side = 0, b_castle_side = 0; /* 1=K, 2=Q */
+    int wq_down_run = 0, bq_down_run = 0;
+    int wx_down_run = 0, bx_down_run = 0;
+    int wm_down_run = 0, bm_down_run = 0;
 
     if (L->nlead) {
         RV items = { 0 };
@@ -341,7 +393,40 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
         Ref M = chess_capture ? r_move(r->rc, &b, &all[k]) : (Ref){ 0 };
         make(&b, &all[k]);
         P = r_position(r->rc, &b);
-        { lp_mask256 fm = lp_chess_board_form_mask(&b); table_mark_mask256(&P.id, &fm); }
+        {
+            lp_mask256 fm = lp_chess_board_form_mask(&b);
+            table_mark_mask256(&P.id, &fm);
+            if (gstats) {
+                uint64_t w1 = fm.w[1];
+                unsigned ph = (unsigned)(w1 & 7u); /* chess_phase enum (slot+1): 3=endgame,4=syz7,5=syz5,6=eg_p,7=eg_min */
+                if (ph >= 3u) gstats->endgame_reached = 1;
+                if (ph == 4u || ph == 5u) gstats->syzygy_reached = 1;
+                if ((w1 >> (80 - 64 + 23)) & 1u) gstats->saw_w_ahead = 1;
+                if ((w1 >> (104 - 64 + 23)) & 1u) gstats->saw_b_ahead = 1;
+                if (all[k].promo >= KNIGHT && all[k].promo <= ROOK) gstats->underpromotion = 1;
+                if (all[k].castle) {
+                    int cside = ((all[k].to & 7) > (all[k].from & 7)) ? 1 : 2;
+                    if (before.side == 0) w_castle_side = cside;
+                    else b_castle_side = cside;
+                    if (w_castle_side && b_castle_side && w_castle_side != b_castle_side)
+                        gstats->castled_opposite = 1;
+                }
+                int wq, bq, wr, br, wmin, bmin;
+                count_side_pieces(&b, &wq, &bq, &wr, &br, &wmin, &bmin);
+                wq_down_run = (wq < bq) ? wq_down_run + 1 : 0;
+                bq_down_run = (bq < wq) ? bq_down_run + 1 : 0;
+                if (wq_down_run >= 4) gstats->w_queen_sac = 1;
+                if (bq_down_run >= 4) gstats->b_queen_sac = 1;
+                wx_down_run = (wq == bq && wr < br && wmin > bmin) ? wx_down_run + 1 : 0;
+                bx_down_run = (wq == bq && br < wr && bmin > wmin) ? bx_down_run + 1 : 0;
+                if (wx_down_run >= 4) gstats->w_exch_sac = 1;
+                if (bx_down_run >= 4) gstats->b_exch_sac = 1;
+                wm_down_run = (wq == bq && wr == br && wmin < bmin) ? wm_down_run + 1 : 0;
+                bm_down_run = (wq == bq && wr == br && bmin < wmin) ? bm_down_run + 1 : 0;
+                if (wm_down_run >= 4) gstats->w_minor_sac = 1;
+                if (bm_down_run >= 4) gstats->b_minor_sac = 1;
+            }
+        }
         rv(&traj, P);
         r->plies++;
         r->castles += all[k].castle;
@@ -354,6 +439,7 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
         for (int j = 0; j < p->nann; j++) {
             const Ann *x = &p->ann[j];
             if (x->kind == 1) {
+                if (gstats && span_has_ci(x->t, x->n, "[%eval")) gstats->has_evals = 1;
                 const char *rem = NULL; uint32_t rem_n = 0;
                 if (split_comment(x->t, x->n, &hc, &ds, &rem, &rem_n)) rv(&items, r_text((const uint8_t *)rem, rem_n));
             } else if (x->kind == 2) {
@@ -362,7 +448,7 @@ static int replay(Rd *r, const Line *L, const Bd *b0, int want_clocks,
                 rv(&r->nags, Pb); rv(&r->nags, P); rv(&r->nags, nag);
             } else if (x->var && x->var->n) {
                 Ref vl, vc, vn; int hvc = 0, hvn = 0;
-                if (!replay(r, x->var, &before, 0, &vl, &vc, &hvc, &vn, &hvn, NULL, NULL, NULL)) return 0;
+                if (!replay(r, x->var, &before, 0, &vl, &vc, &hvc, &vn, &hvn, NULL, NULL, NULL, NULL)) return 0;
                 if (hvn) { Ref two[2] = { vl, vn }; rv(&items, comp_tuple(two, 2)); }
                 else rv(&items, vl);
             }
@@ -452,7 +538,7 @@ static int game_content(Rd *rd, const Game *g, int record_kind, Start *st, Ref *
     rd->nags.n = rd->fide_claims.n = 0;
 
     const Tag *t_white = NULL, *t_black = NULL, *t_date = NULL, *t_event = NULL,
-              *t_site = NULL, *t_round = NULL, *t_eco = NULL, *t_tc = NULL;
+              *t_site = NULL, *t_round = NULL, *t_eco = NULL, *t_tc = NULL, *t_term = NULL;
     unsigned w_elo = 0, b_elo = 0, w_fide = 0, b_fide = 0;
 
     for (int i = 0; i < g->ntag; i++) {
@@ -473,6 +559,7 @@ static int game_content(Rd *rd, const Game *g, int record_kind, Start *st, Ref *
         else if (tag_eq(t, "Round")) t_round = t;
         else if (tag_eq(t, "ECO")) t_eco = t;
         else if (tag_eq(t, "TimeControl")) t_tc = t;
+        else if (tag_eq(t, "Termination")) t_term = t;
     }
 
     const char *res = st->result; size_t rl = st->rl;
@@ -537,8 +624,9 @@ static int game_content(Rd *rd, const Game *g, int record_kind, Start *st, Ref *
 
     Ref clocks = dash, notes = dash;
     int has_clocks = 0, has_notes = 0;
+    GameMaskStats gstats = { 0 };
     if (st->ok && !g->bad) {
-        st->ok = replay(rd, &g->main, &st->b0, 1, &st->line, &clocks, &has_clocks, &notes, &has_notes, &st->end, &st->traj, &st->ntraj);
+        st->ok = replay(rd, &g->main, &st->b0, 1, &st->line, &clocks, &has_clocks, &notes, &has_notes, &st->end, &st->traj, &st->ntraj, &gstats);
     } else if (st->ok) {
         st->ok = 0; snprintf(rd->err, sizeof rd->err, "its variations are not closed");
     } else if (!st->rules) {
@@ -628,6 +716,24 @@ static int game_content(Rd *rd, const Game *g, int record_kind, Start *st, Ref *
                 }
             }
         }
+        const lp_bank *b_term = lp_highway_bank(HW, "chess_termination");
+        if (b_term) {
+            int tslot = -1;
+            if (res_cp == '*') tslot = 9; /* unterminated */
+            else if (t_term && t_term->vl > 0) {
+                if (span_has_ci(t_term->val, t_term->vl, "time")) tslot = 7;
+                else if (span_has_ci(t_term->val, t_term->vl, "unterminated") || span_has_ci(t_term->val, t_term->vl, "abandoned")) tslot = 9;
+                else if (span_has_ci(t_term->val, t_term->vl, "repetition")) tslot = 4;
+                else if (span_has_ci(t_term->val, t_term->vl, "insufficient")) tslot = 5;
+                else if (span_has_ci(t_term->val, t_term->vl, "fifty") || span_has_ci(t_term->val, t_term->vl, "50")) tslot = 6;
+                else if (span_has_ci(t_term->val, t_term->vl, "stalemate")) tslot = 3;
+                else if (span_has_ci(t_term->val, t_term->vl, "mate")) tslot = 0;
+                else if (span_has_ci(t_term->val, t_term->vl, "resign")) tslot = 1;
+                else if (span_has_ci(t_term->val, t_term->vl, "agreement")) tslot = 2;
+                else if (span_has_ci(t_term->val, t_term->vl, "tablebase")) tslot = 8;
+            }
+            if (tslot >= 0) table_mark_bank(&rec->id, b_term, (uint32_t)tslot);
+        }
         const lp_bank *b_game = lp_highway_bank(HW, "chess_game");
         if (b_game) {
             if (has_meta) {
@@ -637,7 +743,20 @@ static int game_content(Rd *rd, const Game *g, int record_kind, Start *st, Ref *
             }
             if (st->ntraj <= 51) table_mark_bank(&rec->id, b_game, 4); /* short_game (<=25 moves) */
             if (st->ntraj >= 161) table_mark_bank(&rec->id, b_game, 5); /* long_game (>=80 moves) */
+            if ((gstats.w_queen_sac && res_cp != '0') || (gstats.b_queen_sac && res_cp != '1'))
+                table_mark_bank(&rec->id, b_game, 6); /* queen_sac */
+            if ((gstats.w_exch_sac && res_cp != '0') || (gstats.b_exch_sac && res_cp != '1'))
+                table_mark_bank(&rec->id, b_game, 7); /* exchange_sac */
+            if ((gstats.w_minor_sac && res_cp != '0') || (gstats.b_minor_sac && res_cp != '1'))
+                table_mark_bank(&rec->id, b_game, 8); /* minor_sac */
+            if (gstats.saw_w_ahead && gstats.saw_b_ahead)
+                table_mark_bank(&rec->id, b_game, 9); /* tactical_swing */
+            if (gstats.endgame_reached) table_mark_bank(&rec->id, b_game, 11); /* endgame_reached */
+            if (gstats.syzygy_reached) table_mark_bank(&rec->id, b_game, 12); /* syzygy_reached */
+            if (gstats.underpromotion) table_mark_bank(&rec->id, b_game, 13); /* underpromotion */
+            if (gstats.castled_opposite) table_mark_bank(&rec->id, b_game, 14); /* castled_opposite */
             if (has_clocks) table_mark_bank(&rec->id, b_game, 15);
+            if (gstats.has_evals) table_mark_bank(&rec->id, b_game, 16); /* has_evals */
             if (has_players && avg_elo >= 2300) table_mark_bank(&rec->id, b_game, 17);
         }
     }

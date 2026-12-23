@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static pthread_mutex_t abi_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
 static char abi_recipes[4096], abi_grammars[4096], abi_ucd[4096], abi_firmware[4096];
@@ -41,12 +42,84 @@ const char *laplace_ucd(void){
     return c->ucd[0] ? c->ucd : LAPLACE_UCD_DEFAULT;
 }
 
+enum { ABI_FW_CACHE_CAP = 16 };
+typedef struct {
+    char      path[4200];
+    int64_t   mtime;
+    int64_t   size;
+    int64_t   sub_mtime;
+    Firmware *fw;
+} AbiFwCacheEntry;
+
 struct LpEngineHandle {
     pthread_mutex_t mu;
     char           *conninfo;
     PGconn         *pg;
     struct LpHistoryIndex *history_index;
+    AbiFwCacheEntry fw_cache[ABI_FW_CACHE_CAP];
+    size_t          fw_cache_n;
 };
+
+static void stat_file_sig(const char *path, int64_t *mtime_out, int64_t *size_out){
+    struct stat st;
+    if (path && *path && stat(path, &st) == 0) {
+        *mtime_out = (int64_t)st.st_mtime;
+        *size_out = (int64_t)st.st_size;
+    } else {
+        *mtime_out = 0;
+        *size_out = -1;
+    }
+}
+
+static int64_t sibling_substrate_mtime(const char *fw_path){
+    char cand[4200];
+    snprintf(cand, sizeof cand, "%s", fw_path ? fw_path : "");
+    char *slash = strrchr(cand, '/'), *bslash = strrchr(cand, '\\');
+    if (bslash > slash) slash = bslash;
+    if (!slash) return 0;
+    snprintf(slash + 1, sizeof cand - (size_t)(slash + 1 - cand), "substrate.firmware");
+    int64_t mt = 0, sz = 0;
+    stat_file_sig(cand, &mt, &sz);
+    return mt;
+}
+
+static int load_cached_firmware_locked(LpEngineHandle *h, const char *fw_path, Firmware *out, char *err, size_t err_cap){
+    int64_t mt = 0, sz = 0, sub_mt = sibling_substrate_mtime(fw_path);
+    stat_file_sig(fw_path, &mt, &sz);
+    for (size_t i = 0; i < h->fw_cache_n; i++) {
+        AbiFwCacheEntry *e = &h->fw_cache[i];
+        if (!strcmp(e->path, fw_path)) {
+            if (e->fw && e->mtime == mt && e->size == sz && e->sub_mtime == sub_mt) {
+                *out = *e->fw;
+                return 0;
+            }
+            Firmware *fresh = calloc(1, sizeof *fresh);
+            if (!fresh) { snprintf(err, err_cap, "out of memory allocating firmware"); return 1; }
+            int rc = firmware_load_checked(fw_path, FW_PULL, fresh, err, err_cap);
+            if (!rc) rc = firmware_ids_checked(fresh, err, err_cap);
+            if (rc) { free(fresh); return rc; }
+            free(e->fw);
+            e->fw = fresh; e->mtime = mt; e->size = sz; e->sub_mtime = sub_mt;
+            *out = *fresh;
+            return 0;
+        }
+    }
+    Firmware *fresh = calloc(1, sizeof *fresh);
+    if (!fresh) { snprintf(err, err_cap, "out of memory allocating firmware"); return 1; }
+    int rc = firmware_load_checked(fw_path, FW_PULL, fresh, err, err_cap);
+    if (!rc) rc = firmware_ids_checked(fresh, err, err_cap);
+    if (rc) { free(fresh); return rc; }
+    if (h->fw_cache_n < ABI_FW_CACHE_CAP) {
+        AbiFwCacheEntry *e = &h->fw_cache[h->fw_cache_n++];
+        snprintf(e->path, sizeof e->path, "%s", fw_path);
+        e->mtime = mt; e->size = sz; e->sub_mtime = sub_mt; e->fw = fresh;
+        *out = *fresh;
+    } else {
+        *out = *fresh;
+        free(fresh);
+    }
+    return 0;
+}
 
 static int authority_preflight(const LpEngineAuthorityScope *auth, uint32_t need_cap, int want_write,
                                char *disp_out, size_t disp_cap, char *err_out, size_t err_cap){
@@ -189,6 +262,13 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
     tier0_open(NULL);
     table_init();
     ctx_open(abi_threads > 0 ? abi_threads : 1);
+    {
+        const char *rdir = abi_recipes[0] ? abi_recipes : laplace_recipes();
+        if (rdir && *rdir && os_is_dir(rdir)) {
+            Recipe *decl = NULL;
+            (void)recipes_load_declarations(rdir, &decl);
+        }
+    }
     pthread_mutex_unlock(&abi_cfg_mu);
 
     LpEngineHandle *h = calloc(1, sizeof *h);
@@ -278,7 +358,9 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         return 1;
     }
     char ferr[512] = "";
-    int frc = firmware_load_checked(fw_path, FW_PULL, fw, ferr, sizeof ferr);
+    pthread_mutex_lock(&h->mu);
+    int frc = load_cached_firmware_locked(h, fw_path, fw, ferr, sizeof ferr);
+    pthread_mutex_unlock(&h->mu);
     if (frc) {
         free(fw);
         out->status_code = frc;
@@ -551,6 +633,8 @@ void lp_engine_free(LpEngineHandle *h){
     if (!h) return;
     pthread_mutex_lock(&h->mu);
     if (h->pg) { PQfinish(h->pg); h->pg = NULL; }
+    for (size_t i = 0; i < h->fw_cache_n; i++) { free(h->fw_cache[i].fw); h->fw_cache[i].fw = NULL; }
+    h->fw_cache_n = 0;
     lp_program_history_free(h->history_index);
     free(h->conninfo); h->conninfo = NULL;
     pthread_mutex_unlock(&h->mu);

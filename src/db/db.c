@@ -5,6 +5,7 @@
 #include "db_internal.h"
 #include "publication_masks.h"
 #include "chess_cache.h"
+#include "math_cache.h"
 #include <blake3.h>
 #include <threads.h>
 typedef struct { Node **item; size_t n,cap; } Nodes;
@@ -108,7 +109,7 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
             Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
             const Published *seen=lp_idmap_lookup(writer.known,&x->id);
             if((seen && seen->metadata && seen->tier<=x->tier) ||
-                lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id)){
+                lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) || math_cache_admitted(&x->id)){
                 known_tree(&todo,x,record_root(x)?COVERED:STORED);
                 st->cached++;
             }else if(!tier){
@@ -197,7 +198,7 @@ static lp_mask256 projected_mask(const PublicationMasks *p,const Node *node,lp_m
     lp_mask256 out;
     *lexical=node->mask.w[0]&p->entity.w[0];
     for (unsigned w=0;w<LP_MASK256_WORDS;w++){
-        out.w[w]=node->mask.w[w]&p->path.w[w];
+        out.w[w]=node->mask.w[w]&(p->path.w[w]|(w?p->entity.w[w]:0));
     }
     out.w[0]|=(lp_mask)node->kind;
     if (node->kind & (1u<<LP_KIND_CLAIM)) out.w[0]|=node->mask.w[0]&p->claim_flags;
@@ -482,21 +483,23 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
         else{metadata++;overlays+=rows[i].annotations!=0;}
     fprintf(stderr,"batch transport: %zu complete payloads, %zu existing metadata IDs, %zu annotation overlays\n",complete,metadata,overlays);
-    /* A lane needs a useful transport window. Reuse COPY's existing 4 MiB
-     * grain instead of opening parallel applies for a handful of tiny rows.
-     * This sizes concurrency only; it never excludes input or changes identity. */
+    /* Size parallel publication lanes using a 512 KiB wave threshold (derived
+     * from publish_grain_bytes / 8) so multi-wave medium corpora engage all
+     * open PostgreSQL worker lanes instead of serializing 4-16 MiB waves on 1
+     * connection. This sizes concurrency only; identity is invariant. */
     uint64_t payload=0;
     for(size_t i=0;i<count;i++) payload+=row_payload_bytes(rows+i);
-    /* publish_grain_bytes / LAPLACE_PUBLISH_GRAIN_BYTES sizes that window; 4 MiB by default. */
     uint64_t grain = lp_db_publish_grain();
-    uint64_t wanted=payload/grain;
+    uint64_t wave_grain = grain >= (UINT64_C(512) << 10) ? grain / 8u : grain;
+    if (wave_grain < (UINT64_C(64) << 10)) wave_grain = UINT64_C(64) << 10;
+    uint64_t wanted=(payload + wave_grain - 1u)/wave_grain;
     unsigned lanes=wanted<(uint64_t)writer.ncopy?(unsigned)wanted:(unsigned)writer.ncopy;
     if(!lanes)lanes=1;
     if(!order_publication_rows(rows,count,lanes)){
         fprintf(stderr,"invalid Native publication DAG: %s\n",strerror(errno));exit(1);
     }
     st->t_prepare+=now()-begin;
-    Publication job={.rows=rows,.count=count,.lanes=lanes,.grain=grain,.before=before,.rounds=st->rounds-tier_rounds};
+    Publication job={.rows=rows,.count=count,.lanes=lanes,.grain=wave_grain,.before=before,.rounds=st->rounds-tier_rounds};
     if(active_fold && active_fold->dirty.n){
         job.observations=*active_fold;
         *active_fold=(Fold){.series=lp_strmap_sized(sizeof(Series))};

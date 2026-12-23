@@ -1,10 +1,12 @@
 #include "program_joint.h"
 
-static int complete_claims(const State *st,const lp_idmap *keys,const int *hub){
+static int complete_claims_for(const State *st,const lp_idmap *keys,const int *hub,const Bits *scope){
     if (!st->witness_positions || !keys || !hub) return 0;
+    int check_scope = scope && bit_any(scope);
     for (size_t k=0;k<lp_idmap_count(st->witness_positions);k++){
         const WitnessPositions *w=lp_idmap_at(st->witness_positions,k);
         if (!bit_any(&w->positions) && !bit_any(&w->span)) continue;
+        if (check_scope && !bit_count_and(&w->positions,scope) && !bit_count_and(&w->span,scope)) continue;
         int64_t i=lp_idmap_find(keys,lp_idmap_key(st->witness_positions,k));
         if (i<0 || hub[2*i]) return 0;
     }
@@ -16,7 +18,7 @@ static int complete_claims(const State *st,const lp_idmap *keys,const int *hub){
  * of every vertex, including mutually exclusive readings. */
 int lp_joint_claim_bound(const State *st,const lp_idmap *keys,const int *hub,
                          const Hold *rows,int nrows,Bits anchors){
-    if (!complete_claims(st,keys,hub)) return INT_MAX;
+    if (!complete_claims_for(st,keys,hub,&anchors)) return INT_MAX;
     int words=position_words(st), best=0, need=bit_count_and(&anchors,&anchors);
     uint64_t *seen=lp_alloc((size_t)words*sizeof *seen);
     for (int r=0;r<nrows && best<need;r++){
@@ -142,23 +144,46 @@ void lp_joint_unknown_suffix(State *st,JointPlan *p,Bits *unknown){
  * gives no bound. Observation saturation is unrelated to this proof. */
 int lp_scan_claim_coverage(const State *st, const lp_idmap *keys, const int *hub,
                            const Hold *rows, int nrows){
-    if (!complete_claims(st,keys,hub)) return INT_MAX;
+    Bits anchors={0};
+    double mean=lp_mean_composed_role(st);
+    for (int i=0;i<st->nocc;i++){
+        if (st->composed[i] && bit_test(&st->open,i) && st->polarity[i]>=0 && lp_is_anchor_occ(st,i,mean))
+            bit_set(st->pool,&anchors,i);
+    }
+    int use_anc=bit_any(&anchors);
+    if (!complete_claims_for(st,keys,hub,use_anc ? &anchors : NULL)) return INT_MAX;
     int best=0;
+    int words=position_words(st);
+    uint64_t *seen=use_anc ? lp_alloc((size_t)words*sizeof *seen) : NULL;
     for (int i=0;i<nrows;i++){
         if (!rows[i].claim) continue;
-        if (rows[i].src<0 || (size_t)rows[i].src>=lp_idmap_count(keys)) return INT_MAX;
+        if (rows[i].src<0 || (size_t)rows[i].src>=lp_idmap_count(keys)) { best=INT_MAX; break; }
         lp_path path=lp_path_of(rows[i].path,(size_t)rows[i].path_len);
-        if (!path.n) return INT_MAX;
+        if (!path.n) { best=INT_MAX; break; }
         const lp_id *via=lp_idmap_key(keys,(size_t)rows[i].src);
         lp_id a=lp_path_id(path,0), b=lp_path_id(path,path.n-1);
         int left=lp_id_eq(via,&a), right=lp_id_eq(via,&b);
-        if (left==right) continue; /* same endpoint test as project_endpoints */
-        Bits covered;
-        if (tuple_support_runs(st,left?&b:&a,via,tuple_packed(path),&covered)){
-            int count=bit_count_and(&covered,&covered);
+        if (left!=right) {
+            Bits covered;
+            if (tuple_support_runs(st,left?&b:&a,via,tuple_packed(path),&covered)){
+                int count=use_anc ? bit_count_and(&covered,&anchors) : bit_count_and(&covered,&covered);
+                if (count>best) best=count;
+            }
+        } else if (use_anc && path.n>=4) {
+            memset(seen,0,(size_t)words*sizeof *seen);
+            for (size_t v=0;v<path.n;v++){
+                lp_id key=lp_path_id(path,v);
+                const WitnessPositions *w=lp_idmap_lookup(st->witness_positions,&key);
+                if (!w) continue;
+                for (int j=0;j<words;j++)
+                    seen[j]|=bit_word(&w->positions,j)|bit_word(&w->span,j);
+            }
+            int count=0;
+            for (int j=0;j<words;j++) count+=__builtin_popcountll(seen[j]&bit_word(&anchors,j));
             if (count>best) best=count;
         }
     }
+    lp_free(seen);
     return best;
 }
 

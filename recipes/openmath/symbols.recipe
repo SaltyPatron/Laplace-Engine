@@ -4,11 +4,88 @@ tier row by \n
 header
 tier field by \t
 thing row id
-content id dictionary symbol role description original version
+content id dictionary symbol role description
+omit original version
 relation "OpenMath dictionary" dictionary
 relation "OpenMath name" symbol
 relation "OpenMath role" role
 relation "OpenMath description" description
-relation "dictionary source" original
-relation "dictionary version" version
-attest row dictionary symbol role description original version
+attest row dictionary symbol role description
+mark row math_proof openmath_cd
+when role is constant
+mark row math_kind constant
+always
+when role is binder
+mark row math_kind formula
+always
+when role is application
+mark row math_kind formula
+always
+when dictionary is alg1
+mark row math_domain algebra
+always
+when dictionary is arith1
+mark row math_domain algebra
+always
+when dictionary is calculus1
+mark row math_domain calculus
+always
+when dictionary is complex1
+mark row math_domain complex_analysis
+mark row math_form complex_valued
+always
+when dictionary is integer1
+mark row math_domain number_theory
+always
+when dictionary is limit1
+mark row math_domain calculus
+mark row math_form limit
+always
+when dictionary is linalg1
+mark row math_domain linear_algebra
+mark row math_form matrix
+always
+when dictionary is linalg2
+mark row math_domain linear_algebra
+mark row math_form matrix
+mark row math_form vector
+always
+when dictionary is logic1
+mark row math_domain logic
+always
+when dictionary is multiset1
+mark row math_domain set_theory
+mark row math_form set_theoretic
+always
+when dictionary is nums1
+mark row math_domain number_theory
+always
+when dictionary is piece1
+mark row math_form piecewise
+always
+when dictionary is quant1
+mark row math_domain logic
+always
+when dictionary is s_data1
+mark row math_domain statistics
+always
+when dictionary is s_dist1
+mark row math_domain probability
+mark row math_domain statistics
+mark row math_form probabilistic
+always
+when dictionary is set1
+mark row math_domain set_theory
+mark row math_form set_theoretic
+always
+when dictionary is setname1
+mark row math_domain set_theory
+mark row math_form set_theoretic
+always
+when dictionary is transc1
+mark row math_form transcendental
+always
+when dictionary is veccalc1
+mark row math_domain calculus
+mark row math_form vector
+always

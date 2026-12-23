@@ -30,6 +30,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/pull_degrees.c
     src/forward/degrees.c
     src/forward/firmware.c
+    src/forward/firmware_resolve.c
     src/forward/firmware_routes.c
     src/forward/internal_firmware.c
     src/forward/program_apply.c
@@ -38,24 +39,35 @@ set(ENGINE_QUERY_SOURCES
     src/forward/occurrences.h
     src/forward/occurrences.c
     src/forward/program_resolve.c
+    src/forward/program_resolve_lang.c
     src/forward/program_frames.c
+    src/forward/program_frames_bind.c
     src/forward/program_observation.c
     src/forward/program_history.c
     src/forward/program_couple.c
+    src/forward/program_shape.c
+    src/forward/program_follows.c
     src/forward/program_joint.c
     src/forward/program_join.c
     src/forward/program_joint.h
     src/forward/program_endpoints.c
     src/forward/program_walk.c
     src/forward/program_layer.c
+    src/forward/program_chain.c
     src/forward/program_spectral.c
     src/forward/program_activity.c
     src/forward/program_orient.c
     src/forward/program_steer.c
     src/forward/program_session.c
     src/forward/program.c
+    src/forward/program_plan.c
+    src/forward/program_planner.c
+    src/forward/program_propose.c
+    src/forward/program_select.c
+    src/forward/program_realize.c
     src/forward/ooda.h
     src/forward/ooda.c
+    src/forward/ooda_cst.c
     src/chess/chess_ooda.h
     src/chess/chess_ooda.c
     src/chess/chess_uci.c
@@ -103,7 +115,10 @@ set(ENGINE_SOURCES
     src/codecs/media_bytes.c
     src/codecs/media_pdf.c
     src/codecs/media_audio.c
+    src/codecs/media_audio_realize.c
     src/codecs/media_video.c
+    src/codecs/media_video_containers.c
+    src/codecs/media_video_realize.c
     src/codecs/parquet_decoder.c
     src/codecs/shapefile.c
     src/codecs/git_dag.c
@@ -126,9 +141,9 @@ set(ENGINE_SOURCES
 )
 list(REMOVE_ITEM ENGINE_SOURCES src/core/main.c)
 if(TARGET Laplace::model)
-  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
 else()
-  list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
 endif()
 
 # Read-only MiniZip, from the pinned zlib 1.3.2 sources. Build it into both

@@ -15,14 +15,14 @@ thing entry headword
 # A reference is "See" and the entry's name: the two parts are "See"/"see" and the name, and the name is what is said.
 # ("|" does not occur in a reference, so the whole of it is one piece, "See Name".)
 part crossref by | is space
-content form note usage text other etymology_text etymology_fragment headword domain synonym See see
+content form note usage defn note_para text other etymology_text etymology_fragment headword domain synonym See see
 # The dictionary's abbreviations of the parts of speech (n., v. t., a.), read as the shared category each denotes
 # where the highway's webster-pos tagset has a crosswalk edge to upos; the others (p. p., imp., pl.) have none and stay
 # the dictionary's own.
 type pos upos crosswalk webster-pos
 value upos pos
 value - domain
-relation "definition" text
+relation "definition" defn
 relation "synonym" synonym
 relation "see also" See see
-attest entry pos domain text synonym crossref
+attest entry pos domain defn synonym crossref

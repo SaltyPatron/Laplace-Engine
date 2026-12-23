@@ -465,6 +465,7 @@ def main():
             ('AC', 'population', '940'),
             ('[AC, en]', 'language population percent', '99'),
             ('[AC, en]', 'reference', 'R1020'),
+            ('[gregorian, 0]', 'end date', '0-12-31'),
             ('[gregorian, 0]', 'era code', 'bce'),
             ('[gregorian, 0]', 'era alias', 'bc'),
             ('R1020', 'reference', '[missing]'),
@@ -583,12 +584,6 @@ def main():
             ('Comment.', 'target_asian', 'false'),
             ('Comment.', 'target_buddhist', 'true'),
             ('Comment.', 'target_buddhist', 'false'),
-            ('worker-A', 'reported age', '24'),
-            ('worker-B', 'reported age', '25'),
-            ('worker-A', 'race selection asian', 'false'),
-            ('worker-B', 'race selection asian', 'true'),
-            ('worker-A', 'gender selection prefer not to say', 'true'),
-            ('worker-B', 'gender selection prefer not to say', 'false'),
         ]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'measuring-hate-speech', checklist)
@@ -599,7 +594,7 @@ def main():
         unknown.write_text('text\tannotator_id\ttarget_undocumented\nComment.\tworker-A\ttrue\n', encoding='utf-8')
         rejected = run('ingest', '--no-load', '-s', 'measuring-hate-speech', unknown, expected=1)
         assert 'semantic_omissions=1' in rejected, rejected
-        print('PASS target checklists retain false answers and annotator demographics; unknown statistics remain blocked')
+        print('PASS target checklists retain false answers and omit crowdworker survey demographics; unknown statistics remain blocked')
 
         chess = Path(__file__).resolve().parent / 'chess/kinds.pgn'
         chess_readings = []
