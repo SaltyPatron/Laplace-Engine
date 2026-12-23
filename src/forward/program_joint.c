@@ -72,7 +72,9 @@ void lp_joint_finish(State *st,const Field *fd,JointPlan *p,int attended){
     if (p->bound>=p->required) return;
     int first=lp_program_joint_first(st,p->anchors,NULL,NULL,NULL);
     if (first<0 || first>=st->ntraj-1) return;
-    if (st->fw->ngloss_reading && p->bound>=p->required-p->bound){
+    int lex_defer = (st->fw->ngloss_reading && p->bound>=p->required-p->bound) ||
+                    (st->fw->ntranslate_reading && p->bound>=1 && p->required<=p->bound+2);
+    if (lex_defer){
         int same=1;
         for (int i=0;i<st->nocc;i++)
             if (bit_test(&p->anchors,i) && st->sentence[i]!=st->sentence[first]) same=0;

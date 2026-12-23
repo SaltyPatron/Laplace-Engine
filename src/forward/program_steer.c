@@ -108,13 +108,14 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
              * sub-salience glue words ("a", "the") inside phrase claims from
              * overriding lexical definitions or stronger standings. */
             if (covers_required && x->evidence_conf > 0.0 && !x->lateral_hop) {
+                int has_reading_op = !lp_id_eq(&x->reading_claim, &(lp_id){{0}});
                 uint64_t extra = bit_word(&p->by[CH_STRAND], w) & bit_word(&st->open, w)
                                & bit_word(&x->evidence_support, w) & bit_word(&x->direct_support, w)
                                & ~anchor_m;
                 while (extra) {
                     int b = __builtin_ctzll(extra), idx = w * 64 + b;
                     double rw = (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 0.0;
-                    if (rw >= st->fw->salience_floor) m |= (1ull << b);
+                    if (has_reading_op || rw >= st->fw->salience_floor) m |= (1ull << b);
                     extra &= extra - 1;
                 }
             }
@@ -162,8 +163,16 @@ static int key_cmp(const Prop *x, const Prop *y, int k){
     case FW_E_SHARED:
         /* Least-shared meeting first (Firmware 18.9). The exact posting
          * count has the inverse order of self-information at common N.
-         * Equal meetings fall through to the next elected dimension. */
-        return (x->meeting_df > y->meeting_df) - (x->meeting_df < y->meeting_df);
+         * When two lexical realizations meet at the exact same concept,
+         * prefer the more prevalent attested surface form over rarer or
+         * taxonomic synonyms before falling through to form geometry. */
+        if (x->meeting_df != y->meeting_df)
+            return (x->meeting_df > y->meeting_df) - (x->meeting_df < y->meeting_df);
+        if (!lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) &&
+            lp_id_eq(&x->lexical_concept, &y->lexical_concept) &&
+            x->target_df != y->target_df)
+            return (x->target_df < y->target_df) - (x->target_df > y->target_df);
+        return 0;
     }
     return 0;
 }

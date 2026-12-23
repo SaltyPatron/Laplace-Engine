@@ -67,7 +67,9 @@ static int stream_window_flush(StreamWindow *window){
         free(window->roots); free(window->events.e); free(window->complete);
         window->roots=NULL; window->croots=0; window->events=(Events){0}; window->complete=NULL; window->ccomplete=0;
     }
-    window->flushes++; return 0;
+    window->flushes++;
+    if (!progress_console()) progress_log_window(window->flushes);
+    return 0;
 }
 static void stream_window_root(StreamWindow *window, const Ref *root){
     static const lp_id absent={{0}};
@@ -86,6 +88,7 @@ static int stream_window_over_budget(const StreamWindow *window){
 }
 static int stream_window_add(StreamWindow *window, File *file){
     if (file->known || file->skipped) return 0;
+    progress_track_file(file);
     fold_events(window->fold, file, 1);
     for (uint64_t i=0; i<file->ev.n; i++) ev_push(&window->events, &file->ev.e[i]);
     if (file->has_file) stream_window_root(window, &file->file);
@@ -481,7 +484,7 @@ int cmd_ingest(int argc, char **argv){
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
     #define CLOSE_BATCH_PG() do { finish_window(&window); if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
     if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo)) { CLOSE_BATCH_PG(); return 1; }
-    if(do_load){load_begin(conninfo,threads);chess_cache_database(conninfo);math_cache_database(conninfo,db_recorded);}   /* what of the chess/math perf-caches it holds: asked once, when first wanted */
+    if(do_load){load_budget(working_bytes);load_begin(conninfo,threads);chess_cache_database(conninfo);math_cache_database(conninfo,db_recorded);}   /* what of the chess/math perf-caches it holds: asked once, when first wanted */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
     /* What was read of a file is kept for its content; a file read to its end gets its trunk. */
     #define WHOLE(F) do { File *f_ = (F); if (!f_->partial) file_close(f_); } while (0)
@@ -489,7 +492,6 @@ int cmd_ingest(int argc, char **argv){
      * this source. Opening a backend for each known file discards those
      * caches and repeats connection/library initialization on every replay. */
     uint64_t stream_threshold = (working_bytes > batch ? working_bytes : batch) / 2u;
-    if (stream_threshold > (UINT64_C(512) << 20)) stream_threshold = (UINT64_C(512) << 20);
     if (stream_threshold < (UINT64_C(64) << 20)) stream_threshold = batch / 4u;
     int allow_whole_file_parallel = (do_load && nfiles >= 2 &&
                                      !os_config()->record_window_bytes && !os_config()->stream_budget_bytes);
@@ -508,8 +510,7 @@ int cmd_ingest(int argc, char **argv){
         if (streaming) {
             b0 = a0 + 1;
             sum = os_config()->record_window_bytes ? os_config()->record_window_bytes : (UINT64_C(32) << 20);
-            uint64_t target_slots_bytes = working_bytes / 8u;
-            if (target_slots_bytes > (UINT64_C(256) << 20)) target_slots_bytes = (UINT64_C(256) << 20);
+            uint64_t target_slots_bytes = working_bytes / 4u;
             if (sum < target_slots_bytes) sum = target_slots_bytes;
         } else {
             uint64_t batch_cap = (do_load && streamable_a0) ? stream_threshold : batch;

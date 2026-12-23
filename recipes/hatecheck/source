@@ -1,6 +1,5 @@
 name hatecheck
 category social
-foundation
 # The data of the paper "HateCheck: Functional Tests for Hate Speech Detection Models": test cases, and the labels
 # ten annotators gave them. The README names it by that title.
 witness HateCheck

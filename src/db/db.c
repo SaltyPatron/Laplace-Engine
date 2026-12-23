@@ -154,8 +154,10 @@ typedef struct { Node *node; uint64_t hilbert, ann_lo, ann_hi; lp_mask lexical; 
  * Recorded descendants and perf-cache leaves need no publication dependency.
  * Repeated path vertices are visited as stored; their runs are never expanded. */
 static unsigned publication_lane(const lp_id *id,unsigned lanes){
-    /* Keep whole entity shards together even for non-power-of-two pools. */
-    return lanes<=16 ? (id->b[0]>>4)*lanes/16u : id->b[0]*lanes/256u;
+    /* Partition all 256 id.b[0] advisory-lock buckets uniformly across lanes so
+     * non-power-of-two pools (e.g. 12 threads) never hit 2:1 shard skew at wave
+     * barriers while keeping every lane's advisory locks and PK key ranges disjoint. */
+    return id->b[0]*lanes/256u;
 }
 static int publication_child(void *context,size_t parent,size_t *cursor,size_t *out,size_t *distance){
     unsigned lanes=*(const unsigned *)context;
@@ -212,22 +214,80 @@ static int publish_order(const void *a,const void *b){
     return memcmp(x->node->id.b,y->node->id.b,16);
 }
 /* Updating masks on known paths creates no insertion dependencies. Avoid
- * sizing and evaluating a level array for the whole decomposed file. */
+ * sizing and evaluating a level array for the whole decomposed file.
+ * Align INSERT_NODE waves ALAP (root-aligned) after verifying acyclicity so
+ * same-altitude siblings (e.g. tier-4 claims under tier-5 records) land in one
+ * wave instead of scattering across ASAP depths 1..max_depth. */
 static int order_publication_rows(Row *rows,size_t count,unsigned lanes){
     if(!count)return 1;
     size_t *levels=NULL;
-    for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE){
-        size_t nodes=(size_t)table_end();
+    size_t nodes=0, insert_count=0;
+    for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)insert_count++;
+    if(insert_count){
+        nodes=(size_t)table_end();
         if(nodes>SIZE_MAX/sizeof *levels){errno=EOVERFLOW;return 0;}
         levels=malloc(nodes*sizeof *levels);
         if(!levels || !lp_dag_levels(nodes,publication_child,&lanes,levels)){
             free(levels);return 0;
         }
-        break;
+    }
+    size_t max_wave=1, min_wave=1;
+    if(levels){
+        max_wave=0;
+        for(size_t i=0;i<count;i++){
+            Node *x=rows[i].node;
+            if(x->keep==INSERT_NODE){
+                size_t d=levels[x-NODE];
+                if(d>max_wave)max_wave=d;
+            }
+        }
+        if(lanes>1 && max_wave>1){
+            uint32_t *indeg=calloc(nodes,sizeof *indeg);
+            size_t *queue=malloc(insert_count*sizeof *queue);
+            if(!indeg || !queue){free(indeg);free(queue);free(levels);errno=ENOMEM;return 0;}
+            for(size_t i=0;i<count;i++){
+                Node *x=rows[i].node;
+                if(x->keep!=INSERT_NODE)continue;
+                for(uint32_t j=0;j<x->nv;j++){
+                    Node *c=table_find_active(&VTX[x->voff+j].id);
+                    if(c && c->keep==INSERT_NODE)indeg[c-NODE]++;
+                }
+            }
+            size_t head=0,tail=0;
+            for(size_t i=0;i<count;i++){
+                Node *x=rows[i].node;
+                if(x->keep!=INSERT_NODE)continue;
+                size_t u=(size_t)(x-NODE);
+                levels[u]=max_wave;
+                if(!indeg[u])queue[tail++]=u;
+            }
+            while(head<tail){
+                size_t p=queue[head++];
+                const Node *pn=NODE+p;
+                unsigned plane=publication_lane(&pn->id,lanes);
+                size_t pwave=levels[p];
+                for(uint32_t j=0;j<pn->nv;j++){
+                    Node *cn=table_find_active(&VTX[pn->voff+j].id);
+                    if(!cn || cn->keep!=INSERT_NODE)continue;
+                    size_t c=(size_t)(cn-NODE);
+                    size_t dist=(plane!=publication_lane(&cn->id,lanes))?1u:0u;
+                    size_t bound=pwave-dist;
+                    if(levels[c]>bound)levels[c]=bound;
+                    if(--indeg[c]==0)queue[tail++]=c;
+                }
+            }
+            free(indeg);free(queue);
+            if(tail!=insert_count){free(levels);errno=ELOOP;return 0;}
+        }
+        min_wave=max_wave;
+        for(size_t i=0;i<count;i++){
+            Node *x=rows[i].node;
+            if(x->keep==INSERT_NODE && levels[x-NODE]<min_wave)min_wave=levels[x-NODE];
+        }
     }
     for(size_t i=0;i<count;i++){
         Node *x=rows[i].node;
-        size_t depth=x->keep==INSERT_NODE?levels[x-NODE]:1;
+        size_t depth=x->keep==INSERT_NODE?levels[x-NODE]:min_wave;
         if(depth>UINT32_MAX){free(levels);errno=EOVERFLOW;return 0;}
         rows[i].wave=(uint32_t)depth;
         rows[i].lane=(uint16_t)publication_lane(&x->id,lanes);
@@ -416,7 +476,7 @@ static void collect_window(LoadStats *st,Publication *job){
     st->publish_waves+=d->publish_waves;
     st->ent_rows+=d->ent_rows;st->phy_rows+=d->phy_rows;
     st->t_transfer+=d->t_transfer;st->t_publish+=d->t_publish;
-    st->t_copy+=d->t_copy;st->t_sem+=d->t_sem;
+    st->t_copy+=d->t_copy;st->t_sem+=d->t_sem;st->t_index+=d->t_index;
     st->staged+=d->staged;
 }
 void load_finish(LoadStats *st){
@@ -453,6 +513,7 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     fprintf(stderr,"presence: %llu rounds, %llu SQL commands, %llu IDs sent, %llu cached roots\n",
         (unsigned long long)(st->rounds-tier_rounds),(unsigned long long)queries,
         (unsigned long long)(st->checked-ids_before),(unsigned long long)(st->cached-cached_before));
+    fflush(stderr);
     st->t_dedup+=now()-begin;begin=now();
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
@@ -483,10 +544,10 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
         else{metadata++;overlays+=rows[i].annotations!=0;}
     fprintf(stderr,"batch transport: %zu complete payloads, %zu existing metadata IDs, %zu annotation overlays\n",complete,metadata,overlays);
-    /* Size parallel publication lanes using a 512 KiB wave threshold (derived
-     * from publish_grain_bytes / 8) so multi-wave medium corpora engage all
-     * open PostgreSQL worker lanes instead of serializing 4-16 MiB waves on 1
-     * connection. This sizes concurrency only; identity is invariant. */
+    fflush(stderr);
+    /* Size parallel publication lanes using a 512 KiB per-lane threshold
+     * (publish_grain / 8) so real waves engage all open PostgreSQL writer lanes
+     * instead of serializing 4-16 MiB waves onto a single connection. */
     uint64_t payload=0;
     for(size_t i=0;i<count;i++) payload+=row_payload_bytes(rows+i);
     uint64_t grain = lp_db_publish_grain();
@@ -554,17 +615,16 @@ static int apply_window(void *context){
             }
             bounds[lanes]=hi;
         }else{
-            /* Coalesce consecutive sparse waves into one atomic single-lane
-             * transaction: PostgreSQL commits all merged rows atomically so no
-             * parent is ever visible before its child, while eliminating deep
-             * parse-tree wave barriers and tiny COPY round-trips. */
+            /* Coalesce only genuinely tiny sparse tail waves (< wave_grain) into
+             * one atomic single-lane commit (capped at wave_grain, never 16 MiB)
+             * so substantial waves always engage all parallel writer lanes. */
             uint64_t merged_bytes=wave_bytes;
-            while(hi<count && merged_bytes<grain*4u){
+            while(hi<count && merged_bytes<grain){
                 size_t next_hi=hi+1;
                 while(next_hi<count && rows[next_hi].wave==rows[hi].wave)next_hi++;
                 uint64_t next_bytes=0;
                 for(size_t i=hi;i<next_hi;i++) next_bytes+=row_payload_bytes(rows+i);
-                if(lanes>1 && next_bytes>=grain) break;
+                if(lanes>1 && (next_bytes>=grain || merged_bytes+next_bytes>grain)) break;
                 hi=next_hi;
                 merged_bytes+=next_bytes;
             }
@@ -612,15 +672,18 @@ static int apply_window(void *context){
         if(st->publish_lanes<active)st->publish_lanes=active;
         st->ent_rows+=entities;st->phy_rows+=paths;
         st->t_transfer+=transfer;st->t_publish+=publish;
+        if(writer.window_index){
+            for(unsigned lane=0;lane<team;lane++){
+                for(size_t k=0;k<maintenance[lane].n;k++)
+                    lp_push(&writer.touched_partitions,maintenance[lane].v[k]);
+                maintenance[lane].n=0;
+            }
+            deduplicate_partitions(&writer.touched_partitions);
+            lp_db_drain_hot_gin(st);
+        }
         waves++;lo=hi;
     }
     free(bounds);st->publish_waves+=waves;
-    if(writer.window_index){
-        for(unsigned lane=0;lane<lanes;lane++)
-            for(size_t k=0;k<maintenance[lane].n;k++)
-                lp_push(&writer.touched_partitions,maintenance[lane].v[k]);
-        deduplicate_partitions(&writer.touched_partitions);
-    }
     for(unsigned lane=0;lane<lanes;lane++)lp_vec_free(maintenance+lane);
     free(maintenance);
     for(size_t i=0;i<count;i++){
@@ -631,12 +694,37 @@ static int apply_window(void *context){
         if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
         seen->kind|=row->node->kind;seen->metadata=1;
     }
+    /* Bound the client-side committed-ID memo cache proportionally to the
+     * working-set budget so multi-gigabyte streaming corpora never exhaust host
+     * RAM or push PostgreSQL page cache into swap. Retain low-tier reusable
+     * entries (tier <= 2) that actually recur across streaming windows. */
+    {
+        uint64_t known_budget = writer.known_budget ? writer.known_budget : (UINT64_C(512) << 20);
+        size_t entry_bytes = sizeof(lp_id) + sizeof(Published) + 32u;
+        size_t nknown = lp_idmap_count(writer.known);
+        if ((uint64_t)nknown * (uint64_t)entry_bytes * 2u > known_budget) {
+            lp_idmap *compact = lp_idmap_sized(sizeof(Published));
+            size_t keep_cap = (size_t)(known_budget / ((uint64_t)entry_bytes * 4u));
+            for (size_t k = 0; k < nknown && lp_idmap_count(compact) < keep_cap; k++) {
+                const Published *p = lp_idmap_at(writer.known, k);
+                if (p->tier <= 2) {
+                    Published *dst = lp_idmap_get(compact, lp_idmap_key(writer.known, k), NULL);
+                    *dst = *p;
+                }
+            }
+            lp_idmap_free(writer.known);
+            writer.known = compact;
+        }
+    }
     lp_free(rows);
     job->ended=now();st->t_copy=job->ended-persistence_begin;
     DbTraffic after=db_traffic();
-    fprintf(stderr,"batch database: %llu tier rounds, %llu SQL commands, %llu COPY streams; startup and source registration separate\n",
+    double batch_s = job->ended - job->started;
+    double batch_rps = batch_s > 0.0 ? (double)(st->ent_rows + st->phy_rows) / batch_s : 0.0;
+    fprintf(stderr,"batch database: %llu tier rounds, %llu SQL commands, %llu COPY streams, %.2f s (%.0f rows/s); startup and source registration separate\n",
         (unsigned long long)job->rounds,(unsigned long long)(after.commands-job->before.commands),
-        (unsigned long long)(after.copy_streams-job->before.copy_streams));
+        (unsigned long long)(after.copy_streams-job->before.copy_streams), batch_s, batch_rps);
+    fflush(stderr);
     return 0;
 }
 
@@ -740,13 +828,17 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
             fprintf(stderr,"publication committed, ANALYZE planning failed: %s\n",check_err);
             maintenance_failed=1;
         }else{
-            LpSqlId jobs[4]; int njobs=0;
+            LpSqlId jobs[5]; int njobs=0;
             int new_distribution=writer.witness_changed && admitted>0;
+            int need_vm_phys=(stats->phy_rows>=4096);
             for(int r=0;r<PQntuples(aq) && njobs<4;r++){
                 if(PQgetisnull(aq,r,0))continue;
                 const char *rel=col_str(aq,r,0);
                 if(!strcmp(rel,"entity"))jobs[njobs++]=LP_SQL_ANALYZE_ENTITY;
-                else if(!strcmp(rel,"physicality"))jobs[njobs++]=LP_SQL_ANALYZE_PHYSICALITY;
+                else if(!strcmp(rel,"physicality")){
+                    jobs[njobs++]=need_vm_phys ? LP_SQL_VACUUM_VM_ANALYZE_PHYSICALITY : LP_SQL_ANALYZE_PHYSICALITY;
+                    need_vm_phys=0;
+                }
                 else if(!strcmp(rel,"attestation")){
                     jobs[njobs++]=LP_SQL_ANALYZE_ATTESTATION;
                     new_distribution=0;
@@ -754,7 +846,8 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
                 else if(!strcmp(rel,"consensus"))jobs[njobs++]=LP_SQL_ANALYZE_CONSENSUS;
             }
             PQclear(aq);
-            if(new_distribution)jobs[njobs++]=LP_SQL_ANALYZE_WITNESS;
+            if(need_vm_phys && njobs<5)jobs[njobs++]=LP_SQL_VACUUM_VM_PHYSICALITY;
+            if(new_distribution && njobs<5)jobs[njobs++]=LP_SQL_ANALYZE_WITNESS;
             if(njobs>0){
                 int a_lanes=njobs<writer.ncopy?njobs:writer.ncopy;
                 if(a_lanes<1)a_lanes=1;

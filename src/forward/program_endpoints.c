@@ -12,13 +12,13 @@ static int lexical_order(const void *a,const void *b){
     return c ? c : (x->src>y->src)-(x->src<y->src);
 }
 
-LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
+LexicalRows read_lexical_rows_langs(State *st,const lp_id *concepts,int count,const lp_id *langs,int nlang){
     LexicalRows result={0};
-    if (!count || !st->nlang || (st->witness_scoped && !st->nwitness_scope) ||
+    if (!count || !nlang || !langs || (st->witness_scoped && !st->nwitness_scope) ||
         !require_probes(st,1)) return result;
     Args args={0};
     arg_ids(&args,concepts,(size_t)count);
-    arg_ids(&args,st->lang,(size_t)st->nlang);
+    arg_ids(&args,langs,(size_t)nlang);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
     else arg_null(&args);
     arg_i64(&args,st->lexical.np);
@@ -36,14 +36,14 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
         for (int r=0;r<n;r++){
             rows[r].src=-1;
             int64_t y=col_i64(q,r,0),ci=col_i64(q,r,1);
-            if (y<1 || y>st->nlang || ci<1 || ci>count || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
+            if (y<1 || y>nlang || ci<1 || ci>count || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
                 invalid=1; continue;
             }
             lp_path p=lp_path_of((const uint8_t *)PQgetvalue(q,r,3),(size_t)PQgetlength(q,r,3));
             if (lp_path_len(p)!=(size_t)st->lexical.np){ invalid=1; continue; }
             path_into(&tuple,p);
             if (!lp_id_eq(tuple.v+st->lexical.concept,concepts+ci-1) ||
-                !lp_id_eq(tuple.v+st->lexical.lang,st->lang+y-1)) continue;
+                !lp_id_eq(tuple.v+st->lexical.lang,langs+y-1)) continue;
             rows[r]=(LexicalRow){.word=tuple.v[0],.entity=*col_id(q,r,2),
                 .language=(int)y-1,.src=(int)ci-1,.claim=col_i16(q,r,4)};
         }
@@ -55,6 +55,10 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
     if (result.n>1) lp_sort(rows,(size_t)result.n,sizeof *rows,lexical_order);
     result.rows=rows;
     return result;
+}
+
+LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
+    return read_lexical_rows_langs(st,concepts,count,st->lang,st->nlang);
 }
 
 /* Let the endpoint operator qualify the claim bit and requested end(s),

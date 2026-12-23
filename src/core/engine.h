@@ -330,6 +330,7 @@ DbTraffic db_traffic(void);
 int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
 typedef struct { lp_id id, lineage; double trust; int has_lineage; } LoadWitness;
 void load_begin(const char *conninfo, int npg);
+void load_budget(uint64_t working_bytes);
 int load_register(const char *conninfo, int npg, const LoadWitness *, size_t count, const File *, int nfiles);
 int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st, int handoff);
 void load_finish(LoadStats *st);

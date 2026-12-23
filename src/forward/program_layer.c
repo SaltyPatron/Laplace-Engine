@@ -27,11 +27,59 @@ static const Cell *gloss_operator(const State *st, const Field *fd, const Cell *
     return best;
 }
 
+static int sentence_of_bits(const State *st, const Bits *b){
+    int sent = -1;
+    for (int i = 0; i < st->nocc; i++) {
+        if (!bit_test(b, i)) continue;
+        if (st->polarity[i] < 0) return -1;
+        if (sent < 0) sent = (int)st->sentence[i];
+        else if ((int)st->sentence[i] != sent) return -1;
+    }
+    return sent;
+}
+
+static Bits restrict_to_sentence(const State *st, const Bits *b, int sent){
+    Bits out = {0};
+    if (sent < 0) return out;
+    for (int i = 0; i < st->nocc; i++) {
+        if (bit_test(b, i) && st->polarity[i] >= 0 && (int)st->sentence[i] == sent)
+            bit_set(st->pool, &out, i);
+    }
+    return out;
+}
+
+/* A firmware translation operator binds an attested source concept, an
+ * independent translate_reading concept, and an attested ISO 639 target
+ * language in the same sentence, then projects across shared CILI highways. */
+static const Cell *translate_operator(const State *st, const Field *fd, const Cell *origin){
+    if (!fd || !st->fw->ntranslate_reading || st->ntarget_lang <= 0 || origin->activity_origin ||
+        !(origin->lexical_conf > 0.0) || !bit_count_and(&st->target_lang_support, &st->open)) return NULL;
+    int tsent = sentence_of_bits(st, &st->target_lang_support);
+    if (tsent < 0) return NULL;
+    Bits orig_s = restrict_to_sentence(st, &origin->lexical_support, tsent);
+    if (!bit_count_and(&orig_s, &st->open) ||
+        bit_count_and(&orig_s, &st->target_lang_support)) return NULL;
+    const Cell *best = NULL;
+    for (int j = 0; j < st->fw->ntranslate_reading; j++) {
+        const Cell *op = cell_find(fd, &st->fw->translate_reading_id[j]);
+        if (!op || op == origin || !op->inlang || op->activity_origin || !(op->lexical_conf > 0.0) ||
+            lp_id_eq(&op->origin_claim, &(lp_id){{0}}) || lp_id_eq(&op->origin_sense, &(lp_id){{0}})) continue;
+        Bits op_s = restrict_to_sentence(st, &op->lexical_support, tsent);
+        if (!bit_count_and(&op_s, &st->open) ||
+            bit_count_and(&op_s, &orig_s) ||
+            bit_count_and(&op_s, &st->target_lang_support)) continue;
+        if (!best || op->lexical_conf > best->lexical_conf ||
+            (op->lexical_conf == best->lexical_conf &&
+             memcmp(op->origin_claim.b, best->origin_claim.b, sizeof(lp_id)) < 0)) best = op;
+    }
+    return best;
+}
+
 /* Only a firmware operator can add a second reading. During navigation
  * a language match can change, so count even currently inactive readings.
  * Activity origins are accounted for separately. */
 int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
-    int best=0,extra=0;
+    int best=0,extra=0,tr_best=0;
     Bits spec_union={0};
     int allow_spec=(st->fw->nspecialize_relation || st->fw->ngeneralize_relation);
     for (int i=0;i<fd->n;i++){
@@ -41,6 +89,16 @@ int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
         if (!(origin->lexical_conf>0.0)) continue;
         int n=bit_count_and(&origin->lexical_support,&anchors);
         if (n>best) best=n;
+        const Cell *trop=translate_operator(st,fd,origin);
+        if (trop) {
+            int tsent = sentence_of_bits(st, &st->target_lang_support);
+            Bits tsup = restrict_to_sentence(st, &origin->lexical_support, tsent);
+            Bits op_s = restrict_to_sentence(st, &trop->lexical_support, tsent);
+            bit_union(st->pool, &tsup, &op_s);
+            bit_union(st->pool, &tsup, &st->target_lang_support);
+            int tn = bit_count_and(&tsup, &anchors);
+            if (tn > tr_best) tr_best = tn;
+        }
     }
     for (int i=0;i<st->fw->ngloss_reading;i++){
         const Cell *op=cell_find(fd,&st->fw->gloss_reading_id[i]);
@@ -50,7 +108,8 @@ int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
     }
     int direct=best>INT_MAX-extra ? INT_MAX : best+extra;
     int spec_n=allow_spec ? bit_count_and(&spec_union,&anchors) : 0;
-    return spec_n>direct ? spec_n : direct;
+    int res=spec_n>direct ? spec_n : direct;
+    return tr_best>res ? tr_best : res;
 }
 
 /* Join the prompt's witnessed sense to an independently attested
@@ -90,6 +149,41 @@ static void project_evidence(const State *st, const Field *fd, Cell *value, cons
     value->lateral_hop = 0;
     value->onward=ROUTE_OPEN;
     if (origin->inlang) value->inlang = 1;
+    bit_union(st->pool, &value->direct_support, &support);
+    bit_union(st->pool, &value->support, &support);
+}
+
+static void project_translate_evidence(const State *st, Cell *value, const Cell *origin, const Cell *op,
+                                       lp_id claim, lp_id target_sense, double standing){
+    if (!origin || !op || origin == value || !(origin->lexical_conf > 0.0) || !(st->target_lang_conf > 0.0)) return;
+    int tsent = sentence_of_bits(st, &st->target_lang_support);
+    if (tsent < 0) return;
+    double conf = lp_cond_series(lp_cond_series(origin->lexical_conf, op->lexical_conf),
+                                 lp_cond_series(st->target_lang_conf, standing));
+    Bits support = restrict_to_sentence(st, &origin->lexical_support, tsent);
+    Bits op_s = restrict_to_sentence(st, &op->lexical_support, tsent);
+    bit_union(st->pool, &support, &op_s);
+    bit_union(st->pool, &support, &st->target_lang_support);
+    int covered = bit_count_and(&support, &st->open);
+    int prior = bit_count_and(&value->evidence_support, &st->open);
+    if (!covered || !(conf > 0.0) || covered < prior) return;
+    if (covered == prior && (value->evidence_predicate || conf < value->evidence_conf ||
+        (conf == value->evidence_conf && memcmp(claim.b, value->evidence.b, sizeof(lp_id)) >= 0))) return;
+    value->activity_evidence = NULL;
+    value->binding_claim = (lp_id){{0}};
+    value->lexical_source = origin->origin_claim;
+    value->lexical_from = origin->origin_sense;
+    value->lexical_to = target_sense;
+    value->lexical_concept = origin->id;
+    value->reading_claim = op->origin_claim;
+    value->reading_concept = op->id;
+    value->evidence = claim;
+    value->evidence_support = support;
+    value->evidence_conf = conf;
+    value->evidence_predicate = 0;
+    value->lateral_hop = 0;
+    value->onward = ROUTE_OPEN;
+    value->inlang = 1;
     bit_union(st->pool, &value->direct_support, &support);
     bit_union(st->pool, &value->support, &support);
 }
@@ -292,6 +386,13 @@ static int is_gloss_reading_cell_id(const State *st, const lp_id *id){
     return 0;
 }
 
+static int is_translate_reading_cell_id(const State *st, const lp_id *id){
+    for (int j = 0; j < st->fw->ntranslate_reading; j++) {
+        if (lp_id_eq(id, &st->fw->translate_reading_id[j])) return 1;
+    }
+    return 0;
+}
+
 int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *heads_out, const Bits *target_occ){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
@@ -343,6 +444,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                                     bit_count_and(&x->lexical_support, &LAYER_ANCHORS) > 0 ||
                                     (is_spec_operand && bit_count_and(&x->spec_support, &LAYER_ANCHORS) > 0) ||
                                     is_gloss_reading_cell_id(st, &x->id) ||
+                                    is_translate_reading_cell_id(st, &x->id) ||
                                     (st->predicate_ends && lp_idmap_find(st->predicate_ends, &x->id) >= 0 &&
                                      bit_count_and(&x->support, &st->open) >= 2);
                 if (!touches_slice) { sliced_out++; continue; }
@@ -886,6 +988,81 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
         lp_idmap_free(concepts);
         free(ckeys); free(csup); free(cdsup); free(cfo); free(cccf); free(ccr); free(ccid); free(cchr);
+    }
+
+    if (hw && st->ntarget_lang > 0 && fw->ntranslate_reading > 0 && st->lexical.np >= 3 &&
+        st->lexical.concept >= 0 && st->lexical.concept < st->lexical.np &&
+        st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np) {
+        lp_id *tkeys = malloc(sizeof(lp_id) * (size_t)(fd->n ? fd->n : 1));
+        int tnc = 0;
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *cx = &fd->c[z];
+            if (cx->layer != round - 1 || !is_highway_concept_id(hw, st, &cx->id)) continue;
+            if (!translate_operator(st, fd, cx)) continue;
+            tkeys[tnc++] = cx->id;
+        }
+        if (tnc > 0) {
+            double t_tx0 = now();
+            LexicalRows batch_tx = read_lexical_rows_langs(st, tkeys, tnc, st->target_lang, st->ntarget_lang);
+            LexicalRow *htx = batch_tx.rows;
+            int n = batch_tx.n;
+            if (want_times && st->trace_out)
+                fprintf(st->trace_out, "[TIME] layer[%d] tx_proj(nc=%d target_langs=%d)=%.1fms matched=%d\n",
+                        round, tnc, st->ntarget_lang, (now() - t_tx0) * 1000.0, n);
+            if (n > INT_MAX / 2) { st->path_error = 1; n = 0; }
+            if (n && require_probes(st, 1)) {
+                size_t count = 2u * (size_t)n;
+                lp_id *st_ids = lp_alloc(count * sizeof *st_ids);
+                lp_rating *st_rat = lp_alloc(count * sizeof *st_rat);
+                int64_t *st_mat = lp_alloc(count * sizeof *st_mat);
+                uint8_t *st_has = lp_alloc(count);
+                for (int r = 0; r < n; r++) {
+                    size_t at = (size_t)r * 2u;
+                    st_ids[at] = htx[r].entity;
+                    lp_id w1[3] = {htx[r].word, st->lexical.sense, htx[r].entity};
+                    lp_id_compose(w1, 3, st_ids + at + 1u);
+                }
+                standings_of_ids(st->pg, st_ids, (int)count, st->witness_scope, st->nwitness_scope,
+                                 st->witness_scoped, st_rat, st_mat, st_has);
+                st->trips++; st->work.db_probes++;
+                for (int r = 0; r < n; r++) {
+                    int ci = htx[r].src;
+                    size_t base = (size_t)r * 2u, target = base + 1u;
+                    const lp_id *word = &htx[r].word;
+                    if (lp_id_eq(word, &st->prompt) || lp_id_eq(word, &st->handle)) continue;
+                    if (!st_has[target] || st_mat[target] <= 0 || !(st_rat[target].rating > LP_GLICKO_RATING)) continue;
+                    lp_id terminal[3] = {*word, st->lexical.sense, htx[r].entity};
+                    if (!head_read(fw, terminal, 3) || internal_head(st, &terminal[1])) continue;
+                    /* Skip words that echo the translate operator or target language name. */
+                    const Bits *occ_hit = lp_idmap_lookup(st->occurrence_keys, word);
+                    if (occ_hit && bit_count_and(occ_hit, &st->target_lang_support) > 0) continue;
+                    int before_tx = fd->n;
+                    Cell *lx_c = cell(fd, word);
+                    int is_new_tx = (fd->n > before_tx);
+                    const Cell *origin = cell_find(fd, &tkeys[ci]);
+                    const Cell *op = origin ? translate_operator(st, fd, origin) : NULL;
+                    if (!origin || !op) continue;
+                    if (occ_hit && bit_count_and(occ_hit, &op->lexical_support) > 0) continue;
+                    if (lp_id_eq(&origin->origin_sense, &htx[r].entity)) continue;
+                    if (is_new_tx) { lx_c->layer = round; fresh_n++; }
+                    double t_conf = lp_confidence(&st_rat[target], fw->k);
+                    project_translate_evidence(st, lx_c, origin, op, st_ids[target], htx[r].entity, t_conf);
+                    double step_c = lp_cond_series(origin->lexical_conf, t_conf);
+                    lx_c->force = lp_cond_parallel(lx_c->force, lp_cond_series(origin->force, t_conf));
+                    if (st->lexical.has_usage && st_mat[base] > lx_c->best_uses) lx_c->best_uses = st_mat[base];
+                    lx_c->routes[R_LAYER]++;
+                    cell_note_head(lx_c, &st->lexical.sense);
+                    if (!lx_c->has_r || step_c > lx_c->chain_conf) {
+                        lx_c->r = st_rat[target]; lx_c->has_r = 1;
+                        lx_c->via = origin->id; lx_c->rel = st->lexical.sense; lx_c->claim_id = st_ids[target];
+                    }
+                    if (step_c > lx_c->chain_conf) lx_c->chain_conf = step_c;
+                }
+                lp_free(st_ids); lp_free(st_rat); lp_free(st_mat); lp_free(st_has);
+            }
+            lp_free(htx);
+        }
+        free(tkeys);
     }
     free(spec_sup); free(spec_c); free(spec_only);
     free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r);

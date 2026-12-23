@@ -12,6 +12,7 @@ void release_endpoint_rows(EndpointRows *);
 
 typedef struct { lp_id word, entity; int language, src, claim; } LexicalRow;
 typedef struct { LexicalRow *rows; int n; } LexicalRows;
+LexicalRows read_lexical_rows_langs(State *, const lp_id *concepts, int count, const lp_id *langs, int nlang);
 LexicalRows read_lexical_rows(State *, const lp_id *concepts, int count);
 
 /* Store only fields shared by the consumers. The source key is already

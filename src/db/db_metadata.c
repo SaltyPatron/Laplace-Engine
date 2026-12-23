@@ -16,10 +16,11 @@ void start_loader(const char *conninfo, int requested){
         PQclear(q); PQfinish(control); exit(1);
     }
     writer.window_index = col_bool(q, 0, 2);
-    if (PQnfields(q) != 4 || !col_bool(q, 0, 3)) {
+    if (PQnfields(q) < 4 || !col_bool(q, 0, 3)) {
         fputs("ingest requires the claim-range publisher; reconcile the PostgreSQL extension before loading\n", stderr);
         PQclear(q); PQfinish(control); exit(1);
     }
+    writer.has_pending_gin_probe = (PQnfields(q) >= 5 && !PQgetisnull(q, 0, 4) && col_bool(q, 0, 4)) ? 1 : 0;
     writer.direct_pending = 1;
     int available = col_i32(q, 0, 0); PQclear(q);
     int cores = omp_get_max_threads();
@@ -38,7 +39,26 @@ void start_loader(const char *conninfo, int requested){
     }
     writer.copy[0] = control;
     if(db_hold_ingest_closure(control)!=0){PQfinish(control);exit(1);}
-    for (int i = 1; i < writer.ncopy; i++) writer.copy[i] = db_connect(conninfo);
+    /* Intermediate stage-merge and attestation-range commits flush asynchronously;
+     * writer.series keeps synchronous_commit = on so the final source publication
+     * commit flushes all prior WAL to disk atomically at source completion.
+     * Raise session gin_pending_list_limit on bulk writer lanes proportionally to
+     * maintenance_work_mem (32..256 MiB) to eliminate mid-wave single-worker
+     * ginInsertCleanup stalls across 12+ parallel lanes; source-end maintenance
+     * drains every touched GIN index in parallel to 0 pending pages. */
+    db_exec_contract(control, LP_SQL_SET_SYNC_COMMIT_OFF, NULL);
+    PGresult *gl = db_call(control, LP_SQL_SET_INGEST_GIN_LIMIT, NULL);
+    if (PQntuples(gl) == 1 && PQnfields(gl) >= 3 && !PQgetisnull(gl, 0, 1) && !PQgetisnull(gl, 0, 2)) {
+        int64_t kb = col_i64(gl, 0, 1), bsz = col_i64(gl, 0, 2);
+        if (kb > 0 && bsz > 0) writer.gin_pending_limit_pages = ((uint64_t)kb * 1024u) / (uint64_t)bsz;
+    }
+    PQclear(gl);
+    for (int i = 1; i < writer.ncopy; i++) {
+        writer.copy[i] = db_connect(conninfo);
+        db_exec_contract(writer.copy[i], LP_SQL_SET_SYNC_COMMIT_OFF, NULL);
+        gl = db_call(writer.copy[i], LP_SQL_SET_INGEST_GIN_LIMIT, NULL);
+        PQclear(gl);
+    }
     db_exec_contract(control, LP_SQL_ENSURE_STAGE, NULL);
     db_exec_contract(control, LP_SQL_STAGE_RETIRE, NULL);
     q = db_call(control, LP_SQL_CURRENT_XACT, NULL);
@@ -85,6 +105,10 @@ void start_loader(const char *conninfo, int requested){
     writer.series = db_connect(conninfo);
 }
 void load_begin(const char *conninfo,int npg){start_loader(conninfo,npg);writer.from_ingest=1;}
+void load_budget(uint64_t working_bytes){
+    uint64_t half = working_bytes / 2u;
+    writer.known_budget = half > (UINT64_C(64) << 20) ? half : (UINT64_C(64) << 20);
+}
 
 typedef struct { lp_id id; uint64_t orig; } ProbeKey;
 static int probe_key_cmp(const void *a, const void *b){

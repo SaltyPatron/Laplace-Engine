@@ -8,6 +8,13 @@ LP_SQL(TX_BEGIN_RC, 0, "BEGIN ISOLATION LEVEL READ COMMITTED")
 LP_SQL(TX_BEGIN_RR, 0, "BEGIN ISOLATION LEVEL REPEATABLE READ")
 LP_SQL(TX_COMMIT, 0, "COMMIT")
 LP_SQL(TX_ROLLBACK, 0, "ROLLBACK")
+LP_SQL(SET_SYNC_COMMIT_OFF, 0, "SET synchronous_commit = off")
+LP_SQL(SET_SYNC_COMMIT_ON, 0, "SET synchronous_commit = on")
+LP_SQL(SET_INGEST_GIN_LIMIT, 0,
+    "SELECT pg_catalog.set_config('gin_pending_list_limit', lim::text, false),"
+    " lim, pg_catalog.current_setting('block_size')::bigint"
+    " FROM (SELECT LEAST(262144::bigint, GREATEST(32768::bigint,"
+    "  (pg_catalog.pg_size_bytes(pg_catalog.current_setting('maintenance_work_mem')) / 4096)::bigint)) AS lim) s")
 LP_SQL(EXT_BINDING, 0,
     "SELECT n.nspname, gn.nspname, t.oid, t.typarray"
     " FROM pg_catalog.pg_extension e"
@@ -144,7 +151,8 @@ LP_SQL(POOL_SLOTS, 0,
     " pg_catalog.to_regprocedure('@extschema@.laplace_merge_stage(regclass,regclass,boolean)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_stage_partitions(regclass)') IS NOT NULL"
     " AND pg_catalog.to_regprocedure('@extschema@.laplace_clean_partitions(oid[])') IS NOT NULL,"
-    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3,@extschema@.blake3,@extschema@.blake3)') IS NOT NULL")
+    " pg_catalog.to_regprocedure('@extschema@.laplace_stage_publish_attestations(regclass,regclass,@extschema@.blake3[],integer,@extschema@.blake3,@extschema@.blake3,@extschema@.blake3)') IS NOT NULL,"
+    " pg_catalog.to_regprocedure('@extschema@.laplace_pending_gin_indexes(oid[],integer)') IS NOT NULL")
 LP_SQL(ENSURE_STAGE, 0,
     "SELECT @extschema@.laplace_ensure_stage()")
 LP_SQL(STAGE_RETIRE, 0,
@@ -174,6 +182,17 @@ LP_SQL(MERGE_DIAGNOSTICS, 2,
     "SELECT reason, id, detail, recorded_ewkb FROM @extschema@.laplace_merge_diagnostics($1::text::regclass, $2::text::regclass)")
 LP_SQL(CLEAN_PARTITIONS, 1,
     "SELECT @extschema@.laplace_clean_partitions($1::oid[])")
+LP_SQL(PARTITION_GIN_INDEXES, 1,
+    "SELECT i.indexrelid"
+    " FROM pg_catalog.pg_index i"
+    " JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid"
+    " JOIN pg_catalog.pg_am a ON a.oid = c.relam"
+    " WHERE i.indrelid = ANY($1::oid[]) AND a.amname = 'gin' AND i.indislive"
+    " ORDER BY pg_catalog.pg_relation_size(i.indexrelid) DESC, i.indexrelid")
+LP_SQL(CLEAN_PENDING_LIST, 1,
+    "SELECT @extschema@.laplace_clean_pending_list($1::oid::regclass)")
+LP_SQL(PENDING_GIN_INDEXES, 2,
+    "SELECT indexrelid, pending_pages FROM @extschema@.laplace_pending_gin_indexes($1::oid[], $2::integer)")
 LP_SQL(RECOORDINATE, 1,
     "SELECT * FROM @extschema@.laplace_recoordinate($1::boolean)")
 LP_SQL(ATTEST_SERIES, 2,
@@ -273,6 +292,8 @@ LP_SQL(ANALYZE_SUBSTRATE, 0,
     "ANALYZE @extschema@.entity, @extschema@.physicality, @extschema@.attestation, @extschema@.consensus")
 LP_SQL(ANALYZE_ENTITY, 0, "ANALYZE @extschema@.entity")
 LP_SQL(ANALYZE_PHYSICALITY, 0, "ANALYZE @extschema@.physicality")
+LP_SQL(VACUUM_VM_PHYSICALITY, 0, "VACUUM (INDEX_CLEANUP OFF, SKIP_LOCKED) @extschema@.physicality")
+LP_SQL(VACUUM_VM_ANALYZE_PHYSICALITY, 0, "VACUUM (INDEX_CLEANUP OFF, SKIP_LOCKED, ANALYZE) @extschema@.physicality")
 LP_SQL(ANALYZE_ATTESTATION, 0, "ANALYZE @extschema@.attestation")
 LP_SQL(ANALYZE_WITNESS, 0, "ANALYZE @extschema@.attestation (witness)")
 LP_SQL(ANALYZE_CONSENSUS, 0, "ANALYZE @extschema@.consensus")

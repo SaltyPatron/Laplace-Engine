@@ -57,6 +57,7 @@ for pull
   gloss wn-lmf Definition
   gloss_predicate @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition"
   gloss_reading i26268 i26267 i26382 i71937 i67944 i71150 i26303 i71909 i29358 i34335
+  translate_reading i26395 i70814
   sense_predicate reference "words in the synset" lemma synonym
   language language language
   equivalent iso-639-3 Part1 Part2b Part2t

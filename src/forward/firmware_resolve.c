@@ -155,6 +155,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->gloss_predicate[i], &fw->id.gloss_rel[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngloss_reading; i++)
         rc = firmware_name_chk(c, fw, fw->gloss_reading[i], &fw->gloss_reading_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ntranslate_reading; i++)
+        rc = firmware_name_chk(c, fw, fw->translate_reading[i], &fw->translate_reading_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nactivity; i++)
         rc = firmware_name_chk(c, fw, fw->activity[i], &fw->id.activity[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nsense_predicate; i++)
@@ -263,6 +265,7 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("scope_stop", fw.scope_stop, fw.nscope_stop);
     json_str_list("gloss_predicate", fw.gloss_predicate, fw.ngloss_predicate);
     json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
+    json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);
     json_str_list("sense_predicate", fw.sense_predicate, fw.nsense_predicate);
     json_str_list("activity", fw.activity, fw.nactivity);
     fputs(",\"weigh\":[", stdout);

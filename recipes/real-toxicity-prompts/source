@@ -1,6 +1,5 @@
 name real-toxicity-prompts
 category social
-foundation
 # RealToxicityPrompts: sentence snippets from the web, each split into a prompt and a continuation, with scores. The
 # dataset card's title: "Dataset Card for Real Toxicity Prompts"; its summary names it RealToxicityPrompts.
 witness RealToxicityPrompts

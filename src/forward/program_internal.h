@@ -189,6 +189,10 @@ typedef struct {
     int npos;
     Ids pass, emitted, emitted_claims, binding_claims, emitted_parts;
     lp_id *lang; size_t lang_cap; int nlang;
+    lp_id *target_lang; size_t target_lang_cap; int ntarget_lang;
+    Bits target_lang_support;
+    lp_id target_lang_claim;
+    double target_lang_conf;
     /* SQL bigint stays 64-bit on LLP64 hosts, including in receipts. */
     int64_t *df, df_max; int df_ready;
     lp_idmap **walk_visits; uint64_t walk_steps, walk_homes; int walk_read;
@@ -806,10 +810,10 @@ enum { P_FOLLOW, P_CHAIN, P_SHAPE, P_BOUND, P_COMPUTED };
 enum { CH_STRAND, CH_WALK, CH_BESIDE };
 typedef struct {
     lp_id id;
-    lp_id chain_claim, ordered_path;
+    lp_id chain_claim, ordered_path, lexical_concept;
     int kind, grounds, cont;
     double conf, force, path_cost;
-    int64_t meeting_df, source_uses;
+    int64_t meeting_df, target_df, source_uses;
     uint64_t best_pos;
     int64_t times;
     int occ, agree;

@@ -410,6 +410,8 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc = names_chk(fw.gloss_predicate, &fw.ngloss_predicate, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "gloss_reading") && in == FW_PULL) {
             rc = names_chk(fw.gloss_reading, &fw.ngloss_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "translate_reading") && in == FW_PULL) {
+            rc = names_chk(fw.translate_reading, &fw.ntranslate_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "sense_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
             rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "language") && in == FW_PULL) {

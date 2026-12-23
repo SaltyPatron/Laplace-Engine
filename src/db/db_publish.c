@@ -15,10 +15,10 @@ typedef struct {
 } PublishStats;
 
 typedef struct {
-    int kind; /* 0 = range publish, 1 = GIN partition cleanup */
+    int kind; /* 0 = range publish, 1 = GIN index cleanup, 2 = GIN partition cleanup */
     int bucket;
     uint64_t r, ranges;
-    uint32_t partition;
+    uint32_t target_oid;
     uint64_t rows, admitted;
 } PublishJob;
 
@@ -66,8 +66,89 @@ static uint64_t clean_partition(PGconn *pg, const uint32_t *partition){
     return pages;
 }
 
+static uint64_t clean_gin_index(PGconn *pg, uint32_t index_oid){
+    Args input={0};
+    arg_oid(&input, index_oid);
+    PGresult *q=db_call(pg,LP_SQL_CLEAN_PENDING_LIST,&input);
+    if(!q || PQntuples(q)!=1 || PQnfields(q)!=1 || PQgetisnull(q,0,0) ||
+       PQgetlength(q,0,0)!=8 || col_i64(q,0,0)<0){
+        fputs("publication: invalid GIN index cleanup count\n",stderr);
+        exit(1);
+    }
+    uint64_t pages=(uint64_t)col_i64(q,0,0);
+    PQclear(q);
+    args_free(&input);
+    return pages;
+}
+
+void lp_db_drain_hot_gin(LoadStats *load){
+    if (!writer.window_index || !writer.has_pending_gin_probe ||
+        !writer.touched_partitions.n || !writer.gin_pending_limit_pages) return;
+    uint64_t trigger = writer.gin_pending_limit_pages / 2u;
+    if (trigger < 512u) trigger = 512u;
+    uint64_t floor = writer.gin_pending_limit_pages / 8u;
+    if (floor < 256u) floor = 256u;
+    if (floor > trigger) floor = trigger;
+    Args a = {0};
+    arg_oid_array(&a, writer.touched_partitions.v, writer.touched_partitions.n);
+    arg_i32(&a, (int32_t)(floor > (uint64_t)INT32_MAX ? INT32_MAX : floor));
+    PGresult *q = db_call(writer.copy[0], LP_SQL_PENDING_GIN_INDEXES, &a);
+    args_free(&a);
+    int n = PQntuples(q);
+    if (n <= 0 || PQgetisnull(q, 0, 1) || (uint64_t)col_i64(q, 0, 1) < trigger) {
+        PQclear(q);
+        return;
+    }
+    IndexPartitions hot = {0};
+    for (int r = 0; r < n; r++) {
+        if (!PQgetisnull(q, r, 0) && PQgetlength(q, r, 0) == 4)
+            lp_push(&hot, (uint32_t)lp_be((const uint8_t *)PQgetvalue(q, r, 0), 4));
+    }
+    PQclear(q);
+    if (!hot.n) { lp_vec_free(&hot); return; }
+    int lanes = (size_t)writer.ncopy < hot.n ? writer.ncopy : (int)hot.n;
+    if (lanes < 1) lanes = 1;
+    int cleaners = 0;
+    uint64_t pages = 0;
+    double start = now();
+    #pragma omp parallel num_threads(lanes) reduction(+:cleaners,pages)
+    {
+        int lane = omp_get_thread_num(), cleaned = 0;
+        PGconn *pg = writer.copy[lane];
+        #pragma omp for schedule(dynamic,1)
+        for (size_t j = 0; j < hot.n; j++) {
+            pages += clean_gin_index(pg, hot.v[j]);
+            cleaned = 1;
+        }
+        cleaners += cleaned;
+    }
+    double elapsed = now() - start;
+    if (load) load->t_index += elapsed;
+    fprintf(stderr, "GIN window maintenance: %llu pending pages, %zu indexes, %d workers, %.3f s\n",
+            (unsigned long long)pages, hot.n, cleaners, elapsed);
+    fflush(stderr);
+    lp_vec_free(&hot);
+}
+
 uint64_t lp_db_publish_pending(int publish, LoadStats *load){
     size_t partitions=writer.window_index ? writer.touched_partitions.n : 0;
+    /* Fan out GIN cleanup per individual index OID (ordered largest-first) so
+     * sibling physicality_paths and physicality_assertions indexes drain in
+     * parallel across all writer lanes instead of serially on one worker. */
+    IndexPartitions gin_indexes = {0};
+    if (partitions) {
+        Args ga = {0};
+        arg_oid_array(&ga, writer.touched_partitions.v, partitions);
+        PGresult *gq = db_call(writer.series, LP_SQL_PARTITION_GIN_INDEXES, &ga);
+        args_free(&ga);
+        for (int r = 0; r < PQntuples(gq); r++) {
+            if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
+                lp_push(&gin_indexes, (uint32_t)lp_be((const uint8_t *)PQgetvalue(gq, r, 0), 4));
+        }
+        PQclear(gq);
+    }
+    size_t clean_jobs = gin_indexes.n ? gin_indexes.n : partitions;
+    int clean_kind = gin_indexes.n ? 1 : 2;
     int use_affected=writer.series_changed || writer.witness_changed;
     size_t nnew=publish ? lp_idmap_count(writer.new_witnesses) : 0;
     const lp_id *new_ids=nnew ? lp_idmap_keys(writer.new_witnesses) : NULL;
@@ -93,25 +174,37 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
             range_jobs += (size_t)ranges;
         }
     }
-    size_t njobs = range_jobs + partitions;
-    if (!njobs) return 0;
+    size_t njobs = range_jobs + clean_jobs;
+    if (!njobs) { lp_vec_free(&gin_indexes); return 0; }
 
     PublishJob *queue = calloc(njobs, sizeof *queue);
     if (!queue) { perror("publication job queue"); exit(1); }
-    /* Interleave GIN partition cleanups and round-robin across buckets so
-     * concurrent lanes target disjoint first-byte lock buckets (0..255). */
+    /* Launch largest GIN index drains first alongside attestation range buckets
+     * so long-tail GIN merges overlap completely with attestation publication. */
     size_t qi = 0, pi = 0;
+    while (pi < clean_jobs && pi < (size_t)writer.ncopy) {
+        uint32_t oid = clean_kind == 1 ? gin_indexes.v[pi] : writer.touched_partitions.v[pi];
+        queue[qi++] = (PublishJob){ .kind = clean_kind, .target_oid = oid };
+        pi++;
+    }
     for (uint64_t r = 0; r < max_ranges; r++) {
         for (int b = 0; b < buckets; b++) {
             if (r < bucket_ranges[b]) {
                 queue[qi++] = (PublishJob){ .kind = 0, .bucket = b, .r = r, .ranges = bucket_ranges[b] };
-                if (pi < partitions)
-                    queue[qi++] = (PublishJob){ .kind = 1, .partition = writer.touched_partitions.v[pi++] };
+                if (pi < clean_jobs) {
+                    uint32_t oid = clean_kind == 1 ? gin_indexes.v[pi] : writer.touched_partitions.v[pi];
+                    queue[qi++] = (PublishJob){ .kind = clean_kind, .target_oid = oid };
+                    pi++;
+                }
             }
         }
     }
-    while (pi < partitions)
-        queue[qi++] = (PublishJob){ .kind = 1, .partition = writer.touched_partitions.v[pi++] };
+    while (pi < clean_jobs) {
+        uint32_t oid = clean_kind == 1 ? gin_indexes.v[pi] : writer.touched_partitions.v[pi];
+        queue[qi++] = (PublishJob){ .kind = clean_kind, .target_oid = oid };
+        pi++;
+    }
+    lp_vec_free(&gin_indexes);
 
     PublishStats stats[buckets] = {0};
     for (int b = 0; b < buckets; b++) stats[b].indexed = bucket_ranges[b] > 1;
@@ -125,10 +218,12 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
         PGconn *pg=writer.copy[lane];
         #pragma omp for schedule(dynamic,1)
         for (size_t j = 0; j < njobs; j++) {
-            if (queue[j].kind == 1) {
+            if (queue[j].kind == 1 || queue[j].kind == 2) {
                 double start=now();
                 if(start<first_clean)first_clean=start;
-                pages+=clean_partition(pg,&queue[j].partition);
+                pages += queue[j].kind == 1
+                    ? clean_gin_index(pg, queue[j].target_oid)
+                    : clean_partition(pg, &queue[j].target_oid);
                 last_clean=now();
                 cleaned=1;
             } else {

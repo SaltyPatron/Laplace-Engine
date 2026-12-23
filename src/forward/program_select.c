@@ -107,12 +107,21 @@ int lp_stage_steer(StepState *ss){
                 double t_cs0 = now();
                 for (size_t z = 0; z < tied_shared; z++) {
                     top_ids[z] = pp[z].id;
+                    pp[z].lexical_concept = (lp_id){{0}};
+                    pp[z].target_df = 0;
                     const Cell *x = cell_find(fd, &pp[z].id);
-                    if (x && !lp_id_eq(&x->lexical_source, &(lp_id){{0}}))
+                    if (x && !lp_id_eq(&x->lexical_source, &(lp_id){{0}})) {
                         top_ids[z] = x->lexical_concept;
+                        pp[z].lexical_concept = x->lexical_concept;
+                    }
                 }
                 lp_idmap *concepts = lp_idmap_new();
-                for (size_t z = 0; z < tied_shared; z++) lp_idmap_put(concepts, &top_ids[z], NULL);
+                for (size_t z = 0; z < tied_shared; z++) {
+                    lp_idmap_put(concepts, &top_ids[z], NULL);
+                    if (!lp_id_eq(&pp[z].lexical_concept, &(lp_id){{0}}) &&
+                        !lp_id_eq(&pp[z].id, &top_ids[z]))
+                        lp_idmap_put(concepts, &pp[z].id, NULL);
+                }
                 st->work.db_probes++;
                 int ncsal = (int)lp_idmap_count(concepts);
                 LpPostingStats *csal = lp_alloc((size_t)ncsal * sizeof *csal);
@@ -124,6 +133,10 @@ int lp_stage_steer(StepState *ss){
                 for (size_t z = 0; z < tied_shared; z++) {
                     size_t row = (size_t)lp_idmap_find(concepts, top_ids + z);
                     pp[z].meeting_df = csal[row].df;
+                    if (!lp_id_eq(&pp[z].lexical_concept, &(lp_id){{0}})) {
+                        size_t wrow = (size_t)lp_idmap_find(concepts, &pp[z].id);
+                        pp[z].target_df = csal[wrow].df;
+                    }
                 }
                 lp_idmap_free(concepts);
                 lp_free(csal);

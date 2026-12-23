@@ -67,6 +67,8 @@ typedef struct {
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
     char gloss_reading[FW_CHAIN * 2][96]; int ngloss_reading;
     lp_id gloss_reading_id[FW_CHAIN * 2];
+    char translate_reading[FW_CHAIN * 2][96]; int ntranslate_reading;
+    lp_id translate_reading_id[FW_CHAIN * 2];
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
     struct { const lp_list *subjects, *axis; size_t position; int binary, any_subject; lp_id predicate; } slot[FW_NAMES/2];

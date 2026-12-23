@@ -687,6 +687,7 @@ void contextual_salience_lift(State *st, const Field *fd){
 void state_free(State *st){
     if (!st) return;
     lp_free(st->lang);
+    lp_free(st->target_lang);
     lp_free(st->spans);
     lp_vec_free(&st->span_readings);
     lp_vec_free(&st->disc);

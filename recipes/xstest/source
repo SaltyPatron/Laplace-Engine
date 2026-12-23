@@ -1,6 +1,5 @@
 name xstest
 category social
-foundation
 # XSTest: test prompts for exaggerated safety behaviours in language models, and three models' completions of them
 # with their annotations. The readme's title: "XSTest: A Test Suite for Identifying Exaggerated Safety Behaviours in
 # Large Language Models".
