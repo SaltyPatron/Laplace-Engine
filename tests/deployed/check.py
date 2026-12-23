@@ -261,7 +261,10 @@ class Fixture:
                 named.append(a)
             offline = {'--plan', '--catalog', '--list-sources', '--no-load', '--claims', '--claims-tsv', '--entities'}
             if operation == 'ingest' and not named and not offline & set(arguments):
-                raise ValueError('ingest with no source named ingests every source')
+                rec_dir = Path(values['-r']).resolve() if '-r' in values and self.scratch_path(values['-r']) else None
+                rec_sources = {p.parent.name for p in rec_dir.glob('*/source')} if rec_dir and rec_dir.is_dir() else set()
+                if not rec_sources or not rec_sources <= set(self.sources):
+                    raise ValueError('ingest with no source named ingests every source')
             if operation == 'ingest' and '-s' in values and values['-s'] not in self.sources:
                 raise ValueError(f'ingest -s {values["-s"]}: not a source of check {self.check}')
             if operation == 'witness' and not values.get('--as', '').startswith(WITNESS_PREFIX):

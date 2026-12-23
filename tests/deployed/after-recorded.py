@@ -8,6 +8,7 @@ read only to find A's trunk. A real source is never the prerequisite.
 """
 import os
 import re
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -49,8 +50,29 @@ def main():
 
         explicit = fx.run('ingest', '-j', '2', a, b)
         assert 'load   ' + a in explicit.stderr and 'load   ' + b in explicit.stderr
+
+        # Bare `laplace ingest` (no source names) skips already-recorded non-supersede
+        # trunks so an interrupted run resumes where it left off without re-reading them.
+        mini = fx.scratch / 'mini-recipes'
+        mini.mkdir()
+        (mini / 'order').write_text(f'{a}\n{b}\n', encoding='utf-8', newline='\n')
+        if (fx.recipes / 'formats').is_dir():
+            shutil.copytree(fx.recipes / 'formats', mini / 'formats')
+        for name in (a, b):
+            shutil.copytree(fx.recipes / name, mini / name)
+        fx.run('forget', fx.witness_of(b))
+        assert fx.trunks(a) and not fx.trunks(b)
+        resumed = fx.run('ingest', '-r', str(mini), '-j', '2')
+        assert line(resumed.stdout, a, r'recorded .*in already, its files not read'), resumed
+        assert 'load   ' + a not in resumed.stderr and 'load   ' + b in resumed.stderr
+        assert line(resumed.stdout, b, 'completed'), resumed
+        all_done = fx.run('ingest', '-r', str(mini), '-j', '2')
+        assert line(all_done.stdout, a, r'recorded .*in already, its files not read'), all_done
+        assert line(all_done.stdout, b, r'recorded .*in already, its files not read'), all_done
+        assert 'load   ' + a not in all_done.stderr and 'load   ' + b not in all_done.stderr
+
         assert not list(logs.glob('*.log')), 'unexpected second copy of console diagnostics'
-    print('after-recorded: a recorded prerequisite is passed over unread; an unrecorded one, or one named, is ingested')
+    print('after-recorded: recorded prerequisites and bare-ingest trunks are passed over unread; explicit names ingest')
     return 0
 
 

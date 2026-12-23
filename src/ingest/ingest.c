@@ -808,6 +808,7 @@ int cmd_ingest(int argc, char **argv){
     printf("    %-42s %8.2f s\n", "Native selection and dependency order", st.t_prepare);
     printf("    %-42s %8.2f s   overlaps publication\n", "parallel staging COPY (wave maxima)", st.t_transfer);
     printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication (wave maxima)", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);
+    if (st.t_index > 0.0) printf("    %-42s %8.2f s   included in structure persistence\n", "wave-boundary GIN maintenance", st.t_index);
     printf("  %-44s %8.2f s   %'llu staged rows\n", "private observation windows", st.t_sem,(unsigned long long)st.staged);
     printf("    %llu presence calls, %llu cached roots, %llu handed-off windows, %.3f s before join, %.3f s waiting\n",
         (unsigned long long)st.presence_calls,(unsigned long long)st.cached,(unsigned long long)st.queued_windows,st.t_overlap,st.t_wait);
@@ -857,13 +858,13 @@ int cmd_ingest(int argc, char **argv){
             }
             lp_idmap_free(seen);
         }
-        double publication_started=now();
+        double publication_started=now(), gin_before=st.t_index;
         progress_phase("source-publication", has_witness_trunk ? &witness_trunk : NULL);
         /* Completed input windows already sent their testimony. There are
          * no unparsed stored files to recover at registration. */
         if (load_register(conninfo, threads, roots, nr, NULL, 0) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
-        if(st.t_index)printf("    %-42s %8.2f s   included in source publication\n", "GIN maintenance", st.t_index);
+        if(st.t_index > gin_before)printf("    %-42s %8.2f s   included in source publication\n", "GIN maintenance", st.t_index - gin_before);
         free(roots);
         if (has_witness_trunk && witness_supersedes) {
             /* The new source and its standings are committed. Report them
