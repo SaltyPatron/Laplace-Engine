@@ -8,7 +8,7 @@ foundation
 witness FrameNet
 class AcademicCurated
 root $LAPLACE_DATA/FrameNet/framenet_v17
-except */DifferencesR1.6-R1.7.xml */docs/* */README.txt
+except */docs/* */README.txt
 # Measured when it was loaded: 15,952,613 compositions from 854 MB, at 750 bytes each with their indexes and standings.
 room 14
 after unicode iso-639
