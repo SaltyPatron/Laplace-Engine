@@ -1,5 +1,6 @@
 #include "program_stages.h"
 #include "program_evidence.h"
+#include <limits.h>
 
 int lp_stage_propose(StepState *ss){
     State *st = ss->st;

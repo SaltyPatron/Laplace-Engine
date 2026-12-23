@@ -1,4 +1,5 @@
 #include "program_frames_internal.h"
+#include <limits.h>
 
 void lp_pf_resolve_predicates(Evidence *e, Clause *cs, int nc){
     const lp_tier0_record *verb=lp_highway_at(e->hw,e->upos->list,LP_UPOS_SLOT_VERB);

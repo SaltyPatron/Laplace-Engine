@@ -2,6 +2,7 @@
 #include "query.h"
 #include "laplace/os.h"
 #include "laplace/highway.h"
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
