@@ -125,6 +125,7 @@ jobs:
           export LAPLACE_HIGHWAY=${LAPLACE_HIGHWAY:-${LAPLACE_TIER0%.bin}.highway}
           export TMPDIR=${RUNNER_TEMP:?}
           export LAPLACE_RECIPES=$GITHUB_WORKSPACE/Laplace-Engine/recipes
+          export LAPLACE_FIRMWARE=$GITHUB_WORKSPACE/Laplace-Engine/firmware/program.firmware
           python3 Laplace-Engine/tests/catalog.py "$L"
           python3 Laplace-Engine/tests/utf8-input.py "$L" "$RUNNER_TEMP/engine/reader-depth"
           python3 Laplace-Engine/tests/tree-occurrences.py "$L"
@@ -187,7 +188,8 @@ jobs:
         shell: bash
         run: |
           . Laplace-Operations/laplace.env
-          export LAPLACE_RECIPES=$GITHUB_WORKSPACE/Laplace-Engine/recipes LAPLACE_WORK=${RUNNER_TEMP:?}
+          export LAPLACE_RECIPES=$GITHUB_WORKSPACE/Laplace-Engine/recipes
+          export LAPLACE_FIRMWARE=$GITHUB_WORKSPACE/Laplace-Engine/firmware/program.firmware LAPLACE_WORK=${RUNNER_TEMP:?}
           export LAPLACE_HIGHWAY=${LAPLACE_HIGHWAY:-${LAPLACE_TIER0%.bin}.highway}
           "$RUNNER_TEMP/engine/laplace" ingest --plan | tee -a "$GITHUB_STEP_SUMMARY"
   # Every merge to main that passes and can move the deployment deploys hart-server: Laplace-Operations' deployment runs
