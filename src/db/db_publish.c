@@ -84,9 +84,9 @@ static uint64_t clean_gin_index(PGconn *pg, uint32_t index_oid){
 void lp_db_drain_hot_gin(LoadStats *load){
     if (!writer.window_index || !writer.has_pending_gin_probe ||
         !writer.touched_partitions.n || !writer.gin_pending_limit_pages) return;
-    uint64_t trigger = writer.gin_pending_limit_pages / 2u;
+    uint64_t trigger = (writer.gin_pending_limit_pages * 3u) / 4u;
     if (trigger < 512u) trigger = 512u;
-    uint64_t floor = writer.gin_pending_limit_pages / 8u;
+    uint64_t floor = writer.gin_pending_limit_pages / 2u;
     if (floor < 256u) floor = 256u;
     if (floor > trigger) floor = trigger;
     Args a = {0};

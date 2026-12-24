@@ -251,6 +251,11 @@ static size_t recipe_input_read(void *context, uint8_t *out, size_t capacity){
         int got = gzread(input->compressed, out, take);
         if (got < 0) { input->failed = 1; return 0; }
         n = (size_t)got;
+        if (input->file) {
+            z_off_t off = gzoffset(input->compressed);
+            if (off > 0 && (uint64_t)off > input->file->gz_bytes)
+                input->file->gz_bytes = (uint64_t)off;
+        }
     } else n = fread(out, 1, capacity, input->plain);
     if (input->file) input->file->bytes += n;
     return n;

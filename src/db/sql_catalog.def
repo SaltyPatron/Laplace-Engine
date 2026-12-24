@@ -13,8 +13,9 @@ LP_SQL(SET_SYNC_COMMIT_ON, 0, "SET synchronous_commit = on")
 LP_SQL(SET_INGEST_GIN_LIMIT, 0,
     "SELECT pg_catalog.set_config('gin_pending_list_limit', lim::text, false),"
     " lim, pg_catalog.current_setting('block_size')::bigint"
-    " FROM (SELECT LEAST(262144::bigint, GREATEST(32768::bigint,"
-    "  (pg_catalog.pg_size_bytes(pg_catalog.current_setting('maintenance_work_mem')) / 4096)::bigint)) AS lim) s")
+    " FROM (SELECT LEAST(1048576::bigint, GREATEST(32768::bigint,"
+    "  LEAST((pg_catalog.pg_size_bytes(pg_catalog.current_setting('work_mem')) / 1024)::bigint,"
+    "        (pg_catalog.pg_size_bytes(pg_catalog.current_setting('maintenance_work_mem')) / 4096)::bigint))) AS lim) s")
 LP_SQL(EXT_BINDING, 0,
     "SELECT n.nspname, gn.nspname, t.oid, t.typarray"
     " FROM pg_catalog.pg_extension e"
