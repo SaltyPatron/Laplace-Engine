@@ -122,6 +122,7 @@ int lp_stage_realize(StepState *ss){
     lp_push(&st->binding_claims, binding);
     lp_push(&st->emitted, sel.id);
     ss->nemit++;
+    if (lp_program_content_id(&sel.id)) ss->emitted_content++;
     ss->ordered_first = lp_verified_follow(&sel) ? st->ntraj - sel.cont : -1;
     lp_push(&st->traj, sel.id);
     st->ntraj++;
@@ -185,6 +186,7 @@ int lp_stage_realize(StepState *ss){
                                        &ss->anchor_mask, &ss->content_mask, scx, &sel,
                                        ss->coord_single_clause, curated_hit, rem, ss->owed0);
     ss->answer_ready = lp_program_should_stop_enough(0, bit_any(&ss->anchor_mask), rem, ss->owed0, fw->enough, ss->open_anchors);
+    if (sel.kind == P_FOLLOW && !ss->emitted_content) ss->answer_ready = 0;
     if (stopped) { ss->disposition = "stopped: stop sequence reached"; return 0; }
     if (sel.kind == P_COMPUTED) {
         ss->disposition = ss->answer_ready ? "complete: computed under witnessed operations" :

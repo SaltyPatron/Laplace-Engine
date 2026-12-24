@@ -238,11 +238,11 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
         fprintf(R, "{\"index\":%d,\"open\":%d,\"present\":%s", i, receipt_bit(&st->open,i), x ? "true" : "false");
         receipt_id(R, "id", &st->occ[i]);
         fprintf(R,",\"readings\":%d",bind[i].ncand);
-        if (bind[i].choice>=0) {
+        if (bind[i].choice >= 0 && bind[i].choice < fd->n && fd->c) {
             receipt_id(R,"reading",&fd->c[bind[i].choice].id);
             fprintf(R,",\"ambiguous\":%s",bind[i].level?"true":"false");
         }
-        if (st->ctx_hub[i] && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
+        if (st->ctx_hub && st->ctx_hub[i] && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
         if (reason) { fputs(",\"exclusion\":", R); lp_fput_json(R, reason); }
         if (x) {
             fprintf(R, ",\"open_support\":%d,\"direct_support\":%d",

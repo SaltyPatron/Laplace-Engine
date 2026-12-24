@@ -2,31 +2,6 @@
 #include "program_endpoints.h"
 #include "laplace/geometry.h"
 
-/* A firmware operator may itself be expressed by an attested sense.
- * Bind one independent reading in the subject's sentence. Navigation
- * support, the candidate's text and other senses of that word do not vote. */
-static const Cell *gloss_operator(const State *st, const Field *fd, const Cell *origin){
-    if (!fd || !st->fw->ngloss_reading || origin->activity_origin) return NULL;
-    const Cell *best=NULL;
-    for (int j=0;j<st->fw->ngloss_reading;j++){
-        const Cell *op=cell_find(fd,&st->fw->gloss_reading_id[j]);
-        if (!op || op==origin || !op->inlang || op->activity_origin || !(op->lexical_conf>0.0) ||
-            lp_id_eq(&op->origin_claim,&(lp_id){{0}}) || lp_id_eq(&op->origin_sense,&(lp_id){{0}}) ||
-            !bit_count_and(&op->lexical_support,&st->open) ||
-            bit_count_and(&op->lexical_support,&origin->lexical_support)) continue;
-        int same=1, first=-1;
-        for (int i=0;i<st->nocc;i++){
-            if (!bit_test(&origin->lexical_support,i) && !bit_test(&op->lexical_support,i)) continue;
-            if (first<0) first=i;
-            if (st->polarity[i]<0 || st->sentence[i]!=st->sentence[first]) { same=0; break; }
-        }
-        if (same && (!best || op->lexical_conf>best->lexical_conf ||
-            (op->lexical_conf==best->lexical_conf &&
-             memcmp(op->origin_claim.b,best->origin_claim.b,sizeof(lp_id))<0))) best=op;
-    }
-    return best;
-}
-
 static int sentence_of_bits(const State *st, const Bits *b){
     int sent = -1;
     for (int i = 0; i < st->nocc; i++) {
@@ -48,9 +23,48 @@ static Bits restrict_to_sentence(const State *st, const Bits *b, int sent){
     return out;
 }
 
+/* A firmware operator may itself be expressed by an attested sense.
+ * Bind one independent reading in the subject's sentence. Navigation
+ * support, the candidate's text and other senses of that word do not vote.
+ * Repeated or competing operator occurrences in the same sentence cannot
+ * be discharged by one vertex and refuse the gloss projection. */
+static const Cell *gloss_operator(const State *st, const Field *fd, const Cell *origin, int *conflict){
+    if (conflict) *conflict = 0;
+    if (!fd || !st->fw->ngloss_reading || origin->activity_origin) return NULL;
+    int sent = sentence_of_bits(st, &origin->lexical_support);
+    if (sent < 0) return NULL;
+    const Cell *best = NULL;
+    Bits op_occs = {0};
+    for (int j = 0; j < st->fw->ngloss_reading; j++) {
+        const Cell *op = cell_find(fd, &st->fw->gloss_reading_id[j]);
+        if (!op || op == origin || !op->inlang || op->activity_origin || !(op->lexical_conf > 0.0) ||
+            lp_id_eq(&op->origin_claim, &(lp_id){{0}}) || lp_id_eq(&op->origin_sense, &(lp_id){{0}})) continue;
+        Bits op_s = restrict_to_sentence(st, &op->lexical_support, sent);
+        if (!bit_count_and(&op_s, &st->open) ||
+            bit_count_and(&op_s, &origin->lexical_support)) continue;
+        Bits all_s = restrict_to_sentence(st, &op->lexical_occs, sent);
+        bit_intersect(st->pool, &all_s, &st->open);
+        bit_clear(st->pool, &all_s, &origin->lexical_support);
+        bit_union(st->pool, &op_occs, &all_s);
+        if (!best || op->lexical_conf > best->lexical_conf ||
+            (op->lexical_conf == best->lexical_conf &&
+             memcmp(op->origin_claim.b, best->origin_claim.b, sizeof(lp_id)) < 0)) best = op;
+    }
+    if (best) {
+        Bits bound = restrict_to_sentence(st, &best->lexical_support, sent);
+        bit_clear(st->pool, &op_occs, &bound);
+        if (bit_any(&op_occs)) {
+            if (conflict) *conflict = 1;
+            return NULL;
+        }
+    }
+    return best;
+}
+
 /* A firmware translation operator binds an attested source concept, an
- * independent translate_reading concept, and an attested ISO 639 target
- * language in the same sentence, then projects across shared CILI highways. */
+ * independent translate_reading concept, an optional explicit source language,
+ * and an attested ISO 639 target language in the same sentence, then projects
+ * across shared CILI highways. */
 static const Cell *translate_operator(const State *st, const Field *fd, const Cell *origin){
     if (!fd || !st->fw->ntranslate_reading || st->ntarget_lang <= 0 || origin->activity_origin ||
         !(origin->lexical_conf > 0.0) || !bit_count_and(&st->target_lang_support, &st->open)) return NULL;
@@ -59,6 +73,19 @@ static const Cell *translate_operator(const State *st, const Field *fd, const Ce
     Bits orig_s = restrict_to_sentence(st, &origin->lexical_support, tsent);
     if (!bit_count_and(&orig_s, &st->open) ||
         bit_count_and(&orig_s, &st->target_lang_support)) return NULL;
+    if (st->nsource_lang > 0) {
+        if (bit_count_and(&orig_s, &st->source_lang_support)) return NULL;
+        if (st->rd && st->lexical.np >= 3 && st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np &&
+            !lp_id_eq(&origin->origin_sense, &(lp_id){{0}})) {
+            lp_id olang = {{0}};
+            int in_src = 0;
+            if (reader_field(st->rd, &origin->origin_sense, (size_t)st->lexical.np, (size_t)st->lexical.lang, &olang)) {
+                for (int y = 0; y < st->nsource_lang && !in_src; y++)
+                    in_src = lp_id_eq(&olang, &st->source_lang[y]);
+            }
+            if (!in_src) return NULL;
+        }
+    }
     const Cell *best = NULL;
     for (int j = 0; j < st->fw->ntranslate_reading; j++) {
         const Cell *op = cell_find(fd, &st->fw->translate_reading_id[j]);
@@ -67,7 +94,8 @@ static const Cell *translate_operator(const State *st, const Field *fd, const Ce
         Bits op_s = restrict_to_sentence(st, &op->lexical_support, tsent);
         if (!bit_count_and(&op_s, &st->open) ||
             bit_count_and(&op_s, &orig_s) ||
-            bit_count_and(&op_s, &st->target_lang_support)) continue;
+            bit_count_and(&op_s, &st->target_lang_support) ||
+            (st->nsource_lang > 0 && bit_count_and(&op_s, &st->source_lang_support))) continue;
         if (!best || op->lexical_conf > best->lexical_conf ||
             (op->lexical_conf == best->lexical_conf &&
              memcmp(op->origin_claim.b, best->origin_claim.b, sizeof(lp_id)) < 0)) best = op;
@@ -84,8 +112,10 @@ int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
     int allow_spec=(st->fw->nspecialize_relation || st->fw->ngeneralize_relation);
     for (int i=0;i<fd->n;i++){
         const Cell *origin=fd->c+i;
-        if (allow_spec && origin->spec_conf>0.0)
-            bit_union(st->pool,&spec_union,&origin->spec_support);
+        if (allow_spec && (origin->spec_conf>0.0 || origin->gen_conf>0.0)) {
+            if (origin->spec_conf>0.0) bit_union(st->pool,&spec_union,&origin->spec_support);
+            if (origin->gen_conf>0.0) bit_union(st->pool,&spec_union,&origin->gen_support);
+        }
         if (!(origin->lexical_conf>0.0)) continue;
         int n=bit_count_and(&origin->lexical_support,&anchors);
         if (n>best) best=n;
@@ -96,6 +126,7 @@ int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
             Bits op_s = restrict_to_sentence(st, &trop->lexical_support, tsent);
             bit_union(st->pool, &tsup, &op_s);
             bit_union(st->pool, &tsup, &st->target_lang_support);
+            if (st->nsource_lang > 0) bit_union(st->pool, &tsup, &st->source_lang_support);
             int tn = bit_count_and(&tsup, &anchors);
             if (tn > tr_best) tr_best = tn;
         }
@@ -121,10 +152,12 @@ static void project_evidence(const State *st, const Field *fd, Cell *value, cons
     double conf = lp_cond_series(origin->lexical_conf, standing);
     Bits support=origin->lexical_support;
     if (!bit_count_and(&support,&st->open)) return;
-    const Cell *op=gloss_operator(st,fd,origin);
+    int op_conflict = 0;
+    const Cell *op = gloss_operator(st, fd, origin, &op_conflict);
+    if (op_conflict) return;
     if (op) {
-        bit_union(st->pool,&support,&op->lexical_support);
-        conf=lp_cond_series(conf,op->lexical_conf);
+        bit_union(st->pool, &support, &op->lexical_support);
+        conf = lp_cond_series(conf, op->lexical_conf);
     }
     int covered = bit_count_and(&support, &st->open);
     int prior = bit_count_and(&value->evidence_support, &st->open);
@@ -164,6 +197,10 @@ static void project_translate_evidence(const State *st, Cell *value, const Cell 
     Bits op_s = restrict_to_sentence(st, &op->lexical_support, tsent);
     bit_union(st->pool, &support, &op_s);
     bit_union(st->pool, &support, &st->target_lang_support);
+    if (st->nsource_lang > 0 && st->source_lang_conf > 0.0) {
+        bit_union(st->pool, &support, &st->source_lang_support);
+        conf = lp_cond_series(conf, st->source_lang_conf);
+    }
     int covered = bit_count_and(&support, &st->open);
     int prior = bit_count_and(&value->evidence_support, &st->open);
     if (!covered || !(conf > 0.0) || covered < prior) return;
@@ -317,12 +354,19 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
  * graph, including unexpanded sources. Do not mark their adjacency read.
  * A projected definition, a class activity and a typed lexicalization
  * each have an independent route to evidence without a predicate hit. */
-enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS };
+enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS, GEN_ENDPOINTS };
 static int operand_read(const State *st,const Cell *x){
+    if (x->lateral_hop &&
+        (st->fw->nspecialize_relation || st->fw->ngeneralize_relation) &&
+        x->gen_conf>0.0 && bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2)
+        return GEN_ENDPOINTS;
     if (!st->predicate_ends || x->lexical_conf>0 || x->activity_origin ||
-        ((st->fw->nspecialize_relation || st->fw->ngeneralize_relation) && x->spec_conf>0.0 &&
-         bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2) ||
+        (x->bridge && (bit_count_and(&x->neg_support,&LAYER_ANCHORS)>0 ||
+                       (x->evidence_conf>0.0 && bit_count_and(&x->evidence_support,&LAYER_ANCHORS)>0))) ||
         lp_idmap_find(st->witness_positions,&x->id)>=0) return ALL_ENDPOINTS;
+    if ((st->fw->nspecialize_relation || st->fw->ngeneralize_relation) &&
+        x->gen_conf>0.0 && bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2)
+        return GEN_ENDPOINTS;
     /* Shared support nominates a possible description. It cannot bind the
      * same positions to every unrelated neighbour of that description. */
     return st->fw->nactivity && bit_count_and(&x->direct_support,&LAYER_ANCHORS)>=2
@@ -335,9 +379,12 @@ static int operand_read(const State *st,const Cell *x){
 static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
     int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
+    lp_id *gfetch=lp_alloc((size_t)n*sizeof *gfetch);
+    int *gslot=lp_alloc((size_t)n*sizeof *gslot),ng=0;
     size_t reuse=0;
     for (int i=0;i<n;i++) {
         if (!partial[2*i]) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
+        if (partial[2*i]==GEN_ENDPOINTS) { gslot[ng]=i; gfetch[ng++]=keys[i]; continue; }
         if (partial[2*i]==DESCRIPTION_ENDPOINTS) {
             ++nd;
             slot[n-nd]=i;
@@ -362,10 +409,27 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
     }
     lp_free(slot);
     wave.n=kept;
-    if (!reuse && !described) return wave;
-    if (reuse>(size_t)(INT_MAX-wave.n)) { st->path_error=1; return wave; }
-    if (reuse) wave.rows=lp_realloc(wave.rows,(wave.n+reuse)*sizeof *wave.rows);
-    for (int i=0;i<n;i++) if (partial[2*i]) {
+    EndpointRows gen_out={0};
+    if (ng>0) gen_out=read_generalize_out(st,gfetch,ng);
+    lp_free(gfetch);
+    size_t extra=reuse + (size_t)gen_out.n;
+    if (!extra && !described) { lp_free(gslot); return wave; }
+    if (extra>(size_t)(INT_MAX-wave.n)) {
+        lp_free(gslot);
+        release_endpoint_rows(&gen_out);
+        st->path_error=1;
+        return wave;
+    }
+    if (extra) wave.rows=lp_realloc(wave.rows,(wave.n+extra)*sizeof *wave.rows);
+    for (int r=0;r<gen_out.n;r++) {
+        Hold hit=gen_out.rows[r];
+        hit.src=gslot[hit.src];
+        wave.rows[wave.n++]=hit;
+    }
+    wave.owner2=gen_out.owner; gen_out.owner=NULL;
+    release_endpoint_rows(&gen_out);
+    lp_free(gslot);
+    for (int i=0;i<n;i++) if (partial[2*i] && partial[2*i]!=GEN_ENDPOINTS) {
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
         for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) {
             wave.rows[wave.n]=*st->predicate_hits.v[k-1].row;
@@ -374,8 +438,8 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
     }
     if (wave.n>1) lp_sort(wave.rows,(size_t)wave.n,sizeof(Hold),hold_order);
     if (lp_program_cli_times && st->trace_out)
-        fprintf(st->trace_out,"[TIME] layer indexed=%d predicate_only=%d descriptions=%d description_rows=%d reused_rows=%zu\n",
-            nf,n-nf-nd,nd,described,reuse);
+        fprintf(st->trace_out,"[TIME] layer indexed=%d gen=%d predicate_only=%d descriptions=%d description_rows=%d reused_rows=%zu\n",
+            nf,ng,n-nf-nd-ng,nd,described,reuse);
     return wave;
 }
 
@@ -419,7 +483,9 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
     }
     int multi_anchor = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS) >= 2;
-    int can_spec = multi_anchor && (fw->nspecialize_relation || fw->ngeneralize_relation);
+    int can_spec = multi_anchor && st->ntarget_lang <= 0 &&
+                   !lp_program_anchors_coordinated(st, hw) &&
+                   (fw->nspecialize_relation || fw->ngeneralize_relation);
     Cell **c = malloc(sizeof(Cell *) * (size_t)(fd->n ? fd->n : 1));
     int m = 0, navigation_only = 0, sliced_out = 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -427,8 +493,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         m = 0; navigation_only = 0; sliced_out = 0;
         for (int z = 0; z < fd->n; z++) {
             Cell *x = &fd->c[z];
-            int is_spec_operand = (can_spec && round <= 2 && x->spec_conf > 0.0 &&
-                                   bit_count_and(&x->spec_support, &LAYER_ANCHORS) > 0 &&
+            int is_spec_operand = (can_spec && round <= fw->rounds &&
+                                   x->gen_conf > 0.0 && bit_count_and(&x->gen_support, &LAYER_ANCHORS) > 0 &&
                                    is_highway_concept_id(hw, st, &x->id));
             if (x->layer != round - 1 || x->onward==ROUTE_PROPERTY || x->hub ||
                 (x->lateral_hop && !is_spec_operand) || !(x->force > 0) ||
@@ -436,13 +502,13 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 (x->segment && !x->bridge && !x->routes[R_CLAIM] && !x->routes[R_LAYER] &&
                  (bit_count_and(&x->support, &LAYER_ANCHORS) + bit_count_and(&x->neg_support, &LAYER_ANCHORS)) < 2)) continue;
             if (lp_prompt_first(st,&x->id)>=0 || !lp_is_uax29_word_atom_id(&x->id) || (hw && lp_highway_bank_of(hw, &x->id, NULL)) ||
-                (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0)) continue;
+                (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0 && x->has_r && is_language_rel(st, &x->rel))) continue;
             if (enforce_slice) {
                 int touches_slice = bit_count_and(&x->support, &LAYER_ANCHORS) > 0 ||
                                     bit_count_and(&x->neg_support, &LAYER_ANCHORS) > 0 ||
                                     bit_count_and(&x->direct_support, &LAYER_ANCHORS) > 0 ||
                                     bit_count_and(&x->lexical_support, &LAYER_ANCHORS) > 0 ||
-                                    (is_spec_operand && bit_count_and(&x->spec_support, &LAYER_ANCHORS) > 0) ||
+                                    is_spec_operand ||
                                     is_gloss_reading_cell_id(st, &x->id) ||
                                     is_translate_reading_cell_id(st, &x->id) ||
                                     (st->predicate_ends && lp_idmap_find(st->predicate_ends, &x->id) >= 0 &&
@@ -478,8 +544,18 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     uint8_t *chas_r = malloc((size_t)m);
     Bits *spec_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
     double *spec_c = calloc((size_t)(m ? m : 1), sizeof(double));
+    Bits *gen_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
+    double *gen_c = calloc((size_t)(m ? m : 1), sizeof(double));
     uint8_t *spec_only = calloc((size_t)(m ? m : 1), 1);
+    Bits *clex_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
+    double *clex_conf = calloc((size_t)(m ? m : 1), sizeof(double));
+    lp_id *clex_claim = calloc((size_t)(m ? m : 1), sizeof(lp_id));
+    Bits *cev_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
+    double *cev_conf = calloc((size_t)(m ? m : 1), sizeof(double));
+    lp_id *cev_claim = calloc((size_t)(m ? m : 1), sizeof(lp_id));
+    uint8_t *chas_ev = calloc((size_t)(m ? m : 1), 1);
     int *partial=lp_zalloc((size_t)m*2*sizeof *partial);
+    Ids ev_bridges = {0};
     for (int i = 0; i < m; i++) {
         partial[2*i]=operand_read(st,c[i]);
         keys[i] = c[i]->id; vias[i] = c[i]->via; crels[i] = c[i]->rel;
@@ -488,9 +564,31 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         cbridge[i] = c[i]->bridge ? 1 : 0;
         cseg[i] = (c[i]->segment && !c[i]->has_r && !c[i]->routes[R_CLAIM] && !c[i]->routes[R_LAYER] && !c[i]->routes[R_SCAN]) ? 1 : 0;
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
-        spec_sup[i] = c[i]->spec_support; spec_c[i] = c[i]->spec_conf; spec_only[i] = c[i]->lateral_hop ? 1 : 0;
+        spec_sup[i] = c[i]->spec_support; spec_c[i] = c[i]->spec_conf;
+        gen_sup[i] = c[i]->gen_support; gen_c[i] = c[i]->gen_conf;
+        spec_only[i] = c[i]->lateral_hop ? 1 : 0;
+        if (!c[i]->lateral_hop && c[i]->lexical_conf > 0.0 && !lp_id_eq(&c[i]->origin_claim, &(lp_id){{0}})) {
+            clex_sup[i] = c[i]->lexical_support;
+            clex_conf[i] = c[i]->lexical_conf;
+            clex_claim[i] = c[i]->origin_claim;
+        }
+        if (!c[i]->lateral_hop && c[i]->evidence_conf > 0.0 &&
+            !lp_id_eq(&c[i]->evidence, &(lp_id){{0}})) {
+            chas_ev[i] = 1;
+            cev_sup[i] = c[i]->evidence_support;
+            cev_conf[i] = c[i]->evidence_conf;
+            cev_claim[i] = c[i]->evidence;
+            if (c[i]->bridge) lp_push(&ev_bridges, c[i]->id);
+        }
     }
     free(c);
+    if (ev_bridges.n > 0 && st->rd) {
+        uint64_t r0 = reader_trips(st->rd);
+        reader_prefetch_direct(st->rd, ev_bridges.v, ev_bridges.n);
+        uint64_t rt = reader_trips(st->rd) - r0;
+        st->trips += rt; st->work.db_probes += rt;
+    }
+    lp_vec_free(&ev_bridges);
     EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
@@ -545,12 +643,23 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         const Endpoint rn=batch.rows[r];
         if (rn.n == 2 && (lp_id_eq(&keys[s], &st->handle) || lp_id_eq(&keys[s], &st->prompt))) continue;
         int other = batch.rows[r].other;
-        if (other < 0 || lp_id_eq(&rn.to, &keys[s]) || lp_id_eq(&rn.to, &st->prompt) || lp_id_eq(&rn.to, &st->handle) || lp_id_eq(&rn.to, &vias[s]) || (hw && lp_highway_bank_of(hw, &rn.to, NULL)) || (lang_list && lp_highway_slot(hw, lang_list, &rn.to) >= 0)) continue;
+        if (other < 0 || lp_id_eq(&rn.to, &keys[s]) || lp_id_eq(&rn.to, &st->prompt) || lp_id_eq(&rn.to, &st->handle) || lp_id_eq(&rn.to, &vias[s]) || (hw && lp_highway_bank_of(hw, &rn.to, NULL))) continue;
+
+        lp_id rel = rn.n >= 3 ? rn.relation : keys[s];
+        /* An entity that collides with an ISO-639 code (e.g. "hot", "ice", "cat")
+         * is a language tag only when traversed along a language/property edge,
+         * never when realized as a lexicalized word or content relation target. */
+        if (lang_list && lp_highway_slot(hw, lang_list, &rn.to) >= 0 &&
+            (rn.property != 0 || is_language_rel(st, &rel))) continue;
 
         lp_path path=endpoint_path(h+r);
         int claim_inlang = 0, claim_foreign = 0;
         if (st->nlang > 0 && lang_list) {
-            for (size_t lp = 0; lp < path.n; lp++) {
+            int check_lang_slots = (rn.property != 0 || is_language_rel(st, &rel) ||
+                                    (st->lexical.np >= 3 && path.n == (size_t)st->lexical.np &&
+                                     !is_lexical_sense_rel(st, &rel)));
+            for (size_t lp = 0; check_lang_slots && lp < path.n; lp++) {
+                if (lp == 0) continue;
                 lp_id part=lp_path_id(path,lp);
                 if (lp_highway_slot(hw, lang_list, &part) < 0) continue;
                 int matched_l = 0;
@@ -561,7 +670,6 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             }
             if (claim_foreign && !claim_inlang) continue;
         }
-        lp_id rel = rn.n >= 3 ? rn.relation : keys[s];
         int rdeg = (rn.n >= 3 && rn.rel_deg > 0) ? (int)rn.rel_deg : 1;
         int flip = fw->nnegate_relation && lp_path_middle_any(path,fw->id.negate_relation,fw->nnegate_relation);
         double lat_mul = is_lateral_hop_rel(st, &rel) ? fw->lambda : 1.0;
@@ -570,6 +678,18 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         double src_fo = fo[s];
         Bits pred_sup = { 0 }, pred_nsup = { 0 };
         int has_pred_occ = lp_match_predicate_runs(st, tuple_packed(path), &pred_sup, &pred_nsup, &src_fo);
+        /* A positional axis property bundle (e.g. `property fnlu axis:3:upos`,
+         * [LU, lexeme, UPOS, breakBefore, headword]) carries a lexeme word at
+         * position 1 rather than a named relation; matching the prompt's noun
+         * there must never promote its trailing boolean flags into an answer. */
+        if (rn.property > 0 && rn.property <= fw->nproperty / 2 && fw->slot[rn.property - 1].position > 0) {
+            has_pred_occ = 0;
+            pred_sup = (Bits){0};
+            pred_nsup = (Bits){0};
+        }
+        if (!has_pred_occ && other == 0 && rn.n == 3 &&
+            lp_property_edge(fw, hw, &rn.to, &rel, 3, 2, tuple_packed(path)) != 0)
+            continue;
         double sw = batch.rows[r].weight;
         double conf = lp_cond_series(lp_cond_series(edge_c, sw), lp_cond_series(lat_mul, src_fo)) / (double)rdeg;
         int is_spec_edge = (can_spec && rn.n == 3 && !flip && h[r].matches > 0 &&
@@ -577,44 +697,96 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                             spec_c[s] > 0.0 && is_highway_concept_id(hw, st, &rn.to) &&
                             ((other == 2 && is_specialize_rel(st, &rel)) ||
                              (other == 0 && is_generalize_rel(st, &rel))));
-        if (spec_only[s] && !is_spec_edge) continue;
+        int is_gen_edge = (can_spec && rn.n == 3 && !flip && h[r].matches > 0 &&
+                           h[r].r.rating > LP_GLICKO_RATING && sw > 0 &&
+                           gen_c[s] > 0.0 && is_highway_concept_id(hw, st, &rn.to) &&
+                           ((other == 2 && is_generalize_rel(st, &rel)) ||
+                            (other == 0 && is_specialize_rel(st, &rel))));
+        if (spec_only[s]) is_spec_edge = 0;
+        if (spec_only[s] && !is_gen_edge) continue;
         int before = fd->n; Cell *x = cell(fd, &rn.to);
         int is_new = (fd->n > before);
         int spec_converged = 0;
-        if (is_spec_edge) {
-            Bits pspec = spec_sup[s];
-            bit_intersect(st->pool, &pspec, &LAYER_ANCHORS);
-            if (bit_any(&pspec)) {
-                int prev_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
-                double edge_sc = lp_cond_series(spec_c[s], lp_cond_series(edge_c, sw));
-                bit_union(st->pool, &x->spec_support, &pspec);
-                int new_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
-                if (new_sp > prev_sp) {
-                    x->spec_conf = (prev_sp > 0 && x->spec_conf > 0.0)
-                        ? lp_cond_series(x->spec_conf, edge_sc) : edge_sc;
-                    x->spec_claim = h[r].entity;
-                    if (!is_new && x->layer < round) { x->layer = round; fresh_n++; }
-                } else {
-                    x->spec_conf = lp_cond_parallel(x->spec_conf, edge_sc);
-                }
-                if (new_sp >= 2 && x->spec_conf > 0.0) {
-                    spec_converged = 1;
-                    int cur_lc = bit_count_and(&x->lexical_support, &LAYER_ANCHORS);
-                    if (new_sp > cur_lc || (new_sp == cur_lc && x->spec_conf > x->lexical_conf)) {
-                        x->lexical_support = x->spec_support;
-                        x->lexical_conf = x->spec_conf;
-                        x->origin_claim = h[r].entity;
-                        x->origin_sense = (lp_id){{0}};
+        if (is_spec_edge || is_gen_edge) {
+            Bits meet_sup = {0};
+            double meet_conf = 0.0;
+            int prev_lex_cov = bit_count_and(&x->lexical_support, &LAYER_ANCHORS);
+            if (is_spec_edge) {
+                Bits pspec = spec_sup[s];
+                bit_intersect(st->pool, &pspec, &LAYER_ANCHORS);
+                if (bit_any(&pspec)) {
+                    int prev_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
+                    double edge_sc = lp_cond_series(spec_c[s], lp_cond_series(edge_c, sw));
+                    bit_union(st->pool, &x->spec_support, &pspec);
+                    int new_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
+                    if (new_sp > prev_sp) {
+                        x->spec_conf = (prev_sp > 0 && x->spec_conf > 0.0)
+                            ? lp_cond_series(x->spec_conf, edge_sc) : edge_sc;
+                        x->spec_claim = h[r].entity;
+                        if (!is_new && x->layer < round) { x->layer = round; fresh_n++; }
+                    } else {
+                        x->spec_conf = lp_cond_parallel(x->spec_conf, edge_sc);
                     }
-                    x->lateral_hop = 0;
-                    x->onward = ROUTE_OPEN;
-                    bit_union(st->pool, &x->direct_support, &x->spec_support);
-                    bit_union(st->pool, &x->support, &x->spec_support);
-                    if (!x->has_r || new_sp > prev_sp || x->spec_conf > x->chain_conf) {
-                        x->r = h[r].r; x->has_r = 1; x->via = keys[s]; x->rel = rel; x->claim_id = h[r].entity;
+                    if (new_sp >= 2 && x->spec_conf > 0.0) {
+                        meet_sup = x->spec_support;
+                        meet_conf = x->spec_conf;
                     }
-                    if (x->spec_conf > x->chain_conf) x->chain_conf = x->spec_conf;
                 }
+            }
+            if (is_gen_edge) {
+                Bits pgen = gen_sup[s];
+                bit_intersect(st->pool, &pgen, &LAYER_ANCHORS);
+                if (bit_any(&pgen)) {
+                    int prev_gp = bit_count_and(&x->gen_support, &LAYER_ANCHORS);
+                    double edge_gc = lp_cond_series(gen_c[s], lp_cond_series(edge_c, sw));
+                    bit_union(st->pool, &x->gen_support, &pgen);
+                    int new_gp = bit_count_and(&x->gen_support, &LAYER_ANCHORS);
+                    if (new_gp > prev_gp) {
+                        x->gen_conf = (prev_gp > 0 && x->gen_conf > 0.0)
+                            ? lp_cond_series(x->gen_conf, edge_gc) : edge_gc;
+                        x->gen_claim = h[r].entity;
+                        if (!is_new && x->layer < round) { x->layer = round; fresh_n++; }
+                    } else {
+                        x->gen_conf = lp_cond_parallel(x->gen_conf, edge_gc);
+                    }
+                }
+            }
+            /* Directed taxonomic subsumption (gen(A) ∩ spec(B) => A <= B):
+             * require disjoint anchor sets from upward generalization and
+             * downward specialization so sibling pairs sharing a distant
+             * common ancestor (gen ∩ gen) never falsely converge. */
+            if (x->spec_conf > 0.0 && x->gen_conf > 0.0) {
+                Bits comb = x->spec_support;
+                bit_union(st->pool, &comb, &x->gen_support);
+                int c_all = bit_count_and(&comb, &LAYER_ANCHORS);
+                int c_sp = bit_count_and(&x->spec_support, &LAYER_ANCHORS);
+                int c_gn = bit_count_and(&x->gen_support, &LAYER_ANCHORS);
+                if (c_all >= 2 && c_all > c_sp && c_all > c_gn) {
+                    double mconf = lp_cond_series(x->spec_conf, x->gen_conf);
+                    if (c_all > bit_count_and(&meet_sup, &LAYER_ANCHORS) ||
+                        (c_all == bit_count_and(&meet_sup, &LAYER_ANCHORS) && mconf > meet_conf)) {
+                        meet_sup = comb;
+                        meet_conf = mconf;
+                    }
+                }
+            }
+            int meet_n = bit_count_and(&meet_sup, &LAYER_ANCHORS);
+            if (meet_n >= 2 && meet_conf > 0.0) {
+                spec_converged = 1;
+                if (meet_n > prev_lex_cov || (meet_n == prev_lex_cov && meet_conf > x->lexical_conf)) {
+                    x->lexical_support = meet_sup;
+                    x->lexical_conf = meet_conf;
+                    x->origin_claim = h[r].entity;
+                    x->origin_sense = (lp_id){{0}};
+                }
+                x->lateral_hop = 0;
+                x->onward = ROUTE_OPEN;
+                bit_union(st->pool, &x->direct_support, &meet_sup);
+                bit_union(st->pool, &x->support, &meet_sup);
+                if (!x->has_r || meet_n > prev_lex_cov || meet_conf > x->chain_conf) {
+                    x->r = h[r].r; x->has_r = 1; x->via = keys[s]; x->rel = rel; x->claim_id = h[r].entity;
+                }
+                if (meet_conf > x->chain_conf) x->chain_conf = meet_conf;
             }
             if (spec_only[s]) {
                 if (is_new) { x->layer = round; x->lateral_hop = spec_converged ? 0 : 1; fresh_n++; }
@@ -663,13 +835,61 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             bit_intersect(st->pool, &prop_dsup, &LAYER_ANCHORS);
         }
         int active_flip = flip && bit_count_and(&prop_nsup, &LAYER_ANCHORS) > 0;
+        int sense_realize = (is_sense_edge && other == 0 && cbridge[s] && chas_ev[s] && !flip &&
+                             h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING && sw > 0);
+        if (sense_realize && st->nlang > 0 && st->rd && st->lexical.np >= 3 &&
+            st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np) {
+            lp_id sl = {{0}};
+            int lang_ok = 0;
+            if (reader_field(st->rd, &keys[s], (size_t)st->lexical.np, (size_t)st->lexical.lang, &sl)) {
+                for (int y = 0; y < st->nlang && !lang_ok; y++)
+                    lang_ok = lp_id_eq(&sl, &st->lang[y]);
+            }
+            if (!lang_ok) sense_realize = 0;
+        }
         int nary_sibling_spray = (rn.n >= 4 && (other!=0) && !lp_id_eq(&rn.relation, &vias[s]));
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
-        int edge_lat = spec_converged ? 0 : (lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0));
+        int edge_lat = (spec_converged || sense_realize) ? 0 : (lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0));
         int was_property=x->onward==ROUTE_PROPERTY;
         lp_note_onward(x,edge_lat,rn.property);
-        note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
+        if (!rn.property || has_pred_occ)
+            note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
+        /* General multi-hop concept/chain predicate composition: when an attested
+         * non-lateral source cell (lexical concept or earlier claim target) crosses
+         * a prompt-matched predicate relation [source, rel_in_prompt, target],
+         * compose the source's attested anchor support with pred_sup on target. */
+        if (!edge_lat && !flip && has_pred_occ && !internal_head(st, &rel) &&
+            h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING && sw > 0 &&
+            (clex_conf[s] > 0.0 || chas_ev[s])) {
+            int lc_n = clex_conf[s] > 0.0 ? bit_count_and(&clex_sup[s], &LAYER_ANCHORS) : 0;
+            int ev_n = chas_ev[s] ? bit_count_and(&cev_sup[s], &LAYER_ANCHORS) : 0;
+            Bits src_s = (ev_n > lc_n || (ev_n == lc_n && cev_conf[s] > clex_conf[s])) ? cev_sup[s] : clex_sup[s];
+            double src_c = (ev_n > lc_n || (ev_n == lc_n && cev_conf[s] > clex_conf[s])) ? cev_conf[s] : clex_conf[s];
+            lp_id src_cl = (ev_n > lc_n || (ev_n == lc_n && cev_conf[s] > clex_conf[s])) ? cev_claim[s] : clex_claim[s];
+            Bits comb = src_s;
+            bit_union(st->pool, &comb, &pred_sup);
+            if (src_c > 0.0 && bit_count_and(&comb, &LAYER_ANCHORS) > bit_count_and(&pred_sup, &LAYER_ANCHORS)) {
+                double cconf_chain = lp_cond_series(src_c, edge_c);
+                if (retain_tuple_support(st, x, h[r].entity, 1, cconf_chain, comb)) {
+                    x->binding_claim = src_cl;
+                    bit_union(st->pool, &x->direct_support, &comb);
+                    bit_union(st->pool, &x->support, &comb);
+                }
+            }
+        }
+        if (active_flip && !edge_lat && h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING &&
+            sw > 0 && step_c > 0.0 && !internal_head(st, &rel)) {
+            if (retain_tuple_support(st, x, h[r].entity, has_pred_occ, step_c, prop_nsup) && cbridge[s])
+                x->bridge = 1;
+        } else if (sense_realize) {
+            double rconf = lp_cond_series(cev_conf[s], edge_c);
+            if (retain_tuple_support(st, x, h[r].entity, 0, rconf, cev_sup[s])) {
+                x->binding_claim = cev_claim[s];
+                x->lexical_to = keys[s];
+                x->inlang = 1;
+            }
+        }
         if (!edge_lat && !flip && rn.n == 3 && other == 2 && h[r].matches>0 &&
             h[r].r.rating>LP_GLICKO_RATING && sw>0 &&
             is_gloss_rel(st, &rel) && !internal_head(st, &rel))
@@ -678,18 +898,23 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         else if (!edge_lat) x->lateral_hop = 0;
         if (flip) {
             bit_union(st->pool, &x->support, &prop_nsup);
-            bit_union(st->pool, &x->neg_support, &prop_sup);
+            if (!internal_head(st, &rel)) bit_union(st->pool, &x->neg_support, &prop_sup);
         } else {
             if (is_new || first_claim || !edge_lat || x->lateral_hop) bit_union(st->pool, &x->support, &prop_sup);
-            bit_union(st->pool, &x->neg_support, &prop_nsup);
+            if (!internal_head(st, &rel)) bit_union(st->pool, &x->neg_support, &prop_nsup);
         }
         if (!edge_lat) {
             Bits cand_ds = flip ? prop_nsup : prop_dsup;
             int new_da = bit_count_and(&cand_ds, &LAYER_ANCHORS);
             int cur_da = bit_count_and(&x->direct_support, &LAYER_ANCHORS);
+            int new_do = bit_count_and(&cand_ds, &st->open);
+            int cur_do = bit_count_and(&x->direct_support, &st->open);
             if (has_pred_occ) {
                 bit_union(st->pool, &x->direct_support, &cand_ds);
-            } else if (new_da > cur_da || (new_da == cur_da && new_da > 0 && step_c > x->chain_conf) || cur_da == 0) {
+            } else if (new_da > cur_da ||
+                       (new_da == cur_da && (new_do > cur_do ||
+                        (new_do == cur_do && new_da > 0 && step_c > x->chain_conf))) ||
+                       cur_da == 0) {
                 x->direct_support = cand_ds;
             }
         }
@@ -729,7 +954,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             lp_id arg=lp_path_id(path,vertex);
             if (lp_id_eq(&arg, &keys[s]) || lp_id_eq(&arg, &st->prompt)) continue;
             if ((hw && lp_highway_bank_of(hw, &arg, NULL)) ||
-                (lang_list && lp_highway_slot(hw, lang_list, &arg) >= 0)) continue;
+                (lang_list && lp_highway_slot(hw, lang_list, &arg) >= 0 &&
+                 (rn.property != 0 || is_language_rel(st, &rel)))) continue;
             for (size_t p=begin<2 ? 2 : begin; p<ordinal && p+1<(size_t)rn.n; p++) {
                 int before2 = fd->n; Cell *xa = cell(fd, &arg);
                 int is_new_xa = (fd->n > before2);
@@ -738,14 +964,15 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 else if (first_claim_xa) { xa->layer = round; xa->lateral_hop = edge_lat; }
                 else if (!edge_lat) xa->lateral_hop = 0;
                 lp_id subject=lp_path_id(path,0);
-                lp_note_onward(xa,edge_lat,lp_property_edge(fw,hw,&subject,&rel,rn.n,(int)p,tuple_packed(path)));
+                int prop_xa=lp_property_edge(fw,hw,&subject,&rel,rn.n,(int)p,tuple_packed(path));
+                lp_note_onward(xa,edge_lat,prop_xa);
                 xa->force = lp_cond_parallel(xa->force, arg_share); xa->routes[R_LAYER]++;
                 if (flip) {
                     bit_union(st->pool, &xa->support, &prop_nsup);
-                    bit_union(st->pool, &xa->neg_support, &prop_sup);
+                    if (!internal_head(st, &rel)) bit_union(st->pool, &xa->neg_support, &prop_sup);
                 } else {
                     if (is_new_xa || first_claim_xa || !edge_lat || xa->lateral_hop) bit_union(st->pool, &xa->support, &prop_sup);
-                    bit_union(st->pool, &xa->neg_support, &prop_nsup);
+                    if (!internal_head(st, &rel)) bit_union(st->pool, &xa->neg_support, &prop_nsup);
                 }
                 if (!edge_lat) {
                     Bits cand_ds = flip ? prop_nsup : prop_dsup;
@@ -757,7 +984,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         xa->direct_support = cand_ds;
                     }
                 }
-                note_run_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
+                if (!prop_xa || has_pred_occ)
+                    note_run_evidence(st, xa, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
                 if (!xa->has_r) { xa->r = h[r].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[r].entity; }
                 if (step_c > xa->chain_conf) xa->chain_conf = step_c;
             }
@@ -777,24 +1005,39 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             st->witness_scope,st->nwitness_scope,st->witness_scoped,&ngh);
         lp_free(gclaims);
         st->trips++; st->work.db_probes++;
-        uint64_t *gplace=lp_zalloc((size_t)ngloss_ord*sizeof *gplace);
-        lp_idmap *minima=lp_idmap_sized(sizeof(uint64_t));
+        /* Measure witness definition order strictly within each individual record
+         * (keyed by record entity ID), never across distinct witness records whose
+         * headers place their first definition at different offsets (e.g. an OMW
+         * record at offset 3 vs an OEWN record with lexname at offset 4). */
+        uint64_t *grank=lp_zalloc((size_t)ngloss_ord*sizeof *grank);
+        uint64_t *rec_place=lp_zalloc((size_t)(ngh ? ngh : 1)*sizeof *rec_place);
+        lp_idmap *rec_min=lp_idmap_sized(sizeof(uint64_t));
         for (int j=0;j<ngh;j++) {
             int k=gh[j].src;
             if (k<0 || k>=ngloss_ord || gh[j].claim) continue;
             uint64_t place=lp_program_record_place(gh+j,&gloss_ord[k].subj,&gloss_ord[k].claim);
-            if (!place || (gplace[k] && place>=gplace[k])) continue;
-            gplace[k]=place;
-            uint64_t *first=lp_idmap_get(minima,&gloss_ord[k].subj,NULL);
-            if (!*first || place<*first) *first=place;
+            if (!place) continue;
+            rec_place[j]=place;
+            bool fresh=false;
+            uint64_t *first=lp_idmap_get(rec_min,&gh[j].entity,&fresh);
+            if (fresh || !*first || place<*first) *first=place;
+        }
+        for (int j=0;j<ngh;j++) {
+            if (!rec_place[j]) continue;
+            int k=gh[j].src;
+            const uint64_t *min_p=lp_idmap_lookup(rec_min,&gh[j].entity);
+            if (!min_p || !*min_p || rec_place[j]<*min_p) continue;
+            uint64_t rel_rank=1u + (rec_place[j] - *min_p);
+            if (!grank[k] || rel_rank<grank[k]) grank[k]=rel_rank;
         }
         holds_free(gh,ngh);
+        lp_free(rec_place);
+        lp_idmap_free(rec_min);
         for (int k=0;k<ngloss_ord;k++) {
-            if (!gplace[k]) continue;
-            uint64_t min_p=*(const uint64_t *)lp_idmap_lookup(minima,&gloss_ord[k].subj);
+            if (!grank[k]) continue;
             Cell *gx = cell_find(fd, &gloss_ord[k].target);
             if (gx) {
-                uint64_t rel_rank = 1 + (gplace[k] - min_p);
+                uint64_t rel_rank = grank[k];
                 if (!gx->best_pos || rel_rank < gx->best_pos) gx->best_pos = rel_rank;
                 if (rel_rank > 1) {
                     double decay = 1.0 / (double)rel_rank;
@@ -803,8 +1046,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 }
             }
         }
-        lp_idmap_free(minima);
-        lp_free(gplace);
+        lp_free(grank);
     }
     lp_free(gloss_ord);
 
@@ -973,9 +1215,14 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
                         st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
                         !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
-                        head_read(fw, terminal, 3) && !internal_head(st, &terminal[1]))
-                        project_evidence(st, NULL, lx_c, origin, st_ids[target], hlx[r].entity,
-                                         lp_confidence(&st_rat[target], fw->k));
+                        head_read(fw, terminal, 3) && !internal_head(st, &terminal[1])) {
+                        double t_conf = lp_confidence(&st_rat[target], fw->k);
+                        if (st_has[base] && st_mat[base] > 0 && st_rat[base].rating > LP_GLICKO_RATING) {
+                            double bc = lp_confidence(&st_rat[base], fw->k);
+                            if (bc > 0.0) t_conf = lp_cond_parallel(t_conf, bc);
+                        }
+                        project_evidence(st, NULL, lx_c, origin, st_ids[target], hlx[r].entity, t_conf);
+                    }
                     if (has_best && (!lx_c->has_r || lx_step_c > lx_c->chain_conf)) {
                         lx_c->r = best_r; lx_c->has_r = 1; lx_c->via = ckeys[ci]; lx_c->rel = st->lexical.sense; lx_c->claim_id = best_cid;
                     }
@@ -1035,7 +1282,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     if (!head_read(fw, terminal, 3) || internal_head(st, &terminal[1])) continue;
                     /* Skip words that echo the translate operator or target language name. */
                     const Bits *occ_hit = lp_idmap_lookup(st->occurrence_keys, word);
-                    if (occ_hit && bit_count_and(occ_hit, &st->target_lang_support) > 0) continue;
+                    if (occ_hit && (bit_count_and(occ_hit, &st->target_lang_support) > 0 ||
+                                    (st->nsource_lang > 0 && bit_count_and(occ_hit, &st->source_lang_support) > 0))) continue;
                     int before_tx = fd->n;
                     Cell *lx_c = cell(fd, word);
                     int is_new_tx = (fd->n > before_tx);
@@ -1046,6 +1294,10 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     if (lp_id_eq(&origin->origin_sense, &htx[r].entity)) continue;
                     if (is_new_tx) { lx_c->layer = round; fresh_n++; }
                     double t_conf = lp_confidence(&st_rat[target], fw->k);
+                    if (st_has[base] && st_mat[base] > 0 && st_rat[base].rating > LP_GLICKO_RATING) {
+                        double bc = lp_confidence(&st_rat[base], fw->k);
+                        if (bc > 0.0) t_conf = lp_cond_parallel(t_conf, bc);
+                    }
                     project_translate_evidence(st, lx_c, origin, op, st_ids[target], htx[r].entity, t_conf);
                     double step_c = lp_cond_series(origin->lexical_conf, t_conf);
                     lx_c->force = lp_cond_parallel(lx_c->force, lp_cond_series(origin->force, t_conf));
@@ -1064,6 +1316,143 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
         free(tkeys);
     }
+    /* Cross-plane property-value ∩ taxonomic specialization intersection:
+     * when one anchor attests a realizable property value V (e.g. [sky, HasProperty, blue])
+     * and another anchor's concept specializes to a concept C that lexicalizes V
+     * (e.g. color -> i63038 -> hyponym -> i63098 <- [blue, eng, i63098]), join their
+     * disjoint anchor coverage directly on V in one batched lexical-sense probe. */
+    if (can_spec && fw->nattribute_predicate > 0 && st->pg && st->rd && st->lexical.np >= 3 &&
+        st->lexical.concept >= 0 && st->lexical.concept < st->lexical.np &&
+        st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np &&
+        !lp_id_eq(&st->lexical.sense, &(lp_id){{0}})) {
+        int n_layer_anc = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
+        int has_spec_concepts = 0;
+        for (int z = 0; z < fd->n && !has_spec_concepts; z++) {
+            const Cell *cx = &fd->c[z];
+            if (cx->spec_conf > 0.0 && bit_count_and(&cx->spec_support, &LAYER_ANCHORS) > 0 &&
+                is_highway_concept_id(hw, st, &cx->id))
+                has_spec_concepts = 1;
+        }
+        if (has_spec_concepts && n_layer_anc >= 2) {
+            Ids v_ids = {0}, ev_pre = {0};
+            for (int z = 0; z < fd->n; z++) {
+                const Cell *vx = &fd->c[z];
+                if (vx->lateral_hop || vx->bridge || !(vx->evidence_conf > 0.0) ||
+                    lp_id_eq(&vx->evidence, &(lp_id){{0}})) continue;
+                int vcov = bit_count_and(&vx->evidence_support, &LAYER_ANCHORS);
+                if (vcov <= 0 || vcov >= n_layer_anc) continue;
+                if (is_highway_concept_id(hw, st, &vx->id) ||
+                    !lp_is_uax29_word_atom_id(&vx->id) ||
+                    !lp_program_is_realizable_answer_cell(st, hw, vx)) continue;
+                lp_push(&ev_pre, vx->evidence);
+            }
+            if (ev_pre.n > 0) {
+                uint64_t r0 = reader_trips(st->rd);
+                reader_prefetch_direct(st->rd, ev_pre.v, ev_pre.n);
+                uint64_t rt = reader_trips(st->rd) - r0;
+                st->trips += rt; st->work.db_probes += rt;
+            }
+            lp_vec_free(&ev_pre);
+            for (int z = 0; z < fd->n; z++) {
+                const Cell *vx = &fd->c[z];
+                if (vx->lateral_hop || vx->bridge || !(vx->evidence_conf > 0.0) ||
+                    lp_id_eq(&vx->evidence, &(lp_id){{0}})) continue;
+                int vcov = bit_count_and(&vx->evidence_support, &LAYER_ANCHORS);
+                if (vcov <= 0 || vcov >= n_layer_anc) continue;
+                if (is_highway_concept_id(hw, st, &vx->id) ||
+                    !lp_is_uax29_word_atom_id(&vx->id) ||
+                    !lp_program_is_realizable_answer_cell(st, hw, vx)) continue;
+                /* Require a forward firmware-declared attribution triple
+                 * [subject, attribute_predicate, value] (e.g. HasProperty,
+                 * MadeUpOf, MadeOf, attribute) so spatial locations, desires,
+                 * or verb capabilities never collide with taxonomic hyponyms. */
+                lp_id eparts[4];
+                size_t enp = reader_parts(st->rd, &vx->evidence, eparts, 4);
+                if (enp != 3 || !lp_id_eq(&eparts[2], &vx->id) ||
+                    !is_attribute_predicate_rel(st, &eparts[1]) ||
+                    is_activity_rel(st, &eparts[1]) || is_lateral_hop_rel(st, &eparts[1]) ||
+                    is_language_rel(st, &eparts[1]) || internal_head(st, &eparts[1])) continue;
+                lp_push(&v_ids, vx->id);
+            }
+            for (size_t at = 0; at < v_ids.n && !envelope_hit(st); ) {
+                size_t len = v_ids.n - at;
+                if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+                if (!require_probes(st, 1)) break;
+                int nhv = 0;
+                Hold *hv = holds_relations_scoped(st->pg, v_ids.v + at, (int)len, &st->lexical.sense,
+                    st->witness_scope, st->nwitness_scope, st->witness_scoped, &nhv);
+                st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nhv;
+                if (nhv > 0) {
+                    typedef struct { int src; lp_id sense, claim; double conf; } ValSense;
+                    lp_vec(ValSense) vs = {0};
+                    Ids s_pre = {0};
+                    for (int r = 0; r < nhv; r++) {
+                        int si = hv[r].src;
+                        if (si < 0 || (size_t)si >= len || !hv[r].claim || !hv[r].stood ||
+                            hv[r].matches <= 0 || !(hv[r].r.rating > LP_GLICKO_RATING)) continue;
+                        lp_path vp = lp_path_of(hv[r].path, (size_t)hv[r].path_len);
+                        if (vp.n != 3) continue;
+                        lp_id v0 = lp_path_id(vp, 0), v1 = lp_path_id(vp, 1), v2 = lp_path_id(vp, 2);
+                        if (!lp_id_eq(&v0, &v_ids.v[at + (size_t)si]) || !lp_id_eq(&v1, &st->lexical.sense)) continue;
+                        double sc = lp_confidence(&hv[r].r, fw->k);
+                        if (!(sc > 0.0)) continue;
+                        lp_push(&vs, ((ValSense){ si, v2, hv[r].entity, sc }));
+                        lp_push(&s_pre, v2);
+                    }
+                    if (s_pre.n > 0) {
+                        uint64_t r0 = reader_trips(st->rd);
+                        reader_prefetch_direct(st->rd, s_pre.v, s_pre.n);
+                        uint64_t rt = reader_trips(st->rd) - r0;
+                        st->trips += rt; st->work.db_probes += rt;
+                        lp_id *sparts = lp_alloc((size_t)st->lexical.np * sizeof *sparts);
+                        for (size_t j = 0; j < vs.n; j++) {
+                            size_t np = reader_parts(st->rd, &vs.v[j].sense, NULL, 0);
+                            if (np != (size_t)st->lexical.np ||
+                                reader_parts(st->rd, &vs.v[j].sense, sparts, np) != np) continue;
+                            if (st->nlang > 0) {
+                                int lang_ok = 0;
+                                for (int y = 0; y < st->nlang && !lang_ok; y++)
+                                    lang_ok = lp_id_eq(&sparts[st->lexical.lang], &st->lang[y]);
+                                if (!lang_ok) continue;
+                            }
+                            lp_id cid = sparts[st->lexical.concept];
+                            const Cell *cc = cell_find(fd, &cid);
+                            if (!cc || !(cc->spec_conf > 0.0) || !bit_count_and(&cc->spec_support, &LAYER_ANCHORS)) continue;
+                            Cell *vc = cell_find(fd, &v_ids.v[at + (size_t)vs.v[j].src]);
+                            if (!vc || !(vc->evidence_conf > 0.0)) continue;
+                            Bits comb = vc->evidence_support;
+                            bit_union(st->pool, &comb, &cc->spec_support);
+                            if (bit_count_and(&comb, &LAYER_ANCHORS) <= bit_count_and(&vc->evidence_support, &LAYER_ANCHORS)) continue;
+                            double jconf = lp_cond_series(vc->evidence_conf, lp_cond_series(vs.v[j].conf, cc->spec_conf));
+                            lp_id orig_ev = vc->evidence;
+                            int orig_pred = vc->evidence_predicate;
+                            if (retain_tuple_support(st, vc, orig_ev, orig_pred, jconf, comb)) {
+                                vc->binding_claim = cc->spec_claim;
+                                vc->lexical_concept = cid;
+                                vc->lexical_source = vs.v[j].claim;
+                                vc->lexical_to = vs.v[j].sense;
+                                vc->inlang = 1;
+                                vc->lateral_hop = 0;
+                                bit_union(st->pool, &vc->support, &comb);
+                                bit_union(st->pool, &vc->direct_support, &comb);
+                                fresh_n++;
+                            }
+                        }
+                        lp_free(sparts);
+                    }
+                    lp_vec_free(&s_pre);
+                    lp_vec_free(&vs);
+                }
+                holds_free(hv, nhv);
+                at += len;
+            }
+            lp_vec_free(&v_ids);
+        }
+    }
+
+    free(clex_sup); free(clex_conf); free(clex_claim);
+    free(cev_sup); free(cev_conf); free(cev_claim); free(chas_ev);
+    free(gen_sup); free(gen_c);
     free(spec_sup); free(spec_c); free(spec_only);
     free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r);
     return fresh_n;

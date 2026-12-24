@@ -73,7 +73,7 @@ void lp_joint_finish(State *st,const Field *fd,JointPlan *p,int attended){
     int first=lp_program_joint_first(st,p->anchors,NULL,NULL,NULL);
     if (first<0 || first>=st->ntraj-1) return;
     int lex_defer = (st->fw->ngloss_reading && p->bound>=p->required-p->bound) ||
-                    (st->fw->ntranslate_reading && p->bound>=1 && p->required<=p->bound+2);
+                    (st->fw->ntranslate_reading && p->bound>=1);
     if (lex_defer){
         int same=1;
         for (int i=0;i<st->nocc;i++)
@@ -82,7 +82,12 @@ void lp_joint_finish(State *st,const Field *fd,JointPlan *p,int attended){
     }
     p->first=first;
     p->count=follows(st,&p->next,first);
-    p->impossible=!p->count && !envelope_hit(st);
+    /* lp_joint_claim_bound only checks 1-hop initial claim postings. When
+     * multi-hop evidence layers are enabled and at least one anchor carries
+     * attested claims/concepts to expand, a 1-hop bound below required cannot
+     * prove multi-hop impossibility. */
+    int can_multihop = st->fw->evidence_layers && st->fw->rounds > 1 && p->bound >= 1;
+    p->impossible=!p->count && !can_multihop && !envelope_hit(st);
 }
 
 void lp_joint_plan(State *st,const Field *fd,const lp_idmap *keys,const int *hub,

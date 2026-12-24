@@ -63,7 +63,7 @@ struct StepState {
     double owed0, conf_sum;
     double *basis_raw, *basis_Q;
     int n_basis;
-    int step_in_memory_frontier, ordered_first, answer_ready;
+    int step_in_memory_frontier, ordered_first, answer_ready, emitted_content;
     lp_vec(PendingStep) pending;
     /* Per-step working state across PROPOSE -> STEER -> SELECT -> REALIZE -> RECOUPLE */
     Bits anchor_mask, content_mask, clause_operands, rem_operand_anchors;

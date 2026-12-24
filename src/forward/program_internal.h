@@ -17,10 +17,12 @@
 
 /* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
 #define LP_UPOS_SLOT_ADP   1u
+#define LP_UPOS_SLOT_ADV   2u
 #define LP_UPOS_SLOT_AUX   3u
 #define LP_UPOS_SLOT_CCONJ 4u
 #define LP_UPOS_SLOT_DET   5u
 #define LP_UPOS_SLOT_NOUN  7u
+#define LP_UPOS_SLOT_PART  9u
 #define LP_UPOS_SLOT_PRON  10u
 #define LP_UPOS_SLOT_PROPN 11u
 #define LP_UPOS_SLOT_PUNCT 12u
@@ -59,12 +61,16 @@ typedef struct {
     const ActivityProof *activity_origin, *activity_evidence;
     lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
     lp_id reading_claim, reading_concept;
-    Bits lexical_support;
+    Bits lexical_support, lexical_occs;
     double lexical_conf;
-    /* Downward specialization provenance for multi-anchor concept intersection. */
+    /* Bidirectional taxonomic provenance for multi-anchor concept intersection
+     * and directed subsumption (gen(A) ∩ spec(B) => A <= B). */
     Bits spec_support;
     double spec_conf;
     lp_id spec_claim;
+    Bits gen_support;
+    double gen_conf;
+    lp_id gen_claim;
     Bits trajectory_support, evidence_support;
     double evidence_conf;
     int evidence_predicate;
@@ -189,6 +195,10 @@ typedef struct {
     int npos;
     Ids pass, emitted, emitted_claims, binding_claims, emitted_parts;
     lp_id *lang; size_t lang_cap; int nlang;
+    lp_id *source_lang; size_t source_lang_cap; int nsource_lang;
+    Bits source_lang_support;
+    lp_id source_lang_claim;
+    double source_lang_conf;
     lp_id *target_lang; size_t target_lang_cap; int ntarget_lang;
     Bits target_lang_support;
     lp_id target_lang_claim;
@@ -672,10 +682,38 @@ static inline int is_generalize_rel(const State *st, const lp_id *rel){
         if (lp_id_eq(rel, &st->fw->id.generalize[i])) return 1;
     return 0;
 }
+static inline int is_attribute_predicate_rel(const State *st, const lp_id *rel){
+    if (!st || !rel || !st->fw) return 0;
+    for (int i = 0; i < st->fw->nattribute_predicate; i++)
+        if (lp_id_eq(rel, &st->fw->id.attribute[i])) return 1;
+    return 0;
+}
 static inline int is_neg_rel(const State *st, const lp_id *rel){
     if (!st || !st->fw || !rel) return 0;
     for (int i = 0; i < st->fw->nnegate_relation; i++)
         if (lp_id_eq(&st->fw->id.negate_relation[i], rel)) return 1;
+    return 0;
+}
+static inline int lp_is_negate_op_occ(const State *st, int i){
+    if (!st || !st->fw || i < 0 || i >= st->nocc) return 0;
+    for (int k = 0; k < st->fw->nnegate; k++)
+        if (lp_id_eq(&st->occ[i], &st->fw->id.negate[k])) return 1;
+    return 0;
+}
+static inline int is_language_rel(const State *st, const lp_id *rel){
+    if (!st || !rel) return 0;
+    if (st->fw) {
+        for (int i = 0; i < 2; i++)
+            if (st->fw->language[i][0] && lp_id_eq(rel, &st->fw->id.language[i])) return 1;
+    }
+    for (int i = 0; i < st->lexical.neq; i++)
+        if (lp_id_eq(rel, &st->lexical.eq[i])) return 1;
+    return 0;
+}
+static inline int is_activity_rel(const State *st, const lp_id *rel){
+    if (!st || !st->fw || !rel) return 0;
+    for (int i = 0; i < st->fw->nactivity; i++)
+        if (lp_id_eq(rel, &st->fw->id.activity[i])) return 1;
     return 0;
 }
 static inline lp_id lp_metadata_tag(lp_text *c){
@@ -967,7 +1005,7 @@ int lp_program_cannot_tell(const Prop *x, const Prop *y, const Firmware *fw);
 void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_follow, int combine_clauses);
 int lp_program_is_prompt_echo(const uint8_t *prompt_text, size_t prompt_len, const char *tx, size_t tl, int is_follow);
 int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, double rem, double owed0, double enough, int open_anchors);
-int lp_program_continue_proposals(const State *, const Field *, Prop *, int, Bits);
+int lp_program_continue_proposals(const State *, const Field *, Prop *, int, Bits, int);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors);
 int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc);

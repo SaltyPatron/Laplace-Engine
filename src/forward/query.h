@@ -51,11 +51,14 @@ typedef struct {
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
     char specialize_relation[FW_NAMES][96]; int nspecialize_relation;
     char generalize_relation[FW_NAMES][96]; int ngeneralize_relation;
+    char attribute_predicate[FW_NAMES][96]; int nattribute_predicate;
     char negate[FW_NAMES][96], negate_relation[FW_NAMES][96], scope_stop[FW_NAMES][96]; int nnegate, nnegate_relation, nscope_stop;
     char only_predicate[FW_NAMES][96]; int nonly_predicate;
     char frame[FB_COUNT][96]; int nframe;
     char agreement[FW_NAMES][96]; int nagreement;
     lp_id agreement_ids[FW_NAMES];
+    char role_frame[FW_NAMES][96]; int nrole_frame;
+    lp_id role_frame_ids[FW_NAMES];
     char internal_bank[FW_NAMES][96]; int ninternal_bank;
     char prevalence[96]; int prevalence_pair;      /* prevalence_pair: the count is of the pair [word, concept] itself */                              /* the relation by which a source counts a word's concepts (a tagged corpus): the prior of a fork */   /* when any is named, only strands whose relation is one of these are read: one head, or a few, alone */
     struct { int what, n; } take[FW_TAKES]; int ntake; /* a pull's steps, in order */
@@ -72,7 +75,7 @@ typedef struct {
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
     struct { const lp_list *subjects, *axis; size_t position; int binary, any_subject; lp_id predicate; } slot[FW_NAMES/2];
-    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
+    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], attribute[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */
 typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t matches; double conf; int position; } Claim;   /* a claim is a tuple: a pair, three parts, or a longer path */

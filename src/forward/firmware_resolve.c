@@ -99,6 +99,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->frame[i], &fw->id.frame[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nagreement; i++)
         rc = firmware_name_chk(c, fw, fw->agreement[i], &fw->agreement_ids[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nrole_frame; i++)
+        rc = firmware_name_chk(c, fw, fw->role_frame[i], &fw->role_frame_ids[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nrefuse_predicate; i++)
         rc = firmware_name_chk(c,fw,fw->refuse_predicate[i],&fw->id.refuse[i],err,err_cap);
     for (int i = 0; !rc && i < fw->nonly_predicate; i++)
@@ -131,6 +133,7 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     for (int i = 0; !rc && i < fw->nlateral_relation; i++) rc = firmware_name_chk(c, fw, fw->lateral_relation[i], &fw->id.lateral[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nspecialize_relation; i++) rc = firmware_name_chk(c, fw, fw->specialize_relation[i], &fw->id.specialize[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngeneralize_relation; i++) rc = firmware_name_chk(c, fw, fw->generalize_relation[i], &fw->id.generalize[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nattribute_predicate; i++) rc = firmware_name_chk(c, fw, fw->attribute_predicate[i], &fw->id.attribute[i], err, err_cap);
     for (int i = 0; i < fw->nnegate; i++) fw->id.negate[i] = NAMED(fw->negate[i]);
     for (int i = 0; !rc && i < fw->nnegate_relation; i++) rc = firmware_name_chk(c, fw, fw->negate_relation[i], &fw->id.negate_relation[i], err, err_cap);
     for (int i = 0; i < fw->nscope_stop; i++) fw->id.scope_stop[i] = NAMED(fw->scope_stop[i]);

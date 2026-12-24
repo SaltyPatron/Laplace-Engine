@@ -8,28 +8,36 @@
 #define receipt_witnessed lp_program_receipt_witnessed
 #define receipt_unwitnessed lp_program_receipt_unwitnessed
 
-/* Extract positive operand anchors (excluding a clause-initial imperative framing VERB when >= 2 nominal anchors follow in coordination). */
+/* Extract operand anchors (including negated non-operator operands, and excluding a clause-initial imperative framing VERB when >= 2 positive nominal anchors follow in coordination). */
 static int build_operand_anchor_mask(const State *st, const lp_highway *hw, const Bits *within, double mean_r, Bits *out_mask, int *first_out, int *last_out){
     memset(out_mask, 0, sizeof *out_mask);
     int *idxs = lp_alloc((size_t)st->nocc * sizeof *idxs), n = 0;
     double max_r = 0.0;
+    int has_neg = 0;
     for (int i = 0; i < st->nocc; i++) {
-        if (!st->composed[i] || st->polarity[i] < 0) continue;
+        if (!st->composed[i] || (st->polarity[i] < 0 && lp_is_negate_op_occ(st, i))) continue;
         if (within && !bit_test(within, i)) continue;
         if (!lp_is_anchor_occ(st, i, mean_r)) continue;
         idxs[n++] = i;
+        if (st->polarity[i] < 0) has_neg = 1;
         if (st->role[i] > max_r) max_r = st->role[i];
     }
     if (n == 0) {
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i] || st->polarity[i] < 0 || !(st->role[i] > 0.0)) continue;
-            if (within && !bit_test(within, i)) continue;
-            idxs[n++] = i;
-            if (st->role[i] > max_r) max_r = st->role[i];
+        double fallback_floor = mean_r > 0.0 ? mean_r : 0.0;
+        for (int pass = 0; pass < 2 && n == 0; pass++) {
+            double floor_w = pass == 0 ? fallback_floor : 0.0;
+            for (int i = 0; i < st->nocc; i++) {
+                if (!st->composed[i] || (st->polarity[i] < 0 && lp_is_negate_op_occ(st, i))) continue;
+                if (!(st->role[i] > 0.0) || (pass == 0 && st->role[i] + 1e-12 < floor_w)) continue;
+                if (within && !bit_test(within, i)) continue;
+                idxs[n++] = i;
+                if (st->polarity[i] < 0) has_neg = 1;
+                if (st->role[i] > max_r) max_r = st->role[i];
+            }
         }
     }
     int start = 0;
-    if (n >= 3 && idxs[0] == 0 && st->role[0] + 1e-9 < max_r) {
+    if (!has_neg && n >= 3 && idxs[0] == 0 && st->role[0] + 1e-9 < max_r) {
         const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
         const lp_tier0_record *verb_rec = (upos_bk && upos_bk->list) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_VERB) : NULL;
         int occ0_verb = (verb_rec && lp_id_eq(&st->role_read[0], &verb_rec->id)) ||
@@ -170,7 +178,10 @@ void lp_stage_route(PlanState *ps){
 
     int init_fa = -1, init_la = -1;
     int n_init_operands = build_operand_anchor_mask(st, ps->hw, &st->open, ps->mean_role, &ps->init_operand_mask, &init_fa, &init_la);
-    ps->prompt_was_coordinated = (n_init_operands >= 2) ? lp_program_prompt_anchors_coordinated(st, ps->hw, init_fa, init_la) : 0;
+    int has_neg_operand = 0;
+    for (int i = 0; i < st->nocc && !has_neg_operand; i++)
+        if (bit_test(&ps->init_operand_mask, i) && st->polarity[i] < 0) has_neg_operand = 1;
+    ps->prompt_was_coordinated = (!has_neg_operand && n_init_operands >= 2) ? lp_program_prompt_anchors_coordinated(st, ps->hw, init_fa, init_la) : 0;
     if (ps->prompt_was_coordinated && fw->combine_clauses && n_init_operands > 2) {
         ps->shared = shared_trajectory_anchors(st, ps->fd, ps->hw, ps->init_operand_mask);
         if (bit_count_and(&ps->shared, &ps->shared) != 1) ps->shared = (Bits){0};

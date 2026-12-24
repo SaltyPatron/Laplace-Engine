@@ -595,6 +595,31 @@ static void test_predicate_policy(void){
         assert(s->role[0]==weighted);
         field_free(&f); state_free(s);
     }
+    /* Substrate-intrinsic self-information floor f^(3/2): a content noun whose
+     * total df includes structural tuples (e.g. df=128000 at N=100M) stays above
+     * salience_floor even beside a much rarer verb (df=443), while a high-df
+     * determiner (df=5M) remains far below anchor threshold. */
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,3);
+        s->fw=fw;
+        s->df_ready=1;
+        s->substrate_total=100000000;
+        s->composed[0]=s->composed[1]=s->composed[2]=1;
+        s->nsalience=3;
+        s->max_salience=s->salience[0]=0.94; s->df[0]=s->df_exact[0]=443;
+        s->salience[1]=0.05;                 s->df[1]=s->df_exact[1]=128000;
+        s->salience[2]=0.01;                 s->df[2]=s->df_exact[2]=5000000;
+        lp_id verb_id=lp_text_decompose(text,(const uint8_t *)"VERB",4,NULL,NULL).id;
+        lp_id noun_id=lp_text_decompose(text,(const uint8_t *)"NOUN",4,NULL,NULL).id;
+        lp_id det_id =lp_text_decompose(text,(const uint8_t *)"DET",3,NULL,NULL).id;
+        s->role_read[0]=verb_id; s->role_read[1]=noun_id; s->role_read[2]=det_id;
+        lp_program_roles_fallback(s,NULL,0,NULL,NULL,0);
+        assert(lp_is_anchor_occ(s,0,0.0));
+        assert(lp_is_anchor_occ(s,1,0.0));
+        assert(!lp_is_anchor_occ(s,2,0.0));
+        state_free(s);
+    }
     /* Derive exact spans from the ordered IDs, including intervening
      * separators. A low-weight middle word neither erases its neighbours
      * nor joins words across a sentence boundary. */
@@ -919,10 +944,94 @@ static void test_predicate_policy(void){
         {.id=v[2], .kind=P_SHAPE, .grounds=1, .conf=0.8},
         proposal
     };
-    assert(lp_program_continue_proposals(state,&field,ranked,3,single)==1);
+    assert(lp_program_continue_proposals(state,&field,ranked,3,single,0)==1);
     assert(ranked[0].kind==P_CHAIN && lp_id_eq(&ranked[0].id,&v[2]));
+    /* Once ordered continuation (P_FOLLOW) has started, an unrelated P_CHAIN must not splice onto it. */
+    assert(!lp_program_continue_proposals(state,&field,ranked,1,single,1));
+    /* Three-tier lexical preference: named lexicalization (2) > lexical gloss /
+     * matched prompt predicate (1) > unasked incidental relation (0). */
+    {
+        lp_id gloss_id = lp_text_decompose(text, (const uint8_t *)"gloss", 5, NULL, NULL).id;
+        lp_id named_id = lp_text_decompose(text, (const uint8_t *)"named", 5, NULL, NULL).id;
+        lp_id inc_id = lp_text_decompose(text, (const uint8_t *)"incid", 5, NULL, NULL).id;
+        Cell *cg = cell(&field, &gloss_id);
+        cg->has_r = 1; cg->evidence = claim; cg->evidence_conf = 0.2;
+        cg->evidence_support = single; cg->direct_support = single; cg->support = single;
+        cg->lexical_source = claim;
+        Cell *cn = cell(&field, &named_id);
+        cn->has_r = 1; cn->evidence = claim; cn->evidence_conf = 0.1;
+        cn->evidence_support = single; cn->direct_support = single; cn->support = single;
+        cn->lexical_source = claim; cn->lexical_to = v[0];
+        Cell *ci = cell(&field, &inc_id);
+        ci->has_r = 1; ci->evidence = claim; ci->evidence_conf = 0.9;
+        ci->evidence_support = single; ci->direct_support = single; ci->support = single;
+        Prop tprops[3] = {
+            {.kind=P_CHAIN, .id=inc_id, .occ=-1, .grounds=1},
+            {.kind=P_CHAIN, .id=gloss_id, .occ=-1, .grounds=1},
+            {.kind=P_CHAIN, .id=named_id, .occ=-1, .grounds=1}
+        };
+        assert(lp_program_joint_proposals(state, &field, tprops, 3, single) == 3);
+        assert(tprops[0].lexical == 0 && tprops[1].lexical == 1 && tprops[2].lexical == 2);
+        /* Multi-clause continuation steps must preserve the exact same 3-tier lexical ranking. */
+        tprops[0].lexical = tprops[1].lexical = tprops[2].lexical = 0;
+        assert(lp_program_continue_proposals(state, &field, tprops, 3, single, 0) == 3);
+        assert(tprops[0].lexical == 0 && tprops[1].lexical == 1 && tprops[2].lexical == 2);
+        /* ISO-639-3 homograph word ("hot") is realizable on a content/lexical edge
+         * and excluded only when reached as a language property tag. */
+        lp_id hot_id = lp_text_decompose(text, (const uint8_t *)"hot", 3, NULL, NULL).id;
+        assert(lp_program_is_realizable_id(state, hw, &hot_id));
+        Cell hot_word = { .id = hot_id, .has_r = 1, .onward = ROUTE_OPEN, .rel = rel, .lexical_to = claim };
+        assert(lp_program_is_realizable_answer_cell(state, hw, &hot_word));
+        Cell hot_tag = { .id = hot_id, .has_r = 1, .onward = ROUTE_PROPERTY, .rel = fw->id.language[0] };
+        assert(!lp_program_is_realizable_answer_cell(state, hw, &hot_tag));
+        /* Unasked schema-level properties (e.g. FrameNet LU boolean flags) are
+         * excluded unless the prompt itself matched their predicate. */
+        Cell schema_prop = { .id = v[2], .has_r = 1, .onward = ROUTE_PROPERTY, .rel = rel, .evidence_predicate = 0 };
+        assert(!lp_program_is_realizable_answer_cell(state, hw, &schema_prop));
+        schema_prop.evidence_predicate = 1;
+        assert(lp_program_is_realizable_answer_cell(state, hw, &schema_prop));
+        /* Firmware-declared attribute_predicate separates intrinsic attribution
+         * (HasProperty / MadeUpOf) from spatial/event relations (AtLocation). */
+        {
+            lp_id has_prop = lp_text_decompose(text, (const uint8_t *)"HasProperty", 11, NULL, NULL).id;
+            lp_id at_loc = lp_text_decompose(text, (const uint8_t *)"AtLocation", 10, NULL, NULL).id;
+            assert(fw->nattribute_predicate > 0);
+            assert(is_attribute_predicate_rel(state, &has_prop));
+            assert(!is_attribute_predicate_rel(state, &at_loc));
+        }
+        /* Empty-field projection receipt (APPLY/BIND) must never dereference
+         * fd->c or ctx_hub even if bind[].choice was zero-initialized. */
+        {
+            Field empty_fd = {0};
+            Bind b_arr[5];
+            memset(b_arr, 0, sizeof b_arr);
+            FILE *tf = tmpfile();
+            if (tf) {
+                lp_program_receipt_frontier(tf, state, &empty_fd, hw, b_arr);
+                fclose(tf);
+            }
+            /* Multi-hop evidence_layers (rounds > 1) must not trigger a 1-hop
+             * impossibility short-circuit when at least one anchor has claims. */
+            int prev_ev = fw->evidence_layers, prev_rd = fw->rounds;
+            int prev_ntraj = state->ntraj;
+            state->ntraj = state->nocc;
+            fw->evidence_layers = 1; fw->rounds = 3;
+            JointPlan jp = { .anchors = anchors, .required = 2, .bound = 1, .first = -1 };
+            lp_joint_finish(state, &empty_fd, &jp, 1);
+            assert(jp.impossible == 0);
+            free(jp.next);
+            fw->rounds = 1;
+            jp = (JointPlan){ .anchors = anchors, .required = 2, .bound = 1, .first = -1 };
+            lp_joint_finish(state, &empty_fd, &jp, 1);
+            assert(jp.impossible == 1);
+            free(jp.next);
+            fw->evidence_layers = prev_ev; fw->rounds = prev_rd;
+            state->ntraj = prev_ntraj;
+        }
+        candidate = cell_find(&field, &v[2]);
+    }
     candidate->direct_support=(Bits){0};
-    assert(!lp_program_continue_proposals(state,&field,ranked,1,single));
+    assert(!lp_program_continue_proposals(state,&field,ranked,1,single,0));
     candidate->direct_support=anchors;
     lp_idmap_free(state->witness_positions);
     state->witness_positions=NULL;
@@ -948,7 +1057,7 @@ static void test_predicate_policy(void){
     state->composed[4] = 0;
     state->sentence[4] = 0;
     candidate->evidence_conf = 0;
-    assert(!lp_program_continue_proposals(state,&field,&proposal,1,single));
+    assert(!lp_program_continue_proposals(state,&field,&proposal,1,single,0));
     candidate->traj_votes = 2;
     bit_set(state->pool, &candidate->trajectory_support, 0);
     assert(!lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
@@ -961,7 +1070,7 @@ static void test_predicate_policy(void){
     proposal.cont++;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, anchors));
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
-    assert(lp_program_continue_proposals(state,&field,&proposal,1,anchors));
+    assert(lp_program_continue_proposals(state,&field,&proposal,1,anchors,1));
     /* Repeated heads beyond the old inline prefix must be visible exactly
      * once, even if the field moved while other candidates were admitted. */
     Field relations={0};
@@ -1199,6 +1308,9 @@ static void test_firmware_suite(void){
         assert(fw.nearest<0 && fw.walk_fan==0);
         assert(fw.multi_tier == 1);
         assert(fw.combine_clauses == 1);
+        assert(fw.nrole_frame >= 5 && ((fw.nrole_frame - 3) % 2) == 0);
+        for (int rf = 0; rf < fw.nrole_frame; rf++)
+            assert(!lp_id_eq(&fw.role_frame_ids[rf], &(lp_id){{0}}));
         assert(firmware_load_checked(path,FW_SEARCH,&fw,err,sizeof err)==0);
         assert(fw.fan==0);
     }
@@ -2495,7 +2607,10 @@ static void test_standardization_offline(void){
         "walks 4.2","walkfan 2147483648","hops 1e-9999","take chain 1 x |",
         "take chain 1 x | | y","property ili","property ili value:",
         "property ili axis:1:upos","property missing_list x","property ili \"unterminated",
-        "lexicalization a b c d e","role nan a"};
+        "lexicalization a b c d e","role nan a",
+        "role_frame a b c d e",
+        "frames p l s a al pt iv ax ap dt vc ps oa cs ag tr po sf\nrole_frame a b c d",
+        "frames p l s a al pt iv ax ap dt vc ps oa cs ag tr po sf\nrole_frame a b c d e f"};
     for (size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
         f=fopen(child_f,"wb"); assert(f);
         fprintf(f,"for pull\n%s\n",invalid[i]);

@@ -119,6 +119,9 @@ static void promote_sense_concept(State *st, Field *fd, const Lexicalization *lx
         bit_union(st->pool, &cx->spec_support, &coverage);
         cx->spec_conf = cx->spec_conf > 0.0 ? lp_cond_parallel(cx->spec_conf, confidence) : confidence;
         if (lp_id_eq(&cx->spec_claim, &(lp_id){{0}})) cx->spec_claim = joined;
+        bit_union(st->pool, &cx->gen_support, &coverage);
+        cx->gen_conf = cx->gen_conf > 0.0 ? lp_cond_parallel(cx->gen_conf, confidence) : confidence;
+        if (lp_id_eq(&cx->gen_claim, &(lp_id){{0}})) cx->gen_claim = joined;
     }
     cx->layer = 0;
     cx->lateral_hop = 0;
@@ -131,6 +134,7 @@ static void promote_sense_concept(State *st, Field *fd, const Lexicalization *lx
     bit_union(st->pool, &cx->support, &s->occ);
     bit_union(st->pool, &cx->neg_support, &s->nocc);
     bit_union(st->pool, &cx->direct_support, &s->docc);
+    bit_union(st->pool, &cx->lexical_occs, &s->docc);
     if (s->has_r && (!cx->has_r || s->cc > cx->chain_conf)) {
         cx->r = s->r;
         cx->has_r = 1;
@@ -182,6 +186,10 @@ static int bits_share_sentence_with(const State *st, const Bits *a, const Bits *
 }
 
 static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bits *tr_occ_out){
+    st->nsource_lang = 0;
+    memset(&st->source_lang_support, 0, sizeof st->source_lang_support);
+    st->source_lang_claim = (lp_id){{0}};
+    st->source_lang_conf = 0.0;
     st->ntarget_lang = 0;
     memset(&st->target_lang_support, 0, sizeof st->target_lang_support);
     st->target_lang_claim = (lp_id){{0}};
@@ -202,11 +210,15 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
     const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
     if (!lang_list) return;
 
+    typedef struct {
+        int qual, last, direct;
+        double conf;
+        lp_id code, claim;
+        Bits sup;
+    } LangRef;
+    lp_vec(LangRef) refs = {0};
+
     double floor_w = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : 0.0;
-    int found = 0, best_qual = -1, best_last = -1, best_direct = -1;
-    double best_conf = -1.0;
-    lp_id best_code = {{0}}, best_claim = {{0}};
-    Bits best_sup = {0};
 
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0) continue;
@@ -222,16 +234,27 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
          * in-language word collisions ("cat", "hat") and sub-floor function
          * words ("en"). Uses only firmware salience_floor and substrate senses. */
         int qual = (sup_w >= floor_w) ? (bare_word ? 1 : 3) : 0;
-        int direct = 2;
-        double conf = 1.0;
-        if (!found || qual > best_qual ||
-            (qual == best_qual && (last > best_last ||
-             (last == best_last && (direct > best_direct ||
-              (direct == best_direct && (conf > best_conf ||
-               (conf == best_conf && memcmp(st->occ[i].b, best_code.b, sizeof best_code.b) < 0)))))))) {
-            found = 1; best_qual = qual; best_last = last; best_direct = direct; best_conf = conf;
-            best_code = st->occ[i]; best_claim = st->occ[i]; best_sup = lsup;
+        lp_push(&refs, ((LangRef){ qual, last, 2, 1.0, st->occ[i], st->occ[i], lsup }));
+    }
+
+    /* Batch-prefetch indirect language-code naming claims once so structure
+     * verification never issues 1-by-1 path round-trips. */
+    if (st->rd && fd->n > 0) {
+        Ids lclaims = {0};
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *lc = &fd->c[z];
+            if (lp_highway_slot(hw, lang_list, &lc->id) < 0) continue;
+            if (!lc->has_r || !(lc->r.rating > LP_GLICKO_RATING)) continue;
+            lp_id cl = !lp_id_eq(&lc->evidence, &(lp_id){{0}}) ? lc->evidence : lc->claim_id;
+            if (!lp_id_eq(&cl, &(lp_id){{0}})) lp_push(&lclaims, cl);
         }
+        if (lclaims.n > 0) {
+            uint64_t r0 = reader_trips(st->rd);
+            reader_prefetch_direct(st->rd, lclaims.v, lclaims.n);
+            uint64_t rt = reader_trips(st->rd) - r0;
+            st->trips += rt; st->work.db_probes += rt;
+        }
+        lp_vec_free(&lclaims);
     }
 
     for (int z = 0; z < fd->n; z++) {
@@ -243,6 +266,30 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
         if (!bit_any(&lsup) || bit_count_and(&lsup, &tr_occ) > 0) continue;
         int last = -1;
         if (!bits_share_sentence_with(st, &lsup, &tr_occ, &last)) continue;
+        lp_id claim = !lp_id_eq(&lc->evidence, &(lp_id){{0}}) ? lc->evidence : lc->claim_id;
+        /* A language naming claim (ISO 639 / IANA) holds the language code as
+         * its subject [code, ..., Name] with the prompt occurrence as object.
+         * Inspect the claim's own parts rather than cell-wide lc->rel/onward
+         * (which an unrelated edge like [from, lemma, fra] or [pain, language, fra]
+         * can overwrite on the same code cell). */
+        if (lp_id_eq(&claim, &(lp_id){{0}})) continue;
+        if (st->rd) {
+            lp_id cparts[4];
+            size_t cnp = reader_parts(st->rd, &claim, cparts, 4);
+            if (cnp < 2 || cnp > 3 || !lp_id_eq(&cparts[0], &lc->id)) continue;
+            if (cnp == 3 && (is_language_rel(st, &cparts[1]) || internal_head(st, &cparts[1]) ||
+                             is_activity_rel(st, &cparts[1]) || is_lateral_hop_rel(st, &cparts[1]))) continue;
+            int obj_in_lsup = 0;
+            for (int i = 0; i < st->nocc && !obj_in_lsup; i++) {
+                if (bit_test(&lsup, i) && lp_id_eq(&st->occ[i], &cparts[cnp - 1]))
+                    obj_in_lsup = 1;
+            }
+            if (!obj_in_lsup) continue;
+        } else if (lc->onward == ROUTE_PROPERTY || is_language_rel(st, &lc->rel) ||
+                   internal_head(st, &lc->rel) || is_activity_rel(st, &lc->rel) ||
+                   is_lateral_hop_rel(st, &lc->rel)) {
+            continue;
+        }
         double sup_w = 0.0;
         int bare_word = 0;
         for (int i = 0; i < st->nocc; i++) {
@@ -257,25 +304,73 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
         double conf = lc->evidence_conf > 0.0 ? lc->evidence_conf
                     : (lc->chain_conf > 0.0 ? lc->chain_conf : lp_confidence(&lc->r, st->fw->k));
         if (!(conf > 0.0)) continue;
-        lp_id claim = !lp_id_eq(&lc->evidence, &(lp_id){{0}}) ? lc->evidence : lc->claim_id;
-        if (!found || qual > best_qual ||
-            (qual == best_qual && (last > best_last ||
-             (last == best_last && (direct > best_direct ||
-              (direct == best_direct && (conf > best_conf ||
-               (conf == best_conf && memcmp(lc->id.b, best_code.b, sizeof best_code.b) < 0)))))))) {
-            found = 1; best_qual = qual; best_last = last; best_direct = direct; best_conf = conf;
-            best_code = lc->id; best_claim = claim; best_sup = lsup;
-        }
+        lp_push(&refs, ((LangRef){ qual, last, direct, conf, lc->id, claim, lsup }));
     }
 
-    if (!found) return;
+    int ti = -1;
+    for (size_t k = 0; k < refs.n; k++) {
+        const LangRef *c = &refs.v[k];
+        if (ti < 0) { ti = (int)k; continue; }
+        const LangRef *b = &refs.v[ti];
+        if (c->qual > b->qual ||
+            (c->qual == b->qual && (c->last > b->last ||
+             (c->last == b->last && (c->direct > b->direct ||
+              (c->direct == b->direct && (c->conf > b->conf ||
+               (c->conf == b->conf && memcmp(c->code.b, b->code.b, sizeof c->code.b) < 0))))))))
+            ti = (int)k;
+    }
+    if (ti < 0) { lp_vec_free(&refs); return; }
+
+    LangRef tgt = refs.v[ti];
     lp_reserve((void **)&st->target_lang, &st->target_lang_cap, 1, sizeof *st->target_lang);
-    st->target_lang[0] = best_code;
+    st->target_lang[0] = tgt.code;
     st->ntarget_lang = 1;
     expand_lang_equivalences(st, &st->target_lang, &st->target_lang_cap, &st->ntarget_lang);
-    st->target_lang_support = best_sup;
-    st->target_lang_claim = best_claim;
-    st->target_lang_conf = best_conf;
+    st->target_lang_support = tgt.sup;
+    st->target_lang_claim = tgt.claim;
+    st->target_lang_conf = tgt.conf;
+
+    /* If the sentence also names an explicit source language before the target
+     * (e.g. "Translate chat from French into English"), bind it to constrain
+     * source-word sense disambiguation and discharge its anchor obligation. */
+    int si = -1;
+    for (size_t k = 0; k < refs.n; k++) {
+        const LangRef *c = &refs.v[k];
+        if (c->qual < 2 || c->last >= tgt.last) continue;
+        if (bit_count_and(&c->sup, &tgt.sup) > 0) continue;
+        int same_as_tgt = 0;
+        for (int y = 0; y < st->ntarget_lang && !same_as_tgt; y++)
+            same_as_tgt = lp_id_eq(&c->code, &st->target_lang[y]);
+        if (same_as_tgt) continue;
+        /* Conservation of the source operand: binding a source language must
+         * leave at least one open content occurrence to translate. */
+        int has_operand = 0;
+        for (int i = 0; i < st->nocc && !has_operand; i++) {
+            if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0) continue;
+            if (bit_test(&tr_occ, i) || bit_test(&tgt.sup, i) || bit_test(&c->sup, i)) continue;
+            if (st->role[i] >= floor_w) has_operand = 1;
+        }
+        if (!has_operand) continue;
+        if (si < 0) { si = (int)k; continue; }
+        const LangRef *b = &refs.v[si];
+        if (c->qual > b->qual ||
+            (c->qual == b->qual && (c->last > b->last ||
+             (c->last == b->last && (c->direct > b->direct ||
+              (c->direct == b->direct && (c->conf > b->conf ||
+               (c->conf == b->conf && memcmp(c->code.b, b->code.b, sizeof c->code.b) < 0))))))))
+            si = (int)k;
+    }
+    if (si >= 0) {
+        LangRef src = refs.v[si];
+        lp_reserve((void **)&st->source_lang, &st->source_lang_cap, 1, sizeof *st->source_lang);
+        st->source_lang[0] = src.code;
+        st->nsource_lang = 1;
+        expand_lang_equivalences(st, &st->source_lang, &st->source_lang_cap, &st->nsource_lang);
+        st->source_lang_support = src.sup;
+        st->source_lang_claim = src.claim;
+        st->source_lang_conf = src.conf;
+    }
+    lp_vec_free(&refs);
 }
 
 void resolve_prompt_langs(State *st, Field *fd){
@@ -380,44 +475,90 @@ void resolve_prompt_langs(State *st, Field *fd){
         lp_idmap_free(lu);
     }
 
-    typedef struct { Bits b; double force; int64_t uses; double max_cc; } LangVote;
+    typedef struct { Bits b; double force; int64_t uses; double max_cc; double *occ_cc; double score; } LangVote;
     lp_idmap *votes = lp_idmap_sized(sizeof(LangVote));
+    int nocc_lang = st->nocc > 0 ? st->nocc : 1;
+    int any_role = 0;
+    for (int j = 0; j < st->nocc && !any_role; j++)
+        if (st->composed[j] && st->role[j] > 0.0) any_role = 1;
     for (int i = 0; i < ns; i++) {
         size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
         if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np)!=np) continue;
         const lp_id *lid = &parts[lx->lang];
         bool fresh = false;
         LangVote *lv = lp_idmap_at(votes, lp_idmap_put(votes, lid, &fresh));
-        if (fresh) memset(lv, 0, sizeof *lv);
-        bit_union(st->pool, &lv->b, &sense[i].occ);
-        bit_union(st->pool, &lv->b, &sense[i].nocc);
+        if (fresh) {
+            memset(lv, 0, sizeof *lv);
+            lv->occ_cc = lp_zalloc((size_t)nocc_lang * sizeof *lv->occ_cc);
+        }
+        Bits cover = sense[i].occ;
+        bit_union(st->pool, &cover, &sense[i].nocc);
+        bit_union(st->pool, &lv->b, &cover);
+        for (int w = 0; w < position_words(st); w++) {
+            for (uint64_t m = bit_word(&cover, w); m; m &= m - 1) {
+                int j = w * 64 + __builtin_ctzll(m);
+                if (j >= 0 && j < st->nocc && sense[i].cc > lv->occ_cc[j])
+                    lv->occ_cc[j] = sense[i].cc;
+            }
+        }
         if (sense[i].uses > 0) lv->uses += sense[i].uses;
         if (sense[i].cc > lv->max_cc) lv->max_cc = sense[i].cc;
         lv->force = lp_cond_parallel(lv->force, sense[i].force);
     }
 
-    int best_cnt = 0; int64_t best_uses = -1; double best_cc = -1.0, best_force = -1.0;
+    /* Weight each language's prompt coverage continuously by a Hill-saturated
+     * anchor weight w^6 / (w^6 + theta^6) (theta = firmware salience_floor)
+     * times sqrt(sense_conf) so:
+     *   - sub-floor function words ("is", "a") contribute near-zero weight and
+     *     cannot let a 1-match foreign lemma hijack an English prompt;
+     *   - multiple content anchors saturate toward 1 each so a single rare
+     *     foreign word ("Translate chien into English") cannot outvote two
+     *     English anchors, while a multi-word foreign prompt ("Wat is een boom?",
+     *     "Qu'est-ce qu'un chat?") still beats a single English cognate. */
+    double theta = (st->fw && st->fw->salience_floor > 0.0) ? st->fw->salience_floor : 0.0;
+    double t2 = theta * theta, t6 = t2 * t2 * t2;
+    double best_score = 0.0; int64_t best_uses = -1; double best_cc = -1.0, best_force = -1.0;
     size_t nv = lp_idmap_count(votes);
     for (size_t i = 0; i < nv; i++) {
-        const LangVote *lv = lp_idmap_at(votes, i);
-        int cnt = bit_count_and(&lv->b, &lv->b);
-        if (cnt > best_cnt ||
-            (cnt == best_cnt && lv->uses > best_uses) ||
-            (cnt == best_cnt && lv->uses == best_uses && lv->max_cc > best_cc + 1e-6) ||
-            (cnt == best_cnt && lv->uses == best_uses && fabs(lv->max_cc - best_cc) <= 1e-6 && lv->force > best_force)) {
-            best_cnt = cnt; best_uses = lv->uses; best_cc = lv->max_cc; best_force = lv->force;
+        LangVote *lv = lp_idmap_at(votes, i);
+        double sc = 0.0;
+        for (int w = 0; w < position_words(st); w++) {
+            for (uint64_t m = bit_word(&lv->b, w); m; m &= m - 1) {
+                int j = w * 64 + __builtin_ctzll(m);
+                if (j < 0 || j >= st->nocc) continue;
+                double wj = 1.0;
+                if (any_role) {
+                    double r = st->role[j] > 0.0 ? st->role[j] : 0.0;
+                    if (t6 > 0.0) {
+                        double r2 = r * r, r6 = r2 * r2 * r2;
+                        wj = r6 / (r6 + t6);
+                    } else {
+                        wj = r;
+                    }
+                }
+                double cs = lv->occ_cc[j] > 0.0 ? sqrt(lp_clamp01(lv->occ_cc[j])) : 0.1;
+                sc += wj * cs;
+            }
+        }
+        lv->score = sc;
+        if (sc > best_score + 1e-9 ||
+            (fabs(sc - best_score) <= 1e-9 && lv->uses > best_uses) ||
+            (fabs(sc - best_score) <= 1e-9 && lv->uses == best_uses && lv->max_cc > best_cc + 1e-6) ||
+            (fabs(sc - best_score) <= 1e-9 && lv->uses == best_uses && fabs(lv->max_cc - best_cc) <= 1e-6 && lv->force > best_force)) {
+            best_score = sc; best_uses = lv->uses; best_cc = lv->max_cc; best_force = lv->force;
         }
     }
-    if (best_cnt > 0) {
+    if (best_score > 0.0) {
         for (size_t i = 0; i < nv; i++) {
             const LangVote *lv = lp_idmap_at(votes, i);
-            if (bit_count_and(&lv->b, &lv->b) == best_cnt && lv->uses == best_uses &&
+            if (lv->score >= best_score - 1e-9 && lv->uses == best_uses &&
                 lv->max_cc >= best_cc - 1e-6 && lv->force >= best_force - 1e-6) {
                 lp_reserve((void **)&st->lang,&st->lang_cap,(size_t)st->nlang+1,sizeof *st->lang);
                 st->lang[st->nlang++] = *lp_idmap_key(votes, i);
             }
         }
     }
+    for (size_t i = 0; i < nv; i++) lp_free(((LangVote *)lp_idmap_at(votes, i))->occ_cc);
     lp_idmap_free(votes);
 
     expand_lang_equivalences(st, &st->lang, &st->lang_cap, &st->nlang);
@@ -441,13 +582,57 @@ void resolve_prompt_langs(State *st, Field *fd){
 
     Bits tr_occ = {0};
     resolve_target_lang(st, fd, &inlang_occ, &tr_occ);
-    /* Under an active firmware translation operator, a foreign source word
-     * (e.g. "Translate chien into English") has no sense in the prompt's own
-     * language; promote its attested senses so shared CILI highways connect it. */
+    /* Under an active firmware translation operator:
+     * 1) If an explicit source language was named (e.g. "Translate chat from
+     *    French into English"), promote senses in that source language for
+     *    source occurrences even if the surface also exists in the prompt
+     *    language ("chat" in English vs French), superseding wrong-language
+     *    senses on those source concepts.
+     * 2) Otherwise promote foreign-language senses for uncovered source words
+     *    ("Translate chien into English"). */
     if (st->ntarget_lang > 0 && bit_any(&tr_occ)) {
+        if (st->nsource_lang > 0) {
+            Bits framed = tr_occ;
+            bit_union(st->pool, &framed, &st->target_lang_support);
+            bit_union(st->pool, &framed, &st->source_lang_support);
+            /* Clear wrong-language senses previously promoted for source-word
+             * occurrences so an explicit source language ("from French") wins
+             * cleanly over homographs in the prompt language ("chat"). */
+            for (int z = 0; z < fd->n; z++) {
+                Cell *cx = &fd->c[z];
+                if (!(cx->lexical_conf > 0.0) || lp_id_eq(&cx->origin_sense, &(lp_id){{0}})) continue;
+                if (bit_count_and(&cx->lexical_support, &framed) > 0) continue;
+                lp_id olang = {{0}};
+                int in_src = 0;
+                if (reader_field(st->rd, &cx->origin_sense, (size_t)lx->np, (size_t)lx->lang, &olang)) {
+                    for (int y = 0; y < st->nsource_lang && !in_src; y++)
+                        in_src = lp_id_eq(&olang, &st->source_lang[y]);
+                }
+                if (!in_src) {
+                    cx->lexical_conf = 0.0;
+                    memset(&cx->lexical_support, 0, sizeof cx->lexical_support);
+                    memset(&cx->lexical_occs, 0, sizeof cx->lexical_occs);
+                    cx->origin_claim = cx->origin_sense = (lp_id){{0}};
+                }
+            }
+            for (int i = 0; i < ns; i++) {
+                Bits rem = sense[i].occ;
+                bit_intersect(st->pool, &rem, &st->open);
+                bit_clear(st->pool, &rem, &framed);
+                if (!bit_any(&rem)) continue;
+                size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
+                if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np) != np) continue;
+                int in_src = 0;
+                for (int y = 0; y < st->nsource_lang && !in_src; y++)
+                    in_src = lp_id_eq(&parts[lx->lang], &st->source_lang[y]);
+                if (!in_src) continue;
+                promote_sense_concept(st, fd, lx, &sense_ids[i], &sense[i], parts, np);
+            }
+        }
         Bits skip_occ = inlang_occ;
         bit_union(st->pool, &skip_occ, &tr_occ);
         bit_union(st->pool, &skip_occ, &st->target_lang_support);
+        if (st->nsource_lang > 0) bit_union(st->pool, &skip_occ, &st->source_lang_support);
         for (int pass = 0; pass < 2; pass++) {
             Bits promoted_pass = {0};
             for (int i = 0; i < ns; i++) {

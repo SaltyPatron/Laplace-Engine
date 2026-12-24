@@ -109,13 +109,14 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
              * overriding lexical definitions or stronger standings. */
             if (covers_required && x->evidence_conf > 0.0 && !x->lateral_hop) {
                 int has_reading_op = !lp_id_eq(&x->reading_claim, &(lp_id){{0}});
+                int has_lexical_span = !lp_id_eq(&x->lexical_source, &(lp_id){{0}});
                 uint64_t extra = bit_word(&p->by[CH_STRAND], w) & bit_word(&st->open, w)
                                & bit_word(&x->evidence_support, w) & bit_word(&x->direct_support, w)
                                & ~anchor_m;
                 while (extra) {
                     int b = __builtin_ctzll(extra), idx = w * 64 + b;
                     double rw = (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 0.0;
-                    if (has_reading_op || rw >= st->fw->salience_floor) m |= (1ull << b);
+                    if (has_reading_op || has_lexical_span || rw >= st->fw->salience_floor) m |= (1ull << b);
                     extra &= extra - 1;
                 }
             }
@@ -347,24 +348,39 @@ int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, double
     return rem == 0.0 || (owed0 > 0.0 && rem / owed0 <= enough);
 }
 
+static int prop_lexical_tier(const Cell *x){
+    if (!x) return 0;
+    /* 2: named lexical realization (translation, antonym surface, activity/spec
+     *    convergence).
+     * 1: attested lexical gloss (firmware lexicalization + gloss_predicate)
+     *    or explicit prompt-predicate claim.
+     * 0: unasked incidental non-definitional relation. */
+    if (!lp_id_eq(&x->lexical_to, &(lp_id){{0}})) return 2;
+    if (!lp_id_eq(&x->lexical_source, &(lp_id){{0}}) || x->evidence_predicate) return 1;
+    return 0;
+}
+
 /* Preserve firmware election order among grounded continuations. A walk
  * or a geometric nomination alone cannot close another clause. */
-int lp_program_continue_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits focus){
+int lp_program_continue_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits focus, int follow_only){
     int kept = 0;
     for (int z = 0; z < np; z++) {
-        const Prop *p = pp + z;
-        if (p->grounds <= 0 && bit_any(&st->open)) continue;
-        if (p->kind == P_FOLLOW) {
-            if (p->cont <= 0) continue;
+        Prop p = pp[z];
+        if (p.grounds <= 0 && bit_any(&st->open)) continue;
+        if (p.kind == P_FOLLOW) {
+            if (p.cont <= 0) continue;
         } else {
-            const Cell *x = fd->m ? cell_find(fd, &p->id) : NULL;
-            if (p->kind != P_CHAIN || !x || x->lateral_hop || !(x->evidence_conf > 0.0) ||
+            if (follow_only) continue;
+            const Cell *x = fd->m ? cell_find(fd, &p.id) : NULL;
+            if (p.kind != P_CHAIN || !x || x->lateral_hop || !(x->evidence_conf > 0.0) ||
                 lp_id_eq(&x->evidence, &(lp_id){{0}})) continue;
             Bits support = x->evidence_support;
             bit_intersect(st->pool, &support, &x->direct_support);
             if (!bit_count_and(&support, &focus)) continue;
+            p.conf = x->evidence_conf;
+            p.lexical = prop_lexical_tier(x);
         }
-        pp[kept++] = *p;
+        pp[kept++] = p;
     }
     return kept;
 }
@@ -475,14 +491,16 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
          * and a navigation rating cannot stand in for the terminal claim. */
         int kept = 0;
         for (int z = 0; z < np; z++) {
-            const Prop *p = &pp[z];
-            if (p->kind == P_FOLLOW && first>=0 && p->cont<st->ntraj-first) continue;
-            if (p->kind == P_CHAIN && lp_id_eq(&p->chain_claim, &(lp_id){{0}})) {
-                const Cell *x = fd->m ? cell_find(fd, &p->id) : NULL;
+            Prop p = pp[z];
+            if (p.kind == P_FOLLOW && (required > 0 || (first>=0 && p.cont<st->ntraj-first))) continue;
+            if (p.kind == P_CHAIN && lp_id_eq(&p.chain_claim, &(lp_id){{0}})) {
+                const Cell *x = fd->m ? cell_find(fd, &p.id) : NULL;
                 if (!x || !(x->evidence_conf > 0.0) || lp_id_eq(&x->evidence, &(lp_id){{0}}) ||
                     (need && !bit_count_and(&x->evidence_support, &anchors))) continue;
+                p.conf = x->evidence_conf;
+                p.lexical = prop_lexical_tier(x);
             }
-            pp[kept++] = *p;
+            pp[kept++] = p;
         }
         return kept;
     }
@@ -506,7 +524,7 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
             bit_count_and(&eff_sup, &anchors) == need &&
             (!multiple || covers_open_sentences(st, &eff_sup))) {
             p.conf = x->evidence_conf;
-            p.lexical = !lp_id_eq(&x->lexical_to, &(lp_id){{0}});
+            p.lexical = prop_lexical_tier(x);
         } else continue;
         pp[kept++] = p;
     }
@@ -557,12 +575,27 @@ static int is_intermediate_chain_rel(const Firmware *fw, const lp_id *rel){
     return 0;
 }
 
+/* Non-bank, non-language highway identifier check (CILI/FrameNet/VerbNet/PropBank/Wikidata).
+ * ISO-639-3 language codes collide with hundreds of everyday 3-letter words ("hot", "wet",
+ * "cat", "sun", "ice", "man", "war", "bad", "old", "new"); treat them as unrenderable
+ * identifiers only when reached on a language property edge, never by global identity ban. */
+static int is_concept_highway_id(const lp_highway *hw, const lp_id *id){
+    if (!hw || !lp_highway_contains(hw, id)) return 0;
+    for (size_t l = 0; l < hw->nlists; l++) {
+        if (!strcmp(hw->list[l].name, "language")) continue;
+        int bank = 0;
+        for (size_t k = 0; k < hw->nbanks; k++) bank |= hw->bank[k].list == &hw->list[l];
+        if (bank) continue;
+        if (lp_highway_slot(hw, &hw->list[l], id) >= 0) return 1;
+    }
+    return 0;
+}
+
 int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id){
     if (!st || !id) return 0;
     if (lp_id_eq(id, &st->prompt) || lp_id_eq(id, &st->handle)) return 0;
     if (hw && lp_highway_bank_of(hw, id, NULL)) return 0;
-    int list; uint32_t slot;
-    if (hw && lp_reading_of(hw, id, &list, &slot)) return 0;
+    if (hw && is_concept_highway_id(hw, id)) return 0;
     return 1;
 }
 
@@ -586,6 +619,16 @@ const char *lp_program_answer_exclusion(const State *st, const lp_highway *hw, c
     if (x->bridge || (x->has_r && is_intermediate_chain_rel(st->fw, &x->rel))) return "intermediate";
     if (x->has_r && internal_head(st, &x->rel) && lp_id_eq(&x->evidence, &(lp_id){{0}}))
         return "firmware_internal_bank";
+    /* Schema-level properties (firmware `property` declarations such as FrameNet
+     * LU boolean flags or WordNet synset metadata) are never standalone answers
+     * unless the prompt itself explicitly asks that property predicate. */
+    if (x->onward == ROUTE_PROPERTY && !x->evidence_predicate)
+        return "schema_property";
+    const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
+    if (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0 &&
+        (x->onward == ROUTE_PROPERTY ||
+         (x->has_r && is_language_rel(st, &x->rel) && lp_id_eq(&x->lexical_to, &(lp_id){{0}}))))
+        return "unrenderable_identifier";
     const WitnessPositions *entry=lp_idmap_lookup(st->witness_positions,&x->id);
     if (entry && entry->first_exact) return "prompt_occurrence";
     if (entry && bit_any(&entry->span)) return "prompt_span";
@@ -604,7 +647,16 @@ int lp_program_is_lexical_tuple_id(const State *st, const lp_highway *hw, const 
     /* The remaining binary and ternary structural tests consume complete
      * pairs and triples. Recipe fields can be at any ordinal. */
     lp_id parts[3];
-    if (np<=3) reader_parts(st->rd,id,parts,np);
+    if (np<=3) {
+        reader_parts(st->rd,id,parts,np);
+        /* A Tier-1 word composed solely of Unicode scalar codepoints (e.g.
+         * "hot", "dry", "wet", "red") is never a structured lexical tuple
+         * [lemma, lang, concept] or highway-tagged pair. */
+        int all_cp = 1;
+        for (size_t k = 0; k < np && all_cp; k++)
+            if (lp_tier0_codepoint(T0, &parts[k]) < 0) all_cp = 0;
+        if (all_cp) return 0;
+    }
     if (np == 2 && (lp_id_eq(&parts[0], &st->prompt) || lp_id_eq(&parts[1], &st->prompt) ||
                     lp_id_eq(&parts[0], &st->handle) || lp_id_eq(&parts[1], &st->handle))) return 1;
     if (st->lexical.np > 0 && np == (size_t)st->lexical.np) {

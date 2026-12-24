@@ -96,7 +96,8 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
     if (bit_any(&anc)) bit_intersect(st->pool, &anc, &st->open);
     if (!bit_any(&anc)) {
         for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && bit_test(&st->open, i) && st->polarity[i] >= 0 && st->role[i] > 0.0)
+            if (st->composed[i] && bit_test(&st->open, i) &&
+                !(st->polarity[i] < 0 && lp_is_negate_op_occ(st, i)) && st->role[i] > 0.0)
                 bit_set(st->pool, &anc, i);
         }
     }
@@ -104,6 +105,11 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
     d.n_anchors = bit_count_and(&anc, &anc);
     double total_mass = anchor_mask_mass(st, &anc, &anc);
     if (d.n_anchors <= 0 || !(total_mass > 0.0)) return d;
+
+    Bits neg_anc = {0};
+    for (int i = 0; i < st->nocc; i++) {
+        if (bit_test(&anc, i) && st->polarity[i] < 0) bit_set(st->pool, &neg_anc, i);
+    }
 
     Bits cov_any = {0};
     Bits cov_real = {0};
@@ -155,6 +161,14 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
             bit_union(st->pool, &cov_any, &lsup);
             bit_union(st->pool, &unexp_lex_occ, &lsup);
         }
+        if (bit_any(&neg_anc) && x->layer == 0 && !x->lateral_hop && !x->hub &&
+            bit_count_and(&x->neg_support, &neg_anc) > 0) {
+            d.has_unexpanded_lexical = 1;
+            Bits nsup = x->neg_support;
+            bit_intersect(st->pool, &nsup, &neg_anc);
+            bit_union(st->pool, &cov_any, &nsup);
+            bit_union(st->pool, &unexp_lex_occ, &nsup);
+        }
 
         int has_pos = (x->has_r && x->evidence_conf > 0.0) || (x->force > 0.0 && bit_count_and(&x->direct_support, &anc) > 0);
         if (has_pos && !x->lateral_hop) {
@@ -164,7 +178,8 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
         }
 
         if (x->has_r && !x->lateral_hop && x->evidence_conf > 0.0 &&
-            lp_program_is_realizable_answer_cell(st, hw, x)) {
+            lp_program_is_realizable_answer_cell(st, hw, x) &&
+            (!bit_any(&neg_anc) || !bit_count_and(&x->neg_support, &neg_anc))) {
             Bits rsup = x->direct_support;
             bit_intersect(st->pool, &rsup, &x->evidence_support);
             bit_intersect(st->pool, &rsup, &anc);

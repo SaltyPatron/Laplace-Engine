@@ -453,6 +453,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     double t_fol0 = now();
     Bind *bind = calloc((size_t)st->nocc + 1, sizeof(Bind));
+    for (int i = 0; i <= st->nocc; i++) bind[i].choice = -1;
     lp_idmap *skipped = lp_idmap_new();
     lp_idmap *distances = lp_idmap_sized(sizeof(double));
     for (int i = 0; i < nnear; i++) {

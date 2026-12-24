@@ -65,7 +65,7 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
-typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER } EndpointMode;
+typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER, GENERALIZE_OUT } EndpointMode;
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
                                    const lp_id *goal, EndpointMode mode, const lp_id *objects, int nd){
     EndpointRows result={0};
@@ -80,11 +80,12 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     arg_i16_array(&args,&claim,1);
     const bool equiv=mode==EQUIVALENCES;
     arg_ids(&args,fw->id.refuse,equiv ? 0 : (size_t)fw->nrefuse_predicate);
-    arg_i16(&args,mode==INCOMING ? 2 : 3);
+    int16_t dir = mode==INCOMING ? 2 : mode==GENERALIZE_OUT ? 1 : 3;
+    arg_i16(&args,dir);
     if (equiv) arg_ids(&args,st->lexical.eq,(size_t)st->lexical.neq);
     else if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
-    arg_i64(&args,mode==INCOMING ? 3 : 0);
+    arg_i64(&args,(mode==INCOMING || mode==GENERALIZE_OUT) ? 3 : 0);
     if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
@@ -165,12 +166,21 @@ EndpointRows read_layer_endpoints(State *st,const lp_id *keys,int n,const lp_id 
     return endpoint_query(st,keys,n,matches,NULL,LAYER,objects,nd);
 }
 
+/* Lateral taxonomic ancestors traverse strictly outward (subject-only,
+ * arity 3, single GIN scan per concept with no multi-predicate fanout).
+ * Filtering to fw->id.generalize happens in C after the small subject-side
+ * fetch (~20 rows), avoiding incoming hyponym/translation hub scans. */
+EndpointRows read_generalize_out(State *st, const lp_id *keys, int nk){
+    return endpoint_query(st,keys,nk,true,NULL,GENERALIZE_OUT,NULL,0);
+}
+
 EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
     return endpoint_query(st,keys,nk,false,goal,BOTH_ENDS,NULL,0);
 }
 
 void release_endpoint_rows(EndpointRows *rows){
     if (rows->owner) PQclear(rows->owner);
+    if (rows->owner2) PQclear(rows->owner2);
     lp_free(rows->rows);
     *rows=(EndpointRows){0};
 }

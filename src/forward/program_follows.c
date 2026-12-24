@@ -63,7 +63,23 @@ static int joint_follows(State *st,Next **result,int first){
         const uint8_t *raw=(const uint8_t *)PQgetvalue(q,r,0);
         size_t bytes=(size_t)PQgetlength(q,r,0);
         if (lp_is_internal_metadata_path(st->c,raw,bytes)) continue;
-        lp_program_suffix_counts(counts,lp_path_of(raw,bytes),*col_id(q,r,2),tier,ids,st->occ_tier,n,first,&scratch);
+        lp_path p = lp_path_of(raw,bytes);
+        /* Before any content has been emitted, trim trailing pure-punctuation/
+         * whitespace vertices so a dead-end closing quote (e.g. "... a cat?\"")
+         * cannot hijack an open question ahead of grounded testimony while
+         * multi-token continuations ("plankton; mainly unicellular" -> " algae")
+         * retain their full content tail. */
+        if (st->emitted.n == 0) {
+            size_t tail = p.n;
+            while (tail > 0) {
+                lp_id vid = lp_path_id(p, tail - 1);
+                if (lp_program_content_id(&vid)) break;
+                tail--;
+            }
+            p.n = tail;
+            if (!p.n) continue;
+        }
+        lp_program_suffix_counts(counts,p,*col_id(q,r,2),tier,ids,st->occ_tier,n,first,&scratch);
     }
     size_t m=lp_idmap_count(counts);
     Next *out=m ? lp_alloc(sizeof *out*m) : NULL;
@@ -79,6 +95,7 @@ static int joint_follows(State *st,Next **result,int first){
 
 int follows(State *st, Next **result, int first){
     *result = NULL;
+    if (!st->pg || !st->traj.v) return 0;
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
     int n = st->ntraj;
     if (n <= 0 || !require_probes(st,1)) return 0;

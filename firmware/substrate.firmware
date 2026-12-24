@@ -48,10 +48,12 @@ for pull
   # [parent, specialize_rel, child] and [child, generalize_rel, parent] narrow from parent -> child.
   specialize hyponym "instance hyponym" instance_hyponym "part meronym" mero_part "member meronym" mero_member "substance meronym" mero_substance
   generalize hypernym "instance hypernym" instance_hypernym "part holonym" holo_part "member holonym" holo_member "substance holonym" holo_substance
+  attribute_predicate HasProperty MadeUpOf MadeOf attribute
   # Activity, frame, and agreement vocabularies.
   activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"
   agreement Gender Masc Gender Fem Number Sing Number Plur
+  role_frame "consist of" Inheritance "thematic role" Location Locative_relation Destination Locative_relation Time Temporal_collocation Means Means Cause Reason
   # Lexicalization, gloss, language, and concordance priors.
   lexicalization wn-lmf Sense language synset
   gloss wn-lmf Definition

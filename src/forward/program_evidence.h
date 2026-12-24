@@ -33,6 +33,9 @@ typedef struct {
     int alias;
 } RolePath;
 typedef struct {
+    lp_id word, frame, lu_claim, inherit_claim;
+} WordFrame;
+typedef struct {
     State *st;
     FrameWord *words;
     const lp_id *schema;
@@ -40,6 +43,7 @@ typedef struct {
     const lp_highway *hw;
     Strands lemmas, senses, slots, links, predicates, mappings, pairs, annotations;
     lp_vec(LexicalBridge) bridges;
+    lp_vec(WordFrame) word_frames;
     lp_id focus_claim;
     lp_vec(RolePath) roles;
     int exhausted, saturated;
@@ -121,6 +125,27 @@ static inline void probe(Evidence *e, const lp_id *ids, int n, uint8_t *yes){
         if (!yes[i] || !(rs[i].rating > LP_GLICKO_RATING)) yes[i] = 0;
         else remember_annotation(e,ids[i],&rs[i]);
     }
+    free(rs);
+}
+static inline void probe_conf(Evidence *e, const lp_id *ids, int n, double *conf){
+    State *st = e->st;
+    for (int i = 0; i < n; i++) conf[i] = 0.0;
+    if (!n || !room(e)) return;
+    lp_rating *rs = malloc((size_t)n * sizeof *rs);
+    uint8_t *yes = malloc((size_t)n);
+    standings_of_ids(st->pg, ids, n, st->witness_scope, st->nwitness_scope, st->witness_scoped, rs, NULL, yes);
+    st->work.db_probes++; st->trips++;
+    for (int i = 0; i < n; i++) {
+        if (yes[i]) st->work.rows_scanned++;
+        if (yes[i] && rs[i].rating > LP_GLICKO_RATING) {
+            double c = lp_confidence(&rs[i], st->fw->k);
+            if (c > 0.0) {
+                conf[i] = c;
+                remember_annotation(e, ids[i], &rs[i]);
+            }
+        }
+    }
+    free(yes);
     free(rs);
 }
 

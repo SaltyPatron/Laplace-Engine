@@ -17,10 +17,12 @@ int lp_stage_steer(StepState *ss){
         if (!pp[z].best_pos && x->best_pos) pp[z].best_pos = x->best_pos;
         if (x->activity_evidence || lp_id_eq(&x->lexical_source, &(lp_id){{0}})) continue;
         const Cell *sense = cell_find(fd, &x->lexical_from);
-        if (sense) {
-            if (st->lexical.has_usage) pp[z].source_uses = sense->best_uses;
-            if (!pp[z].best_pos && sense->best_pos) pp[z].best_pos = sense->best_pos;
+        if (st->lexical.has_usage) {
+            int64_t u = sense ? sense->best_uses : 0;
+            if (u <= 0 && !lp_id_eq(&x->lexical_to, &(lp_id){{0}})) u = x->best_uses;
+            pp[z].source_uses = u;
         }
+        if (sense && !pp[z].best_pos && sense->best_pos) pp[z].best_pos = sense->best_pos;
     }
     if (ss->projection->active || !st->rd) lp_sort(pp, (size_t)np, sizeof(Prop), lp_program_elect);
     if (np > 0 && !ss->projection->active && st->rd) {
@@ -35,7 +37,13 @@ int lp_stage_steer(StepState *ss){
         if (lang_list) {
             for (size_t z = 0; z < npre; z++) {
                 if (pp[z].grounds <= 0 || lp_verified_follow(&pp[z])) continue;
-                if (lp_highway_slot(hw, lang_list, &pp[z].id) >= 0) { pp[z].grounds = 0; continue; }
+                if (lp_highway_slot(hw, lang_list, &pp[z].id) >= 0) {
+                    const Cell *lx_x = fd->m ? cell_find(fd, &pp[z].id) : NULL;
+                    int is_lang_tag = !lx_x || lx_x->onward == ROUTE_PROPERTY ||
+                                      (lx_x->has_r && is_language_rel(st, &lx_x->rel) &&
+                                       lp_id_eq(&lx_x->lexical_to, &(lp_id){{0}}));
+                    if (is_lang_tag) { pp[z].grounds = 0; continue; }
+                }
                 lp_id lparts[2];
                 if (reader_field(st->rd, &pp[z].id, 2, 1, &lparts[1]) &&
                     lp_highway_slot(hw, lang_list, &lparts[1]) >= 0 &&
@@ -83,6 +91,31 @@ int lp_stage_steer(StepState *ss){
                     at += len;
                 }
                 lp_vec_free(&lq_ids); lp_vec_free(&candidate);
+            }
+            /* Also check firmware-declared lexicalization senses (wn-lmf/Sense)
+             * for remaining non-inlang proposals so attested lexicon words that
+             * do not carry a separate [word, language, lang] triple are not
+             * ranked below corpus-frequent words in the same language. */
+            if (st->nlang > 0 && st->pg && npre > 0 && fw->lexical[0][0]) {
+                Ids wl_ids = {0};
+                lp_vec(size_t) wl_idx = {0};
+                for (size_t z = 0; z < npre; z++) {
+                    if (pp[z].grounds <= 0 || pp[z].inlang) continue;
+                    lp_push(&wl_ids, top_ids[z]);
+                    lp_push(&wl_idx, z);
+                }
+                for (size_t at = 0; at < wl_ids.n;) {
+                    size_t len = wl_ids.n - at;
+                    if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+                    WordLanguage *wl = lp_zalloc(len * sizeof *wl);
+                    word_languages(st, wl_ids.v + at, (int)len, wl);
+                    for (size_t k = 0; k < len; k++)
+                        if (wl[k].matches) pp[wl_idx.v[at + k]].inlang = 1;
+                    lp_free(wl);
+                    at += len;
+                }
+                lp_vec_free(&wl_ids);
+                lp_vec_free(&wl_idx);
             }
         }
         uint64_t reads = reader_trips(st->rd) - reader_before;

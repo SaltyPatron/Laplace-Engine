@@ -230,19 +230,62 @@ def check_gloss(engine, conn):
     The terminal claim must spell the returned text and have its own standing.
     """
     sql = """
-    WITH senses AS (
+    WITH operators AS (
         SELECT word, laplace_text_id(word) w, laplace_text_id(ili) concept
-        FROM (VALUES ('lightning','i75667'), ('mean','i26268'), ('signify','i26268')) v(word,ili)
-    ), keys AS (
-        SELECT *, laplace_compose(ARRAY[w,laplace_text_id('eng'),concept]) sense FROM senses
-    ), edges AS (
-        SELECT word,concept,sense,laplace_compose(ARRAY[w,laplace_text_id('lexical sense'),sense]) claim
-        FROM keys
+        FROM (VALUES ('mean','i26268'), ('signify','i26268')) v(word,ili)
+    ), op_edges AS (
+        SELECT word, concept,
+               laplace_compose(ARRAY[w,laplace_text_id('eng'),concept]) sense,
+               laplace_compose(ARRAY[w,laplace_text_id('lexical sense'),
+                                     laplace_compose(ARRAY[w,laplace_text_id('eng'),concept])]) claim
+        FROM operators
+    ), lightning_candidates AS (
+        SELECT 'lightning'::text AS word,
+               (laplace_parts(sp.path))[3] AS concept,
+               (laplace_parts(p.path))[3] AS sense,
+               p.entity AS claim,
+               c.rating,
+               COALESCE((
+                   SELECT CASE WHEN lbl.content ~ '^[0-9]+$' THEN lbl.content::int ELSE 0 END
+                   FROM physicality up
+                   JOIN consensus uc ON uc.claim = up.entity
+                   CROSS JOIN LATERAL laplace_labels(ARRAY[(laplace_parts(up.path))[3]]) lbl
+                   WHERE up.path @> ARRAY[(laplace_parts(p.path))[3], laplace_text_id('count of usages')]
+                     AND cardinality(laplace_parts(up.path)) = 3
+                     AND uc.matches > 0 AND uc.rating > 1500
+                   ORDER BY uc.rating DESC LIMIT 1
+               ), 0) AS usage_cnt
+        FROM physicality p
+        JOIN consensus c ON c.claim = p.entity
+        JOIN physicality sp ON sp.entity = (laplace_parts(p.path))[3]
+        WHERE p.path @> ARRAY[laplace_text_id('lightning'), laplace_text_id('lexical sense')]
+          AND cardinality(laplace_parts(p.path)) = 3
+          AND (laplace_parts(p.path))[1] = laplace_text_id('lightning')
+          AND (laplace_parts(p.path))[2] = laplace_text_id('lexical sense')
+          AND cardinality(laplace_parts(sp.path)) = 3
+          AND (laplace_parts(sp.path))[2] = laplace_text_id('eng')
+          AND c.matches > 0 AND c.rating > 1500
+          AND laplace_compose(laplace_parts(p.path)) = p.entity
+          AND EXISTS (SELECT 1 FROM attestation a WHERE a.claim = p.entity AND a.witness <> p.entity)
+          AND EXISTS (
+              SELECT 1 FROM physicality dp JOIN consensus dc ON dc.claim = dp.entity
+              WHERE dp.path @> ARRAY[(laplace_parts(sp.path))[3], laplace_text_id('definition')]
+                AND dc.matches > 0 AND dc.rating > 1500
+          )
+    ), lightning_top AS (
+        SELECT word, concept, sense, claim
+        FROM lightning_candidates
+        ORDER BY usage_cnt DESC, rating DESC, claim ASC
+        LIMIT 1
+    ), all_edges AS (
+        SELECT word, concept, sense, claim FROM lightning_top
+        UNION ALL
+        SELECT e.word, e.concept, e.sense, e.claim
+        FROM op_edges e JOIN consensus c ON e.claim = c.claim JOIN physicality p ON p.entity = e.claim
+        WHERE c.matches > 0 AND c.rating > 1500 AND laplace_compose(laplace_parts(p.path)) = e.claim
+          AND EXISTS (SELECT 1 FROM attestation a WHERE a.claim = e.claim AND a.witness <> e.claim)
     )
-    SELECT json_build_array(word,concept::text,sense::text,e.claim::text)
-    FROM edges e JOIN consensus c ON e.claim=c.claim JOIN physicality p ON p.entity=e.claim
-    WHERE c.matches>0 AND c.rating>1500 AND laplace_compose(laplace_parts(p.path))=e.claim
-      AND EXISTS (SELECT 1 FROM attestation a WHERE a.claim=e.claim AND a.witness<>e.claim);
+    SELECT json_build_array(word, concept::text, sense::text, claim::text) FROM all_edges;
     """
     result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
     edges = {word: parts for word, *parts in map(json.loads, result.stdout.splitlines())}

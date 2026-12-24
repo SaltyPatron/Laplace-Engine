@@ -307,14 +307,24 @@ int resolve_salience(State *st){
     return 0;
 }
 
-/* An initial capital can make an ordinary reading appear rare. Adjust
- * only the inverse-root posting factor used for its role, and normalize
- * against the prompt's case-adjusted peak so a capitalized framing word
- * cannot crush the content operands that follow it. Preserve exact score,
- * span, loss evidence and full weight for unknowns. */
+/* An initial capital can make an ordinary reading appear rare in both
+ * 1/sqrt(df) and local span_lift. Adjust its salience by df_exact/df_lower
+ * so capitalized framing words cannot crush content operands or ISO-639
+ * homographs, while preserving exact score, span, loss evidence and unknowns. */
 static double occ_case_factor(const State *st, int i){
-    if (st->has_occ_lower[i] && st->df_exact[i] > 0 && st->df[i] > st->df_exact[i])
-        return sqrt(((double)st->df_exact[i] + 1.0) / ((double)st->df[i] + 1.0));
+    if (st->has_occ_lower[i] && st->df_exact[i] > 0 && st->df[i] > st->df_exact[i]) {
+        return ((double)st->df_exact[i] + 1.0) / ((double)st->df[i] + 1.0);
+    }
+    return 1.0;
+}
+
+static double occ_info_fraction(const State *st, int i){
+    if (st->substrate_total > 1 && st->df[i] > 0) {
+        double max_bits = log2((double)st->substrate_total + 1.0);
+        double eff_bits = -log2(((double)st->df[i] + 1.0) / ((double)st->substrate_total + 1.0));
+        if (max_bits > 0.0 && eff_bits > 0.0)
+            return lp_clamp01(eff_bits / max_bits);
+    }
     return 1.0;
 }
 
@@ -329,34 +339,43 @@ static double effective_max_salience(const State *st){
     return m > 0.0 ? m : st->max_salience;
 }
 
-static double role_salience(const State *st, int i){
+static double role_salience_scored(const State *st, int i, double prior_role, double max_weighted){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return 0.0;
-    double max_s = effective_max_salience(st);
-    if (max_s <= 0.0) return 0.0;
-    double rel = (st->salience[i] * occ_case_factor(st, i)) / max_s;
-    /* Substrate-intrinsic self-information floor: a single ultra-rare neighbor
-     * (small df) must not crush another informative entity below anchor weight
-     * via max-relative 1/sqrt(df) normalization alone. Uses case-adjusted df
-     * so sentence-initial framing words keep their low base information. */
-    double info_floor = 0.0;
-    if (st->substrate_total > 1 && st->df[i] > 0) {
-        double max_bits = log2((double)st->substrate_total + 1.0);
-        double eff_bits = -log2(((double)st->df[i] + 1.0) / ((double)st->substrate_total + 1.0));
-        if (max_bits > 0.0 && eff_bits > 0.0) {
-            double f = lp_clamp01(eff_bits / max_bits);
-            /* Calibrated at the geometric midpoint df = sqrt(N) (f = 0.5 -> 0.25):
-             * keeps background/function words (df > sqrt(N)) below anchor weight
-             * while protecting content nouns/proper nouns (df < sqrt(N)) against
-             * cross-language frequency skew beside rarer foreign lemmas. */
-            info_floor = lp_clamp01(2.0 * f * f * f);
-        }
+    double f = occ_info_fraction(st, i);
+    /* Parameter-free substrate-intrinsic self-information floor f^(3/2):
+     * strictly monotone on [0, 1] (0 -> 0, 1 -> 1), keeping low-prior
+     * function words (DET/PRON/AUX/CCONJ) far below salience_floor while
+     * protecting content nouns (including ISO-639 homographs whose total
+     * df includes structural lexicalization tuples) from erasure beside
+     * rarer framing verbs. */
+    double info_floor = (st->substrate_total > 1 && st->df[i] > 0) ? lp_clamp01(f * sqrt(f)) : 0.0;
+    double rel = 0.0;
+    if (max_weighted > 0.0) {
+        double ws = prior_role * st->salience[i] * occ_case_factor(st, i);
+        /* Anchor prompt-relative peak to the occurrence's substrate-intrinsic
+         * self-information fraction f so common function words (DET/PRON) cannot
+         * reach sn = 1.0 when paired with common content nouns or ISO-639 homographs. */
+        rel = lp_clamp01(ws / max_weighted) * f;
     }
     return lp_clamp01(rel > info_floor ? rel : info_floor);
 }
 
+static double role_salience(const State *st, int i){
+    if (st->nsalience <= 0 || st->max_salience <= 0.0) return 0.0;
+    double max_s = effective_max_salience(st);
+    return role_salience_scored(st, i, 1.0, max_s);
+}
+
 static void apply_salience_roles(State *st, const double *best_upos_score){
-    (void)best_upos_score;
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return;
+    double max_w = 0.0;
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i] || st->oov_occ[i]) continue;
+        if (st->df_ready && st->df[i] <= 0) continue;
+        double pr = st->role[i] > 0.0 ? st->role[i] : 0.0;
+        double ws = pr * st->salience[i] * occ_case_factor(st, i);
+        if (ws > max_w) max_w = ws;
+    }
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
         if (st->oov_occ[i]) {
@@ -368,14 +387,22 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
             st->role[i] = 0.0;
             continue;
         }
-        double sn = role_salience(st, i);
+        int has_upos = best_upos_score && best_upos_score[i] > 0.0;
+        double sn = role_salience_scored(st, i, st->role[i], max_w);
         /* The server already combines posting frequency, neighbouring
          * spans and loss contrast in salience. Its information bits come
          * from the same postings, not an independent vote. Preserve the
          * firmware prior assigned by weight_roles for an unresolved tag,
-         * without lifting ultra-common function words above salience via
-         * frequency-blind UPOS confidence. */
+         * and preserve the information-weighted minimum UPOS support shared
+         * by all positively witnessed readings so content words cannot be
+         * erased below anchor weight while high-frequency function words
+         * stay below the floor. */
         st->role[i] = lp_cond_series(st->role[i], sn);
+        if (has_upos && st->role_lower[i] > 0.0) {
+            double f = occ_info_fraction(st, i);
+            double role_floor = lp_cond_series(st->role_lower[i], sqrt(f));
+            if (role_floor > st->role[i]) st->role[i] = role_floor;
+        }
         if (st->role[i] > 0.0) bit_set(st->pool, &st->open, i);
     }
 }
@@ -687,6 +714,7 @@ void contextual_salience_lift(State *st, const Field *fd){
 void state_free(State *st){
     if (!st) return;
     lp_free(st->lang);
+    lp_free(st->source_lang);
     lp_free(st->target_lang);
     lp_free(st->spans);
     lp_vec_free(&st->span_readings);

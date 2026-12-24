@@ -241,6 +241,13 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             int has_pred_occ = (occ >= 0 || bit_count_and(&span_sup, &span_sup) > 0)
                 ? lp_match_prompt_predicate_occ(st, rn.v, rn.n, &pred_sup, &pred_nsup, &eff_pull)
                 : 0;
+            /* A declared schema property assigns a value to a subject; reading
+             * backward from a shared value (e.g. an ISO-639 code homograph like
+             * "cat") across thousands of subjects without the property predicate
+             * in the prompt is metadata spray, never an answer to the value. */
+            if (!has_pred_occ && other == 0 && rn.n == 3 &&
+                lp_property_edge(fw, hw, &rn.v[0], &rel, rn.n, 2, tuple_ids(rn.v, rn.n)) != 0)
+                continue;
             int edge_lat_rel = is_lateral_hop_rel(st, &rel);
             double lat_mul = (edge_lat_rel && !has_pred_occ) ? fw->lambda : 1.0;
             double step_g = lp_cond_series(conf, lp_cond_series(lat_mul, eff_pull)) / (double)rdeg;
@@ -260,9 +267,11 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             x->force = lp_cond_parallel(x->force, step_g);
             x->routes[eff_kind]++;
             int edge_lat = ((rn.n == 2) || edge_lat_rel) && !has_pred_occ;
-            lp_note_onward(x,edge_lat,lp_property_endpoint(fw,hw,keys+s,&rel,rn.n,other,
-                tuple_packed(lp_path_of(h[i].path,(size_t)h[i].path_len))));
-            if (!is_sense_edge || (h[i].matches>0 && h[i].r.rating>LP_GLICKO_RATING))
+            int prop_edge = lp_property_endpoint(fw, hw, rn.v, &rel, rn.n, other,
+                tuple_packed(lp_path_of(h[i].path, (size_t)h[i].path_len)));
+            lp_note_onward(x, edge_lat, prop_edge);
+            if ((!prop_edge || has_pred_occ) &&
+                (!is_sense_edge || (h[i].matches>0 && h[i].r.rating>LP_GLICKO_RATING)))
                 note_tuple_evidence(st, x, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
             if (is_new || first_claim) x->lateral_hop = edge_lat;
             else if (!edge_lat) x->lateral_hop = 0;
@@ -284,7 +293,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                  * navigable. Salience cannot supply the missing occurrence. */
             }
             int direct=!edge_lat && (raw_occ != -2 || recouple_direct);
-            lp_route_positions(st,x,span_sup,&negative,flip_occ,direct);
+            Bits no_neg = {0};
+            const Bits *eff_neg = internal_head(st, &rel) ? &no_neg : &negative;
+            lp_route_positions(st,x,span_sup,eff_neg,flip_occ,direct);
             if (has_pred_occ) {
                 if (flip_occ) {
                     bit_union(st->pool, &x->support, &pred_nsup);
@@ -308,14 +319,16 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 if (hw && lp_highway_bank_of(hw, &rn.v[p], NULL)) continue;
                 Cell *xa = cell(fd, &rn.v[p]);
                 xa->force = lp_cond_parallel(xa->force, arg_g); xa->routes[eff_kind]++;
-                lp_route_positions(st,xa,span_sup,&negative,flip_occ,direct);
+                lp_route_positions(st,xa,span_sup,eff_neg,flip_occ,direct);
                 if (has_pred_occ) {
                     bit_union(st->pool, &xa->support, &pred_sup);
                     if (!edge_lat) bit_union(st->pool, &xa->direct_support, &pred_sup);
                     bit_union(st->pool, &xa->neg_support, &pred_nsup);
                 }
-                lp_note_onward(xa,edge_lat,lp_property_edge(fw,hw,rn.v,&rel,rn.n,(int)p,tuple_ids(rn.v,rn.n)));
-                if (!is_sense_edge || (h[i].matches>0 && h[i].r.rating>LP_GLICKO_RATING))
+                int prop_xa = lp_property_edge(fw, hw, rn.v, &rel, rn.n, (int)p, tuple_ids(rn.v, rn.n));
+                lp_note_onward(xa, edge_lat, prop_xa);
+                if ((!prop_xa || has_pred_occ) &&
+                    (!is_sense_edge || (h[i].matches>0 && h[i].r.rating>LP_GLICKO_RATING)))
                     note_tuple_evidence(st, xa, h[i].entity, keys[s], rel, edge_lat, has_pred_occ, conf, rn.v, rn.n);
                 if (!xa->has_r || conf > lp_confidence(&xa->r, fw->k)) {
                     xa->r = h[i].r; xa->has_r = 1; xa->via = keys[s]; xa->rel = rel; xa->claim_id = h[i].entity;
@@ -749,19 +762,25 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
             for (int vi = 0; vi < ntopv; vi++) vids[vi] = topv[vi].id;
             const lp_highway *vhw = lp_highway_map(NULL);
             const lp_bank *role_bk = lp_program_candidate_roles(st, vhw, vids, ntopv, vmask);
-            if (!require_probes(st,1)) {
-                lp_free(vids); lp_free(vmask); lp_free(topv);
-                lp_idmap_free(voted_paths); lp_idmap_free(vmap); lp_vec_free(&prn);
-                return;
+            /* Every trajectory candidate already comes from >=2 visible physicality
+             * rows (df >= 2) and cannot ground an answer without an attested claim.
+             * Read only entity UPOS masks (B-tree PK lookup, ~0.5ms) here; candidate
+             * posting counts (FW_E_SHARED) are measured lazily in SELECT only on
+             * surviving attested candidates tied on higher election keys. */
+            if (role_bk && !st->witness_scoped) {
+                if (!require_probes(st,1)) {
+                    lp_free(vids); lp_free(vmask); lp_free(topv);
+                    lp_idmap_free(voted_paths); lp_idmap_free(vmap); lp_vec_free(&prn);
+                    return;
+                }
+                double posting_start=now();
+                posting_stats_of(st->pg,vids,ntopv,vmask,NULL,NULL);
+                st->trips++; st->work.db_probes++;
+                st->work.rows_scanned+=(uint64_t)ntopv;
+                if (lp_program_cli_times && st->trace_out)
+                    fprintf(st->trace_out,"[TIME] joint candidate masks=%0.1fms keys=%d\n",
+                            (now()-posting_start)*1000.0,ntopv);
             }
-            LpPostingStats *vsal=lp_alloc((size_t)ntopv*sizeof *vsal);
-            double posting_start=now();
-            posting_stats_of(st->pg,vids,ntopv,role_bk && !st->witness_scoped ? vmask : NULL,NULL,vsal);
-            st->trips++; st->work.db_probes++;
-            st->work.rows_scanned+=(uint64_t)ntopv;
-            if (lp_program_cli_times && st->trace_out)
-                fprintf(st->trace_out,"[TIME] joint candidate statistics=%0.1fms keys=%d\n",
-                        (now()-posting_start)*1000.0,ntopv);
             double mean_fw_role = lp_clamp01(1.0 - fw->lambda);
             if (fw->nrole > 0) {
                 double rsum = 0.0;
@@ -783,18 +802,11 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
                     if (hits == 1) role_w = max_w;
                     else if (hits > 1) role_w = (min_w < mean_fw_role || min_w <= fw->salience_floor) ? min_w : max_w;
                 }
-                double ib=vsal[vi].info_bits;
-                int64_t vdf=vsal[vi].df;
-                /* Role and information already enter the product below. A
-                 * positive contribution survives regardless of other roles
-                 * or the number of observations read in a block. */
-                if (role_w > 0.0 && ib > 0.0 && vdf > 0) {
+                if (role_w > 0.0) {
                     double attn_c = topv[vi].attn / (1.0 + topv[vi].attn);
-                    double ib_c = st->max_info_bits > ib ? lp_clamp01(ib / st->max_info_bits) : 1.0;
-                    topv[vi].score = lp_cond_series(attn_c, lp_cond_series(ib_c, role_w));
+                    topv[vi].score = lp_cond_series(attn_c, role_w);
                 }
             }
-            lp_free(vsal);
             lp_free(vids);
             lp_free(vmask);
             lp_sort(topv,(size_t)ntopv,sizeof *topv,trajectory_order);

@@ -241,7 +241,7 @@ int lp_stage_propose(StepState *ss){
             int proposed = np;
             lp_program_receipt_watch(req, st, fd, "propose", ss->step + 1, NULL, 0, pp, np);
             if (ss->joint) np = lp_program_joint_proposals(st, fd, pp, np, ss->content_mask);
-            if (ss->nemit) np = lp_program_continue_proposals(st, fd, pp, np, ss->content_mask);
+            if (ss->nemit) np = lp_program_continue_proposals(st, fd, pp, np, ss->content_mask, ss->ordered_first >= 0);
             lp_program_receipt_watch(req, st, fd, "ground", ss->step + 1, NULL, 0, pp, np);
             if (req->receipt_out)
                 fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",

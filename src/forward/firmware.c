@@ -251,6 +251,14 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 if (!rc && (!fw.nagreement || fw.nagreement%2))
                     rc = fw_fail(err, err_cap, 2, "%s:%d: agreement requires attribute and value pairs\n", file_path, line);
             }
+        } else if (!strcmp(tok, "role_frame")) {
+            if (in != FW_PULL || !fw.nframe || fw.nrole_frame)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: declare role_frame once after frames under for pull\n", file_path, line);
+            else {
+                rc = names_chk(fw.role_frame, &fw.nrole_frame, FW_NAMES, file_path, line, err, err_cap);
+                if (!rc && (fw.nrole_frame < 5 || ((fw.nrole_frame - 3) % 2)))
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: role_frame requires 3 schema relations plus role/frame pairs\n", file_path, line);
+            }
         } else if (!strcmp(tok, "property")) {
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: property requires for pull\n",file_path,line);
             else {
@@ -275,6 +283,7 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         } else if (!strcmp(tok, "lateral")) rc = names_chk(fw.lateral_relation, &fw.nlateral_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "specialize")) rc = names_chk(fw.specialize_relation, &fw.nspecialize_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "generalize")) rc = names_chk(fw.generalize_relation, &fw.ngeneralize_relation, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "attribute_predicate")) rc = names_chk(fw.attribute_predicate, &fw.nattribute_predicate, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "negate")) rc = names_chk(fw.negate, &fw.nnegate, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "negate_relation")) rc = names_chk(fw.negate_relation, &fw.nnegate_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "scope_stop")) rc = names_chk(fw.scope_stop, &fw.nscope_stop, FW_NAMES, file_path, line, err, err_cap);

@@ -5,14 +5,14 @@
 typedef struct {
     int pos, occ;
     const Strand *arg;
-    lp_id first, last, marker_claim, marker_tag, marker_source;
+    lp_id first, last, marker_claim, marker_tag, marker_source, post_marker;
     double marker_weight;
     int marker_occ;
 } Argument;
 typedef struct {
     lp_id sense, example;
     const Strand *predicate, *sense_link, *lemma;
-    int verb, n, before, passive;
+    int verb, n, before, passive, sov;
     Argument args[FW_CHAIN];
 } Frame;
 typedef lp_vec(Frame) Frames;
@@ -48,6 +48,7 @@ void lp_pf_index_examples(Evidence *e, Clause *clauses, int nc);
 void lp_pf_crosswalks(Evidence *e);
 void lp_pf_index_roles(Evidence *e, Ids *scratch);
 void lp_pf_case_markers(Evidence *e, Frames *patterns, const Clause *cs, int nc);
+void lp_pf_role_frames(Evidence *e, const Clause *cs, int nc);
 void lp_pf_templates(Evidence *e, Frames *out);
 size_t lp_pf_clause_tests(Evidence *e, Clause *c, lp_id *ids);
 int lp_pf_analyze(Evidence *e, Clause *c, int question, const lp_id *ids, const uint8_t *ok);
