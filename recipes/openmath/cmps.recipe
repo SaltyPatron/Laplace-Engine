@@ -7,5 +7,4 @@ thing row id
 content id statement
 relation "mathematical property" statement
 attest row statement
-mark row math_kind proposition
 mark row math_proof openmath_cd
