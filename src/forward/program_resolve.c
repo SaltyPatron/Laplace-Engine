@@ -697,13 +697,14 @@ static double effective_max_salience(const State *st){
 static double role_salience_scored(const State *st, int i, double prior_role, double max_weighted){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return 0.0;
     double f = occ_info_fraction(st, i);
-    /* Parameter-free substrate-intrinsic self-information floor prior_role * f^(3/2):
-     * strictly monotone on [0, 1], keeping low-prior function words (DET/PRON/AUX)
-     * far below salience_floor while protecting content nouns (e.g. df=128K at N=100M,
-     * capital, ISO-639 homographs) from erasure beside rarer neighbours. Active only
+    /* Parameter-free substrate-intrinsic self-information floor f^(3/2):
+     * strictly monotone on [0, 1]. Applied once against prior_role by the caller
+     * (never squared), keeping low-prior function words (DET/PRON/AUX) and high-df
+     * wh-words below salience_floor while protecting informative content nouns and
+     * rare verbs/participles from erasure beside rarer neighbours. Active only
      * on unscoped global statistics where df and substrate_total share one universe. */
     double info_floor = (!st->witness_scoped && st->substrate_total > 1 && st->df[i] > 0)
-        ? lp_clamp01(prior_role * f * sqrt(f)) : 0.0;
+        ? lp_clamp01(f * sqrt(f)) : 0.0;
     double rel = 0.0;
     if (max_weighted > 0.0) {
         double ws = prior_role * st->salience[i] * occ_case_factor(st, i);
@@ -1164,6 +1165,7 @@ void resolve_roles(State *st){
         lp_free(lang_upos_mask);
         lp_free(occ_has_lang);
         free(crats); free(chas);
+        st->roles_resolved = 1;
     }
     lp_free(cids);
     weight_roles(st, mask_score);

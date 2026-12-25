@@ -144,7 +144,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     Ids rn = { 0 };
-    if (kind == R_CLAIM && occ_of && nk > 0) {
+    if (!st->roles_resolved && kind == R_CLAIM && occ_of && nk > 0) {
         int *key_to_occ = lp_alloc(sizeof(int) * (size_t)nk);
         int any_prompt_occ = 0;
         for (int s = 0; s < nk; s++) {
@@ -707,18 +707,55 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
             Cell *x = cell(fd, &path->entity);
             x->layer = 0; x->lateral_hop = 0; x->onward=ROUTE_OPEN; x->segment = 1; x->tier = path->tier;
             size_t plen = prn.n;
+            /* Locate closest occurrence pair (p0, p1) of the two coupled prompt anchors
+             * along this trajectory (preferring prompt order on equal separation) so
+             * inter-anchor gap and order modulate both segment force and trajectory votes. */
+            int p0 = -1, p1 = -1, best_span = INT_MAX, best_ordered = 0;
+            int want_lt = (piv_occ < p_occ);
+            int last_a = -1, last_b = -1;
+            for (size_t k = 0; k < plen; k++) {
+                int hit_a = lp_id_eq(&prn.v[k], &st->occ[piv_occ]) ||
+                            (st->has_occ_lower[piv_occ] && lp_id_eq(&prn.v[k], &st->occ_lower[piv_occ]));
+                int hit_b = lp_id_eq(&prn.v[k], &st->occ[p_occ]) ||
+                            (st->has_occ_lower[p_occ] && lp_id_eq(&prn.v[k], &st->occ_lower[p_occ]));
+                if (hit_a) {
+                    last_a = (int)k;
+                    if (last_b >= 0) {
+                        int d = last_a - last_b;
+                        int ord = !want_lt;
+                        if (d < best_span || (d == best_span && ord && !best_ordered)) {
+                            best_span = d; best_ordered = ord; p0 = last_a; p1 = last_b;
+                        }
+                    }
+                }
+                if (hit_b) {
+                    last_b = (int)k;
+                    if (last_a >= 0) {
+                        int d = last_b - last_a;
+                        int ord = want_lt;
+                        if (d < best_span || (d == best_span && ord && !best_ordered)) {
+                            best_span = d; best_ordered = ord; p0 = last_a; p1 = last_b;
+                        }
+                    }
+                }
+            }
+            double geom_align = 1.0;
+            if (p0 >= 0 && p1 >= 0) {
+                int span_dist = abs(p1 - p0);
+                int prompt_dist = abs(p_occ - piv_occ);
+                if (prompt_dist < 1) prompt_dist = 1;
+                int excess = span_dist > prompt_dist ? (span_dist - prompt_dist) : 0;
+                double gap_factor = 1.0 / (1.0 + (double)excess * fw->lambda);
+                double order_factor = best_ordered ? 1.0 : (1.0 - fw->lambda);
+                geom_align = lp_cond_series(gap_factor, order_factor);
+            }
             double dens = lp_clamp01(2.0 / (double)(plen >= 2 ? plen : 2));
             double pair_pull = lp_cond_parallel(st->role[piv_occ], st->role[p_occ]);
-            x->force = lp_cond_parallel(x->force, lp_cond_series(dens, pair_pull));
+            x->force = lp_cond_parallel(x->force, lp_cond_series(lp_cond_series(dens, geom_align), pair_pull));
             x->routes[R_CONTAIN]++;
             bit_set(st->pool, &x->support, piv_occ); bit_set(st->pool, &x->support, p_occ);
             bit_set(st->pool, &x->direct_support, piv_occ); bit_set(st->pool, &x->direct_support, p_occ);
             if (plen >= 3 && lp_idmap_find(voted_paths,&path->entity)<0) {
-                int p0 = -1, p1 = -1;
-                for (size_t k = 0; k < plen && (p0<0 || p1<0); k++) {
-                    if (p0 < 0 && lp_id_eq(&prn.v[k], &st->occ[piv_occ])) p0 = (int)k;
-                    if (p1 < 0 && lp_id_eq(&prn.v[k], &st->occ[p_occ])) p1 = (int)k;
-                }
                 if (p0 >= 0 && p1 >= 0) {
                     /* The same path may be returned for multiple anchor pairs. */
                     lp_idmap_put(voted_paths, &path->entity, NULL);
@@ -753,7 +790,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
                         if (tv->last_r != vote_seq) {
                             tv->last_r = vote_seq;
                             tv->count++;
-                            tv->attn += dens / (1.0 + (double)gap);
+                            tv->attn += (dens * geom_align) / (1.0 + (double)gap);
                             if (traj_w > tv->best_sup_w) {
                                 tv->best_sup_w = traj_w;
                                 tv->sup = traj_sup;

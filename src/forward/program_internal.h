@@ -196,6 +196,7 @@ typedef struct {
     int8_t *polarity;
     lp_id *role_read, *role_claim; double *role_confidence;
     double *role_lower, *role_tied;
+    int roles_resolved;
     Ids disc;
     size_t stored_start, stored_count;
     uint8_t *stored_assistant;

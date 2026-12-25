@@ -1560,7 +1560,9 @@ resolve_answer:
                                   .shape=INFINITY, .conf=ans.weakest, .force=ans.strength };
             for (int k=0;k<n;k++) {
                 int end=k+1<n?offsets[k+1]:total;
-                int in_event=(cs[k].predicate==ans.premise.verb || cs[k].predicate==ans.query.verb);
+                int in_event=(cs[k].predicate==ans.premise.verb || cs[k].predicate==ans.query.verb ||
+                              (ans.premise.verb>=offsets[k] && ans.premise.verb<end) ||
+                              (ans.query.verb>=offsets[k] && ans.query.verb<end));
                 int in_ant=(!in_event && ans.answer>=offsets[k] && ans.answer<end);
                 int in_checked_premise=0;
                 if (!in_event && !in_ant && cs[k].predicate>=0) {

@@ -1789,16 +1789,21 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 if (tc) bit_union(st->pool, &found_occ, &tc->support);
             }
             char *tx = reader_text(st->rd, &text_ids[i], 256);
+            int *occ_pos = NULL;
             if (tx && *tx) {
+                occ_pos = lp_alloc((size_t)(st->nocc > 0 ? st->nocc : 1) * sizeof *occ_pos);
+                for (int oi = 0; oi < st->nocc; oi++) occ_pos[oi] = -1;
                 PromptSegments gparts = {0}; PromptParents gnodes = {0}; Ref groot = {0};
                 if (lp_program_text_parts(st->c, (const uint8_t *)tx, strlen(tx), 0, &groot, &gparts, &gnodes)) {
+                    int tok_ord = 0;
                     for (size_t p = 0; p < gparts.n; p++) {
                         if (gparts.v[p].tier == 0) continue;
+                        Bits seg_hit = {0};
                         const Bits *occ_hit = lp_idmap_lookup(st->occurrence_keys, &gparts.v[p].id);
-                        if (occ_hit) bit_union(st->pool, &found_occ, occ_hit);
+                        if (occ_hit) bit_union(st->pool, &seg_hit, occ_hit);
                         if (st->forms) {
                             const Bits *f_hit = lp_idmap_lookup(st->forms, &gparts.v[p].id);
-                            if (f_hit) bit_union(st->pool, &found_occ, f_hit);
+                            if (f_hit) bit_union(st->pool, &seg_hit, f_hit);
                         }
                         /* Also match lowercase surface form and pre-apostrophe stem
                          * (e.g. "women's" -> "women") against prompt occurrence_keys. */
@@ -1816,27 +1821,72 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                             if (nl > 0) {
                                 lp_id lid = lp_text_decompose(st->c, low, nl, NULL, NULL).id;
                                 const Bits *lhit = lp_idmap_lookup(st->occurrence_keys, &lid);
-                                if (lhit) bit_union(st->pool, &found_occ, lhit);
+                                if (lhit) bit_union(st->pool, &seg_hit, lhit);
                                 if (st->forms) {
                                     const Bits *flh = lp_idmap_lookup(st->forms, &lid);
-                                    if (flh) bit_union(st->pool, &found_occ, flh);
+                                    if (flh) bit_union(st->pool, &seg_hit, flh);
                                 }
                             }
                             if (stem_nl > 0) {
                                 lp_id sid = lp_text_decompose(st->c, low, stem_nl, NULL, NULL).id;
                                 const Bits *shit = lp_idmap_lookup(st->occurrence_keys, &sid);
-                                if (shit) bit_union(st->pool, &found_occ, shit);
+                                if (shit) bit_union(st->pool, &seg_hit, shit);
                                 if (st->forms) {
                                     const Bits *fsh = lp_idmap_lookup(st->forms, &sid);
-                                    if (fsh) bit_union(st->pool, &found_occ, fsh);
+                                    if (fsh) bit_union(st->pool, &seg_hit, fsh);
                                 }
                             }
                         }
+                        if (bit_any(&seg_hit)) {
+                            bit_union(st->pool, &found_occ, &seg_hit);
+                            for (int w = 0; w < position_words(st); w++) {
+                                for (uint64_t live = bit_word(&seg_hit, w); live; live &= live - 1) {
+                                    int oi = 64 * w + __builtin_ctzll(live);
+                                    if (oi < st->nocc && occ_pos[oi] < 0) occ_pos[oi] = tok_ord;
+                                }
+                            }
+                        }
+                        tok_ord++;
                     }
                 }
                 lp_vec_free(&gnodes); lp_vec_free(&gparts);
             }
             free(tx);
+
+            /* Measure order concordance and excess gap across anchors matched inside
+             * the description trajectory (continuous Plane-2 alignment using fw->lambda;
+             * exact ordered adjacent phrases keep 1.0 while gapped or reversed matches
+             * attenuate smoothly without hard-rejecting valid paraphrases). */
+            double seq_align = 1.0;
+            if (occ_pos) {
+                int mocc[32], nm = 0;
+                for (int oi = 0; oi < st->nocc && nm < 32; oi++) {
+                    if (occ_pos[oi] >= 0 && bit_test(&LAYER_ANCHORS, oi)) mocc[nm++] = oi;
+                }
+                if (nm >= 2) {
+                    int ordered_pairs = 0, total_pairs = 0;
+                    double excess_sum = 0.0;
+                    for (int a = 0; a < nm; a++) {
+                        for (int b = a + 1; b < nm; b++) {
+                            total_pairs++;
+                            if (occ_pos[mocc[a]] < occ_pos[mocc[b]]) ordered_pairs++;
+                        }
+                        if (a + 1 < nm) {
+                            int g_dist = abs(occ_pos[mocc[a + 1]] - occ_pos[mocc[a]]);
+                            int p_words = 0;
+                            for (int q = mocc[a] + 1; q <= mocc[a + 1]; q++) if (st->composed[q]) p_words++;
+                            if (p_words < 1) p_words = 1;
+                            if (g_dist > p_words) excess_sum += (double)(g_dist - p_words);
+                        }
+                    }
+                    double mean_excess = excess_sum / (double)(nm - 1);
+                    double gap_factor = 1.0 / (1.0 + mean_excess * st->fw->lambda);
+                    double inv_frac = total_pairs > 0 ? (double)(total_pairs - ordered_pairs) / (double)total_pairs : 0.0;
+                    double order_factor = 1.0 - inv_frac * st->fw->lambda;
+                    seq_align = lp_cond_series(gap_factor, order_factor);
+                }
+                lp_free(occ_pos);
+            }
 
             bit_intersect(st->pool, &found_occ, &LAYER_ANCHORS);
             bit_clear(st->pool, &found_occ, &gj->src_sup);
@@ -1849,7 +1899,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
 
             Cell *xc = cell_find(fd, &gj->src);
             if (!xc) continue;
-            double jconf = lp_cond_series(gj->src_conf, gj->edge_conf);
+            double jconf = lp_cond_series(lp_cond_series(gj->src_conf, gj->edge_conf), seq_align);
             if (gj->is_cili) {
                 int prev_lc = bit_count_and(&xc->lexical_support, &LAYER_ANCHORS);
                 if (new_cov > prev_lc || (new_cov == prev_lc && jconf > xc->lexical_conf)) {
