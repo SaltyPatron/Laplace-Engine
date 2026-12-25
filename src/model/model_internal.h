@@ -52,6 +52,81 @@ typedef struct {
     double r_eff;
 } TwoSidedCal;
 
+typedef struct {
+    lp_id  pred_id;
+    char   label[64];
+    char  *full_text;
+    size_t full_len;
+    size_t total_pairs;
+    int    text_exact;
+} ModelPredInfo;
+
+typedef struct {
+    uint32_t r;
+    uint32_t c;
+    uint32_t pred_idx;
+} ModelPairEdge;
+
+typedef enum {
+    LP_HEAD_UNBOUND      = 0,
+    LP_HEAD_ALIGNED      = 1,
+    LP_HEAD_STRUCTURAL   = 2,
+    LP_HEAD_PRUNED_FORM  = 3,
+    LP_HEAD_PRUNED_SINK  = 4,
+    LP_HEAD_PRUNED_NOISE = 5
+} ModelHeadStatus;
+
+typedef struct {
+    int             layer;
+    int             head;
+    char            plane[16];
+    double          r_eff;
+    float           z_pos;
+    size_t          raw_pos;
+    size_t          raw_neg;
+    size_t          emitted_claims;
+    size_t          emitted_trajs;
+    double          form_frac;
+    double          sink_share;
+    double          overall_lift;
+    double          best_lift;
+    size_t          best_hits;
+    int             best_pred_idx;
+    char            best_rel[64];
+    ModelHeadStatus status;
+} ModelHeadReport;
+
+typedef struct {
+    int              enabled;
+    size_t           n_vocab_raw;
+    size_t           n_text_raw;
+    size_t           n_active;
+    uint32_t        *active_to_raw;
+    uint64_t        *active_mask;
+    double          *active_coords4;
+    uint8_t         *in_probe;
+    size_t           n_probe;
+    ModelPredInfo   *preds;
+    size_t           n_preds;
+    ModelPairEdge   *edges;
+    size_t           n_edges;
+    size_t           n_unique_pairs;
+    ModelHeadReport *reports;
+    size_t           n_reports;
+    size_t           cap_reports;
+} ModelCal;
+
+/* model_calibrate.c */
+int              lp_model_cal_init(ModelCal *mc, const char *conninfo, const Tok *V, size_t NV,
+                                   lp_text *tx, int require_db);
+void             lp_model_cal_free(ModelCal *mc);
+ModelHeadReport *lp_model_cal_evaluate(ModelCal *mc, const char *plane, int layer, int head,
+                                       const lp_rowsig_hit *pos, size_t npos,
+                                       const lp_rowsig_hit *neg, size_t nneg,
+                                       const TwoSidedCal *cal);
+void             lp_model_cal_print_matrix(const ModelCal *mc, size_t layer_flow_trajs);
+const char      *lp_model_head_status_name(ModelHeadStatus st);
+
 /* model_ckpt.c */
 char   *lp_model_slurp(const char *path, size_t *len);
 int     lp_model_ckpt_open_checked(const char *path, Ckpt *out);

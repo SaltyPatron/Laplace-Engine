@@ -174,6 +174,7 @@ typedef struct {
 } Source;
 int     recipes_load(const char *dir, Recipe **out);
 int     recipes_load_declarations(const char *dir, Recipe **out);
+const Recipe *recipe_load_declaration(const char *dir, const char *name);
 const char *recipes_directory(void);                /* selected estate, including an explicit -r */
 int     recipes_catalog(const char *dir, FILE *out, int json);
 int     recipes_categories(const char *dir, FILE *out);

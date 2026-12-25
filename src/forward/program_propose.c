@@ -75,6 +75,10 @@ int lp_stage_propose(StepState *ss){
         for (int i = 0; i < nn; i++) {
             if (!lp_program_is_realizable_id(st, hw, &nx[i].id)) continue;
             if (lp_idmap_find(ss->skipped, &nx[i].id) >= 0) continue;
+            int recent_dup = 0;
+            for (int k = ss->nemit > 4 ? ss->nemit - 4 : 0; k < ss->nemit && !recent_dup; k++)
+                recent_dup = lp_id_eq(&st->emitted.v[k], &nx[i].id);
+            if (recent_dup) continue;
             lp_idmap_put(proposed_ids, &nx[i].id, NULL);
             Prop p; memset(&p, 0, sizeof p);
             p.id = nx[i].id; p.kind = P_FOLLOW; p.cont = nx[i].len; p.times = nx[i].times; p.occ = -1; p.shape = INFINITY; p.path_cost = INFINITY;

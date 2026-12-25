@@ -598,10 +598,10 @@ static void recipe_dependencies(Recipe *recipes,size_t count){
     }
     free(offsets);free(components);free(heads);free(next);lp_vec_free(&children);
 }
-static Recipe *recipes_decl; static int nrecipes_decl;
+static Recipe *recipes_decl; static int nrecipes_decl; static char recipes_decl_dir[4096];
 static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
     if (recipes_now) { *out = recipes_now; return nrecipes_now; }
-    if (metadata == 2 && recipes_decl) { *out = recipes_decl; return nrecipes_decl; }
+    if (metadata == 2 && recipes_decl && !strcmp(recipes_decl_dir, dir)) { *out = recipes_decl; return nrecipes_decl; }
     metadata_root = dir;
     Source *saved_sources = NULL; int saved_nsources = 0;
     if (metadata == 2) { saved_sources = sources; saved_nsources = nsources; sources = NULL; nsources = 0; }
@@ -709,7 +709,7 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
     if (metadata == 2) {
         for (int i=0;i<nsources;i++) source_free_errata(&sources[i]);
         free(sources); sources = saved_sources; nsources = saved_nsources;
-        recipes_decl = r; nrecipes_decl = n;
+        recipes_decl = r; nrecipes_decl = n; snprintf(recipes_decl_dir, sizeof recipes_decl_dir, "%s", dir);
         *out = r; return n;
     }
     recipes_now = r; nrecipes_now = n; snprintf(order_dir, sizeof order_dir, "%s", dir); sources_order();
@@ -717,6 +717,175 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
 }
 int recipes_load(const char *dir, Recipe **out){ return recipes_load_mode(dir, out, 0); }
 int recipes_load_declarations(const char *dir, Recipe **out){ return recipes_load_mode(dir, out, 2); }
+
+static pthread_mutex_t decl_mu = PTHREAD_MUTEX_INITIALIZER;
+static char decl_index_dir[4096];
+static lp_strmap *decl_files;
+static lp_strmap *decl_cache;
+
+static void decl_read_name(const char *path, const char *filename, char *out, size_t cap){
+    out[0] = 0;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char line[4096];
+        while (fgets(line, sizeof line, f)) {
+            comment_off(line);
+            char *tok = strtok(line, " \t\r\n");
+            if (!tok) continue;
+            if (!strcmp(tok, "name")) {
+                tok = strtok(NULL, " \t\r\n");
+                if (tok) snprintf(out, cap, "%s", tok);
+                break;
+            }
+        }
+        fclose(f);
+    }
+    if (!out[0]) {
+        size_t l = strlen(filename);
+        size_t stem = l > 7 ? l - 7 : l;
+        if (stem >= cap) stem = cap - 1;
+        memcpy(out, filename, stem);
+        out[stem] = 0;
+    }
+}
+
+static void decl_index_in(const char *dir, int in_source, lp_strmap *files){
+    os_list ls; if (os_list_dir(dir, &ls)) return;
+    char **names = ls.item; int nn = (int)ls.n;
+    lp_sort(names, (size_t)nn, sizeof(char *), by_name);
+    for (int i = 0; i < nn; i++) {
+        size_t l = strlen(names[i]); char p[2048]; snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+        if (l >= 8 && !strcmp(names[i] + l - 7, ".recipe")) {
+            char rname[64];
+            decl_read_name(p, names[i], rname, sizeof rname);
+            if (rname[0]) {
+                bool fresh = false;
+                char **slot = lp_strmap_get(files, rname, strlen(rname), &fresh);
+                if (fresh) *slot = strdup(p);
+            }
+        } else if (!in_source && names[i][0] != '.') {
+            char sp[2100]; snprintf(sp, sizeof sp, "%s/source", p);
+            if (os_exists(sp)) decl_index_in(p, 1, files);
+        }
+        free(names[i]);
+    }
+    free(names);
+}
+
+static const Recipe *decl_resolve_locked(const char *dir, const char *name, int depth){
+    if (!name || !*name || depth >= 32) return NULL;
+    Recipe **cached = lp_strmap_lookup(decl_cache, name, strlen(name));
+    if (cached) return (*cached && !(*cached)->broken) ? *cached : NULL;
+    char **pathp = lp_strmap_lookup(decl_files, name, strlen(name));
+    if (!pathp || !*pathp) return NULL;
+    const char *path = *pathp;
+
+    Recipe *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    RecipeOverlay ov; memset(&ov, 0, sizeof ov); ov.parent = -1;
+    const char *prev_root = metadata_root;
+    metadata_root = dir;
+    int ok = recipe_file_has_like(path) ? recipe_parse_overlay(path, r, &ov, 2) : recipe_parse(path, r, 2);
+    snprintf(r->file, sizeof r->file, "%s", path);
+    if (!ok) {
+        r->broken = 1; r->like[0] = 0;
+    } else if (r->like[0]) {
+        const char *chain_paths[32]; int cdepth = 0;
+        chain_paths[cdepth++] = path;
+        char cur_like[64]; snprintf(cur_like, sizeof cur_like, "%s", r->like);
+        const Recipe *parent = NULL;
+        if (!ov.has_body) {
+            parent = decl_resolve_locked(dir, cur_like, depth + 1);
+            if (!parent) { r->broken = 1; r->like[0] = 0; }
+            else {
+                Recipe me = *r;
+                *r = *parent;
+                snprintf(r->file, sizeof r->file, "%s", me.file);
+                snprintf(r->name, sizeof r->name, "%s", me.name);
+                r->like[0] = 0;
+            }
+        } else {
+            int chain_ok = 1;
+            while (cur_like[0]) {
+                if (cdepth >= 32) { chain_ok = 0; break; }
+                char **pp = lp_strmap_lookup(decl_files, cur_like, strlen(cur_like));
+                if (!pp || !*pp) { chain_ok = 0; break; }
+                for (int k = 0; k < cdepth; k++) if (!strcmp(chain_paths[k], *pp)) { chain_ok = 0; break; }
+                if (!chain_ok) break;
+                chain_paths[cdepth++] = *pp;
+                Recipe tmp; RecipeOverlay tov; memset(&tov, 0, sizeof tov); tov.parent = -1;
+                if (recipe_file_has_like(*pp)) {
+                    if (!recipe_parse_overlay(*pp, &tmp, &tov, 2)) { chain_ok = 0; break; }
+                    snprintf(cur_like, sizeof cur_like, "%s", tmp.like);
+                } else {
+                    cur_like[0] = 0;
+                }
+            }
+            if (!chain_ok) {
+                r->broken = 1; r->like[0] = 0;
+            } else {
+                Recipe me = *r;
+                Recipe built; memset(&built, 0, sizeof built);
+                blake3_hasher program; blake3_hasher_init(&program); built.program_state = &program;
+                int bok = 1;
+                for (int d = cdepth - 1; d >= 0 && bok; d--)
+                    bok = recipe_apply_file(chain_paths[d], &built, 2, d < cdepth - 1);
+                blake3_hasher_finalize(&program, built.program_hash, sizeof built.program_hash); built.program_state = NULL;
+                built.like[0] = 0;
+                if (bok) bok = recipe_finalize(me.file, &built, 2);
+                snprintf(built.file, sizeof built.file, "%s", me.file);
+                snprintf(built.name, sizeof built.name, "%s", me.name);
+                if (!bok) { built.broken = 1; built.curated = 0; built.lang = NULL; }
+                *r = built;
+            }
+        }
+    }
+    metadata_root = prev_root;
+    bool fresh = false;
+    Recipe **slot = lp_strmap_get(decl_cache, name, strlen(name), &fresh);
+    *slot = r;
+    return r->broken ? NULL : r;
+}
+
+const Recipe *recipe_load_declaration(const char *dir, const char *name){
+    if (!dir || !*dir || !name || !*name) return NULL;
+    pthread_mutex_lock(&decl_mu);
+    if (recipes_now && !strcmp(order_dir, dir)) {
+        for (int i = 0; i < nrecipes_now; i++)
+            if (!recipes_now[i].broken && !strcmp(recipes_now[i].name, name)) {
+                pthread_mutex_unlock(&decl_mu);
+                return &recipes_now[i];
+            }
+        pthread_mutex_unlock(&decl_mu);
+        return NULL;
+    }
+    if (recipes_decl && !strcmp(recipes_decl_dir, dir)) {
+        for (int i = 0; i < nrecipes_decl; i++)
+            if (!recipes_decl[i].broken && !strcmp(recipes_decl[i].name, name)) {
+                pthread_mutex_unlock(&decl_mu);
+                return &recipes_decl[i];
+            }
+        pthread_mutex_unlock(&decl_mu);
+        return NULL;
+    }
+    if (!decl_files || strcmp(decl_index_dir, dir)) {
+        if (decl_files) {
+            for (size_t i = 0; i < lp_strmap_count(decl_files); i++) free(*(char **)lp_strmap_at(decl_files, i));
+            lp_strmap_free(decl_files);
+        }
+        if (decl_cache) {
+            for (size_t i = 0; i < lp_strmap_count(decl_cache); i++) free(*(Recipe **)lp_strmap_at(decl_cache, i));
+            lp_strmap_free(decl_cache);
+        }
+        decl_files = lp_strmap_sized(sizeof(char *));
+        decl_cache = lp_strmap_sized(sizeof(Recipe *));
+        snprintf(decl_index_dir, sizeof decl_index_dir, "%s", dir);
+        decl_index_in(dir, 0, decl_files);
+    }
+    const Recipe *res = decl_resolve_locked(dir, name, 0);
+    pthread_mutex_unlock(&decl_mu);
+    return res;
+}
 static void catalog_strings(FILE *out, const char *base, size_t stride, int n){
     fputc('[', out); for (int i = 0; i < n; i++) { if (i) fputc(',', out); lp_fput_json(out, base + stride * (size_t)i); } fputc(']', out);
 }

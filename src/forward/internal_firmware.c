@@ -120,8 +120,13 @@ FrameProjection lp_internal_prepare(const InternalFirmware *image,State *st,cons
         if (op==LP_OP_RESOLVE) {
             enabled(image,pc,!envelope_hit(st),0,req->receipt_out);
         } else if (op==LP_OP_APPLY) {
-            if (enabled(image,pc,!envelope_hit(st),0,req->receipt_out))
-                return lp_program_apply(image,st,req);
+            if (enabled(image,pc,!envelope_hit(st),0,req->receipt_out)) {
+                FrameProjection ap = lp_program_apply(image,st,req);
+                if (ap.active) return ap;
+                FrameProjection sf = lp_program_self_identity(st,req);
+                if (sf.active) return sf;
+                return ap;
+            }
         } else break;
     }
     return (FrameProjection){.ordinal=-1};
@@ -146,6 +151,8 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
                 v->projection=lp_program_observation(st,rows,n,req->receipt_out);
             if (!v->projection.active)
                 v->projection=lp_program_frames(st,v->history,st->stored_count!=0,req->receipt_out);
+            if (!v->projection.active)
+                v->projection=lp_program_epistemic(st,req,fd);
             break;
         case LP_OP_REPLY:
             replied=1;

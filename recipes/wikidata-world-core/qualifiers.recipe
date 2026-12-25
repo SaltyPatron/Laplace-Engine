@@ -1,0 +1,3 @@
+name wikidata-world-core-qualifiers
+match qualifiers.tsv
+like wikidata-qualifiers

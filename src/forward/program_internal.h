@@ -16,11 +16,13 @@
 #include "occurrences.h"
 
 /* Canonical frozen UPOS bank slot indices from Laplace-Native/manifest/slots/upos.tsv */
+#define LP_UPOS_SLOT_ADJ   0u
 #define LP_UPOS_SLOT_ADP   1u
 #define LP_UPOS_SLOT_ADV   2u
 #define LP_UPOS_SLOT_AUX   3u
 #define LP_UPOS_SLOT_CCONJ 4u
 #define LP_UPOS_SLOT_DET   5u
+#define LP_UPOS_SLOT_INTJ  6u
 #define LP_UPOS_SLOT_NOUN  7u
 #define LP_UPOS_SLOT_PART  9u
 #define LP_UPOS_SLOT_PRON  10u
@@ -228,6 +230,7 @@ typedef struct {
     /* Canonical parents retain their own nesting and half-open segment ranges. */
     PromptParents parents;
     struct { lp_id id; Bits support, native_starts; int start, length, flat; } *spans;
+    lp_idmap *span_present;
     lp_vec(Bits) span_readings;
     size_t span_cap; int nspans;
     FILE *trace_out;
@@ -892,6 +895,8 @@ void lp_program_history_free(struct LpHistoryIndex *);
 struct FrameInput;
 FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE *);
 FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
+FrameProjection lp_program_self_identity(State *, const LpForwardRequest *);
+FrameProjection lp_program_epistemic(State *, const LpForwardRequest *, const Field *);
 FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, FILE *);
 void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
 
@@ -978,6 +983,7 @@ void lp_layer_sort_cells(const State *st, const Field *fd, const Cell **sorted);
 lp_idmap *lp_layer_predicate_ends(State *,const lp_idmap *,const int *,const Hold *,int);
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *heads_out, const Bits *target_occ);
+int lp_program_label_bridge(State *st, Field *fd, const lp_highway *hw, const Bits *target_occ);
 void heads_say(State *st, lp_idmap *hm, const char *label);
 void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
 void lp_program_walk(State *st, int from, int to);

@@ -328,7 +328,7 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
                 if (st->role[w*64+__builtin_ctzll(live)]>0.0) { active=1; break; }
         if (!active) continue;
         int64_t k=lp_idmap_find(keys,lp_idmap_key(st->occurrence_keys,i));
-        if (k<0 || hub[2*k]) return NULL;
+        if (k<0 || hub[2*k]==1) return NULL;
     }
     lp_idmap *ends=lp_idmap_sized(sizeof(size_t)),*seen=lp_idmap_new();
     for (int i=0;i<n;i++){
@@ -367,16 +367,18 @@ static int operand_read(const State *st,const Cell *x){
     if ((st->fw->nspecialize_relation || st->fw->ngeneralize_relation) &&
         x->gen_conf>0.0 && bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2)
         return GEN_ENDPOINTS;
-    /* Shared support nominates a possible description. It cannot bind the
-     * same positions to every unrelated neighbour of that description. */
-    return st->fw->nactivity && bit_count_and(&x->direct_support,&LAYER_ANCHORS)>=2
+    /* Shared support on a non-claim text segment nominates a possible description
+     * (object of [concept, definition, description]). Single-word claim neighbours
+     * (segment == 0) cannot be gloss descriptions and would otherwise drag tier-1
+     * hubs into the endpoint scan. */
+    return (st->fw->nactivity || st->fw->nresponse_predicate) && x->segment && bit_count_and(&x->direct_support,&LAYER_ANCHORS)>=2
         ? DESCRIPTION_ENDPOINTS : PREDICATE_ENDPOINTS;
 }
 
 /* Scatter fresh reads back to their original force order. A predicate
  * posting may be owned by multiple occurrences, but each endpoint gets
  * the claim once. Recheck the same path filters in project_endpoints. */
-static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *partial,int matches){
+static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n,const int *partial,int matches){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
     int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
     lp_id *gfetch=lp_alloc((size_t)n*sizeof *gfetch);
@@ -407,16 +409,39 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
         hit.src=slot[hit.src];
         wave.rows[kept++]=hit;
     }
-    lp_free(slot);
-    wave.n=kept;
     EndpointRows gen_out={0};
     if (ng>0) gen_out=read_generalize_out(st,gfetch,ng);
     lp_free(gfetch);
-    size_t extra=reuse + (size_t)gen_out.n;
-    if (!extra && !described) { lp_free(gslot); return wave; }
+    EndpointRows resp_out={0};
+    int resp_lim = 0;
+    int *rslot = NULL;
+    if (nd>0 && st->fw->nresponse_predicate>0 && !envelope_hit(st)) {
+        /* Only probe response_predicate on text segments covering all open LAYER_ANCHORS
+         * (capped at top-16), avoiding wasted probes on partial 2-word snippets. */
+        int need_all = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
+        lp_id *rkeys = lp_alloc((size_t)(nd < 16 ? nd : 16) * sizeof *rkeys);
+        rslot = lp_alloc((size_t)(nd < 16 ? nd : 16) * sizeof *rslot);
+        for (int i = 0; i < nd && resp_lim < 16; i++) {
+            int pos = n - nd + i;
+            int si = slot[pos];
+            const Cell *cx = cell_find(fd, &keys[si]);
+            if (cx && bit_count_and(&cx->direct_support, &LAYER_ANCHORS) >= need_all) {
+                rkeys[resp_lim] = keys[si];
+                rslot[resp_lim] = si;
+                resp_lim++;
+            }
+        }
+        if (resp_lim > 0)
+            resp_out = read_filtered_endpoints(st, rkeys, resp_lim, st->fw->id.response_rel, st->fw->nresponse_predicate);
+        lp_free(rkeys);
+    }
+    lp_free(slot);
+    size_t extra=reuse + (size_t)gen_out.n + (size_t)resp_out.n;
+    if (!extra && !described) { lp_free(gslot); lp_free(rslot); return wave; }
     if (extra>(size_t)(INT_MAX-wave.n)) {
-        lp_free(gslot);
+        lp_free(gslot); lp_free(rslot);
         release_endpoint_rows(&gen_out);
+        release_endpoint_rows(&resp_out);
         st->path_error=1;
         return wave;
     }
@@ -426,9 +451,21 @@ static EndpointRows layer_rows(State *st,const lp_id *keys,int n,const int *part
         hit.src=gslot[hit.src];
         wave.rows[wave.n++]=hit;
     }
-    wave.owner2=gen_out.owner; gen_out.owner=NULL;
+    for (int r=0;r<resp_out.n;r++) {
+        Hold hit=resp_out.rows[r];
+        if (hit.src >= 0 && hit.src < resp_lim) {
+            hit.src = rslot[hit.src];
+            wave.rows[wave.n++] = hit;
+        }
+    }
+    if (gen_out.owner) { wave.owner2 = gen_out.owner; gen_out.owner = NULL; }
+    if (resp_out.owner) {
+        if (!wave.owner2) { wave.owner2 = resp_out.owner; resp_out.owner = NULL; }
+        else { wave.owner3 = resp_out.owner; resp_out.owner = NULL; }
+    }
     release_endpoint_rows(&gen_out);
-    lp_free(gslot);
+    release_endpoint_rows(&resp_out);
+    lp_free(gslot); lp_free(rslot);
     for (int i=0;i<n;i++) if (partial[2*i] && partial[2*i]!=GEN_ENDPOINTS) {
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
         for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) {
@@ -589,7 +626,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         st->trips += rt; st->work.db_probes += rt;
     }
     lp_vec_free(&ev_bridges);
-    EndpointRows wave=layer_rows(st,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
+    EndpointRows wave=layer_rows(st,fd,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -637,6 +674,19 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     size_t gloss_cap=0;
     int ngloss_ord = 0;
     int fresh_n = 0;
+    /* Per-hop typed-head cohesion set: on round >= 2, track the non-internal
+     * relation heads already carrying grounded anchor support into this round
+     * so stray unrelated relation spray attenuates smoothly by fw->lambda while
+     * active typed heads, prompt predicates, and firmware reading/taxonomic
+     * relations preserve full multi-hop cohesion. */
+    lp_idmap *carried_heads = (round >= 2) ? lp_idmap_new() : NULL;
+    if (carried_heads) {
+        for (int i = 0; i < m; i++) {
+            if (chas_r[i] && !lat[i] && !lp_id_eq(&crels[i], &(lp_id){{0}}) &&
+                !internal_head(st, &crels[i]))
+                lp_idmap_put(carried_heads, &crels[i], NULL);
+        }
+    }
     for (int r = 0; r < nh; r++) {
         int s = h[r].src;
         if (!batch.rows[r].n) continue;
@@ -692,6 +742,19 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             continue;
         double sw = batch.rows[r].weight;
         double conf = lp_cond_series(lp_cond_series(edge_c, sw), lp_cond_series(lat_mul, src_fo)) / (double)rdeg;
+        if (carried_heads && !has_pred_occ && !is_gloss_rel(st, &rel) && !is_lexical_sense_rel(st, &rel) &&
+            !is_attribute_predicate_rel(st, &rel) && !is_specialize_rel(st, &rel) && !is_generalize_rel(st, &rel) &&
+            lp_idmap_find(carried_heads, &rel) < 0) {
+            const Cell *peek_x = cell_find(fd, &rn.to);
+            int merges_multi = peek_x && (bit_count_and(&peek_x->support, &LAYER_ANCHORS) >= 2 ||
+                                          (bit_count_and(&peek_x->support, &LAYER_ANCHORS) > 0 &&
+                                           bit_count_and(&sup[s], &LAYER_ANCHORS) > 0 &&
+                                           bit_count_and(&peek_x->support, &sup[s]) == 0));
+            if (!merges_multi) {
+                conf = lp_cond_series(conf, fw->lambda);
+                step_c = lp_cond_series(step_c, fw->lambda);
+            }
+        }
         int is_spec_edge = (can_spec && rn.n == 3 && !flip && h[r].matches > 0 &&
                             h[r].r.rating > LP_GLICKO_RATING && sw > 0 &&
                             spec_c[s] > 0.0 && is_highway_concept_id(hw, st, &rn.to) &&
@@ -798,13 +861,22 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         int first_claim = (!x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN] && !x->routes[R_DISCOURSE]);
         int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
         int is_gloss_subj = (rn.n >= 3 && other == 0 && is_gloss_rel(st, &rel));
+        int is_resp_obj = 0;
+        if (cseg[s] && rn.n == 3 && other == 2 && !flip && h[r].matches > 0 &&
+            h[r].r.rating > LP_GLICKO_RATING && sw > 0 && fw->nresponse_predicate > 0) {
+            int n_anc_all = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
+            if (n_anc_all >= 2 && bit_count_and(&dsup[s], &LAYER_ANCHORS) >= n_anc_all) {
+                for (int ri = 0; ri < fw->nresponse_predicate && !is_resp_obj; ri++)
+                    is_resp_obj = lp_id_eq(&rel, &fw->id.response_rel[ri]);
+            }
+        }
         if ((is_sense_edge && other == rn.n - 1) || is_gloss_subj) x->bridge = 1;
         else if (is_sense_edge && other == 0) x->bridge = 0;
 
         /* Prevent unattested bag-of-words prose containers (cseg[s]) from leaking multi-anchor direct_support
-         * across unrelated post metadata ([post, source, "Stormfront"]); allow only definitional subjects (is_gloss_subj)
-         * or explicitly requested prompt predicates (has_pred_occ). */
-        int unattested_seg_hop = (cseg[s] && !is_gloss_subj && !has_pred_occ);
+         * across unrelated post metadata ([post, source, "Stormfront"]); allow only definitional subjects (is_gloss_subj),
+         * full-anchor conversational response contexts (is_resp_obj), or explicitly requested prompt predicates (has_pred_occ). */
+        int unattested_seg_hop = (cseg[s] && !is_gloss_subj && !is_resp_obj && !has_pred_occ);
 
         if (fw->nactivity && is_gloss_subj && rn.n == 3 && !flip && !lat[s] &&
             h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING && sw > 0 &&
@@ -887,6 +959,11 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             if (retain_tuple_support(st, x, h[r].entity, 0, rconf, cev_sup[s])) {
                 x->binding_claim = cev_claim[s];
                 x->lexical_to = keys[s];
+                x->inlang = 1;
+            }
+        } else if (is_resp_obj) {
+            double rconf = lp_cond_series(edge_c, fo[s] > 0.0 ? lp_clamp01(fo[s]) : fw->lambda);
+            if (retain_tuple_support(st, x, h[r].entity, 0, rconf, dsup[s])) {
                 x->inlang = 1;
             }
         }
@@ -992,6 +1069,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
     }
 
+    lp_idmap_free(carried_heads);
     release_endpoints(&batch);
     release_endpoint_rows(&wave);
     if (descriptions.n) lp_program_activities(st, fd, hw, LAYER_ANCHORS, descriptions.v, descriptions.n);
@@ -1326,14 +1404,20 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np &&
         !lp_id_eq(&st->lexical.sense, &(lp_id){{0}})) {
         int n_layer_anc = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
-        int has_spec_concepts = 0;
-        for (int z = 0; z < fd->n && !has_spec_concepts; z++) {
+        int has_spec_concepts = 0, has_full_ev = 0;
+        for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
-            if (cx->spec_conf > 0.0 && bit_count_and(&cx->spec_support, &LAYER_ANCHORS) > 0 &&
+            if (!has_spec_concepts && cx->spec_conf > 0.0 &&
+                bit_count_and(&cx->spec_support, &LAYER_ANCHORS) > 0 &&
                 is_highway_concept_id(hw, st, &cx->id))
                 has_spec_concepts = 1;
+            if (!has_full_ev && !cx->lateral_hop && !cx->bridge && cx->evidence_conf > 0.0 &&
+                !lp_id_eq(&cx->evidence, &(lp_id){{0}}) &&
+                bit_count_and(&cx->evidence_support, &LAYER_ANCHORS) >= n_layer_anc &&
+                lp_program_is_realizable_answer_cell(st, hw, cx))
+                has_full_ev = 1;
         }
-        if (has_spec_concepts && n_layer_anc >= 2) {
+        if (has_spec_concepts && !has_full_ev && n_layer_anc >= 2) {
             Ids v_ids = {0}, ev_pre = {0};
             for (int z = 0; z < fd->n; z++) {
                 const Cell *vx = &fd->c[z];

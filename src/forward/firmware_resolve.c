@@ -28,13 +28,14 @@ int firmware_relation_id(lp_text *c,const char *path,const char *name,lp_id *out
         const char *slash = strchr(name + 1, '/');
         if (!slash || slash == name + 1 || !slash[1])
             return fw_fail(err, err_cap, 2, "%s: invalid relation reference %s; use @RECIPE/FIELD\n", path, name);
-        Recipe *r; int nr = recipes_load_declarations(laplace_recipes(), &r); text = NULL;
-        for (int i = 0; i < nr; i++) {
-            if (!r[i].broken && strlen(r[i].name) == (size_t)(slash - name - 1)
-                && !memcmp(r[i].name, name + 1, (size_t)(slash - name - 1))) {
-                text = say_relation(&r[i], slash + 1);
-                break;
-            }
+        size_t rlen = (size_t)(slash - name - 1);
+        char rname[64];
+        text = NULL;
+        if (rlen < sizeof rname) {
+            memcpy(rname, name + 1, rlen);
+            rname[rlen] = 0;
+            const Recipe *r = recipe_load_declaration(laplace_recipes(), rname);
+            if (r) text = say_relation(r, slash + 1);
         }
         if (!text)
             return fw_fail(err, err_cap, 2, "%s: %s does not name a loaded recipe's declared relation\n", path, name);
@@ -160,10 +161,31 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->gloss_reading[i], &fw->gloss_reading_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntranslate_reading; i++)
         rc = firmware_name_chk(c, fw, fw->translate_reading[i], &fw->translate_reading_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nprovenance_reading; i++)
+        rc = firmware_name_chk(c, fw, fw->provenance_reading[i], &fw->provenance_reading_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nprovenance_predicate; i++)
+        rc = firmware_name_chk(c, fw, fw->provenance_predicate[i], &fw->id.provenance_pred[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_sub; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_sub[i], &fw->arith_sub_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_add; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_add[i], &fw->arith_add_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_mul; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_mul[i], &fw->arith_mul_id[i], err, err_cap);
+    if (!rc && fw->self_name[0]) fw->id.self_entity = NAMED(fw->self_name);
+    if (!rc && fw->nperspective == 4) {
+        lp_id p2[2] = { NAMED(fw->perspective[0]), NAMED(fw->perspective[1]) };
+        lp_id p1[2] = { NAMED(fw->perspective[2]), NAMED(fw->perspective[3]) };
+        lp_id_compose(p2, 2, &fw->id.perspective_addressee);
+        lp_id_compose(p1, 2, &fw->id.perspective_speaker);
+    }
     for (int i = 0; !rc && i < fw->nactivity; i++)
         rc = firmware_name_chk(c, fw, fw->activity[i], &fw->id.activity[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nsense_predicate; i++)
         rc = firmware_name_chk(c, fw, fw->sense_predicate[i], &fw->id.sense_rel[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nlabel_predicate; i++)
+        rc = firmware_name_chk(c, fw, fw->label_predicate[i], &fw->id.label_rel[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nresponse_predicate; i++)
+        rc = firmware_name_chk(c, fw, fw->response_predicate[i], &fw->id.response_rel[i], err, err_cap);
     for (int i = 0; i < 2; i++) if (fw->language[i][0]) fw->id.language[i] = NAMED(fw->language[i]);
     if (fw->prevalence[0] && !fw->prevalence_pair) fw->id.prevalence = NAMED(fw->prevalence);
     #undef NAMED
@@ -269,6 +291,10 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("gloss_predicate", fw.gloss_predicate, fw.ngloss_predicate);
     json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
     json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);
+    json_str_list("provenance_reading", fw.provenance_reading, fw.nprovenance_reading);
+    json_str_list("provenance_predicate", fw.provenance_predicate, fw.nprovenance_predicate);
+    printf(",\"window\":%d,\"self\":", fw.window);
+    lp_fput_json(stdout, fw.self_name);
     json_str_list("sense_predicate", fw.sense_predicate, fw.nsense_predicate);
     json_str_list("activity", fw.activity, fw.nactivity);
     fputs(",\"weigh\":[", stdout);

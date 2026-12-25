@@ -1,0 +1,3 @@
+name wikidata-world-core-entities
+match entities.jsonl
+like wikidata-entities

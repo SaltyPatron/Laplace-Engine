@@ -1,0 +1,530 @@
+#include "test_common.h"
+
+void test_firmware_suite(void){
+    InternalFirmware image;
+    char error[192];
+    assert(!lp_internal_load(CTX[0],&image,error,sizeof error));
+    assert(image.count==LP_INTERNAL_COUNT && image.split>0 && image.expand_end>=image.split);
+    assert(image.code[0].op==LP_OP_RESOLVE && image.code[1].op==LP_OP_APPLY);
+    assert(image.code[image.count-1].op==LP_OP_WITNESS);
+    assert(image.notation[0]==0 && image.definition[0]==0);
+    const char *cases[]={
+        "internal 1\nCOUPLE always\nBIND always\nCOVER always\nATTEND always\nCONTEXT unresolved\nWALK unresolved\n",
+        "internal 1\nATTEND always\n",
+        "internal 1\nCOUPLE always\nCOUPLE always\n",
+        "internal 1\nCOUPLE maybe\n",
+        "internal 1\nCOUPLE always extra\n",
+        "internal 1\nCOUPLE always\nBIND always\nCOVER always\nATTEND always\nJOIN unresolved\n",
+        "internal 2\nCOUPLE always\n",
+        "internal 1\nUNKNOWN always\n",
+        "internal 1\nCOUPLE always\nBIND always\nCOVER always\n",
+        "internal 1\nCOUPLE always\nRESOLVE always\nBIND always\nCOVER always\nATTEND always\n",
+        "for pull\ntake segment\n"
+    };
+    for (size_t i=0;i<sizeof cases/sizeof *cases;i++) {
+        int rc=lp_internal_decode((const uint8_t *)cases[i],strlen(cases[i]),&image,error,sizeof error);
+        if (!i) assert(!rc && image.code[4].op==LP_OP_CONTEXT && image.code[5].op==LP_OP_WALK);
+        else assert(rc && error[0] && !image.count);
+    }
+
+    const char *root = laplace_recipes();
+    char fdir[4200];
+    snprintf(fdir, sizeof fdir, "%s/../firmware", root);
+
+    static const struct { const char *name; int min_ooda, tie, shape; } CASES[] = {
+        { "program.firmware",      1, FW_TIE_FIRST, FW_FRECHET },
+        { "coding.firmware",       3, FW_TIE_FIRST, FW_FRECHET },
+        { "deductive.firmware",    2, FW_TIE_ASK,   FW_FRECHET },
+        { "inductive.firmware",    1, FW_TIE_FIRST, FW_DTW },
+        { "abductive.firmware",    2, FW_TIE_ASK,   FW_OUTLIERS },
+        { "constructive.firmware", 1, FW_TIE_DRAW,  FW_FRECHET },
+        { "critical.firmware",     2, FW_TIE_ASK,   FW_FRECHET },
+        { "executive.firmware",    2, FW_TIE_FIRST, FW_FRECHET },
+        { "adversarial.firmware",  2, FW_TIE_ASK,   FW_FRECHET },
+        { "proof.firmware",        2, FW_TIE_ASK,   FW_FRECHET },
+    };
+
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        char path[4300], err[512] = "";
+        snprintf(path, sizeof path, "%s/%s", fdir, CASES[i].name);
+        Firmware fw = { 0 };
+        int rc = firmware_load_checked(path, FW_PULL, &fw, err, sizeof err);
+        assert(rc == 0 && err[0] == 0);
+        assert(fw.id.ready == 1);
+        assert(fw.ooda_rounds == CASES[i].min_ooda);
+        assert(fw.tie == CASES[i].tie);
+        assert(fw.shape == CASES[i].shape);
+        assert(fw.nearest<0 && fw.walk_fan==0);
+        assert(fw.multi_tier == 1);
+        assert(fw.combine_clauses == 1);
+        assert(fw.nrole_frame >= 5 && ((fw.nrole_frame - 3) % 2) == 0);
+        for (int rf = 0; rf < fw.nrole_frame; rf++)
+            assert(!lp_id_eq(&fw.role_frame_ids[rf], &(lp_id){{0}}));
+        assert(firmware_load_checked(path,FW_SEARCH,&fw,err,sizeof err)==0);
+        assert(fw.fan==0);
+    }
+
+    {
+        Firmware short_fw = { 0 };
+        char short_err[512] = "";
+        assert(firmware_load_checked("deductive", FW_PULL, &short_fw, short_err, sizeof short_err) == 0 && short_err[0] == 0);
+        assert(short_fw.id.ready == 1);
+    }
+
+    char chess_fw[4300];
+    snprintf(chess_fw, sizeof chess_fw, "%s/chess.firmware", fdir);
+    assert(lp_chess_laws_load(chess_fw) >= 2);
+    LpChessSearchPolicy pol = lp_chess_search_policy();
+    assert(pol.max_depth > 0 && pol.max_nodes > 0 && pol.max_wall_us > 0);
+    assert(pol.eval_scale == 0.0 && pol.knn_k == 12 && pol.frechet_weight == 100);
+    printf("[PASS] Shipped 10-firmware suite & chess search policy validated offline (eval_scale=%.1f, knn_k=%d, frechet=%d)\n",
+           pol.eval_scale, pol.knn_k, pol.frechet_weight);
+}
+
+typedef struct { lp_id id; double pt[4]; } StarNode;
+static int star_graph_search(const StarNode *nodes, const int (*edges)[4], const int *deg, int n_nodes,
+                             int start_idx, int goal_idx, double lam, int use_h,
+                             double *cost_out, lp_id *order_out, int *n_exp_out){
+    lp_frontier *fr = lp_frontier_new();
+    double h0 = use_h ? lam * (lp_angle4(nodes[start_idx].pt, nodes[goal_idx].pt) / 3.14159265358979323846) : 0.0;
+    lp_frontier_reach(fr, &nodes[start_idx].id, NULL, NULL, 0.0, h0, 0);
+    int nexp = 0; double gcost = -1.0;
+    const lp_reached *cur;
+    while ((cur = lp_frontier_next(fr)) != NULL) {
+        order_out[nexp++] = cur->id;
+        int u = -1;
+        for (int i = 0; i < n_nodes; i++) if (lp_id_eq(&nodes[i].id, &cur->id)) { u = i; break; }
+        if (u == goal_idx) { gcost = cur->cost; break; }
+        for (int ei = 0; u >= 0 && ei < deg[u]; ei++) {
+            int v = edges[u][ei];
+            double ang = use_h ? lp_angle4(nodes[v].pt, nodes[goal_idx].pt) : 0.0;
+            if (ang > 3.14159265358979323846) ang = 3.14159265358979323846;
+            double hv = use_h ? lam * (ang / 3.14159265358979323846) : 0.0;
+            lp_frontier_reach(fr, &nodes[v].id, &nodes[u].id, &nodes[u].id, cur->cost + lam, hv, cur->hops + 1);
+        }
+    }
+    lp_frontier_free(fr);
+    *cost_out = gcost; *n_exp_out = nexp;
+    return gcost >= 0.0;
+}
+
+void test_astar_heuristic(void){
+    double ga[4] = { 1.0, 0.0, 0.0, 0.0 };
+    double gb[4] = { 0.0, 1.0, 0.0, 0.0 };
+    double ang_same = lp_angle4(ga, ga);
+    double ang_orth = lp_angle4(ga, gb);
+    double lam = 0.05;
+    double h_same = lam * (ang_same / 3.14159265358979323846);
+    double h_orth = lam * (ang_orth / 3.14159265358979323846);
+    assert(h_same >= 0.0 && h_same < 1e-9);
+    assert(h_orth > 0.0 && h_orth <= lam);
+
+    lp_id a, b, g;
+    lp_id_codepoint('a', &a);
+    lp_id_codepoint('b', &b);
+    lp_id_codepoint('g', &g);
+    lp_frontier *fr = lp_frontier_new();
+    assert(lp_frontier_reach(fr, &b, &a, &a, 0.05, h_orth, 1));
+    assert(lp_frontier_reach(fr, &g, &a, &a, 0.05, h_same, 1));
+    const lp_reached *first = lp_frontier_next(fr);
+    assert(first && lp_id_eq(&first->id, &g));
+    lp_frontier_free(fr);
+
+    /* Multi-hop S^3 graph: start(0)->1->2->goal(3) vs 18 off-axis decoy branches at equal edge cost */
+    StarNode nodes[22]; int edges[22][4]; int deg[22];
+    memset(edges, 0, sizeof edges); memset(deg, 0, sizeof deg);
+    static const double goal_pts[4][4] = {
+        { 1.0, 0.0, 0.0, 0.0 },
+        { 0.8660254037844386, 0.5, 0.0, 0.0 },
+        { 0.5, 0.8660254037844386, 0.0, 0.0 },
+        { 0.0, 1.0, 0.0, 0.0 }
+    };
+    for (int i = 0; i < 4; i++) {
+        lp_id_codepoint((uint32_t)(0x40 + i), &nodes[i].id);
+        memcpy(nodes[i].pt, goal_pts[i], sizeof goal_pts[i]);
+    }
+    /* Add off-axis decoy branches BEFORE the goal branch so deterministic
+     * insertion-index tie-breaking cannot let uniform-cost search hit the goal
+     * before depth-3 decoys by edge-order coincidence. */
+    for (int d = 0; d < 18; d++) {
+        int idx = 4 + d;
+        lp_id_codepoint((uint32_t)(0x50 + d), &nodes[idx].id);
+        double theta = 0.4 + 0.1 * d;
+        nodes[idx].pt[0] = cos(theta); nodes[idx].pt[1] = 0.0;
+        nodes[idx].pt[2] = sin(theta); nodes[idx].pt[3] = 0.0;
+        if (d < 3) edges[0][deg[0]++] = idx;
+        else { int p = 4 + (d - 3) % 12; if (deg[p] < 4) edges[p][deg[p]++] = idx; }
+    }
+    edges[0][deg[0]++] = 1; edges[1][deg[1]++] = 2; edges[2][deg[2]++] = 3;
+    double cost_u = 0.0, cost_a1 = 0.0, cost_a2 = 0.0;
+    lp_id ord_u[22], ord_a1[22], ord_a2[22];
+    int n_u = 0, n_a1 = 0, n_a2 = 0;
+    assert(star_graph_search(nodes, edges, deg, 22, 0, 3, lam, 0, &cost_u, ord_u, &n_u));
+    assert(star_graph_search(nodes, edges, deg, 22, 0, 3, lam, 1, &cost_a1, ord_a1, &n_a1));
+    assert(star_graph_search(nodes, edges, deg, 22, 0, 3, lam, 1, &cost_a2, ord_a2, &n_a2));
+    assert(fabs(cost_a1 - cost_u) < 1e-9);
+    assert(n_a1 < n_u && n_a1 == n_a2);
+    for (int i = 0; i < n_a1; i++) assert(lp_id_eq(&ord_a1[i], &ord_a2[i]));
+    printf("[PASS] 4D angle4 A* admissibility, deterministic tie-breaking, & node-visit reduction (%d -> %d) verified\n", n_u, n_a1);
+}
+
+void test_witness_attribution(void){
+    lp_id c1, w1, w2, w3;
+    lp_id_codepoint('c', &c1);
+    lp_id_codepoint('x', &w1);
+    lp_id_codepoint('y', &w2);
+    lp_id_codepoint('z', &w3);
+
+    Attested att[4] = {
+        { .claim = c1, .trunk = w1, .games = 10.0, .tokens = 10.0, .score = 9.0, .position = 1, .trust = 0.80, .witness = 1 },
+        { .claim = c1, .trunk = w1, .games = 10.0, .tokens = 10.0, .score = 9.0, .position = 2, .trust = 0.80, .witness = 1 },
+        { .claim = c1, .trunk = w2, .games = 8.0,  .tokens = 8.0,  .score = 7.0, .position = 1, .trust = 0.50, .witness = 1 },
+        { .claim = c1, .trunk = w3, .games = 6.0,  .tokens = 6.0,  .score = 6.0, .position = 1, .trust = 0.90, .witness = 1 }
+    };
+    LpWitnessShare shares[8];
+    int zero = witness_attribution_bp(att, 4, NULL, 0, 1, shares, 8);
+    assert(zero == 0); /* Fail closed on empty allowlist */
+
+    lp_id allow[2] = { w1, w2 };
+    int n = witness_attribution_bp(att, 4, allow, 2, 1, shares, 8);
+    assert(n == 2);
+    int32_t sum_bp = 0;
+    for (int i = 0; i < n; i++) {
+        assert(lp_id_eq(&shares[i].witness, &w1) || lp_id_eq(&shares[i].witness, &w2));
+        sum_bp += shares[i].share_bp;
+    }
+    assert(sum_bp == 10000);
+    printf("[PASS] Fisher witness attribution (lineage dedup, fail-closed scope, sum_bp == 10000)\n");
+}
+
+void test_chess_search_offline(void){
+    LpChessSearchPolicy pol = {
+        .max_depth = 3, .quiesce_depth = 2, .max_nodes = 50000,
+        .max_wall_us = 200000, .syzygy_pieces = 0, .book_weight = 0, .eval_scale = 1.0
+    };
+    LpChessSearchResult res = { 0 };
+    assert(lp_chess_search(NULL, "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1", "Standard", NULL, 0, 0, &pol, &res) == 0);
+    assert(strcmp(res.best_uci, "e1e8") == 0);
+
+    memset(&res, 0, sizeof res);
+    assert(lp_chess_search(NULL, "8/8/8/8/8/3K4/8/7k w - - 0 1", "King of the Hill", NULL, 0, 0, &pol, &res) == 0);
+    assert(strstr("d4 d5 e4 e5", res.best_uci + 2) != NULL || res.score_cp >= 20000);
+
+    memset(&res, 0, sizeof res);
+    assert(lp_chess_search(NULL, "4k3/8/8/8/8/8/8/3QK3 w - - 0 1 +2+0", "Three-check", NULL, 0, 0, &pol, &res) == 0);
+    assert(strchr(res.best_san, '+') != NULL || strchr(res.best_san, '#') != NULL);
+
+    memset(&res, 0, sizeof res);
+    assert(lp_chess_search(NULL, "4k3/8/8/8/8/8/8/4K3[Q] w - - 0 1", "Crazyhouse", NULL, 0, 0, &pol, &res) == 0);
+    assert(res.best_uci[0] != 0);
+
+    LpChessSearchPolicy tiny = pol;
+    tiny.max_depth = 6; tiny.max_nodes = 32;
+    memset(&res, 0, sizeof res);
+    assert(lp_chess_search(NULL, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "Standard", NULL, 0, 0, &tiny, &res) == 0);
+    assert(res.best_uci[0] != 0 && res.nodes_searched <= 128);
+    printf("[PASS] Coarse C chess search offline (Standard mate-in-1, KotH, Three-check, Crazyhouse, budget cap)\n");
+}
+
+void test_ooda_ast_offline(void){
+    const char *src0 = "int f(void) { return 41; }\n";
+    Ref root0 = { 0 }; Ref *nodes = NULL; uint32_t *sb = NULL, *eb = NULL; size_t nn = 0;
+    assert(lp_ooda_decompose_ast(src0, strlen(src0), "c", &root0, &nodes, &sb, &eb, &nn) == 0);
+    assert(nn > 0);
+    const char *pos41 = strstr(src0, "41");
+    assert(pos41 != NULL);
+    uint32_t s41 = (uint32_t)(pos41 - src0);
+    char *patched = NULL; size_t plen = 0;
+    assert(lp_ooda_splice(src0, strlen(src0), s41, s41 + 2u, "42", 2u, &patched, &plen) == 0);
+    assert(strcmp(patched, "int f(void) { return 42; }\n") == 0);
+    free(patched); free(nodes); free(sb); free(eb);
+
+    /* Exercise the parser at the end of a real translation unit, after
+     * enough declarations and nesting to force the storage to grow. */
+    lp_buf unit = {0};
+    for (int i = 0; i < 180; i++) lp_buf_fmt(&unit, "int variable_%d;\n", i);
+    const char *symbol = "last_declaration_with_a_long_source_spelling_beyond_the_old_local_symbol_buffer";
+    lp_buf_fmt(&unit, "int %s;\nint lookup(void) { return ", symbol);
+    for (int i = 0; i < 24; i++) lp_buf_byte(&unit, '(');
+    size_t at = unit.n;
+    lp_buf_cstr(&unit, symbol);
+    for (int i = 0; i < 24; i++) lp_buf_byte(&unit, ')');
+    lp_buf_cstr(&unit, "; }\n");
+    size_t unit_len = unit.n;
+    char *complete = lp_buf_take(&unit);
+    Ref whole = {0};
+    assert(lp_ooda_decompose_ast(complete, unit_len, "c", &whole, &nodes, &sb, &eb, &nn) == 0);
+    int reached = 0;
+    for (size_t k = 0; k < nn; k++)
+        if (sb[k] == at && eb[k] == at + strlen(symbol)) reached++;
+    assert(reached == 1);
+    free(nodes); free(sb); free(eb);
+
+    /* Opt into a real compiler when running the toolchain checks. Both
+     * the final argument and the failing identifier must reach it intact. */
+    const char *cc = getenv("LAPLACE_OODA_TEST_CC");
+    if (cc && *cc) {
+        lp_buf command = {0};
+        lp_buf_fmt(&command, "\"%s\" -fsyntax-only", cc);
+        for (int i = 0; i < 112; i++)
+            lp_buf_fmt(&command, " -DVERIFY_ARGUMENT_POSITION_%d=1", i);
+        lp_buf_cstr(&command, " {file}");
+        char *verify = lp_buf_take(&command);
+        char *broken = strdup(complete);
+        broken[at + strlen(symbol) - 1] = 'x';
+        LpOodaRequest repair = { .code_text = broken, .code_len = unit_len, .lang = "c",
+            .verify_cmd = verify, .max_rounds = 2, .read_only = 1, .verify_timeout_s = 30 };
+        LpOodaResult checked = {0};
+        int result = lp_ooda_run(&repair, &checked);
+        if (result || !checked.verified) fprintf(stderr, "Verifier: %s\n%s\n",
+            checked.disposition, checked.verifier_log ? checked.verifier_log : "");
+        assert(result == 0 && checked.verified && checked.rounds_run == 2);
+        assert(checked.patched_len == unit_len && !memcmp(checked.patched_code, complete, unit_len));
+        assert(lp_id_eq(&checked.patched_id, &whole.id));
+        lp_ooda_result_free(&checked);
+        lp_free(verify);
+        free(broken);
+        puts("Verified late declaration and complete argument list with compiler");
+    }
+    lp_free(complete);
+
+    LpOodaRequest req = {
+        .code_text = src0, .code_len = strlen(src0), .lang = "c",
+        .verify_cmd = NULL, .read_only = 1
+    };
+    LpOodaResult res = { 0 };
+    assert(lp_ooda_run(&req, &res) == 0);
+    assert(res.unverified_by_toolchain == 1 && res.verified == 0);
+    lp_ooda_result_free(&res);
+
+    /* Fail loud when write_file or active repair rounds are requested without verify_cmd */
+    LpOodaRequest bad_req = {
+        .code_text = src0, .code_len = strlen(src0), .lang = "c",
+        .verify_cmd = NULL, .write_file = 1, .max_rounds = 2, .read_only = 0
+    };
+    LpOodaResult bad_res = { 0 };
+    assert(lp_ooda_run(&bad_req, &bad_res) != 0);
+    assert(bad_res.verified == 0 && bad_res.exit_code != 0);
+    lp_ooda_result_free(&bad_res);
+
+    /* Generalized multi-language AST decomposition (Python) + QR/Gram-Schmidt residual novelty */
+    const char *py_src = "def calc_total(items):\n    return sum(items)\n";
+    Ref py_root = { 0 }; Ref *py_nodes = NULL; uint32_t *py_sb = NULL, *py_eb = NULL; size_t py_nn = 0;
+    assert(lp_ooda_decompose_ast(py_src, strlen(py_src), "python", &py_root, &py_nodes, &py_sb, &py_eb, &py_nn) == 0);
+    assert(py_nn > 0);
+    free(py_nodes); free(py_sb); free(py_eb);
+
+    double basis[LP_OODA_VEC_DIM] = { 0 };
+    double cands[2 * LP_OODA_VEC_DIM] = { 0 };
+    double qres[2] = { 0 };
+    basis[0] = 3.0; basis[1] = 4.0;
+    cands[0] = 6.0; cands[1] = 8.0;                 /* collinear with basis -> residual 0 */
+    cands[LP_OODA_VEC_DIM + 2] = 5.0;               /* orthogonal to basis -> residual 1 */
+    assert(lp_ooda_qr_residuals(basis, 1u, cands, 2u, LP_OODA_VEC_DIM, qres) == 0);
+    assert(qres[0] < 1e-9 && fabs(qres[1] - 1.0) < 1e-9);
+
+    printf("[PASS] OODA AST multi-lang decompose/splice, QR residuals, & fail-loud verify_cmd contract offline\n");
+}
+
+
+void test_forward_unicode_and_multiclause(void){
+    /* 1. Language-agnostic clause joining: CJK/Japanese must never get bogus Latin spaces or ASCII dots */
+    char *out = calloc(1, 1); size_t outn = 0;
+    lp_program_append_out(&out, &outn, "\xE6\x9D\xB1\xE4\xBA\xAC", 0, 1); /* 東京 */
+    lp_program_append_out(&out, &outn, "\xE4\xBA\xBA\xE5\x8F\xA3", 0, 1); /* 人口 */
+    assert(strcmp(out, "\xE6\x9D\xB1\xE4\xBA\xAC\xE4\xBA\xBA\xE5\x8F\xA3") == 0);
+    free(out);
+
+    /* 2. Unicode terminal punctuation (。) and non-ASCII uppercase (Ü, Р) */
+    out = calloc(1, 1); outn = 0;
+    lp_program_append_out(&out, &outn, "\xE6\x9D\xB1\xE4\xBA\xAC\xE3\x80\x82", 0, 1); /* 東京。 */
+    lp_program_append_out(&out, &outn, "\xE6\x97\xA5\xE6\x9C\xAC", 0, 1);             /* 日本 */
+    assert(strcmp(out, "\xE6\x9D\xB1\xE4\xBA\xAC\xE3\x80\x82\xE6\x97\xA5\xE6\x9C\xAC") == 0);
+    free(out);
+
+    out = calloc(1, 1); outn = 0;
+    lp_program_append_out(&out, &outn, "Paris", 0, 1);
+    lp_program_append_out(&out, &outn, "\xC3\x9C""ber", 0, 1); /* Über */
+    assert(strcmp(out, "Paris. \xC3\x9C""ber") == 0);
+    free(out);
+
+    out = calloc(1, 1); outn = 0;
+    lp_program_append_out(&out, &outn, "\xD0\x9C\xD0\xBE\xD1\x81\xD0\xBA\xD0\xB2\xD0\xB0", 0, 1); /* Москва */
+    lp_program_append_out(&out, &outn, "\xD0\xA0\xD0\xBE\xD1\x81\xD1\x81\xD0\xB8\xD1\x8F", 0, 1); /* Россия */
+    assert(strcmp(out, "\xD0\x9C\xD0\xBE\xD1\x81\xD0\xBA\xD0\xB2\xD0\xB0. \xD0\xA0\xD0\xBE\xD1\x81\xD1\x81\xD0\xB8\xD1\x8F") == 0);
+    free(out);
+
+    /* 3. Full Unicode case-folded & punctuation-trimmed echo detection (accented Latin, Cyrillic, CJK) */
+    const char *p_de = "\xC3\x9C""ber?"; /* Über? */
+    assert(lp_program_is_prompt_echo((const uint8_t *)p_de, strlen(p_de), "\xC3\xBC""ber", 5, 0) == 1);
+    const char *p_ru = "\xD0\x9C\xD0\xBE\xD1\x81\xD0\xBA\xD0\xB2\xD0\xB0!"; /* Москва! */
+    const char *t_ru = "\xD0\xBC\xD0\xBE\xD1\x81\xD0\xBA\xD0\xB2\xD0\xB0";  /* москва */
+    assert(lp_program_is_prompt_echo((const uint8_t *)p_ru, strlen(p_ru), t_ru, strlen(t_ru), 0) == 1);
+    const char *p_ja = "\xE6\x9D\xB1\xE4\xBA\xAC\xEF\xBC\x9F"; /* 東京？ */
+    const char *t_ja = "\xE6\x9D\xB1\xE4\xBA\xAC";             /* 東京 */
+    assert(lp_program_is_prompt_echo((const uint8_t *)p_ja, strlen(p_ja), t_ja, strlen(t_ja), 0) == 1);
+    assert(lp_program_is_prompt_echo((const uint8_t *)"scatter", 7, "cat", 3, 0) == 0);
+
+    /* 4. Multi-anchor combine_clauses must NOT prematurely stop at enough=0.5 while a salient anchor remains open */
+    assert(lp_program_should_stop_enough(0, 1, 1000, 2000, 0.5, 1) == 0);
+    assert(lp_program_should_stop_enough(0, 1, 1000, 2000, 0.5, 0) == 1);
+    assert(lp_program_should_stop_enough(0, 0, 1000, 2000, 0.5, 1) == 1);
+    assert(lp_program_should_stop_enough(1, 1, 0, 2000, 0.5, 0) == 0);
+    assert(!lp_program_should_stop_enough(0, 1, 53, 105, 0.5, 0));
+    assert(!lp_program_should_stop_enough(0, 1, 0.0001, 1, 0.0, 0));
+    assert(lp_program_should_stop_enough(0, 1, 0.25, 1, 0.25, 0));
+    assert(lp_program_should_stop_enough(0, 1, 0, 0, 0, 0));
+
+    /* 5. Multi-clause structured claim realization preserves [via, rel, target] without wrapping full sentences */
+    char lengthy[1501], altered[1501], joined[sizeof lengthy+sizeof altered+32];
+    memset(lengthy,'a',1500); lengthy[1500]=0;
+    memcpy(altered,lengthy,sizeof lengthy); altered[1450]='b';
+    assert(lp_program_is_prompt_echo((const uint8_t *)lengthy,1500,lengthy,1500,0));
+    assert(!lp_program_is_prompt_echo((const uint8_t *)lengthy,1500,altered,1500,0));
+    assert(lp_program_format_claim_clause(lengthy,"rel",altered,joined,sizeof joined));
+    assert(strlen(joined)==3000+strlen(" (rel): "));
+    char cbuf[256] = "";
+    assert(lp_program_format_claim_clause("France", "capital", "Paris", cbuf, sizeof cbuf) == 1);
+    assert(strcmp(cbuf, "France (capital): Paris") == 0);
+    assert(lp_program_format_claim_clause("France", "definition", "A country in Europe.", cbuf, sizeof cbuf) == 0);
+    assert(lp_program_format_claim_clause("France", "capital", "Paris is in France", cbuf, sizeof cbuf) == 0);
+
+    /* 6. Firmware lateral directive parsed from program.firmware (no C hardcoding override) */
+    {
+        Firmware pfw = { 0 }; char perr[512] = "";
+        assert(firmware_load_checked("program", FW_PULL, &pfw, perr, sizeof perr) == 0 && perr[0] == 0);
+        assert(pfw.nlateral_relation >= 10);
+    }
+    printf("[PASS] Unicode realization and echo, clause formatting, stopping rule and lateral firmware parsing\n");
+}
+
+void test_standardization_offline(void){
+    /* 1. Generic LpTrajField state table + unified Fréchet/DTW curve scoring */
+    LpTrajField *tf = lp_traj_field_new();
+    assert(tf != NULL);
+    lp_vertex vx[3];
+    memset(vx, 0, sizeof vx);
+    lp_id_codepoint('a', &vx[0].id);
+    lp_id_codepoint('b', &vx[1].id);
+    lp_id_codepoint('c', &vx[2].id);
+    lp_traj_field_add_curve(tf, vx, 3, 0, 120.0, 2.0, 5, 0.0, 0);
+    assert(tf->ncurves == 1);
+    double sv = 0.0, sw = 0.0;
+    assert(lp_traj_field_lookup_state(tf, &vx[1].id, &sv, &sw) == 1);
+    assert(fabs(sv - 120.0) < 1e-9 && sw > 1.0);
+    /* Populate real tier0 coordinates on the curve and score identical prefix */
+    for (int i = 0; i < 3; i++) {
+        lp_ref ar = lp_ref_atom(T0, (uint32_t)('a' + i));
+        lp_coord_xyzm(&ar.c, tf->curves[0].pts + (size_t)i * 4u);
+    }
+    tf->curves[0].plen = 3;
+    double qval = 0.0, qw = 0.0;
+    assert(lp_traj_field_score_curve(tf, tf->curves[0].pts, 2, 1, &qval, &qw) == 1);
+    assert(fabs(qval - 120.0) < 1e-6 && qw > 0.0);
+    lp_traj_field_free(tf);
+
+    /* 2. Causal lineage collapsing in witness_attribution_bp */
+    lp_id claim = { { 1 } }, w1 = { { 2 } }, w2 = { { 3 } }, shared_lin = { { 9 } };
+    Attested att[2] = {
+        { .claim = claim, .trunk = w1, .lineage = shared_lin, .games = 4.0, .tokens = 4.0, .score = 4.0, .trust = 0.9, .witness = 1, .has_lineage = 1 },
+        { .claim = claim, .trunk = w2, .lineage = shared_lin, .games = 4.0, .tokens = 4.0, .score = 4.0, .trust = 0.8, .witness = 1, .has_lineage = 1 }
+    };
+    LpWitnessShare shares[8];
+    int nw = witness_attribution_bp(att, 2, NULL, 0, 0, shares, 8);
+    assert(nw == 1 && lp_id_eq(&shares[0].witness, &shared_lin) && shares[0].share_bp == 10000);
+    double folded_info = shares[0].fisher_info;
+    nw = witness_attribution_bp(att, 2, &w2, 1, 1, shares, 8);
+    assert(nw == 1 && lp_id_eq(&shares[0].witness, &w2) && shares[0].share_bp == 10000);
+    assert(shares[0].trust == att[1].trust && shares[0].games == 4);
+    lp_id both[] = {w2,w1};
+    nw = witness_attribution_bp(att, 2, both, 2, 1, shares, 8);
+    assert(nw == 2 && shares[0].share_bp == 5000 && shares[1].share_bp == 5000);
+    assert(shares[0].fisher_info + shares[1].fisher_info == folded_info);
+
+    /* 3. Firmware include directive + cycle rejection */
+    const char *base_f = "lp_test_inc_base.firmware";
+    const char *child_f = "lp_test_inc_child.firmware";
+    const char *cyc_f = "lp_test_inc_cycle.firmware";
+    FILE *f = fopen(base_f, "wb"); assert(f);
+    fputs("k 2.5\nfor pull\nrounds 4\n", f);
+    fclose(f);
+    f = fopen(child_f, "wb"); assert(f);
+    fputs("include lp_test_inc_base.firmware\nfor pull\nbreadth 32\n", f);
+    fclose(f);
+    f = fopen(cyc_f, "wb"); assert(f);
+    fputs("include lp_test_inc_cycle.firmware\n", f);
+    fclose(f);
+
+    Firmware fw = { 0 };
+    char ferr[256] = "";
+    assert(firmware_load_checked(child_f, FW_PULL, &fw, ferr, sizeof ferr) == 0);
+    assert(fabs(fw.k - 2.5) < 1e-9 && fw.rounds == 4 && fw.breadth == 32);
+    assert(firmware_load_checked(cyc_f, FW_PULL, &fw, ferr, sizeof ferr) != 0);
+    /* Include scope is stack-local. A long comment remains one record,
+     * even when a valid directive starts at the old buffer boundary. */
+    char name[64];
+    for (int i=0;i<=12;i++) {
+        snprintf(name,sizeof name,"lp_test_nested_%d.firmware",i);
+        f=fopen(name,"wb"); assert(f);
+        if (i<12) fprintf(f,"include lp_test_nested_%d.firmware\n",i+1);
+        else {
+            fputs("hops 27\n#",f);
+            for (int j=1;j<1023;j++) fputc(' ',f);
+            fputs("hops 1\nfor search\n",f);
+        }
+        fclose(f);
+    }
+    f=fopen(child_f,"wb"); assert(f);
+    fputs("for pull\ninclude lp_test_nested_0.firmware\ninclude lp_test_nested_0.firmware\nbreadth 41\n",f);
+    fclose(f);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)==0);
+    assert(fw.hops==27 && fw.breadth==41);
+    for (int i=0;i<=12;i++) {
+        snprintf(name,sizeof name,"lp_test_nested_%d.firmware",i);
+        remove(name);
+    }
+    const char *invalid[]={"breadth 1.5","nearest 1e100","rounds 1.01","steps -0.1",
+        "walks 4.2","walkfan 2147483648","hops 1e-9999","take chain 1 x |",
+        "take chain 1 x | | y","property ili","property ili value:",
+        "property ili axis:1:upos","property missing_list x","property ili \"unterminated",
+        "lexicalization a b c d e","role nan a",
+        "role_frame a b c d e",
+        "frames p l s a al pt iv ax ap dt vc ps oa cs ag tr po sf\nrole_frame a b c d",
+        "frames p l s a al pt iv ax ap dt vc ps oa cs ag tr po sf\nrole_frame a b c d e f"};
+    for (size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
+        f=fopen(child_f,"wb"); assert(f);
+        fprintf(f,"for pull\n%s\n",invalid[i]);
+        fclose(f);
+        assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    }
+    f=fopen(child_f,"wb"); assert(f);
+    fputs("for pull\ntake chain 1",f);
+    for (int i=0;i<=FW_CHAIN;i++) fputs(" x",f);
+    fclose(f);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    f=fopen(child_f,"wb"); assert(f);
+    fputs("for pull\nrole by ",f);
+    for (size_t i=0;i<sizeof fw.role_by;i++) fputc('z',f);
+    fclose(f);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    remove(base_f); remove(child_f); remove(cyc_f);
+
+    /* 4. Formal proof-state search fail-closed contract & JSON serialization offline */
+    LpProofResult pr = { 0 };
+    assert(lp_proof_search(NULL, "", NULL, 0, 0, 4, &pr) == 2 && pr.abstained == 1);
+    assert(lp_proof_search((PGconn *)1, "riemannZeta", NULL, 0, 1, 4, &pr) == 0 &&
+           pr.abstained == 1 && pr.db_probes == 0 && strcmp(pr.source, "abstained") == 0);
+    lp_buf pj = { 0 };
+    lp_proof_result_json(&pr, &pj);
+    lp_buf_byte(&pj, 0);
+    assert(strstr((const char *)pj.b, "\"abstained\":true") != NULL);
+    assert(strstr((const char *)pj.b, "\"source\":\"abstained\"") != NULL);
+    lp_buf_free(&pj);
+    puts("[PASS] Standardization offline suite (LpTrajField, proof_search fail-closed, lineage attribution, firmware include/cycle)");
+}
+
+/* Caller supplies a multilingual word, two independently verified
+ * languages and one absent language. One ranked sense cannot establish
+ * both memberships. An empty authorization scope must establish neither. */
+/* Compare the packed last-meeting filter with the election's original
+ * logical-position rule on the actual postings, including repeated keys. */

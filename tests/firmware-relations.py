@@ -95,7 +95,7 @@ profiles = root / "firmware"
 default = json.loads(run("firmware", "--firmware", str(profiles / "program.firmware")))
 assert default["up"][0]["name"] == "@wn-lmf/Sense", default
 assert default["chains"] == [], default
-assert default["elect"] == "grounds continuity lexical confidence shared agree cooccur walks shape heads".split()
+assert default["elect"] == "grounds lexical confidence continuity shared agree cooccur walks shape heads".split()
 assert default["evidence_layers"] is True
 assert default["internal_banks"] == ["deprel", "vnrole"], default
 deductive = json.loads(run("firmware", "--firmware", str(profiles / "deductive.firmware")))

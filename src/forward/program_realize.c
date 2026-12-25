@@ -19,9 +19,12 @@ int lp_stage_realize(StepState *ss){
         lp_id rparts[2];
         size_t rnp = reader_parts(st->rd, &sel.id, NULL, 0);
         if (rnp == 2) reader_parts(st->rd, &sel.id, rparts, 2);
+        /* A Tier-1 word composed solely of two Unicode scalar codepoints (e.g.
+         * "Au", "Cu", "ox") is never a language/bank-tagged 2-tuple. */
+        int both_cp = (rnp == 2 && lp_tier0_codepoint(T0, &rparts[0]) >= 0 && lp_tier0_codepoint(T0, &rparts[1]) >= 0);
         int rl0 = 0, rl1 = 0; uint32_t rs0 = 0, rs1 = 0;
-        int tail_is_tag = hw && rnp == 2 && (lp_highway_bank_of(hw, &rparts[1], NULL) || lp_reading_of(hw, &rparts[1], &rl1, &rs1));
-        int head_is_tag = hw && rnp == 2 && (lp_highway_bank_of(hw, &rparts[0], NULL) || lp_reading_of(hw, &rparts[0], &rl0, &rs0));
+        int tail_is_tag = hw && rnp == 2 && !both_cp && (lp_highway_bank_of(hw, &rparts[1], NULL) || lp_reading_of(hw, &rparts[1], &rl1, &rs1));
+        int head_is_tag = hw && rnp == 2 && !both_cp && (lp_highway_bank_of(hw, &rparts[0], NULL) || lp_reading_of(hw, &rparts[0], &rl0, &rs0));
         if (rnp == 2 && tail_is_tag && !head_is_tag) realize_id = rparts[0];
     }
     char *tx = NULL;
@@ -207,7 +210,13 @@ int lp_stage_realize(StepState *ss){
         ss->disposition = bit_any(&st->open)
             ? "complete: what is still owed is within what the firmware leaves open"
             : "complete: every obligation is grounded";
-        if (sel.kind != P_FOLLOW || (!fw->combine_clauses && !bit_any(&st->open))) return 0;
+        int follow_stop = 0;
+        if (sel.kind == P_FOLLOW && ss->emitted_content) {
+            for (int s = 0; s < fw->nscope_stop && !follow_stop; s++)
+                if (lp_id_eq(&sel.id, &fw->id.scope_stop[s])) follow_stop = 1;
+            if (!follow_stop && ss->nemit >= 16) follow_stop = 1;
+        }
+        if (sel.kind != P_FOLLOW || follow_stop || (!fw->combine_clauses && !bit_any(&st->open))) return 0;
     }
 
     if (ss->open_anchors > 0) {

@@ -1,4 +1,5 @@
 #include "program_frames_internal.h"
+#include <unicode/uchar.h>
 
 /* Keep mandatory claims in series, once per distinct ID. Re-entering a
  * mapping through another example is not independent corroboration. */
@@ -288,6 +289,482 @@ static int resolve_pronoun_antecedent(Evidence *e, const Clause *cs, int nc,
     return best_occ;
 }
 
+/* Language-agnostic case-folded token equality for equative copular span matching. */
+static int frame_word_ci_eq(const Evidence *e, int a, int b){
+    if (eq(e->words[a].id, e->words[b].id)) return 1;
+    const uint8_t *sa = e->words[a].bytes, *sb = e->words[b].bytes;
+    size_t la = e->words[a].len, lb = e->words[b].len;
+    if (!sa || !sb || !la || !lb) return 0;
+    size_t pa = 0, pb = 0;
+    while (pa < la && pb < lb) {
+        uint32_t ca, cb;
+        if (!lp_utf8_next(sa, la, &pa, &ca) || !lp_utf8_next(sb, lb, &pb, &cb)) return 0;
+        if (u_tolower((UChar32)ca) != u_tolower((UChar32)cb)) return 0;
+    }
+    return pa == la && pb == lb;
+}
+
+static int span_matches_ci(const Evidence *e, const int *a, int na, const int *b, int nb){
+    if (na <= 0 || na != nb) return 0;
+    for (int i = 0; i < na; i++) if (!frame_word_ci_eq(e, a[i], b[i])) return 0;
+    return 1;
+}
+
+static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start, int raw_end,
+                              const uint8_t *is_boundary){
+    if (c->predicate >= 0 && possible(e, c->predicate, LP_UPOS_SLOT_AUX)) return c->predicate;
+    if (c->predicate >= 0) {
+        /* Guard against noun/verb homographs (e.g. "in the vault") after an
+         * explicit AUX copula + ADP/DET: if a unique AUX precedes c->predicate,
+         * c->predicate is also attested as a nominal, and an ADP/DET intervenes,
+         * the clause is copular rather than a progressive/main-verb clause. */
+        if (possible(e, c->predicate, LP_UPOS_SLOT_NOUN) ||
+            possible(e, c->predicate, LP_UPOS_SLOT_PROPN) ||
+            possible(e, c->predicate, LP_UPOS_SLOT_ADJ)) {
+            int aux = -1, sep = 0;
+            for (int i = raw_start; i < c->predicate; i++) {
+                if (!e->words[i].composed || is_boundary[i]) continue;
+                if (tag(e, i, LP_UPOS_SLOT_AUX) ||
+                    (possible(e, i, LP_UPOS_SLOT_AUX) && !tag(e, i, LP_UPOS_SLOT_NOUN) &&
+                     !tag(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_ADP) && !tag(e, i, LP_UPOS_SLOT_DET))) {
+                    if (aux >= 0) { aux = -1; break; }
+                    aux = i;
+                } else if (aux >= 0 && (tag(e, i, LP_UPOS_SLOT_ADP) || tag(e, i, LP_UPOS_SLOT_DET) ||
+                                        (possible(e, i, LP_UPOS_SLOT_ADP) && !tag(e, i, LP_UPOS_SLOT_NOUN)))) {
+                    sep = 1;
+                }
+            }
+            if (aux >= 0 && sep) return aux;
+        }
+        return -1;
+    }
+    int aux = -1;
+    for (int i = raw_start; i < raw_end; i++) {
+        if (!e->words[i].composed || is_boundary[i]) continue;
+        if (tag(e, i, LP_UPOS_SLOT_AUX)) {
+            if (aux >= 0) return -1;
+            aux = i;
+        }
+    }
+    return aux;
+}
+
+static void split_raw_clause_around(const Evidence *e, int raw_start, int raw_end,
+                                    const uint8_t *is_boundary, int pred,
+                                    int *lhs, int *nl, int *rhs, int *nr, int cap){
+    *nl = 0; *nr = 0;
+    int seen_pred = 0;
+    for (int i = raw_start; i < raw_end; i++) {
+        if (!e->words[i].composed || is_boundary[i]) continue;
+        if (i == pred) { seen_pred = 1; continue; }
+        if (!seen_pred) { if (*nl < cap) lhs[(*nl)++] = i; }
+        else { if (*nr < cap) rhs[(*nr)++] = i; }
+    }
+}
+
+static int strip_leading_det(const Evidence *e, const int *span, int n, const int **out_span, int *out_n){
+    if (n >= 2 && tag(e, span[0], LP_UPOS_SLOT_DET) && !tag(e, span[0], LP_UPOS_SLOT_PRON)) {
+        *out_span = span + 1;
+        *out_n = n - 1;
+        return 1;
+    }
+    *out_span = span;
+    *out_n = n;
+    return 0;
+}
+
+static int span_matches_norm(const Evidence *e, const int *a, int na, const int *b, int nb){
+    if (span_matches_ci(e, a, na, b, nb)) return 1;
+    const int *sa = a, *sb = b; int nsa = na, nsb = nb;
+    strip_leading_det(e, a, na, &sa, &nsa);
+    strip_leading_det(e, b, nb, &sb, &nsb);
+    return span_matches_ci(e, sa, nsa, sb, nsb);
+}
+
+/* Language-agnostic copular equative & multi-hop transitive prepositional chain
+ * binding: handles 1-hop equatives (LHS cop RHS), arbitrary N-hop transitive
+ * containment/location chains (LHS cop ADP RHS -> RHS cop ADP RHS2 -> ...), and
+ * adverbial-locative motion clauses (LHS verb ADP NP when focus is UD ADV).
+ * Uses strictly attested UD UPOS tags (AUX, ADP, DET, PRON, ADV) with zero
+ * hardcoded language strings; rejects broken chains and ambiguous forks. */
+static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int *offsets,
+                                int total, const uint8_t *is_boundary, int focus, Solution *out){
+    int qstart = offsets[nc - 1], qend = total;
+    int qpred = clause_copula_pred(e, &cs[nc - 1], qstart, qend, is_boundary);
+    if (qpred < 0) return 0;
+    int ql[32], qr[32], nql = 0, nqr = 0;
+    split_raw_clause_around(e, qstart, qend, is_boundary, qpred, ql, &nql, qr, &nqr, 32);
+    const int *qspan = NULL; int nqs = 0;
+    if (nql == 1 && ql[0] == focus && nqr >= 1) { qspan = qr; nqs = nqr; }
+    else if (nqr == 1 && qr[0] == focus && nql >= 1) { qspan = ql; nqs = nql; }
+    else return 0;
+
+    int qpol = e->words[qpred].polarity;
+    int focus_is_adv = possible(e, focus, LP_UPOS_SLOT_ADV) && !tag(e, focus, LP_UPOS_SLOT_PRON);
+
+    typedef struct {
+        int clause, pred, adp, is_cop;
+        int lhs[32], nl;
+        int rhs[32], nr;
+    } ChainEdge;
+    int max_e = nc > 1 ? nc - 1 : 1;
+    ChainEdge *edges = lp_zalloc((size_t)max_e * sizeof *edges);
+    int ne = 0;
+
+    for (int k = 0; k < nc - 1; k++) {
+        int pstart = offsets[k], pend = offsets[k + 1];
+        int ppred = clause_copula_pred(e, &cs[k], pstart, pend, is_boundary);
+        int is_cop = (ppred >= 0);
+        if (!is_cop && focus_is_adv && cs[k].predicate >= 0) ppred = cs[k].predicate;
+        if (ppred < 0 || e->words[ppred].polarity != qpol) continue;
+        int pl[32], pr[32], npl = 0, npr = 0;
+        split_raw_clause_around(e, pstart, pend, is_boundary, ppred, pl, &npl, pr, &npr, 32);
+        if (npl <= 0 || npr <= 0) continue;
+        int adp = -1;
+        int r_off = 0;
+        if (npr >= 2 && possible(e, pr[0], LP_UPOS_SLOT_ADP) && !tag(e, pr[0], LP_UPOS_SLOT_DET) &&
+            !tag(e, pr[0], LP_UPOS_SLOT_NOUN) && !tag(e, pr[0], LP_UPOS_SLOT_PROPN)) {
+            adp = pr[0];
+            r_off = 1;
+        }
+        /* Non-copular verb clauses only supply locative ADP edges for ADV focus. */
+        if (!is_cop && adp < 0) continue;
+        ChainEdge *ce = &edges[ne++];
+        ce->clause = k; ce->pred = ppred; ce->adp = adp; ce->is_cop = is_cop;
+        ce->nl = npl; memcpy(ce->lhs, pl, (size_t)npl * sizeof(int));
+        ce->nr = npr - r_off; memcpy(ce->rhs, pr + r_off, (size_t)ce->nr * sizeof(int));
+    }
+    if (!ne) { lp_free(edges); return 0; }
+
+    /* 1. Direct 1-hop copular equative match (symmetric LHS <-> RHS without ADP). */
+    int best_occ = -1, best_clause = -1, best_pred = -1;
+    for (int i = ne - 1; i >= 0; i--) {
+        if (!edges[i].is_cop || edges[i].adp >= 0) continue;
+        const int *val = NULL; int nv = 0;
+        if (span_matches_ci(e, edges[i].lhs, edges[i].nl, qspan, nqs)) { val = edges[i].rhs; nv = edges[i].nr; }
+        else if (span_matches_ci(e, edges[i].rhs, edges[i].nr, qspan, nqs)) { val = edges[i].lhs; nv = edges[i].nl; }
+        if (!val) continue;
+        const int *vnorm = val; int nvn = nv;
+        strip_leading_det(e, val, nv, &vnorm, &nvn);
+        if (nvn != 1 || vnorm[0] == focus) continue;
+        if (best_occ >= 0 && !frame_word_ci_eq(e, best_occ, vnorm[0])) {
+            out->ambiguous = 1;
+            lp_free(edges);
+            return 0;
+        }
+        if (best_occ < 0) { best_occ = vnorm[0]; best_clause = edges[i].clause; best_pred = edges[i].pred; }
+    }
+    if (best_occ >= 0) {
+        out->answer = best_occ;
+        out->focus = focus;
+        out->premise = (Frame){ .verb = best_pred };
+        out->query = (Frame){ .verb = qpred };
+        out->strength = 1.0; out->weakest = 1.0;
+        rely_annotation(e, out, e->focus_claim);
+        use_analysis(e, out, &cs[best_clause]);
+        use_analysis(e, out, &cs[nc - 1]);
+        if (out->weakest == 1.0) {
+            double c1 = e->words[best_pred].confidence, c2 = e->words[qpred].confidence;
+            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+            out->weakest = cf; out->strength = cf;
+        }
+        lp_free(edges);
+        return 1;
+    }
+
+    /* 2. Directed multi-hop transitive chain over ADP-linked premises:
+     *    walk LHS --[adp]--> RHS until reaching a unique terminal (cycle-safe).
+     *    Require consistent ADP across chained hops so opposite prepositions
+     *    never chain, and require the question focus to match the chain mode
+     *    (ADV locative or direct chain with no extra unmatched tokens). */
+    const int *cur_span = qspan;
+    int cur_n = nqs;
+    int chain_adp = -1;
+    int hops = 0;
+    uint8_t *used = lp_zalloc((size_t)ne);
+    int *used_clauses = lp_alloc((size_t)ne * sizeof *used_clauses);
+    int last_pred = -1;
+    while (hops < ne) {
+        int hit = -1;
+        for (int i = ne - 1; i >= 0; i--) {
+            if (used[i] || edges[i].adp < 0) continue;
+            if (chain_adp >= 0 && !frame_word_ci_eq(e, chain_adp, edges[i].adp)) continue;
+            if (!span_matches_norm(e, edges[i].lhs, edges[i].nl, cur_span, cur_n)) continue;
+            if (hit >= 0) {
+                /* Prefer most recent state update when same entity moved, else flag conflict on different targets. */
+                if (!span_matches_norm(e, edges[hit].rhs, edges[hit].nr, edges[i].rhs, edges[i].nr)) {
+                    if (edges[hit].is_cop && edges[i].is_cop) {
+                        out->ambiguous = 1;
+                        lp_free(used_clauses); lp_free(used); lp_free(edges);
+                        return 0;
+                    }
+                }
+                continue;
+            }
+            hit = i;
+        }
+        if (hit < 0) break;
+        used[hit] = 1;
+        used_clauses[hops++] = edges[hit].clause;
+        last_pred = edges[hit].pred;
+        if (edges[hit].is_cop) chain_adp = edges[hit].adp;
+        cur_span = edges[hit].rhs;
+        cur_n = edges[hit].nr;
+        /* A non-copular motion update (e.g. "John went to the kitchen") terminates
+         * at the destination unless a copular containment chain continues from it. */
+    }
+    if (hops > 0) {
+        const int *vnorm = cur_span; int nvn = cur_n;
+        strip_leading_det(e, cur_span, cur_n, &vnorm, &nvn);
+        if (nvn == 1 && vnorm[0] != focus) {
+            out->answer = vnorm[0];
+            out->focus = focus;
+            out->premise = (Frame){ .verb = last_pred };
+            out->query = (Frame){ .verb = qpred };
+            out->strength = 1.0; out->weakest = 1.0;
+            rely_annotation(e, out, e->focus_claim);
+            for (int h = 0; h < hops; h++) use_analysis(e, out, &cs[used_clauses[h]]);
+            use_analysis(e, out, &cs[nc - 1]);
+            if (out->weakest == 1.0) {
+                double c1 = e->words[last_pred].confidence, c2 = e->words[qpred].confidence;
+                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                out->weakest = cf; out->strength = cf;
+            }
+            lp_free(used_clauses); lp_free(used); lp_free(edges);
+            return 1;
+        }
+    }
+    /* 3. Gloss-grounded 2-hop compositional relation chaining:
+     *    Premises of shape "LHS cop [DET] R1 ADP Y" and "Y cop [DET] R2 ADP TARGET"
+     *    (e.g. "Alice is the mother of Bob. Bob is the father of Carol.") composed
+     *    against a question asking for Q_REL of TARGET ("Who is Carol's grandmother?"),
+     *    verified strictly against Q_REL's attested WordNet/CILI gloss in the substrate
+     *    (R1 appears as the definition head before R2 as complement). */
+    if (!e->st->witness_scoped && e->st->pg && e->st->rd &&
+        e->st->lexical.np && !missing(e->st->lexical.sense) && e->st->fw->ngloss_predicate > 0) {
+        typedef struct { int clause, pred, rel; const int *subj; int nsubj; const int *obj; int nobj; } RelEdge;
+        RelEdge redges[32];
+        int nre = 0;
+        for (int i = 0; i < ne && nre < 32; i++) {
+            if (!edges[i].is_cop || edges[i].adp >= 0) continue;
+            const int *rn = edges[i].rhs; int nrn = edges[i].nr;
+            strip_leading_det(e, edges[i].rhs, edges[i].nr, &rn, &nrn);
+            if (nrn >= 3 && possible(e, rn[1], LP_UPOS_SLOT_ADP) &&
+                !tag(e, rn[1], LP_UPOS_SLOT_NOUN) && !tag(e, rn[1], LP_UPOS_SLOT_PROPN) && !tag(e, rn[1], LP_UPOS_SLOT_DET)) {
+                redges[nre++] = (RelEdge){
+                    .clause = edges[i].clause, .pred = edges[i].pred, .rel = rn[0],
+                    .subj = edges[i].lhs, .nsubj = edges[i].nl,
+                    .obj = rn + 2, .nobj = nrn - 2
+                };
+            }
+        }
+        if (nre >= 2) {
+            /* Parse question span into (q_rel, q_target_bytes/len) supporting both
+             * prepositional ("[DET] Q_REL ADP TARGET") and genitive ("TARGET's Q_REL"). */
+            const int *qn = qspan; int nqn = nqs;
+            strip_leading_det(e, qspan, nqs, &qn, &nqn);
+            int q_rel = -1;
+            const uint8_t *qt_bytes = NULL; size_t qt_len = 0;
+            const int *qt_span = NULL; int nqt_span = 0;
+            if (nqn >= 3 && possible(e, qn[1], LP_UPOS_SLOT_ADP) &&
+                !tag(e, qn[1], LP_UPOS_SLOT_NOUN) && !tag(e, qn[1], LP_UPOS_SLOT_PROPN)) {
+                q_rel = qn[0]; qt_span = qn + 2; nqt_span = nqn - 2;
+            } else if (nqn == 2) {
+                const uint8_t *b0 = e->words[qn[0]].bytes; size_t l0 = e->words[qn[0]].len;
+                if (b0 && l0 >= 3 && b0[l0 - 2] == '\'' && (b0[l0 - 1] == 's' || b0[l0 - 1] == 'S')) {
+                    qt_bytes = b0; qt_len = l0 - 2; q_rel = qn[1];
+                } else if (b0 && l0 >= 5 && b0[l0 - 4] == 0xE2 && b0[l0 - 3] == 0x80 && b0[l0 - 2] == 0x99 &&
+                           (b0[l0 - 1] == 's' || b0[l0 - 1] == 'S')) {
+                    qt_bytes = b0; qt_len = l0 - 4; q_rel = qn[1];
+                } else if (qn[1] > qn[0] + 1) {
+                    /* ICU UAX #29 splits "Carol's" into ["Carol", "'", "s"], where single-byte
+                     * tier-0 tokens "'" and "s" sit between qn[0] and qn[1]. */
+                    int has_apos = 0;
+                    for (int t = qn[0] + 1; t < qn[1] && !has_apos; t++) {
+                        if (e->words[t].bytes && e->words[t].len >= 1 &&
+                            (e->words[t].bytes[0] == '\'' ||
+                             (e->words[t].len >= 3 && e->words[t].bytes[0] == 0xE2 && e->words[t].bytes[1] == 0x80 && e->words[t].bytes[2] == 0x99)))
+                            has_apos = 1;
+                    }
+                    if (has_apos) { qt_span = qn; nqt_span = 1; q_rel = qn[1]; }
+                }
+            } else if (nqn == 3) {
+                int has_apos = 0;
+                for (int t = qn[0] + 1; t < qn[1] && !has_apos; t++) {
+                    if (e->words[t].bytes && e->words[t].len >= 1 &&
+                        (e->words[t].bytes[0] == '\'' ||
+                         (e->words[t].len >= 3 && e->words[t].bytes[0] == 0xE2 && e->words[t].bytes[1] == 0x80 && e->words[t].bytes[2] == 0x99)))
+                        has_apos = 1;
+                }
+                if (has_apos || possible(e, qn[1], LP_UPOS_SLOT_PART) || !e->words[qn[1]].composed) {
+                    qt_span = qn; nqt_span = 1; q_rel = qn[2];
+                }
+            }
+
+            if (q_rel >= 0 && (qt_span || (qt_bytes && qt_len > 0))) {
+                /* Collect connected 2-hop candidate pairs X --[R1]--> Y --[R2]--> TARGET. */
+                typedef struct { int e1, e2, ans_occ; } Hop2;
+                Hop2 cands[32]; int ncands = 0;
+                for (int b = 0; b < nre && ncands < 32; b++) {
+                    int obj_ok = 0;
+                    if (qt_span) obj_ok = span_matches_norm(e, redges[b].obj, redges[b].nobj, qt_span, nqt_span);
+                    else if (redges[b].nobj == 1 && e->words[redges[b].obj[0]].len == qt_len && e->words[redges[b].obj[0]].bytes) {
+                        const uint8_t *ob = e->words[redges[b].obj[0]].bytes;
+                        size_t pa = 0, pb = 0; int eq_ci = 1;
+                        while (pa < qt_len && pb < qt_len && eq_ci) {
+                            uint32_t ca, cb;
+                            if (!lp_utf8_next(qt_bytes, qt_len, &pa, &ca) || !lp_utf8_next(ob, qt_len, &pb, &cb) ||
+                                u_tolower((UChar32)ca) != u_tolower((UChar32)cb)) eq_ci = 0;
+                        }
+                        obj_ok = eq_ci && pa == qt_len && pb == qt_len;
+                    }
+                    if (!obj_ok) continue;
+                    for (int a = 0; a < nre && ncands < 32; a++) {
+                        if (a == b) continue;
+                        if (!span_matches_norm(e, redges[a].obj, redges[a].nobj, redges[b].subj, redges[b].nsubj)) continue;
+                        const int *sn = redges[a].subj; int nsn = redges[a].nsubj;
+                        strip_leading_det(e, redges[a].subj, redges[a].nsubj, &sn, &nsn);
+                        if (nsn != 1 || sn[0] == focus) continue;
+                        cands[ncands++] = (Hop2){ a, b, sn[0] };
+                    }
+                }
+
+                /* Only probe the substrate when a real connected 2-hop premise chain exists. */
+                if (ncands > 0 && room(e)) {
+                    lp_id qforms[2] = { e->words[q_rel].id, {{0}} };
+                    int nqf = 1;
+                    /* Lowercase form if needed */
+                    if (e->words[q_rel].bytes && e->words[q_rel].len > 0 && e->words[q_rel].len < 128) {
+                        uint8_t low[256]; size_t nl = 0;
+                        for (size_t p = 0; p < e->words[q_rel].len; ) {
+                            uint32_t cp;
+                            if (!lp_utf8_next(e->words[q_rel].bytes, e->words[q_rel].len, &p, &cp)) break;
+                            nl += lp_utf8_put((uint32_t)u_tolower((UChar32)cp), low + nl);
+                        }
+                        if (nl > 0) {
+                            lp_id lid = lp_text_decompose(e->st->c, low, nl, NULL, NULL).id;
+                            if (!eq(lid, qforms[0])) qforms[nqf++] = lid;
+                        }
+                    }
+                    int nhs = 0;
+                    Hold *hs = holds_relations_scoped(e->st->pg, qforms, nqf, &e->st->lexical.sense,
+                                                      e->st->witness_scope, e->st->nwitness_scope, e->st->witness_scoped, &nhs);
+                    e->st->trips++; e->st->work.db_probes++; e->st->work.rows_scanned += (uint64_t)nhs;
+                    lp_id cids[16]; int ncili = 0;
+                    if (nhs > 0) {
+                        lp_id *senses = lp_alloc((size_t)nhs * sizeof *senses);
+                        int ns = 0;
+                        for (int r = 0; r < nhs && ns < 16; r++) {
+                            if (!hs[r].claim || !hs[r].stood || !(hs[r].r.rating > LP_GLICKO_RATING)) continue;
+                            lp_path sp = lp_path_of(hs[r].path, (size_t)hs[r].path_len);
+                            if (sp.n != 3 || !eq(lp_path_id(sp, 1), e->st->lexical.sense)) continue;
+                            senses[ns++] = lp_path_id(sp, 2);
+                        }
+                        if (ns > 0) {
+                            uint64_t r0 = reader_trips(e->st->rd);
+                            reader_prefetch_direct(e->st->rd, senses, (size_t)ns);
+                            uint64_t rt = reader_trips(e->st->rd) - r0;
+                            e->st->trips += rt; e->st->work.db_probes += rt;
+                            lp_id *sparts = lp_alloc((size_t)e->st->lexical.np * sizeof *sparts);
+                            for (int s = 0; s < ns && ncili < 16; s++) {
+                                if (reader_parts(e->st->rd, &senses[s], sparts, (size_t)e->st->lexical.np) == (size_t)e->st->lexical.np) {
+                                    lp_id cid = sparts[e->st->lexical.concept];
+                                    int dup = 0;
+                                    for (int k = 0; k < ncili && !dup; k++) dup = eq(cids[k], cid);
+                                    if (!dup) cids[ncili++] = cid;
+                                }
+                            }
+                            lp_free(sparts);
+                        }
+                        lp_free(senses);
+                    }
+                    holds_free(hs, nhs);
+
+                    int verified_idx = -1, ambig = 0;
+                    if (ncili > 0 && room(e)) {
+                        int *hub = lp_zalloc((size_t)(2 * ncili) * sizeof *hub);
+                        int ng = 0;
+                        Hold *gh = holds_capped_scoped(e->st->pg, cids, ncili, 256, 1, 1,
+                                                       e->st->witness_scope, e->st->nwitness_scope, e->st->witness_scoped, hub, &ng);
+                        e->st->trips++; e->st->work.db_probes++; e->st->work.rows_scanned += (uint64_t)ng;
+                        lp_id gids[16]; int ngids = 0;
+                        for (int r = 0; r < ng && ngids < 16; r++) {
+                            if (!gh[r].claim || !gh[r].stood || !(gh[r].r.rating > LP_GLICKO_RATING)) continue;
+                            lp_path gp = lp_path_of(gh[r].path, (size_t)gh[r].path_len);
+                            lp_claim_parts parts;
+                            if (!lp_claim_decode(gp, &parts) || !parts.has_relation || !is_gloss_rel(e->st, &parts.rel)) continue;
+                            gids[ngids++] = parts.obj;
+                        }
+                        holds_free(gh, ng);
+                        lp_free(hub);
+
+                        if (ngids > 0) {
+                            uint64_t r0 = reader_trips(e->st->rd);
+                            reader_prefetch(e->st->rd, gids, (size_t)ngids, 256);
+                            uint64_t rt = reader_trips(e->st->rd) - r0;
+                            e->st->trips += rt; e->st->work.db_probes += rt;
+                            for (int g = 0; g < ngids && !ambig; g++) {
+                                char *gtxt = reader_text(e->st->rd, &gids[g], 256);
+                                if (!gtxt || !*gtxt) { free(gtxt); continue; }
+                                PromptSegments gparts = {0}; PromptParents gnodes = {0}; Ref groot = {0};
+                                if (lp_program_text_parts(e->st->c, (const uint8_t *)gtxt, strlen(gtxt), 0, &groot, &gparts, &gnodes)) {
+                                    lp_id gwords[64]; int ngw = 0;
+                                    for (size_t p = 0; p < gparts.n && ngw < 64; p++) {
+                                        if (gparts.v[p].tier > 0) gwords[ngw++] = gparts.v[p].id;
+                                    }
+                                    for (int c = 0; c < ncands && !ambig; c++) {
+                                        lp_id r1 = e->words[redges[cands[c].e1].rel].id;
+                                        lp_id r2 = e->words[redges[cands[c].e2].rel].id;
+                                        int p1 = -1, p2 = -1;
+                                        for (int w = 0; w < ngw && w <= 3; w++) if (eq(gwords[w], r1)) { p1 = w; break; }
+                                        if (p1 >= 0) {
+                                            for (int w = p1 + 2; w < ngw; w++) if (eq(gwords[w], r2)) { p2 = w; break; }
+                                        }
+                                        if (p1 >= 0 && p2 >= 0) {
+                                            if (verified_idx >= 0 && !frame_word_ci_eq(e, cands[verified_idx].ans_occ, cands[c].ans_occ))
+                                                ambig = 1;
+                                            else if (verified_idx < 0) verified_idx = c;
+                                        }
+                                    }
+                                }
+                                lp_vec_free(&gnodes); lp_vec_free(&gparts); free(gtxt);
+                            }
+                        }
+                    }
+
+                    if (ambig) {
+                        out->ambiguous = 1;
+                        lp_free(used_clauses); lp_free(used); lp_free(edges);
+                        return 0;
+                    }
+                    if (verified_idx >= 0) {
+                        Hop2 win = cands[verified_idx];
+                        out->answer = win.ans_occ;
+                        out->focus = focus;
+                        out->premise = (Frame){ .verb = redges[win.e1].pred };
+                        out->query = (Frame){ .verb = qpred };
+                        out->strength = 1.0; out->weakest = 1.0;
+                        rely_annotation(e, out, e->focus_claim);
+                        use_analysis(e, out, &cs[redges[win.e1].clause]);
+                        use_analysis(e, out, &cs[redges[win.e2].clause]);
+                        use_analysis(e, out, &cs[nc - 1]);
+                        if (out->weakest == 1.0) {
+                            double c1 = e->words[redges[win.e1].pred].confidence, c2 = e->words[qpred].confidence;
+                            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                            out->weakest = cf; out->strength = cf;
+                        }
+                        lp_free(used_clauses); lp_free(used); lp_free(edges);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    lp_free(used_clauses); lp_free(used); lp_free(edges);
+    return 0;
+}
+
 FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FILE *r){
     FrameProjection out={ .ordinal=-1 };
     const Firmware *fw=st->fw;
@@ -314,7 +791,15 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
                   e.words[i].sentence!=e.words[i-1].sentence)) start=1;
         int boundary=0;
         for (int k=0;k<fw->nscope_stop;k++) if (eq(e.words[i].id,fw->id.scope_stop[k])) boundary=1;
-        if (!boundary && (tag(&e,i,LP_UPOS_SLOT_SCONJ) || tag(&e,i,LP_UPOS_SLOT_PUNCT))) boundary=1;
+        if (!boundary && (tag(&e,i,LP_UPOS_SLOT_SCONJ) || tag(&e,i,LP_UPOS_SLOT_PUNCT))) {
+            /* An intra-word apostrophe (e.g. "Carol's", "don't", "l'homme") is a
+             * possessive/elision mark, never a clause boundary. */
+            int intra_apos = e.words[i].bytes && i > 0 && i + 1 < total && e.words[i - 1].composed &&
+                             e.words[i + 1].bytes && e.words[i + 1].len > 0 && e.words[i + 1].bytes[0] > ' ' &&
+                             ((e.words[i].len == 1 && e.words[i].bytes[0] == '\'') ||
+                              (e.words[i].len == 3 && e.words[i].bytes[0] == 0xE2 && e.words[i].bytes[1] == 0x80 && e.words[i].bytes[2] == 0x99));
+            if (!intra_apos) boundary = 1;
+        }
         if (boundary) { is_boundary[i]=1; start=1; continue; }
         if (!e.words[i].composed) continue;
         if (start) offsets[n++]=i;
@@ -377,6 +862,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
          * are not interrogative foci even when a cross-lingual UD homograph
          * carries PronType=Int. */
         if (tag(&e,o,LP_UPOS_SLOT_ADP) || tag(&e,o,LP_UPOS_SLOT_AUX) ||
+            tag(&e,o,LP_UPOS_SLOT_NOUN) || tag(&e,o,LP_UPOS_SLOT_PROPN) ||
             (cs[n-1].predicate>=0 && o==cs[n-1].predicate)) continue;
         if (cs[n-1].predicate>=0 && i>0 && i<cs[n-1].n && cs[n-1].word[i]==o &&
             seen[at[n-1]+3+3*(size_t)i] && allowed(&e,e.schema[FB_DET])) continue;
@@ -444,6 +930,18 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         parsed++;
     }
     if (parsed<2) {
+        /* A single-turn prompt with a non-verbal vocative/greeting clause before
+         * a comma (e.g. "Hello, how are you?") has no premise event for frame
+         * transfer; yield cleanly to the normal forward pass instead of aborting. */
+        int prior_neg = 0;
+        for (int k = 0; k < n - 1 && !prior_neg; k++)
+            for (int j = 0; j < cs[k].n && !prior_neg; j++)
+                if (e.words[cs[k].word[j]].polarity < 0) prior_neg = 1;
+        if (base == 0 && parsed == 1 && cs[n - 1].predicate >= 0 && !prior_neg) {
+            out.active = 0;
+            out.reason = NULL;
+            goto cleanup_done;
+        }
         out.reason="abstained: clause lacks a supported predicate or polarity analysis";
         goto done;
     }
@@ -464,6 +962,8 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     }
     for (size_t p=0;p<premises.n;p++)
         for (size_t q=0;q<questions.n;q++) unify(&e,&premises.v[p],&questions.v[q],focus,cs,n,&ans);
+    if (ans.answer < 0 && !ans.ambiguous)
+        try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
     if (ans.ambiguous) out.reason="abstained: conflicting participant bindings";
     else {
         if (ans.answer>=0 && tag(&e,ans.answer,LP_UPOS_SLOT_PRON)) {
@@ -488,6 +988,9 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
                     for (size_t pi=0;pi<premises.n && !in_checked_premise;pi++)
                         if (premises.v[pi].verb==cs[k].predicate) in_checked_premise=1;
                 }
+                if (!in_event && !in_ant && !in_checked_premise && k < n - 1 && !ans.premise.predicate &&
+                    (clause_copula_pred(&e, &cs[k], offsets[k], end, is_boundary) >= 0 || cs[k].predicate >= 0))
+                    in_checked_premise = 1;
                 if (!in_event && !in_ant && !in_checked_premise) continue;
                 for (int i=offsets[k];i<end;i++)
                     if (i>=base && e.words[i].composed && (in_event || i==ans.answer || !st->oov_occ[i-base]))
@@ -600,8 +1103,8 @@ done:
                 fputc('}',r);
             }
             fputc(']',r);
-            write_frame(r,&e,"premise",&ans.premise);
-            write_frame(r,&e,"query",&ans.query);
+            if (ans.premise.predicate && ans.premise.sense_link) write_frame(r,&e,"premise",&ans.premise);
+            if (ans.query.predicate && ans.query.sense_link) write_frame(r,&e,"query",&ans.query);
             fputs(",\"mapping_claims\":[",r);
             for (int i=0;i<ans.nsupport;i++) {
                 char h[33]; lp_id_hex(&ans.support[i],h);
@@ -611,6 +1114,7 @@ done:
         } else if (out.reason) { fputs(",\"reason\":",r); lp_fput_json(r,out.reason); }
         fputs("}\n",r);
     }
+cleanup_done:
     lp_vec_free(&ans.evidence);
     lp_free(disc_alts);
     lp_vec_free(&e.mappings); lp_vec_free(&e.pairs); lp_vec_free(&e.roles);

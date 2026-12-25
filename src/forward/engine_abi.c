@@ -262,13 +262,6 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
     tier0_open(NULL);
     table_init();
     ctx_open(abi_threads > 0 ? abi_threads : 1);
-    {
-        const char *rdir = abi_recipes[0] ? abi_recipes : laplace_recipes();
-        if (rdir && *rdir && os_is_dir(rdir)) {
-            Recipe *decl = NULL;
-            (void)recipes_load_declarations(rdir, &decl);
-        }
-    }
     pthread_mutex_unlock(&abi_cfg_mu);
 
     LpEngineHandle *h = calloc(1, sizeof *h);

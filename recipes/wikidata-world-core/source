@@ -1,0 +1,11 @@
+name wikidata-world-core
+category geography
+# Wikidata World Core Cartridge: sovereign states, countries, capitals, continents, chemical elements,
+# planets/celestial bodies, major languages, and high-sitelink people, chemicals, works, films, and software.
+witness Wikidata World Core
+class UserCuratedResource
+root $LAPLACE_DATA/Wikidata/cartridges/world-core
+files $LAPLACE_DATA/Wikidata/cartridges/world-core/entities.jsonl
+files $LAPLACE_DATA/Wikidata/cartridges/world-core/qualifiers.tsv
+files $LAPLACE_DATA/Wikidata/cartridges/world-core/deprecated.tsv
+after unicode iso-639 wikidata-catalog

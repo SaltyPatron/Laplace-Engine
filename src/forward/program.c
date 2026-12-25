@@ -301,8 +301,59 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
         int *hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int));
         double t_holders=now();
-        initial=forward_holders(st->pg,bkeys,nb,fw.fan,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub);
+        /* Query-conditioned coupling: when the prompt has higher-information anchors,
+         * do NOT dump unbounded single-key claim stars for high-df non-anchor operator
+         * tokens (e.g. 'a' with 137k foreign deprel claims). They remain bound through
+         * verified multi-token prompt windows (st->spans), anchor-incident claims
+         * (e.g. [a, det, dog], [is, cop, dog]), and lexical sense recovery (fw->id.up).
+         * Mark conditioned keys honestly as saturated in hub[] and the receipt. */
+        double q_mean_r = lp_mean_composed_role(st);
+        int q_n_anchors = 0;
+        for (int i = 0; i < st->nocc; i++) {
+            if (st->composed[i] && bit_test(&st->open, i) && lp_is_anchor_occ(st, i, q_mean_r))
+                q_n_anchors++;
+        }
+        lp_id *probe_keys = lp_alloc((size_t)(nb ? nb : 1) * sizeof *probe_keys);
+        int *probe_map = lp_alloc((size_t)(nb ? nb : 1) * sizeof *probe_map);
+        int nprobe = 0;
+        for (int k = 0; k < nb; k++) {
+            int raw_o = bocc[k];
+            int occ = -1;
+            int is_case = 0;
+            if (raw_o >= 0 && raw_o < st->nocc) occ = raw_o;
+            else if (raw_o <= -case_slot_base(st)) {
+                int vo = -(raw_o + case_slot_base(st));
+                if (vo >= 0 && vo < st->nocc) { occ = vo; is_case = 1; }
+            }
+            int defer_aux = 0;
+            if (!st->witness_scoped && q_n_anchors >= 1 && occ >= 0 &&
+                st->polarity[occ] >= 0 && !lp_is_anchor_occ(st, occ, q_mean_r)) {
+                int64_t eff_df = is_case ? st->df[occ] : st->df_exact[occ];
+                if (eff_df > (int64_t)fw.fan) defer_aux = 1;
+            }
+            if (defer_aux) {
+                /* 2 = query-conditioned deferral (distinct from 1 = DB claim truncation):
+                 * allows lexical sense recovery (fw->id.up) and honest receipt reporting
+                 * without invalidating lp_layer_predicate_ends over probed anchors. */
+                hub[2 * k] = 2;
+                hub[2 * k + 1] = 2;
+            } else {
+                probe_keys[nprobe] = bkeys[k];
+                probe_map[nprobe++] = k;
+            }
+        }
+        int *phub = lp_zalloc((size_t)(nprobe ? nprobe * 2 : 2) * sizeof(int));
+        initial=forward_holders(st->pg,probe_keys,nprobe,fw.fan,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,phub);
+        for (int p = 0; p < nprobe; p++) {
+            hub[2 * probe_map[p]] = phub[2 * p];
+            hub[2 * probe_map[p] + 1] = phub[2 * p + 1];
+        }
+        for (int r = 0; r < initial.n; r++) {
+            if (initial.rows[r].src >= 0 && initial.rows[r].src < nprobe)
+                initial.rows[r].src = probe_map[initial.rows[r].src];
+        }
+        lp_free(phub); lp_free(probe_map); lp_free(probe_keys);
         int nh=initial.n;
         Hold *hh=initial.rows;
         if (lp_program_cli_times && st->trace_out) {
@@ -382,6 +433,16 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         nnear=retrieval.nnear;
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st,
                         initial.owner ? &retrieval : NULL);
+        /* Propagate claim-saturation and query-conditioned deferral onto cells
+         * created during COUPLE (e.g. a capitalized auxiliary linking to its
+         * deferred lowercase hub) so later LAYER rounds never defeat deferral. */
+        bkeys = lp_idmap_keys(uniq);
+        for (int k = 0; k < nb; k++) {
+            if (hub[2 * k] > 0) {
+                Cell *hx = cell_find(&fd, &bkeys[k]);
+                if (hx) hx->hub = 1;
+            }
+        }
         if (fw.evidence_layers && !projection.active && !plan.impossible && !envelope_hit(st))
             st->predicate_ends=lp_layer_predicate_ends(st,uniq,hub,hh,nh);
         lp_free(seq_of);

@@ -214,11 +214,12 @@ void lp_mold_sparse_apply_plane(const CompactPlane *pl, size_t eos_id,
     }
 
     memset(Y_out, 0, sizeof(double) * n * D);
-    size_t safe_eos = eos_id < n ? eos_id : 0u;
+    (void)eos_id;
     for (size_t r = 0; r < n; r++) {
         if (!(pl->row_abs[r] > 0.0)) {
-            const double *src = (pl->kind == LP_MOLD_PLANE_TRAJECTORY) ? (Y_in + safe_eos * D) : (Y_in + r * D);
-            memcpy(Y_out + r * D, src, sizeof(double) * D);
+            /* Keep zero-out-degree rows at identity inside hidden layers so
+             * sparse/dangling tokens never inject a rank-1 collapse vector toward eos_id. */
+            memcpy(Y_out + r * D, Y_in + r * D, sizeof(double) * D);
         }
     }
     for (size_t e = 0; e < pl->ne; e++) {
@@ -490,11 +491,20 @@ static size_t extract_symmetric_eigenmaps(const CompactPlane *pl, size_t n, cons
         }
         double min_denom = 1.0 / sqrt((double)nc);
         for (size_t c = 0; c < k_eig; c++) {
+            double max_core = 0.0;
+            for (size_t ci = 0; ci < nc; ci++) {
+                double a = fabs(Y_core[ci * k_eig + c]);
+                if (a > max_core) max_core = a;
+            }
+            if (!(max_core > 0.0)) max_core = 1.0;
             double denom = 1.0 - lambda[c];
             if (denom < min_denom) denom = min_denom;
             for (size_t i = 0; i < n; i++) {
                 if (v_to_core[i] < 0 && leaf_deg[i] > 0.0) {
-                    out_modes[c * n + i] = leaf_num[i * k_eig + c] / (denom * leaf_deg[i]);
+                    double v = leaf_num[i * k_eig + c] / (denom * leaf_deg[i]);
+                    if (v > max_core) v = max_core;
+                    else if (v < -max_core) v = -max_core;
+                    out_modes[c * n + i] = v;
                 }
             }
         }
@@ -584,11 +594,27 @@ static size_t extract_asymmetric_causal_modes(const CompactPlane *pl, size_t n, 
     size_t emitted = 0;
     for (size_t k = 0; k < pairs_want && emitted < want; k++) {
         if (!(S[k] > tol)) break;
+        double max_u = 0.0, max_v = 0.0;
+        for (size_t ci = 0; ci < nc; ci++) {
+            double au = fabs(U[ci * nc + k]), av = fabs(Vt[k * nc + ci]);
+            if (au > max_u) max_u = au;
+            if (av > max_v) max_v = av;
+        }
+        if (!(max_u > 0.0)) max_u = 1.0;
+        if (!(max_v > 0.0)) max_v = 1.0;
+
         double *dst_u = out_modes + emitted * n;
         memset(dst_u, 0, sizeof(double) * n);
         for (size_t ci = 0; ci < nc; ci++) dst_u[core_v[ci]] = U[ci * nc + k];
         if (u_leaf) {
-            for (size_t i = 0; i < n; i++) if (v_to_core[i] < 0) dst_u[i] = u_leaf[i * pairs_want + k];
+            for (size_t i = 0; i < n; i++) {
+                if (v_to_core[i] < 0) {
+                    double v = u_leaf[i * pairs_want + k];
+                    if (v > max_u) v = max_u;
+                    else if (v < -max_u) v = -max_u;
+                    dst_u[i] = v;
+                }
+            }
         }
         emitted++;
         if (emitted >= want) break;
@@ -597,7 +623,14 @@ static size_t extract_asymmetric_causal_modes(const CompactPlane *pl, size_t n, 
         memset(dst_v, 0, sizeof(double) * n);
         for (size_t ci = 0; ci < nc; ci++) dst_v[core_v[ci]] = Vt[k * nc + ci];
         if (v_leaf) {
-            for (size_t i = 0; i < n; i++) if (v_to_core[i] < 0) dst_v[i] = v_leaf[i * pairs_want + k];
+            for (size_t i = 0; i < n; i++) {
+                if (v_to_core[i] < 0) {
+                    double v = v_leaf[i * pairs_want + k];
+                    if (v > max_v) v = max_v;
+                    else if (v < -max_v) v = -max_v;
+                    dst_v[i] = v;
+                }
+            }
         }
         emitted++;
     }
@@ -635,6 +668,32 @@ static void eval_curve_harmonic(double *const *tok_curves, const size_t *tok_len
             out_vec[i] = c4[d] * c4[d2];
         }
     }
+}
+
+static void eval_s3_fourier_mode(const double *anchors4d, size_t n, size_t mode_idx, double *out_vec){
+    /* Full-support deterministic trigonometric basis on B4/S3 coordinates:
+     * guarantees dense, bounded, zero-mean features across all tokens with no
+     * single-token one-hot norm spikes when plane eigenmaps are rank-deficient. */
+    uint64_t s = ((uint64_t)mode_idx + 1ULL) * 0x9E3779B97F4A7C15ULL;
+    double w[4];
+    for (int d = 0; d < 4; d++) {
+        s ^= s >> 30; s *= 0xBF58476D1CE4E5B9ULL; s ^= s >> 27; s *= 0x94D049BB133111EBULL; s ^= s >> 31;
+        double u = (double)(s & 0xFFFFFFFFULL) / 4294967296.0;
+        double freq = 1.0 + (double)((mode_idx / 8u) + 1u) * 1.6180339887498949;
+        w[d] = (2.0 * u - 1.0) * freq * 3.14159265358979323846;
+    }
+    s ^= s >> 30; s *= 0xBF58476D1CE4E5B9ULL; s ^= s >> 27;
+    double phase = ((double)(s & 0xFFFFFFFFULL) / 4294967296.0) * 6.28318530717958647692;
+    double mean = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        const double *a = anchors4d + i * 4u;
+        double dot = a[0] * w[0] + a[1] * w[1] + a[2] * w[2] + a[3] * w[3];
+        double v = cos(dot + phase);
+        out_vec[i] = v;
+        mean += v;
+    }
+    mean /= (double)(n ? n : 1u);
+    for (size_t i = 0; i < n; i++) out_vec[i] -= mean;
 }
 
 void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPlane *planes, size_t n_planes,
@@ -680,6 +739,31 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
     for (size_t ax = 0; ax < curve_budget && filled < target_rank; ax++) {
         eval_curve_harmonic(tok_curves, tok_lens, n, harm_cursor++, vecs + filled * n);
         filled++;
+    }
+
+    /* Priority spectral budget for the target readout plane (lm_head_plane) so
+     * the low-rank embedding subspace preserves the dominant relational/causal
+     * singular directions of the exact operator W_lm reconstructs. */
+    size_t lm_pi = (spec->lm_head_plane < n_planes) ? spec->lm_head_plane : 0u;
+    if (filled < target_rank && n_planes > 0 && planes[lm_pi].ne > 0) {
+        size_t rem0 = target_rank - filled;
+        size_t lm_budget = (n_planes > 1u) ? (rem0 / 3u) : rem0;
+        if (lm_budget >= 2u) {
+            double *modes = malloc(sizeof(double) * lm_budget * n);
+            size_t got = 0;
+            if (planes[lm_pi].kind == LP_MOLD_PLANE_TRAJECTORY || planes[lm_pi].kind == LP_MOLD_PLANE_RELATION) {
+                got = extract_asymmetric_causal_modes(&planes[lm_pi], n, anchors4d, lm_budget, modes);
+            }
+            if (got < lm_budget) {
+                size_t got2 = extract_symmetric_eigenmaps(&planes[lm_pi], n, anchors4d, lm_budget - got, modes + got * n);
+                got += got2;
+            }
+            for (size_t k = 0; k < got && filled < target_rank; k++) {
+                memcpy(vecs + filled * n, modes + k * n, sizeof(double) * n);
+                filled++;
+            }
+            free(modes);
+        }
     }
 
     size_t sym_planes = 0, asym_planes = 0;
@@ -731,9 +815,20 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
         free(modes);
     }
 
+    size_t fourier_cursor = 0;
     while (filled < target_rank) {
-        eval_curve_harmonic(tok_curves, tok_lens, n, harm_cursor++, vecs + filled * n);
+        eval_s3_fourier_mode(anchors4d, n, fourier_cursor++, vecs + filled * n);
         filled++;
+    }
+
+    /* Zero-mean non-anchor spectral columns so E starts orthogonal to the
+     * constant 1-vector (no global mean drift into layers or readout). */
+    for (size_t c = 4u; c < target_rank; c++) {
+        double *vc = vecs + c * n;
+        double m = 0.0;
+        for (size_t i = 0; i < n; i++) m += vc[i];
+        m /= (double)n;
+        for (size_t i = 0; i < n; i++) vc[i] -= m;
     }
 
     if (lp_gram_schmidt(vecs, target_rank, n) != 0) {
@@ -743,12 +838,20 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
             double *vc = vecs + c * n;
             for (int attempt = 0; ; attempt++) {
                 if (attempt > 0) {
-                    if (attempt <= 32) {
+                    if (attempt <= 16) {
                         eval_curve_harmonic(tok_curves, tok_lens, n, harm_cursor++, vc);
+                    } else if (attempt <= 128) {
+                        eval_s3_fourier_mode(anchors4d, n, fourier_cursor++, vc);
                     } else {
                         memset(vc, 0, sizeof(double) * n);
                         vc[unit_seed % n] = 1.0;
                         unit_seed++;
+                    }
+                    if (c >= 4u) {
+                        double m = 0.0;
+                        for (size_t i = 0; i < n; i++) m += vc[i];
+                        m /= (double)n;
+                        for (size_t i = 0; i < n; i++) vc[i] -= m;
                     }
                 }
                 if (lp_qr_basis_append(basis_chk, &basis_n, target_rank, n, vc, 1e-9, NULL) == 1)
@@ -780,8 +883,17 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
 
     double scale_n = sqrt((double)n);
     for (size_t i = 0; i < n; i++) {
-        for (size_t c = 0; c < target_rank; c++) E_out[i * D + c] = (float)(vecs[c * n + i] * scale_n);
+        double ss = 0.0;
+        for (size_t c = 0; c < target_rank; c++) {
+            double v = vecs[c * n + i] * scale_n;
+            E_out[i * D + c] = (float)v;
+            ss += v * v;
+        }
         for (size_t c = target_rank; c < D; c++) E_out[i * D + c] = 0.0f;
+        /* Place every token on the exact same RMS hypersphere (||E[i]||_2 = sqrt(D))
+         * so localized eigenvectors cannot create 40x residual-scale disparities. */
+        double inv_rms = 1.0 / sqrt(ss / (double)D + 1e-12);
+        for (size_t c = 0; c < target_rank; c++) E_out[i * D + c] = (float)((double)E_out[i * D + c] * inv_rms);
     }
 
     free(vecs);

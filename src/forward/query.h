@@ -14,6 +14,7 @@ extern const char *const lp_election_key[FW_E_KEYS];
 #define FW_CHAIN 8
 #define FW_ALTS 4
 #define FW_NAMES 128
+#define FW_PROP_NAMES 256
 #define FW_TAKES 16
 #define FW_WEIGHS 128
 enum { FB_PREDICATE, FB_LEMMA, FB_SENSE, FB_SLOT, FB_ALIAS, FB_PRON_TYPE, FB_INTERROGATIVE,
@@ -34,9 +35,11 @@ typedef struct {
     double lift;                                      /* how much more often than its base rate a word must be observed beside an occurrence to ground it */
     int elect[FW_E_KEYS], nelect;                     /* the election order: the evidence keys a proposal is compared by, first to last */
     int tie, seed_session;                            /* what a real tie gets (first, draw, ask); whether the seed holds the session and turn */
-    int ooda_rounds, multi_tier, combine_clauses, evidence_layers;
+    int ooda_rounds, multi_tier, combine_clauses, evidence_layers, window;
     int min_tier, max_tier;
     char verifier[64];
+    char self_name[96];
+    char perspective[4][96]; int nperspective;
     char require_mask_bank[FW_NAMES][32], require_mask_val[FW_NAMES][64]; int nrequire_mask;
     char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
@@ -47,7 +50,7 @@ typedef struct {
     char refuse_predicate[FW_NAMES][96], refuse_witness[FW_NAMES][96]; int nrefuse_predicate, nrefuse_witness;
     /* Alternating subject lists and property selectors. Pairs are checked
      * together before the firmware is activated. */
-    char property[FW_NAMES][96]; int nproperty;
+    char property[FW_PROP_NAMES][96]; int nproperty;
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
     char specialize_relation[FW_NAMES][96]; int nspecialize_relation;
     char generalize_relation[FW_NAMES][96]; int ngeneralize_relation;
@@ -72,10 +75,21 @@ typedef struct {
     lp_id gloss_reading_id[FW_CHAIN * 2];
     char translate_reading[FW_CHAIN * 2][96]; int ntranslate_reading;
     lp_id translate_reading_id[FW_CHAIN * 2];
+    char provenance_reading[FW_CHAIN * 2][96]; int nprovenance_reading;
+    lp_id provenance_reading_id[FW_CHAIN * 2];
+    char provenance_predicate[FW_CHAIN][96]; int nprovenance_predicate;
+    char arith_sub[FW_CHAIN * 2][96]; int narith_sub;
+    lp_id arith_sub_id[FW_CHAIN * 2];
+    char arith_add[FW_CHAIN * 2][96]; int narith_add;
+    lp_id arith_add_id[FW_CHAIN * 2];
+    char arith_mul[FW_CHAIN * 2][96]; int narith_mul;
+    lp_id arith_mul_id[FW_CHAIN * 2];
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
-    struct { const lp_list *subjects, *axis; size_t position; int binary, any_subject; lp_id predicate; } slot[FW_NAMES/2];
-    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], attribute[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN]; } id;
+    char label_predicate[FW_CHAIN][96]; int nlabel_predicate;
+    char response_predicate[FW_CHAIN][96]; int nresponse_predicate;
+    struct { const lp_list *subjects, *axis; size_t position; int binary, any_subject; lp_id predicate; } slot[FW_PROP_NAMES/2];
+    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id self_entity, perspective_addressee, perspective_speaker; lp_id provenance_pred[FW_CHAIN]; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], attribute[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN], label_rel[FW_CHAIN], response_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */
 typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t matches; double conf; int position; } Claim;   /* a claim is a tuple: a pair, three parts, or a longer path */

@@ -101,6 +101,10 @@ static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int sta
         }
         Hold hold={.src=each==1?ordinal-1:each==2?-1:0,.entity=*col_id(rows,row,col_base),
             .tier=col_i16(rows,row,col_base+2),.claim=(uint8_t)claim,.path_len=PQgetlength(rows,row,col_base+1)};
+        if(!PQgetisnull(rows,row,col_base+3) && PQgetlength(rows,row,col_base+3)==8){
+            hold.mask=(uint64_t)col_i64(rows,row,col_base+3);
+            hold.has_mask=1;
+        }
         if(owner) hold.path=(uint8_t *)PQgetvalue(rows,row,col_base+1);
         else{
             hold.path=malloc((size_t)(hold.path_len?hold.path_len:1));
@@ -123,6 +127,9 @@ static Hold *holders(PGconn *pg,const lp_id *keys,int nkeys,int floor,int each,i
 }
 Hold *holds_above(PGconn *pg,const lp_id *keys,int n,int floor,int each,int standing,int *nout){
     return holders(pg,keys,n,floor,each,standing,NULL,-1,3,NULL,nout);
+}
+Hold *holds_claims_above(PGconn *pg,const lp_id *keys,int n,int *nout){
+    return holders(pg,keys,n,-1,0,1,NULL,-1,1,NULL,nout);
 }
 Hold *holds_pair(PGconn *pg,const lp_id *keys,int n,const lp_id *required,int standing,int *nout){
     return holders(pg,keys,n,-1,2,standing,required,-1,3,NULL,nout);

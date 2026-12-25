@@ -10,11 +10,14 @@
 #include "laplace/os.h"
 
 enum {
-    MOLD_CORE_MAX = 384,
-    MOLD_CHAIN_HORIZON = 6
+    MOLD_CORE_MAX = 512,
+    MOLD_CHAIN_HORIZON = 6,
+    LP_MOLD_MODE_AUTO = 0,
+    LP_MOLD_MODE_CAUSAL = 1,
+    LP_MOLD_MODE_RERANKER = 2
 };
 
-#define MAX_MOLD_PLANES 32
+#define MAX_MOLD_PLANES 128
 #define MAX_MOLD_LAYERS 64
 #define MAX_MOLD_HEADS  64
 #define MAX_MOLD_SEEDS  256
@@ -63,6 +66,7 @@ typedef struct {
     int      lm_head_set_mode;
     double   lm_head_max_outside_prob;
     int      has_explicit_layers;
+    int      mode; /* LP_MOLD_MODE_* */
 } RecipeSchedule;
 
 typedef struct {

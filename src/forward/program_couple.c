@@ -128,6 +128,16 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
     free(km); free(kn); lp_vec_free(&ids); (void)keys;
 }
 
+static inline int hold_passes_fw_filters(const Firmware *fw, const Hold *h){
+    if (fw->min_tier > 0 && h->tier >= 0 && h->tier < fw->min_tier) return 0;
+    if (fw->max_tier > 0 && h->tier >= 0 && h->tier > fw->max_tier) return 0;
+    if (h->has_mask) {
+        if (fw->nrequire_mask > 0 && (h->mask & fw->id.require_mask_bits.w[0]) != fw->id.require_mask_bits.w[0]) return 0;
+        if (fw->nforbid_mask > 0 && (h->mask & fw->id.forbid_mask_bits.w[0]) != 0) return 0;
+    }
+    return 1;
+}
+
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
@@ -168,7 +178,9 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     for (int i = 0; i < nh; i++) {
         int s = h[i].src; if (s < 0 || s >= nk || !h[i].claim || !h[i].stood) continue;
+        if (!hold_passes_fw_filters(fw, &h[i])) continue;
         if (lp_id_eq(&h[i].entity, &st->prompt)) continue;
+        if (!hold_passes_fw_filters(fw, &h[i])) continue;
         if (lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len)) continue;
         path_into(&rn, lp_path_of(h[i].path, (size_t)h[i].path_len));
         if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
@@ -216,6 +228,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         double var_scale = (is_case_var && occ >= 0 && st->df_exact[occ] > 0) ? hop_keep : 1.0;
         double pull = lp_cond_series((occ >= 0 && occ < st->nocc) ? st->role[occ] : (eff_kind == R_CLAIM ? 1.0 : hop_keep), var_scale);
         if (lp_id_eq(&h[i].entity, &st->prompt)) continue;
+        if (!hold_passes_fw_filters(fw, &h[i])) continue;
         if (lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len)) continue;
         if (h[i].claim) {
             if (!h[i].stood) continue;
@@ -244,8 +257,12 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             /* A declared schema property assigns a value to a subject; reading
              * backward from a shared value (e.g. an ISO-639 code homograph like
              * "cat") across thousands of subjects without the property predicate
-             * in the prompt is metadata spray, never an answer to the value. */
-            if (!has_pred_occ && other == 0 && rn.n == 3 &&
+             * in the prompt is metadata spray, never an answer to the value.
+             * Preserve reverse language-name resolution ([code, name, "French"]
+             * -> code) needed by program_resolve_lang.c for translation targets. */
+            const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
+            int rev_lang_code = (other == 0 && lang_list && lp_highway_slot(hw, lang_list, &rn.v[0]) >= 0);
+            if (!has_pred_occ && other == 0 && rn.n == 3 && !rev_lang_code &&
                 lp_property_edge(fw, hw, &rn.v[0], &rel, rn.n, 2, tuple_ids(rn.v, rn.n)) != 0)
                 continue;
             int edge_lat_rel = is_lateral_hop_rel(st, &rel);
@@ -377,7 +394,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         lp_id *hk = malloc(capacity*sizeof *hk);
         int *hof = malloc(capacity*sizeof *hof), nhk = 0;
         for (int k = 0; k < nk; k++) {
-            if (hub[2 * k] && lp_tier0_codepoint(T0, &keys[k]) < 0) { hk[nhk] = keys[k]; hof[nhk++] = of[k]; }
+            if (hub[2 * k] == 1 && lp_tier0_codepoint(T0, &keys[k]) < 0) { hk[nhk] = keys[k]; hof[nhk++] = of[k]; }
         }
         /* The same firmware up operation must reach senses of witnessed
          * forms even if the surface spelling has no direct lexicalization. */

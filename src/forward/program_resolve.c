@@ -49,59 +49,129 @@ void lp_index_span_readings(State *st, lp_idmap *map, int slot){
     st->spans[slot].support=entry->span;
 }
 
+/* Prompt-local sliding-window candidate (read-time addressing only; never stored). */
+typedef struct {
+    lp_id id;
+    int   start, end;
+    int   flat;
+} SpanCand;
+
+static void push_span_cand(lp_idmap *seen, SpanCand **cands, size_t *nc, size_t *cap,
+                           const State *st, lp_id id, int start, int end, int flat){
+    if (lp_id_eq(&id, &st->prompt)) return;
+    bool fresh = false;
+    lp_idmap_put(seen, &id, &fresh);
+    if (!fresh) return;
+    lp_reserve((void **)cands, cap, *nc + 1, sizeof **cands);
+    (*cands)[(*nc)++] = (SpanCand){ .id = id, .start = start, .end = end, .flat = flat };
+}
+
 /* Neighbouring anchors may enclose any number of UAX segments.
  * Keep every separator and intervening word in the content identity. */
-static void collect_spans(State *st, Bits anchors, lp_idmap *seen){
+static void collect_anchor_spans(const State *st, Bits anchors, lp_idmap *seen,
+                                 SpanCand **cands, size_t *nc, size_t *cap){
     int previous = -1;
     for (int i = 0; i < st->nocc; i++) {
         if (!bit_test(&anchors, i)) continue;
         if (previous >= 0 && st->sentence[previous] == st->sentence[i]) {
             lp_id span;
             lp_id_compose(st->occ + previous, (size_t)(i - previous + 1), &span);
-            if (!lp_id_eq(&span, &st->prompt)) {
-                bool fresh;
-                lp_idmap_put(seen,&span,&fresh);
-                if (fresh) add_span(st,span,previous,i);
-            }
+            push_span_cand(seen, cands, nc, cap, st, span, previous, i, 1);
         }
         previous = i;
     }
 }
 
-/* Preserve the exact neighbouring word trajectories independently of
- * role confidence. Salient and grammatical anchors can additionally
- * nominate longer spans. Hash each ordered composition once per pass
- * and share one membership index across the three nomination sets. */
+/* Prompt-local sliding-window lattice (widths 2..4 composed tokens within each
+ * sentence, exact + lowercase-initial variant), batch-verified against entity PK
+ * via recorded() in a single <5 ms probe so only compositions that actually
+ * exist in the substrate enter st->spans and downstream GIN probes. */
 void lp_program_collect_spans(State *st){
-    st->nspans=0;
+    st->nspans = 0;
     if (!st->fw->multi_tier) return;
-    lp_idmap *seen=lp_idmap_new();
-    Bits salient={0}, roles={0}, words={0};
-    const double floor=st->fw->salience_floor*st->max_salience;
-    const double mean=lp_mean_composed_role(st);
-    for (int i=0;i<st->nocc;i++) {
+    lp_idmap *cand_seen = lp_idmap_new();
+    SpanCand *cands = NULL;
+    size_t nc = 0, ccap = 0;
+
+    Bits salient = {0}, roles = {0}, words = {0};
+    const double floor = st->fw->salience_floor * st->max_salience;
+    const double mean = lp_mean_composed_role(st);
+    for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
-        bit_set(st->pool,&words,i);
-        if (st->salience[i]>0.0 && st->salience[i]>=floor)
-            bit_set(st->pool,&salient,i);
-        if (lp_is_anchor_occ(st,i,mean)) bit_set(st->pool,&roles,i);
+        bit_set(st->pool, &words, i);
+        if (st->salience[i] > 0.0 && st->salience[i] >= floor)
+            bit_set(st->pool, &salient, i);
+        if (lp_is_anchor_occ(st, i, mean)) bit_set(st->pool, &roles, i);
     }
-    collect_spans(st,salient,seen);
-    collect_spans(st,roles,seen);
-    collect_spans(st,words,seen);
-    for (size_t j=0;j<st->parents.n;j++){
-        const PromptParent *parent=st->parents.v+j;
-        bool fresh;
-        size_t slot=lp_idmap_put(seen,&parent->id,&fresh);
-        if (fresh) {
-            add_span(st,parent->id,parent->begin,parent->end-1);
-            st->spans[slot].flat=0;
+    collect_anchor_spans(st, salient, cand_seen, &cands, &nc, &ccap);
+    collect_anchor_spans(st, roles, cand_seen, &cands, &nc, &ccap);
+    collect_anchor_spans(st, words, cand_seen, &cands, &nc, &ccap);
+
+    /* When connected to the unscoped substrate, expand a prompt-local sliding-window
+     * lattice (widths 2..4 composed tokens per sentence, exact + lowercase-initial),
+     * filtered against st->span_present (populated during resolve_salience's single
+     * posting_stats_of probe at zero extra DB round trips). Offline (st->pg == NULL)
+     * and witness-scoped turns keep only adjacent spans. */
+    if (st->pg && !st->witness_scoped) {
+        int max_win = (st->fw && st->fw->window >= 2 && st->fw->window <= 8) ? st->fw->window : 5;
+        int *widx = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *widx);
+        lp_id *tmp_ids = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *tmp_ids);
+        for (int i = 0; i < st->nocc; ) {
+            unsigned sent = st->sentence[i];
+            int nw = 0;
+            while (i < st->nocc && st->sentence[i] == sent) {
+                if (st->composed[i]) widx[nw++] = i;
+                i++;
+            }
+            int lim = nw > 64 ? 64 : nw;
+            for (int w = 2; w <= max_win && w <= lim; w++) {
+                for (int a = 0; a + w <= lim; a++) {
+                    int s = widx[a], e = widx[a + w - 1];
+                    size_t len = (size_t)(e - s + 1);
+                    lp_id wid;
+                    lp_id_compose(st->occ + s, len, &wid);
+                    push_span_cand(cand_seen, &cands, &nc, &ccap, st, wid, s, e, 1);
+                    if (st->has_occ_lower[s]) {
+                        memcpy(tmp_ids, st->occ + s, len * sizeof *tmp_ids);
+                        tmp_ids[0] = st->occ_lower[s];
+                        lp_id lwid;
+                        lp_id_compose(tmp_ids, len, &lwid);
+                        push_span_cand(cand_seen, &cands, &nc, &ccap, st, lwid, s, e, 0);
+                    }
+                }
+            }
         }
-        if (st->spans[slot].length!=parent->end-parent->begin) {
-            st->path_error=1;
+        lp_free(tmp_ids);
+        lp_free(widx);
+    }
+
+    lp_idmap *seen = lp_idmap_new();
+    for (size_t k = 0; k < nc; k++) {
+        if (st->span_present && lp_idmap_find(st->span_present, &cands[k].id) < 0) continue;
+        bool fresh = false;
+        size_t slot = lp_idmap_put(seen, &cands[k].id, &fresh);
+        if (fresh) {
+            add_span(st, cands[k].id, cands[k].start, cands[k].end);
+            st->spans[slot].flat = cands[k].flat;
+            if (!cands[k].flat) bit_set(st->pool, &st->spans[slot].native_starts, cands[k].start);
+        }
+    }
+    lp_free(cands);
+    lp_idmap_free(cand_seen);
+
+    for (size_t j = 0; j < st->parents.n; j++) {
+        const PromptParent *parent = st->parents.v + j;
+        bool fresh;
+        size_t slot = lp_idmap_put(seen, &parent->id, &fresh);
+        if (fresh) {
+            add_span(st, parent->id, parent->begin, parent->end - 1);
+            st->spans[slot].flat = 0;
+        }
+        if (st->spans[slot].length != parent->end - parent->begin) {
+            st->path_error = 1;
             continue;
         }
-        bit_set(st->pool,&st->spans[slot].native_starts,parent->begin);
+        bit_set(st->pool, &st->spans[slot].native_starts, parent->begin);
     }
     lp_idmap_free(seen);
 }
@@ -253,12 +323,70 @@ int resolve_salience(State *st){
 
     uint64_t *masks = lp_zalloc(unique * sizeof *masks);
     uint8_t *masked = lp_zalloc(unique * sizeof *masked);
+    lp_idmap_free(st->span_present);
+    st->span_present = NULL;
     /* A shared lexical union includes evidence outside a restricted view.
-     * In that view only the scoped standing probes can resolve a role. */
+     * In that view only the scoped standing probes can resolve a role.
+     * Batch prompt-local 2..4-word sliding-window presence into this exact
+     * same posting_stats_of probe so verified spans cost zero extra DB trips. */
     if (!st->witness_scoped) {
-        posting_stats_of(st->pg, keys, nkeys, masks, masked, NULL);
-        st->trips++; st->work.db_probes++;
-        st->work.rows_scanned+=(uint64_t)nkeys;
+        lp_idmap *win_map = lp_idmap_new();
+        if (st->fw && st->fw->multi_tier) {
+            int max_win = (st->fw->window >= 2 && st->fw->window <= 8) ? st->fw->window : 5;
+            int *widx = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *widx);
+            lp_id *tmp_ids = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *tmp_ids);
+            for (int i = 0; i < st->nocc; ) {
+                unsigned sent = st->sentence[i];
+                int nw = 0;
+                while (i < st->nocc && st->sentence[i] == sent) {
+                    if (st->composed[i]) widx[nw++] = i;
+                    i++;
+                }
+                int lim = nw > 64 ? 64 : nw;
+                for (int w = 2; w <= max_win && w <= lim; w++) {
+                    for (int a = 0; a + w <= lim; a++) {
+                        int s = widx[a], e = widx[a + w - 1];
+                        size_t len = (size_t)(e - s + 1);
+                        lp_id wid;
+                        lp_id_compose(st->occ + s, len, &wid);
+                        if (!lp_id_eq(&wid, &st->prompt)) lp_idmap_put(win_map, &wid, NULL);
+                        if (lower[s] >= 0) {
+                            memcpy(tmp_ids, st->occ + s, len * sizeof *tmp_ids);
+                            tmp_ids[0] = keys[lower[s]];
+                            lp_id lwid;
+                            lp_id_compose(tmp_ids, len, &lwid);
+                            if (!lp_id_eq(&lwid, &st->prompt)) lp_idmap_put(win_map, &lwid, NULL);
+                        }
+                    }
+                }
+            }
+            lp_free(tmp_ids);
+            lp_free(widx);
+        }
+        size_t nwin = lp_idmap_count(win_map);
+        if (nwin > 0 && nwin <= (size_t)(INT_MAX - nkeys)) {
+            int total_k = nkeys + (int)nwin;
+            lp_id *all_k = lp_alloc((size_t)total_k * sizeof *all_k);
+            uint64_t *all_m = lp_zalloc((size_t)total_k * sizeof *all_m);
+            uint8_t *all_h = lp_zalloc((size_t)total_k);
+            memcpy(all_k, keys, (size_t)nkeys * sizeof *all_k);
+            memcpy(all_k + nkeys, lp_idmap_keys(win_map), nwin * sizeof *all_k);
+            posting_stats_of(st->pg, all_k, total_k, all_m, all_h, NULL);
+            memcpy(masks, all_m, (size_t)nkeys * sizeof *masks);
+            memcpy(masked, all_h, (size_t)nkeys);
+            st->span_present = lp_idmap_new();
+            for (size_t w = 0; w < nwin; w++) {
+                if (all_h[nkeys + (int)w]) lp_idmap_put(st->span_present, &all_k[nkeys + (int)w], NULL);
+            }
+            st->trips++; st->work.db_probes++;
+            st->work.rows_scanned += (uint64_t)total_k;
+            lp_free(all_h); lp_free(all_m); lp_free(all_k);
+        } else {
+            posting_stats_of(st->pg, keys, nkeys, masks, masked, NULL);
+            st->trips++; st->work.db_probes++;
+            st->work.rows_scanned += (uint64_t)nkeys;
+        }
+        lp_idmap_free(win_map);
     }
     int previous=-1;
     for (int i = 0; i < st->nocc; i++) {
@@ -275,13 +403,14 @@ int resolve_salience(State *st){
         st->df_exact[i] = st->df[i] = row->df;
         st->salience[i] = row->salience;
         st->info_bits[i] = row->info_bits;
-        /* A case variant can supply a route for the original position.
-         * Its frequency does not replace the exact position's score. */
-        if (alt >= 0 && frequencies[alt] > 0 &&
-            (row->df == 0 || (initial && frequencies[alt] > row->df))) {
+        /* A case variant can supply a route for the original position (e.g.
+         * sentence-initial "Hello" -> lowercase "hello" in lexical resources,
+         * even when conversational corpora capitalize it more often).
+         * Its frequency never shrinks the exact position's count or score. */
+        if (alt >= 0 && frequencies[alt] > 0 && (row->df == 0 || initial)) {
             st->occ_lower[i] = keys[alt];
             st->has_occ_lower[i] = 1;
-            st->df[i] = frequencies[alt];
+            if (frequencies[alt] > st->df[i]) st->df[i] = frequencies[alt];
         }
         if (st->df[i] <= 0) {
             if (!st->witness_scoped || !st->has_occ_mask[i]) {
@@ -342,20 +471,22 @@ static double effective_max_salience(const State *st){
 static double role_salience_scored(const State *st, int i, double prior_role, double max_weighted){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return 0.0;
     double f = occ_info_fraction(st, i);
-    /* Parameter-free substrate-intrinsic self-information floor f^(3/2):
-     * strictly monotone on [0, 1] (0 -> 0, 1 -> 1), keeping low-prior
-     * function words (DET/PRON/AUX/CCONJ) far below salience_floor while
-     * protecting content nouns (including ISO-639 homographs whose total
-     * df includes structural lexicalization tuples) from erasure beside
-     * rarer framing verbs. */
-    double info_floor = (st->substrate_total > 1 && st->df[i] > 0) ? lp_clamp01(f * sqrt(f)) : 0.0;
+    /* Parameter-free substrate-intrinsic self-information floor prior_role * f^(3/2):
+     * strictly monotone on [0, 1], keeping low-prior function words (DET/PRON/AUX)
+     * far below salience_floor while protecting content nouns (e.g. df=128K at N=100M,
+     * capital, ISO-639 homographs) from erasure beside rarer neighbours. Active only
+     * on unscoped global statistics where df and substrate_total share one universe. */
+    double info_floor = (!st->witness_scoped && st->substrate_total > 1 && st->df[i] > 0)
+        ? lp_clamp01(prior_role * f * sqrt(f)) : 0.0;
     double rel = 0.0;
     if (max_weighted > 0.0) {
         double ws = prior_role * st->salience[i] * occ_case_factor(st, i);
-        /* Anchor prompt-relative peak to the occurrence's substrate-intrinsic
-         * self-information fraction f so common function words (DET/PRON) cannot
-         * reach sn = 1.0 when paired with common content nouns or ISO-639 homographs. */
-        rel = lp_clamp01(ws / max_weighted) * f;
+        /* Smooth continuous blend: preserves peak prompt anchor at rel = 1.0
+         * (prior_role already separates DET/PRON/AUX from content nouns) while
+         * dampening non-peak words by their substrate-intrinsic self-information
+         * fraction f without any binary cutoff. */
+        double ratio = lp_clamp01(ws / max_weighted);
+        rel = ratio * (f + (1.0 - f) * ratio * ratio);
     }
     return lp_clamp01(rel > info_floor ? rel : info_floor);
 }
@@ -508,7 +639,29 @@ static void consider_role(State *st, int i, int role, lp_id claim, const lp_rati
 
 static void weight_roles(State *st, double *resolved){
     const Firmware *fw = st->fw;
+    const lp_highway *hw = lp_highway_map(NULL);
+    const lp_bank *upos_bank = resolve_role_bank(hw, fw);
     double neutral = fw->role_by[0] ? firmware_mean_role(fw) : 1.0;
+    double max_fw_role = 0.0, min_fw_role = 1.0;
+    for (int z = 0; z < fw->nrole; z++) {
+        if (fw->role[z] > max_fw_role) max_fw_role = fw->role[z];
+        if (fw->role[z] > 0.0 && fw->role[z] < min_fw_role) min_fw_role = fw->role[z];
+    }
+    double content_cutoff = max_fw_role > 0.0 ? 0.5 * max_fw_role : neutral;
+    double intj_weight = fw->nrole > 0 ? min_fw_role : -1.0;
+    double verb_weight = -1.0;
+    lp_id aux_id = {{0}}, det_id = {{0}}, adp_id = {{0}}, verb_id = {{0}}, noun_id = {{0}}, propn_id = {{0}}, pron_id = {{0}};
+    if (upos_bank && hw) {
+        const lp_tier0_record *r;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_INTJ)))  for (int z = 0; z < fw->nrole; z++) if (lp_id_eq(&fw->id.role[z], &r->id)) { intj_weight = fw->role[z]; break; }
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB)))  { verb_id = r->id; for (int z = 0; z < fw->nrole; z++) if (lp_id_eq(&fw->id.role[z], &r->id)) { verb_weight = fw->role[z]; break; } }
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_AUX)))   aux_id   = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_DET)))   det_id   = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_ADP)))   adp_id   = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_NOUN)))  noun_id  = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN))) propn_id = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PRON)))  pron_id  = r->id;
+    }
     for (int i = 0; i < st->nocc; i++) {
         resolved[i] = 0.0;
         st->role[i] = st->composed[i] ? neutral : 0.0;
@@ -518,6 +671,90 @@ static void weight_roles(State *st, double *resolved){
             st->role[i] = fw->role[z];
             resolved[i] = 1.0;
             break;
+        }
+    }
+    /* Syntactic AUX + Subject + bare-VERB disambiguation (pure UPOS bank,
+     * script/language-agnostic): in periphrastic auxiliary clauses ("does
+     * lightning work", "can birds fly", "kann X arbeiten"), a trailing token
+     * that unigram standing tagged NOUN/ADJ but carries UPOS:VERB in entity.mask
+     * (and is NOT immediately preceded by DET or ADP, protecting copular
+     * predicate nominals like "is a dog" / "is the capital") takes its attested
+     * VERB role instead of its unigram NOUN reading. */
+    if (verb_weight > 0.0 && upos_bank && !lp_id_eq(&aux_id, &(lp_id){{0}})) {
+        for (int s0 = 0; s0 < st->nocc; ) {
+            unsigned sent = st->sentence[s0];
+            int s1 = s0;
+            while (s1 < st->nocc && st->sentence[s1] == sent) s1++;
+            int aux_at = -1, has_verb = 0;
+            for (int i = s0; i < s1; i++) {
+                if (!st->composed[i]) continue;
+                if (aux_at < 0 && lp_id_eq(&st->role_read[i], &aux_id)) { aux_at = i; continue; }
+                if (aux_at >= 0 && lp_id_eq(&st->role_read[i], &verb_id)) { has_verb = 1; break; }
+            }
+            if (aux_at >= 0 && !has_verb) {
+                int saw_subj = 0;
+                int prev_comp = aux_at;
+                for (int i = aux_at + 1; i < s1; i++) {
+                    if (!st->composed[i]) continue;
+                    int prev_det_adp = (prev_comp >= 0 &&
+                        (lp_id_eq(&st->role_read[prev_comp], &det_id) ||
+                         lp_id_eq(&st->role_read[prev_comp], &adp_id)));
+                    if (saw_subj && !prev_det_adp && st->role[i] > verb_weight &&
+                        st->has_occ_mask[i] && lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_VERB)) {
+                        st->role[i] = verb_weight;
+                        st->role_read[i] = verb_id;
+                        if (st->role_lower[i] > verb_weight) st->role_lower[i] = verb_weight;
+                        break;
+                    }
+                    if (lp_id_eq(&st->role_read[i], &noun_id) ||
+                        lp_id_eq(&st->role_read[i], &propn_id) ||
+                        lp_id_eq(&st->role_read[i], &pron_id)) saw_subj = 1;
+                    prev_comp = i;
+                }
+            }
+            s0 = s1;
+        }
+    }
+    /* A clause-initial attested interjection (UPOS:INTJ in entity.mask) isolated
+     * before a punctuation boundary and followed by further content words acts as
+     * a discourse opener (e.g. "Hey, what is a dog?"), not a topical anchor.
+     * Standalone greetings ("Hello") keep their full weight. */
+    if (intj_weight > 0.0 && upos_bank) {
+        for (int i = 0; i < st->nocc; i++) {
+            if (!st->composed[i] || !st->has_occ_mask[i] ||
+                !lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_INTJ)) continue;
+            /* Must be first composed token of its sentence. */
+            int prev_w = 0;
+            for (int p = i - 1; p >= 0 && st->sentence[p] == st->sentence[i]; p--) {
+                if (st->composed[p]) { prev_w = 1; break; }
+            }
+            if (prev_w) continue;
+            /* Immediately followed (before any other composed token) by a non-space
+             * punctuation / scope_stop separator, then at least one top-half content
+             * token (role strictly above 0.5 * max firmware role, e.g. NOUN/ADJ/PROPN)
+             * so "Hey, what is a dog?" focuses on "dog" while "Hello, how are you?"
+             * retains its greeting weight instead of expanding bare function words. */
+            int saw_punct = 0, has_after = 0;
+            for (int q = i + 1; q < st->nocc && st->sentence[q] == st->sentence[i]; q++) {
+                if (st->composed[q]) {
+                    if (!saw_punct) break;
+                    if (st->role[q] > content_cutoff) { has_after = 1; break; }
+                    continue;
+                }
+                for (int s = 0; s < fw->nscope_stop; s++) {
+                    if (lp_id_eq(&st->occ[q], &fw->id.scope_stop[s])) { saw_punct = 1; break; }
+                }
+                if (!saw_punct && st->prompt_text && st->occ_len[q] > 0 &&
+                    st->occ_off[q] + st->occ_len[q] <= st->prompt_len) {
+                    size_t off = 0; uint32_t cp = 0;
+                    if (lp_utf8_next(st->prompt_text + st->occ_off[q], st->occ_len[q], &off, &cp) &&
+                        u_ispunct((UChar32)cp)) saw_punct = 1;
+                }
+            }
+            if (saw_punct && has_after) {
+                if (st->role[i] > intj_weight) st->role[i] = intj_weight;
+                if (st->role_lower[i] > intj_weight) st->role_lower[i] = intj_weight;
+            }
         }
     }
 }
@@ -717,6 +954,7 @@ void state_free(State *st){
     lp_free(st->source_lang);
     lp_free(st->target_lang);
     lp_free(st->spans);
+    lp_idmap_free(st->span_present);
     lp_vec_free(&st->span_readings);
     lp_vec_free(&st->disc);
     lp_vec_free(&st->traj);

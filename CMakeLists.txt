@@ -42,6 +42,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_resolve_lang.c
     src/forward/program_frames.c
     src/forward/program_frames_bind.c
+    src/forward/program_epistemic.c
     src/forward/program_observation.c
     src/forward/program_history.c
     src/forward/program_couple.c
@@ -53,6 +54,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_endpoints.c
     src/forward/program_walk.c
     src/forward/program_layer.c
+    src/forward/program_label_bridge.c
     src/forward/program_chain.c
     src/forward/program_spectral.c
     src/forward/program_activity.c
@@ -141,7 +143,7 @@ set(ENGINE_SOURCES
 )
 list(REMOVE_ITEM ENGINE_SOURCES src/core/main.c)
 if(TARGET Laplace::model)
-  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_calibrate.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
 else()
   list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
 endif()
@@ -496,11 +498,21 @@ if(PROJECT_IS_TOP_LEVEL)
   target_include_directories(math_rational_test PRIVATE src/math)
   target_compile_options(math_rational_test PRIVATE ${LP_C_FLAGS})
   add_test(NAME math_rational COMMAND math_rational_test)
-  add_executable(forward_ooda_test tests/forward-ooda-test.c $<TARGET_OBJECTS:laplace_engine_core>)
+  set(FORWARD_TEST_SOURCES
+    tests/forward-ooda-test.c
+    tests/forward/test_common.c
+    tests/forward/test_session_masks.c
+    tests/forward/test_predicate_policy.c
+    tests/forward/test_offline.c
+    tests/forward/test_live_envelopes.c
+    tests/forward/test_live_ooda.c
+    tests/forward/test_live_chess.c
+    tests/forward/test_live_regressions.c)
+  add_executable(forward_ooda_test ${FORWARD_TEST_SOURCES} $<TARGET_OBJECTS:laplace_engine_core>)
   laplace_utf8_executable(forward_ooda_test)
   target_compile_options(forward_ooda_test PRIVATE ${LP_C_FLAGS} -UNDEBUG)
   target_include_directories(forward_ooda_test PRIVATE
-    src src/core src/db src/ingest src/codecs src/forward src/model src/chess
+    src src/core src/db src/ingest src/codecs src/forward src/model src/chess tests
     ${CMAKE_CURRENT_BINARY_DIR} ${LAPLACE_ICU_DIR}/include ${LAPLACE_PG_DIR}/include)
   if(WIN32)
     target_include_directories(forward_ooda_test PRIVATE ${LAPLACE_ZLIB_DIR}/../include)
@@ -526,10 +538,17 @@ if(PROJECT_IS_TOP_LEVEL)
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/forward-offline")
   add_test(NAME forward_ooda_offline COMMAND forward_ooda_test --offline
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/forward-offline")
-  add_test(NAME forward_ooda_test COMMAND forward_ooda_test)
-  add_test(NAME forward_export_scope COMMAND forward_ooda_test --export-scope)
-  set_tests_properties(forward_ooda_test forward_export_scope PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME predicate_policy COMMAND forward_ooda_test --predicate-policy)
+  add_test(NAME forward_export_scope COMMAND forward_ooda_test --export-scope)
+  add_test(NAME forward_live_envelopes COMMAND forward_ooda_test --live-envelopes)
+  add_test(NAME forward_live_ooda COMMAND forward_ooda_test --live-ooda)
+  add_test(NAME forward_live_chess COMMAND forward_ooda_test --live-chess)
+  add_test(NAME forward_live_regressions COMMAND forward_ooda_test --live-regressions)
+  add_test(NAME forward_live_mold COMMAND forward_ooda_test --live-mold)
+  set_tests_properties(
+    forward_export_scope forward_live_envelopes forward_live_ooda
+    forward_live_chess forward_live_regressions forward_live_mold
+    PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK laplace_live_db)
   set(Python3_FIND_REGISTRY LAST)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)

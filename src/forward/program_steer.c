@@ -265,7 +265,7 @@ void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_foll
     size_t tl = tx ? strlen(tx) : 0;
     if (!tl) return;
     int need_dot = 0, need_space = 0;
-    if (!is_follow && *outn && *out) {
+    if (*outn && *out) {
         UChar32 prev_cp = 0, next_cp = 0;
         int has_prev = utf8_last_cp(*out, *outn, &prev_cp);
         int has_next = utf8_first_cp(tx, tl, &next_cp);
@@ -275,10 +275,14 @@ void lp_program_append_out(char **out, size_t *outn, const char *tx, int is_foll
             int prev_term = u_hasBinaryProperty(prev_cp, UCHAR_TERMINAL_PUNCTUATION) || prev_cp == '\n';
             int next_punct = u_ispunct(next_cp);
             int both_unspaced = is_unspaced_uax14_cp(prev_cp) && is_unspaced_uax14_cp(next_cp);
-            if (combine_clauses && !prev_term && !prev_ws && !next_punct && !both_unspaced)
-                need_dot = 1;
-            if (!prev_ws && !next_ws && !next_punct && !both_unspaced)
+            if (!is_follow) {
+                if (combine_clauses && !prev_term && !prev_ws && !next_punct && !both_unspaced)
+                    need_dot = 1;
+                if (!prev_ws && !next_ws && !next_punct && !both_unspaced)
+                    need_space = 1;
+            } else if (u_isalnum(prev_cp) && u_isalnum(next_cp) && !both_unspaced) {
                 need_space = 1;
+            }
         }
     }
     *out = xrealloc(*out, *outn + tl + (size_t)need_dot + (size_t)need_space + 1);

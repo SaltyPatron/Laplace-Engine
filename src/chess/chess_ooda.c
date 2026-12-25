@@ -92,7 +92,7 @@ static int match_uci_move(const Bd *b, const char *tok, size_t len, const Mv *al
  *   -1   : chess move intent detected, but NO legal move matches (illegal move!)
  *   -2   : no chess move intent in prompt */
 static int parse_conversational_move(const Bd *b, const char *prompt, const Mv *all, int na,
-                                     int force_chess, char *requested_out, size_t req_cap){
+                                     int force_chess, int in_chess_session, char *requested_out, size_t req_cap){
     if (requested_out && req_cap) requested_out[0] = 0;
     if (!prompt || !*prompt) return -2;
 
@@ -112,11 +112,18 @@ static int parse_conversational_move(const Bd *b, const char *prompt, const Mv *
     /* 1. Natural phrasing: "<piece> [from <sq>] [to|takes|captures|x|on] <sq>" */
     for (int i = 0; i < ntok; i++) {
         if (ci_eq(toks[i], "castle") || ci_eq(toks[i], "castles") || ci_eq(toks[i], "castling")) {
-            int want_qs = 0;
-            if (i + 1 < ntok && (ci_eq(toks[i + 1], "queenside") || ci_eq(toks[i + 1], "long"))) want_qs = 1;
-            if (requested_out) snprintf(requested_out, req_cap, "%s", want_qs ? "O-O-O" : "O-O");
-            int idx = lp_chess_san_match(b, want_qs ? "O-O-O" : "O-O", want_qs ? 5 : 3, all, na);
-            return idx >= 0 ? idx : -1;
+            int want_qs = 0, explicit_side = 0;
+            if (i + 1 < ntok && (ci_eq(toks[i + 1], "queenside") || ci_eq(toks[i + 1], "long"))) {
+                want_qs = 1; explicit_side = 1;
+            } else if (i + 1 < ntok && (ci_eq(toks[i + 1], "kingside") || ci_eq(toks[i + 1], "short"))) {
+                explicit_side = 1;
+            }
+            if (force_chess || in_chess_session || explicit_side) {
+                if (requested_out) snprintf(requested_out, req_cap, "%s", want_qs ? "O-O-O" : "O-O");
+                int idx = lp_chess_san_match(b, want_qs ? "O-O-O" : "O-O", want_qs ? 5 : 3, all, na);
+                return idx >= 0 ? idx : -1;
+            }
+            continue;
         }
         int pk = piece_word_kind(toks[i]);
         if (!pk) continue;
@@ -217,7 +224,8 @@ int lp_chess_ooda_try_turn(const LpForwardRequest *req, const Firmware *fw, LpFo
     Mv all[LP_CHESS_MOVES];
     int na = lp_chess_gen(&b, all);
     char req_move[64] = "";
-    int mv_idx = parse_conversational_move(&b, prompt_buf, all, na, force_chess, req_move, sizeof req_move);
+    int in_chess_session = (start_fen != NULL && start_fen[0] != 0);
+    int mv_idx = parse_conversational_move(&b, prompt_buf, all, na, force_chess, in_chess_session, req_move, sizeof req_move);
     if (mv_idx == -2) return 0; /* Not a chess turn */
 
     init_chess_runtime_once();

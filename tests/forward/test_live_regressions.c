@@ -1,0 +1,348 @@
+#include "test_common.h"
+
+int test_live_regressions(const AbiVtable *abi){
+    const char *conninfo = laplace_db();
+    PGconn *pg = db_try(conninfo);
+    if (!pg) {
+        puts("[SKIP] Live regression tests skipped (PostgreSQL not reachable)");
+        return 77;
+    }
+    printf("[INFO] Live regressions connected to %s on %s\n", PQdb(pg), PQhost(pg));
+    char err[256] = "";
+    LpEngineHandle *h = abi->init(conninfo, err, sizeof err);
+    assert(h != NULL);
+
+    /* Regression: OpenAI messages[] STANDARD budget + direct_support gloss ranking (#31 / converse parity) */
+    {
+        lp_id w_hound = text_ref(CTX[0], (const uint8_t *)"hound", 5).id;
+        int nhound = 0;
+        Hold *hhound = holds_capped_scoped(pg, &w_hound, 1, 256, 1, 1, NULL, 0, 0, NULL, &nhound);
+        holds_free(hhound, nhound);
+        if (nhound == 0) {
+            printf("[SKIP] Populated-corpus hound/wolf/mold regressions skipped (lexical corpus not yet seeded)\n");
+        } else {
+        lp_envelope std_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+        const LpEngineChatMessage hound_msgs[1] = { { .role = "user", .content = "what is a hound" } };
+        LpEngineTurnRequest htr = {
+            .model_name = "program",
+            .messages = hound_msgs,
+            .nmessages = 1,
+            .read_only = 1,
+            .envelope = &std_env
+        };
+        LpEngineTurnResponse hresp = { 0 };
+        int hrc = abi->turn(h, &htr, &hresp);
+        int hound_ok = (hrc == 0 && hresp.work.truncated == 0 && hresp.text && hresp.text_len > 0 &&
+                        (strstr(hresp.text, "dog") != NULL || strstr(hresp.text, "hunting") != NULL));
+        if (!hound_ok) {
+            fprintf(stderr, "[DIAG] hound STANDARD hrc=%d trunc=%u wall_us=%llu probes=%llu disp=\"%s\" text=\"%s\"\n",
+                    hrc, (unsigned)hresp.work.truncated, (unsigned long long)hresp.work.wall_us,
+                    (unsigned long long)hresp.work.db_probes, hresp.disposition, hresp.text ? hresp.text : "");
+            fflush(stderr);
+        }
+        assert(hound_ok);
+        printf("[PASS] Regression hound STANDARD non-truncated (wall=%.2f ms, text=\"%s\")\n",
+               (double)hresp.work.wall_us / 1000.0, hresp.text);
+        abi->turn_free(&hresp);
+
+        {
+            const LpEngineChatMessage dog_msgs[1] = { { .role = "user", .content = "What is a dog?" } };
+            LpEngineTurnRequest dtr = { .model_name = "program", .messages = dog_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
+            LpEngineTurnResponse dresp = { 0 };
+            int drc = abi->turn(h, &dtr, &dresp);
+            int dog_ok = (drc == 0 && dresp.work.truncated == 0 && dresp.text &&
+                          (strstr(dresp.text, "Canis") != NULL || strstr(dresp.text, "domesticated") != NULL));
+            if (!dog_ok) fprintf(stderr, "[DIAG] dog STANDARD drc=%d text=\"%s\"\n", drc, dresp.text ? dresp.text : "");
+            assert(dog_ok);
+            printf("[PASS] Regression dog STANDARD (wall=%.2f ms, text=\"%s\")\n", (double)dresp.work.wall_us / 1000.0, dresp.text);
+            abi->turn_free(&dresp);
+
+            const LpEngineChatMessage fr_msgs[1] = { { .role = "user", .content = "What is the capital of France?" } };
+            LpEngineTurnRequest ftr = { .model_name = "program", .messages = fr_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
+            LpEngineTurnResponse fresp = { 0 };
+            int frc = abi->turn(h, &ftr, &fresp);
+            int fr_ok = (frc == 0 && fresp.work.truncated == 0 && fresp.text && strcmp(fresp.text, "Paris") == 0);
+            if (!fr_ok) fprintf(stderr, "[DIAG] france STANDARD frc=%d text=\"%s\"\n", frc, fresp.text ? fresp.text : "");
+            assert(fr_ok);
+            printf("[PASS] Regression capital of France == Paris (wall=%.2f ms)\n", (double)fresp.work.wall_us / 1000.0);
+            abi->turn_free(&fresp);
+        }
+
+        static const int32_t ENVS[3] = { LP_ENVELOPE_STANDARD, LP_ENVELOPE_DEEP, LP_ENVELOPE_UNLIMITED };
+        const LpEngineChatMessage light_msgs[1] = { { .role = "user", .content = "How does lightning work?" } };
+        for (size_t ei = 0; ei < 3; ei++) {
+            lp_envelope lenv = lp_envelope_preset(ENVS[ei]);
+            LpEngineTurnRequest ltr = {
+                .model_name = "program",
+                .messages = light_msgs,
+                .nmessages = 1,
+                .read_only = 1,
+                .envelope = &lenv
+            };
+            LpEngineTurnResponse lresp = { 0 };
+            int lrc = abi->turn(h, &ltr, &lresp);
+            int light_ok = (lrc == 0 && lresp.work.truncated == 0 && lresp.text && lresp.text_len > 0 &&
+                            (strstr(lresp.text, "electric discharge") != NULL || strstr(lresp.text, "discharge") != NULL || strstr(lresp.text, "light") != NULL) &&
+                            strstr(lresp.text, "(physics) a manifestation of energy") == NULL);
+            if (!light_ok) {
+                fprintf(stderr, "[DIAG] lightning env=%d lrc=%d trunc=%u wall_us=%llu disp=\"%s\" text=\"%s\"\n",
+                        (int)ENVS[ei], lrc, (unsigned)lresp.work.truncated,
+                        (unsigned long long)lresp.work.wall_us, lresp.disposition,
+                        lresp.text ? lresp.text : "");
+                fflush(stderr);
+            }
+            assert(light_ok);
+            printf("[PASS] Regression lightning env=%d (wall=%.2f ms, text=\"%s\")\n",
+                   (int)ENVS[ei], (double)lresp.work.wall_us / 1000.0, lresp.text);
+            abi->turn_free(&lresp);
+        }
+
+        /* Multi-clause compositional synthesis across 2 anchors with stateful RECOUPLE */
+        {
+            const LpEngineChatMessage cmp_msgs[1] = { { .role = "user", .content = "Compare a hound and a wolf" } };
+            LpEngineTurnRequest ctr = {
+                .model_name = "program",
+                .messages = cmp_msgs,
+                .nmessages = 1,
+                .read_only = 1,
+                .envelope = &std_env
+            };
+            LpEngineTurnResponse cresp = { 0 };
+            int crc = abi->turn(h, &ctr, &cresp);
+            int has_wolf = cresp.text && (strstr(cresp.text, "wolf") != NULL || strstr(cresp.text, "canine") != NULL || strstr(cresp.text, "packs") != NULL);
+            int has_hound = cresp.text && (strstr(cresp.text, "hound") != NULL || strstr(cresp.text, "dog") != NULL || strstr(cresp.text, "hunting") != NULL);
+            if (crc != 0 || cresp.work.truncated != 0 || !has_wolf || !has_hound) {
+                fprintf(stderr, "[DIAG] compare hound/wolf crc=%d trunc=%u wall_us=%llu disp=\"%s\" text=\"%s\"\n",
+                        crc, (unsigned)cresp.work.truncated, (unsigned long long)cresp.work.wall_us,
+                        cresp.disposition, cresp.text ? cresp.text : "");
+            }
+            assert(crc == 0 && cresp.work.truncated == 0 && has_wolf && has_hound);
+            printf("[PASS] Live multi-clause compositional synthesis (hound+wolf, wall=%.2f ms, text=\"%s\")\n",
+                   (double)cresp.work.wall_us / 1000.0, cresp.text);
+            abi->turn_free(&cresp);
+        }
+
+        /* Honest epistemic abstention: zero softmax hallucination on unknown obligations or ungrounded relations */
+        {
+            static const char *const ABSTAIN_PROMPTS[5] = {
+                "What is the capital of Zorgblax?",
+                "What is Zorgblax?",
+                "What is the capital of Mars?",
+                "What is the capital of banana?",
+                "Did Napoleon invent TCP/IP?"
+            };
+            for (size_t ai = 0; ai < 5; ai++) {
+                const LpEngineChatMessage amsgs[1] = { { .role = "user", .content = ABSTAIN_PROMPTS[ai] } };
+                LpEngineTurnRequest atr = {
+                    .model_name = "program",
+                    .messages = amsgs,
+                    .nmessages = 1,
+                    .read_only = 1,
+                    .envelope = &std_env
+                };
+                LpEngineTurnResponse aresp = { 0 };
+                int arc = abi->turn(h, &atr, &aresp);
+                int abstained_ok = (arc == 0 && aresp.work.truncated == 0 &&
+                                    aresp.text_len == 0 && (!aresp.text || aresp.text[0] == '\0') &&
+                                    strstr(aresp.disposition, "abstained:") != NULL);
+                if (!abstained_ok) {
+                    fprintf(stderr, "[DIAG] abstain[%zu] \"%s\" arc=%d trunc=%u len=%zu disp=\"%s\" text=\"%s\"\n",
+                            ai, ABSTAIN_PROMPTS[ai], arc, (unsigned)aresp.work.truncated,
+                            aresp.text_len, aresp.disposition, aresp.text ? aresp.text : "");
+                    fflush(stderr);
+                }
+                assert(abstained_ok);
+                printf("[PASS] Honest epistemic abstention[%zu] \"%s\" -> disp=\"%s\" (probes=%llu, wall=%.2f ms)\n",
+                       ai, ABSTAIN_PROMPTS[ai], aresp.disposition,
+                       (unsigned long long)aresp.work.db_probes, (double)aresp.work.wall_us / 1000.0);
+                abi->turn_free(&aresp);
+            }
+        }
+
+
+        /* Conversational greeting & SELF identity regressions (no P_FOLLOW hijack or ISO-639 Honi leak) */
+        {
+            const LpEngineChatMessage hi_msgs[1] = { { .role = "user", .content = "Hello" } };
+            LpEngineTurnRequest tr = { .model_name = "program", .messages = hi_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
+            LpEngineTurnResponse resp = { 0 };
+            assert(abi->turn(h, &tr, &resp) == 0 && !resp.work.truncated && resp.text && strstr(resp.text, "greeting") != NULL);
+            printf("[PASS] Regression greeting Hello (wall=%.2f ms, text=\"%s\")\n", (double)resp.work.wall_us / 1000.0, resp.text);
+            abi->turn_free(&resp);
+
+            const LpEngineChatMessage who_msgs[1] = { { .role = "user", .content = "Who are you?" } };
+            tr.messages = who_msgs;
+            assert(abi->turn(h, &tr, &resp) == 0 && !resp.work.truncated && resp.text && strcmp(resp.text, "Laplace") == 0);
+            printf("[PASS] Regression SELF identity Who are you? == Laplace (wall=%.2f ms)\n", (double)resp.work.wall_us / 1000.0);
+            abi->turn_free(&resp);
+
+            const LpEngineChatMessage how_msgs[1] = { { .role = "user", .content = "How are you?" } };
+            tr.messages = how_msgs;
+            assert(abi->turn(h, &tr, &resp) == 0 && !resp.work.truncated);
+            assert(!resp.text || (strstr(resp.text, "Honi") == NULL && strstr(resp.text, "how_Hani_CN") == NULL && strstr(resp.text, "2009-07-29") == NULL));
+            printf("[PASS] Regression ISO-639/CLDR homograph gated on How are you? (wall=%.2f ms, text=\"%s\")\n",
+                   (double)resp.work.wall_us / 1000.0, resp.text ? resp.text : "");
+            abi->turn_free(&resp);
+
+            /* Epistemic provenance queries (CILI-bound provenance_reading) */
+            lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            tr.envelope = &deep_env;
+            const LpEngineChatMessage told_msgs[1] = { { .role = "user", .content = "Who told you the capital of France is Paris?" } };
+            tr.messages = told_msgs;
+            assert(abi->turn(h, &tr, &resp) == 0 && !resp.work.truncated && resp.text &&
+                   (strstr(resp.text, "WordNet") != NULL || strstr(resp.text, "Wordnet") != NULL));
+            printf("[PASS] Regression epistemic witness lookup (wall=%.2f ms, text=\"%s\")\n",
+                   (double)resp.work.wall_us / 1000.0, resp.text);
+            abi->turn_free(&resp);
+
+            const LpEngineChatMessage know_msgs[1] = { { .role = "user", .content = "How do you know the capital of France is Paris?" } };
+            tr.messages = know_msgs;
+            assert(abi->turn(h, &tr, &resp) == 0 && !resp.work.truncated && resp.text &&
+                   strstr(resp.text, "attested by") != NULL && strstr(resp.text, "standing") != NULL);
+            printf("[PASS] Regression epistemic standing provenance (wall=%.2f ms, text=\"%s\")\n",
+                   (double)resp.work.wall_us / 1000.0, resp.text);
+            abi->turn_free(&resp);
+        }
+
+        /* Generic label/alias catalog bridge regressions (Wikidata 1-hop + 2-hop conjunctive + adversarial control) */
+        {
+            lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            lp_id w_q41567 = text_ref(CTX[0], (const uint8_t *)"Q41567", 6).id;
+            uint8_t has_wd = 0;
+            posting_stats_of(pg, &w_q41567, 1, NULL, &has_wd, NULL);
+            if (has_wd) {
+                static const struct { const char *prompt; const char *expect; int abstain; } WD_CASES[] = {
+                    { "Who wrote Hamlet?", "Shakespeare", 0 },
+                    { "What is the chemical symbol for gold?", "Au", 0 },
+                    { "What is the official language of France?", "French", 0 },
+                    { "What is the official language of the country whose capital is Paris?", "French", 0 },
+                    { "What is the official language of the planet whose capital is Paris?", NULL, 1 }
+                };
+                for (size_t wi = 0; wi < sizeof WD_CASES / sizeof WD_CASES[0]; wi++) {
+                    const LpEngineChatMessage wmsgs[1] = { { .role = "user", .content = WD_CASES[wi].prompt } };
+                    LpEngineTurnRequest wtr = { .model_name = "program", .messages = wmsgs, .nmessages = 1, .read_only = 1, .envelope = &deep_env };
+                    LpEngineTurnResponse wresp = { 0 };
+                    int wrc = abi->turn(h, &wtr, &wresp);
+                    int ok = 0;
+                    if (WD_CASES[wi].abstain) {
+                        ok = (wrc == 0 && !wresp.work.truncated && wresp.text_len == 0 &&
+                              strstr(wresp.disposition, "abstained:") != NULL);
+                    } else {
+                        ok = (wrc == 0 && !wresp.work.truncated && wresp.text &&
+                              strstr(wresp.text, WD_CASES[wi].expect) != NULL);
+                    }
+                    if (!ok) {
+                        fprintf(stderr, "[DIAG] label_bridge[%zu] \"%s\" wrc=%d trunc=%u disp=\"%s\" text=\"%s\"\n",
+                                wi, WD_CASES[wi].prompt, wrc, (unsigned)wresp.work.truncated,
+                                wresp.disposition, wresp.text ? wresp.text : "");
+                        fflush(stderr);
+                    }
+                    assert(ok);
+                    printf("[PASS] Regression label_bridge[%zu] \"%s\" -> \"%s\" (wall=%.2f ms)\n",
+                           wi, WD_CASES[wi].prompt, wresp.text ? wresp.text : "",
+                           (double)wresp.work.wall_us / 1000.0);
+                    abi->turn_free(&wresp);
+                }
+            }
+        }
+
+        /* Dialogue response_predicate grounding regression (prosocial-dialog guiding_utterance) */
+        {
+            lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            lp_id w_guide = text_ref(CTX[0], (const uint8_t *)"guiding_utterance", 17).id;
+            uint8_t has_gu = 0;
+            posting_stats_of(pg, &w_guide, 1, NULL, &has_gu, NULL);
+            if (has_gu) {
+                const LpEngineChatMessage dlg_msgs[1] = {
+                    { .role = "user", .content = "Life is all about trying to become better than you were yesterday." }
+                };
+                LpEngineTurnRequest dtr = { .model_name = "program", .messages = dlg_msgs, .nmessages = 1, .read_only = 1, .envelope = &deep_env };
+                LpEngineTurnResponse dresp = { 0 };
+                int drc = abi->turn(h, &dtr, &dresp);
+                int dlg_ok = (drc == 0 && !dresp.work.truncated && dresp.text &&
+                              (strstr(dresp.text, "respect") != NULL || strstr(dresp.text, "dignity") != NULL || strstr(dresp.text, "agree") != NULL));
+                if (!dlg_ok) {
+                    fprintf(stderr, "[DIAG] dialogue guiding_utterance drc=%d disp=\"%s\" text=\"%s\"\n",
+                            drc, dresp.disposition, dresp.text ? dresp.text : "");
+                    fflush(stderr);
+                }
+                assert(dlg_ok);
+                printf("[PASS] Regression dialogue guiding_utterance (wall=%.2f ms, text=\"%s\")\n",
+                       (double)dresp.work.wall_us / 1000.0, dresp.text);
+                abi->turn_free(&dresp);
+            }
+        }
+        }
+    }
+    abi->free_fn(h);
+    PQfinish(pg);
+    return 0;
+}
+
+int test_live_mold(const AbiVtable *abi){
+    const char *conninfo = laplace_db();
+    PGconn *pg = db_try(conninfo);
+    if (!pg) {
+        puts("[SKIP] Live mold tests skipped (PostgreSQL not reachable)");
+        return 77;
+    }
+    printf("[INFO] Live mold connected to %s on %s\n", PQdb(pg), PQhost(pg));
+    lp_id w_hound = text_ref(CTX[0], (const uint8_t *)"hound", 5).id;
+    int nhound = 0;
+    Hold *hhound = holds_capped_scoped(pg, &w_hound, 1, 256, 1, 1, NULL, 0, 0, NULL, &nhound);
+    holds_free(hhound, nhound);
+    if (nhound == 0) {
+        printf("[SKIP] Populated-corpus mold test skipped (lexical corpus not yet seeded)\n");
+        PQfinish(pg);
+        return 77;
+    }
+    char err[256] = "";
+    LpEngineHandle *h = abi->init(conninfo, err, sizeof err);
+    assert(h != NULL);
+        /* Live Mold-a-Model GGUF + SafeTensors synthesis against populated PostgreSQL 18 */
+        {
+            const char *keep_gguf = getenv("LAPLACE_KEEP_MOLD_GGUF");
+            const char *keep_st = getenv("LAPLACE_KEEP_MOLD_SAFETENSORS");
+            const char *gguf_out = (keep_gguf && *keep_gguf) ? keep_gguf : "laplace_live_mold_tmp.gguf";
+            const char *st_out = (keep_st && *keep_st) ? keep_st : "laplace_live_mold_tmp.safetensors";
+            const char *recipe_json =
+                "{\"name\":\"laplace-live-mold\","
+                "\"hidden_size\":64,\"num_layers\":2,\"intermediate_size\":128,\"tie_embeddings\":false,"
+                "\"vocab\":{\"size\":384,\"hops\":2,\"fanout\":32,\"seeds\":[\"lightning\",\"hound\",\"wolf\"]},"
+                "\"layers\":["
+                "  {\"heads\":[{\"op\":\"trajectory\"},{\"op\":\"relation\",\"type\":\"hypernym\"},{\"op\":\"metric\",\"metric\":\"angular\"},{\"op\":\"unary\"}],\"ffn\":{\"op\":\"unary\"}},"
+                "  {\"heads\":[{\"op\":\"trajectory\"},{\"op\":\"relation\",\"type\":\"*\"},{\"op\":\"metric\",\"metric\":\"frechet\"},{\"op\":\"unary\"}],\"ffn\":{\"op\":\"trajectory\"}}"
+                "],"
+                "\"lm_head\":{\"op\":\"trajectory\",\"scoring\":\"weighted\"}}";
+
+            LpEngineMoldRequest g_req = {
+                .out_path = gguf_out, .model_name = "laplace-live-mold",
+                .max_vocab = 384, .hidden_dim = 64, .n_layers = 2, .n_heads = 4, .n_kv_heads = 4, .ffn_dim = 128,
+                .f16_weights = 0, .format = 0, .tied_embeddings = 0, .recipe_json = recipe_json
+            };
+            LpEngineMoldResponse g_res = { 0 };
+            int grc = abi->mold_checkpoint(h, &g_req, &g_res);
+            if (grc != 0) fprintf(stderr, "[DIAG] live GGUF mold failed: rc=%d status=%d err=%s\n", grc, g_res.status_code, g_res.error);
+            assert(grc == 0 && g_res.status_code == 0 && g_res.raw_weight_bytes_retained == 0 && g_res.n_vocab > 8 && g_res.n_edges > 0);
+            assert(os_exists(gguf_out));
+            printf("[PASS] Live Mold-a-Model GGUF verified (vocab=%u, edges=%u, dim=%u, raw_retained=%llu, out=%s)\n",
+                   g_res.n_vocab, g_res.n_edges, g_res.hidden_dim, (unsigned long long)g_res.raw_weight_bytes_retained, gguf_out);
+
+            LpEngineMoldRequest s_req = g_req;
+            s_req.out_path = st_out;
+            s_req.format = 1;
+            LpEngineMoldResponse s_res = { 0 };
+            int src = abi->mold_checkpoint(h, &s_req, &s_res);
+            if (src != 0) fprintf(stderr, "[DIAG] live SafeTensors mold failed: rc=%d status=%d err=%s\n", src, s_res.status_code, s_res.error);
+            assert(src == 0 && s_res.status_code == 0 && s_res.raw_weight_bytes_retained == 0 && s_res.n_vocab > 8 && s_res.n_edges > 0);
+            assert(os_exists(st_out));
+            printf("[PASS] Live Mold-a-Model SafeTensors verified (vocab=%u, edges=%u, dim=%u, raw_retained=%llu, out=%s)\n",
+                   s_res.n_vocab, s_res.n_edges, s_res.hidden_dim, (unsigned long long)s_res.raw_weight_bytes_retained, st_out);
+
+            if (!keep_gguf || !*keep_gguf) remove(gguf_out);
+            if (!keep_st || !*keep_st) remove(st_out);
+        }
+
+    abi->free_fn(h);
+    PQfinish(pg);
+    return 0;
+}

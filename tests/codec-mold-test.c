@@ -682,6 +682,241 @@ static void test_gpt2_bpe_and_procrustes_diff(void){
     printf("[PASS] GPT-2 BPE Latin-1 high-byte decode + Procrustes lp_model_diff verified\n");
 }
 
+static void gguf_rmsnorm(const float *x, const float *w, float *y, size_t D, double eps){
+    double ss = 0.0;
+    for (size_t c = 0; c < D; c++) ss += (double)x[c] * (double)x[c];
+    double inv = 1.0 / sqrt(ss / (double)D + eps);
+    for (size_t c = 0; c < D; c++) y[c] = (float)((double)x[c] * inv * (double)w[c]);
+}
+
+static void gguf_rope_vec(float *v, size_t nh, size_t hd, size_t pos, double theta){
+    if (pos == 0) return;
+    for (size_t h = 0; h < nh; h++) {
+        float *p = v + h * hd;
+        for (size_t j = 0; j + 1u < hd; j += 2u) {
+            double ang = (double)pos * pow(theta, -(double)j / (double)hd);
+            double c = cos(ang), s = sin(ang);
+            double x0 = p[j], x1 = p[j + 1u];
+            p[j] = (float)(x0 * c - x1 * s);
+            p[j + 1u] = (float)(x0 * s + x1 * c);
+        }
+    }
+}
+
+static void gguf_matvec(const float *W, const float *x, float *y, size_t rows, size_t cols){
+    for (size_t r = 0; r < rows; r++) {
+        double s = 0.0;
+        const float *wr = W + r * cols;
+        for (size_t c = 0; c < cols; c++) s += (double)wr[c] * (double)x[c];
+        y[r] = (float)s;
+    }
+}
+
+static void test_mold_v_gt_d_non_collapse(void){
+    /* Realistic V >> D compression falsification test (V=256, D=32, NL=4, NH=4)
+     * with a dominant hub target (in-degree 96) and dangling leaf tokens.
+     * Proves zero path-locking, zero layer norm explosion, zero W_lm floor lock,
+     * and prompt-differentiated predictions through the full exported GGUF forward pass. */
+    const size_t V = 256, D = 32, NL = 4, NH = 4, NKV = 4, HD = D / NH, FF = 64;
+    const size_t HUB = 3; /* high-in-degree filler hub ("is") */
+    char **words = calloc(V, sizeof(char *));
+    words[0] = strdup("<unk>");
+    words[1] = strdup("<s>");
+    words[2] = strdup("</s>");
+    words[HUB] = strdup("is");
+    for (size_t i = 4; i < V; i++) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "tok_%03zu_%c%c", i, (char)('a' + (i % 26)), (char)('a' + ((i * 7) % 26)));
+        words[i] = strdup(buf);
+    }
+
+    /* 200 distinct specific directed transitions + 96 hub edges into HUB, leaving 52 dangling leaves. */
+    size_t cap = 512, ne = 0;
+    int *rows = malloc(sizeof(int) * cap);
+    int *cols = malloc(sizeof(int) * cap);
+    double *wts = malloc(sizeof(double) * cap);
+    int *gt_next = malloc(sizeof(int) * V);
+    for (size_t i = 0; i < V; i++) gt_next[i] = -1;
+    for (size_t i = 4; i < 204; i++) {
+        int tgt = (int)(4u + ((i - 4u + 37u) % 200u));
+        rows[ne] = (int)i; cols[ne] = tgt; wts[ne] = 5.0; ne++;
+        gt_next[i] = tgt;
+        if ((i % 2u) == 0u && i < 196u) {
+            rows[ne] = (int)i; cols[ne] = (int)HUB; wts[ne] = 1.0; ne++;
+        }
+    }
+
+    const char *path = "laplace_mold_v256_d32_test.gguf";
+    LpMoldSpec sp = {
+        .name = "mold-v256-d32", .out_path = path, .n_vocab = V,
+        .tokens = (const char **)words, .bos_id = 1, .eos_id = 2,
+        .n_edges = ne, .rows = rows, .cols = cols, .weights = wts,
+        .hidden_dim = D, .n_layers = NL, .n_heads = NH, .n_kv_heads = NKV, .ffn_dim = FF,
+        .rms_eps = 1e-5, .rope_base = 10000.0, .f16_weights = 0, .format = 0, .tied_embeddings = 0
+    };
+    assert(lp_mold_export(&sp) == 0);
+
+    size_t gsz = 0;
+    const uint8_t *gb = lp_map_file(path, 0, &gsz);
+    assert(gb && gsz > 1024);
+    lp_gguf *g = lp_gguf_open(gb, gsz);
+    assert(g != NULL);
+    const uint8_t *base = gb + lp_gguf_data_offset(g);
+
+    #define LOAD_T(NAME, BUF, NEL) do { \
+        int64_t ti_ = lp_gguf_find_tensor(g, (NAME)); assert(ti_ >= 0); \
+        assert(lp_tensor_decode_f32(base + lp_gguf_tensor_offset(g, (size_t)ti_), (NEL), LP_DTYPE_F32, (BUF)) == 0); \
+    } while (0)
+
+    float *E = malloc(sizeof(float) * V * D);
+    float *Wlm = malloc(sizeof(float) * V * D);
+    float *out_norm = malloc(sizeof(float) * D);
+    LOAD_T("token_embd.weight", E, V * D);
+    LOAD_T("output.weight", Wlm, V * D);
+    LOAD_T("output_norm.weight", out_norm, D);
+
+    float *an[4], *wq[4], *wk[4], *wv[4], *wo[4], *fn[4], *fg[4], *fu[4], *fd[4];
+    for (size_t l = 0; l < NL; l++) {
+        char tn[64];
+        an[l] = malloc(sizeof(float) * D); wq[l] = malloc(sizeof(float) * D * D);
+        wk[l] = malloc(sizeof(float) * D * D); wv[l] = malloc(sizeof(float) * D * D);
+        wo[l] = malloc(sizeof(float) * D * D); fn[l] = malloc(sizeof(float) * D);
+        fg[l] = malloc(sizeof(float) * FF * D); fu[l] = malloc(sizeof(float) * FF * D);
+        fd[l] = malloc(sizeof(float) * D * FF);
+        snprintf(tn, sizeof tn, "blk.%zu.attn_norm.weight", l); LOAD_T(tn, an[l], D);
+        snprintf(tn, sizeof tn, "blk.%zu.attn_q.weight", l); LOAD_T(tn, wq[l], D * D);
+        snprintf(tn, sizeof tn, "blk.%zu.attn_k.weight", l); LOAD_T(tn, wk[l], D * D);
+        snprintf(tn, sizeof tn, "blk.%zu.attn_v.weight", l); LOAD_T(tn, wv[l], D * D);
+        snprintf(tn, sizeof tn, "blk.%zu.attn_output.weight", l); LOAD_T(tn, wo[l], D * D);
+        snprintf(tn, sizeof tn, "blk.%zu.ffn_norm.weight", l); LOAD_T(tn, fn[l], D);
+        snprintf(tn, sizeof tn, "blk.%zu.ffn_gate.weight", l); LOAD_T(tn, fg[l], FF * D);
+        snprintf(tn, sizeof tn, "blk.%zu.ffn_up.weight", l); LOAD_T(tn, fu[l], FF * D);
+        snprintf(tn, sizeof tn, "blk.%zu.ffn_down.weight", l); LOAD_T(tn, fd[l], D * FF);
+    }
+    #undef LOAD_T
+
+    /* 1. Check W_lm is NOT dominated by a constant rank-1 floor vector. */
+    double w_mean[32] = { 0 };
+    for (size_t i = 4; i < V; i++) for (size_t c = 0; c < D; c++) w_mean[c] += Wlm[i * D + c];
+    for (size_t c = 0; c < D; c++) w_mean[c] /= (double)(V - 4u);
+    double wm_n = 0.0; for (size_t c = 0; c < D; c++) wm_n += w_mean[c] * w_mean[c];
+    wm_n = sqrt(wm_n);
+    double sum_wcos = 0.0;
+    for (size_t i = 4; i < V; i++) {
+        double d = 0.0, ni = 0.0;
+        for (size_t c = 0; c < D; c++) { d += Wlm[i * D + c] * w_mean[c]; ni += Wlm[i * D + c] * Wlm[i * D + c]; }
+        ni = sqrt(ni);
+        if (ni > 1e-9 && wm_n > 1e-9) sum_wcos += d / (ni * wm_n);
+    }
+    double mean_wcos = sum_wcos / (double)(V - 4u);
+    assert(mean_wcos < 0.50);
+
+    /* 2. Run full 4-layer causal forward pass on [BOS, tid] for 64 distinct tokens. */
+    const size_t NTEST = 64;
+    float *finals = malloc(sizeof(float) * NTEST * D);
+    float *logits = malloc(sizeof(float) * V);
+    uint8_t *seen_top1 = calloc(V, 1);
+    size_t unique_top1 = 0, hub_wins = 0, exact_hits = 0;
+    double max_norm = 0.0, sum_norm = 0.0;
+
+    for (size_t ti = 0; ti < NTEST; ti++) {
+        size_t tid = 4u + ti * 3u;
+        float H[2][32];
+        memcpy(H[0], E + 1u * D, sizeof(float) * D);
+        memcpy(H[1], E + tid * D, sizeof(float) * D);
+        for (size_t l = 0; l < NL; l++) {
+            float xn[2][32], q[2][32], k[2][32], v[2][32], vf[2][32], ao[2][32];
+            for (size_t t = 0; t < 2; t++) {
+                gguf_rmsnorm(H[t], an[l], xn[t], D, 1e-5);
+                gguf_matvec(wq[l], xn[t], q[t], D, D);
+                gguf_matvec(wk[l], xn[t], k[t], D, D);
+                gguf_matvec(wv[l], xn[t], v[t], D, D);
+                gguf_rope_vec(q[t], NH, HD, t, 10000.0);
+                gguf_rope_vec(k[t], NKV, HD, t, 10000.0);
+            }
+            memcpy(vf[0], v[0], sizeof(float) * D);
+            for (size_t h = 0; h < NH; h++) {
+                double s0 = 0.0, s1 = 0.0;
+                for (size_t j = 0; j < HD; j++) {
+                    s0 += q[1][h * HD + j] * k[0][h * HD + j];
+                    s1 += q[1][h * HD + j] * k[1][h * HD + j];
+                }
+                s0 /= sqrt((double)HD); s1 /= sqrt((double)HD);
+                double sm = s0 > s1 ? s0 : s1;
+                double e0 = exp(s0 - sm), e1 = exp(s1 - sm);
+                double p0 = e0 / (e0 + e1), p1 = e1 / (e0 + e1);
+                for (size_t j = 0; j < HD; j++)
+                    vf[1][h * HD + j] = (float)(p0 * v[0][h * HD + j] + p1 * v[1][h * HD + j]);
+            }
+            for (size_t t = 0; t < 2; t++) {
+                gguf_matvec(wo[l], vf[t], ao[t], D, D);
+                for (size_t c = 0; c < D; c++) H[t][c] += ao[t][c];
+                float fx[32], gv[64], uv[64], fo[32];
+                gguf_rmsnorm(H[t], fn[l], fx, D, 1e-5);
+                gguf_matvec(fg[l], fx, gv, FF, D);
+                gguf_matvec(fu[l], fx, uv, FF, D);
+                for (size_t j = 0; j < FF; j++) {
+                    double x = gv[j];
+                    gv[j] = (float)((x / (1.0 + exp(-x))) * uv[j]);
+                }
+                gguf_matvec(fd[l], gv, fo, D, FF);
+                for (size_t c = 0; c < D; c++) H[t][c] += fo[c];
+            }
+        }
+        double hnorm = 0.0;
+        for (size_t c = 0; c < D; c++) hnorm += (double)H[1][c] * H[1][c];
+        hnorm = sqrt(hnorm);
+        if (hnorm > max_norm) max_norm = hnorm;
+        sum_norm += hnorm;
+
+        float hf[32];
+        gguf_rmsnorm(H[1], out_norm, hf, D, 1e-5);
+        memcpy(finals + ti * D, hf, sizeof(float) * D);
+        gguf_matvec(Wlm, hf, logits, V, D);
+
+        size_t best = 0;
+        for (size_t j = 1; j < V; j++) if (logits[j] > logits[best]) best = j;
+        if (!seen_top1[best]) { seen_top1[best] = 1; unique_top1++; }
+        if (best == HUB) hub_wins++;
+        if ((int)best == gt_next[tid]) exact_hits++;
+    }
+
+    double sum_hcos = 0.0; size_t npairs = 0;
+    for (size_t a = 0; a < NTEST; a++) {
+        for (size_t b = a + 1u; b < NTEST; b++) {
+            double d = 0.0, na = 0.0, nb = 0.0;
+            for (size_t c = 0; c < D; c++) {
+                d += finals[a * D + c] * finals[b * D + c];
+                na += finals[a * D + c] * finals[a * D + c];
+                nb += finals[b * D + c] * finals[b * D + c];
+            }
+            sum_hcos += d / (sqrt(na) * sqrt(nb) + 1e-12);
+            npairs++;
+        }
+    }
+    double mean_hcos = sum_hcos / (double)npairs;
+    double mean_norm = sum_norm / (double)NTEST;
+
+    assert(mean_hcos < 0.35);             /* no hidden-state collapse across 4 layers */
+    assert(max_norm / mean_norm < 4.0);   /* no norm explosion or one-hot spikes */
+    assert(unique_top1 >= 48u);           /* strong prompt differentiation (no path locking!) */
+    assert(hub_wins == 0u);               /* hub token cannot hijack specific edges */
+    assert(exact_hits >= 16u);            /* real compressed next-token recall under 8x V/D compression */
+
+    for (size_t l = 0; l < NL; l++) {
+        free(an[l]); free(wq[l]); free(wk[l]); free(wv[l]); free(wo[l]);
+        free(fn[l]); free(fg[l]); free(fu[l]); free(fd[l]);
+    }
+    free(E); free(Wlm); free(out_norm); free(finals); free(logits); free(seen_top1);
+    lp_gguf_close(g);
+    lp_unmap_file(gb, gsz);
+    remove(path);
+    for (size_t i = 0; i < V; i++) free(words[i]);
+    free(words); free(rows); free(cols); free(wts); free(gt_next);
+    printf("[PASS] Mold-a-Model V=256>>D=32 non-collapse (mean_wcos=%.3f, mean_hcos=%.3f, unique_top1=%zu/64, hub_wins=%zu, exact_hits=%zu/64)\n",
+           mean_wcos, mean_hcos, unique_top1, hub_wins, exact_hits);
+}
+
 int main(void){
     tier0_open(NULL);
     table_init();
@@ -693,5 +928,6 @@ int main(void){
     test_mold_gguf_export();
     test_mold_safetensors_export();
     test_gpt2_bpe_and_procrustes_diff();
+    test_mold_v_gt_d_non_collapse();
     return 0;
 }

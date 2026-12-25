@@ -1,0 +1,11 @@
+name wikidata-cili-world
+category geography
+# Wikidata CILI-anchored world bridge: every Wikidata item carrying a Collaborative Interlingual Index
+# (P5063), WordNet 3.1 (P8814), or ISO 639-3 (P220) link with 1-hop semantic/taxonomic closure.
+witness Wikidata CILI World
+class UserCuratedResource
+root $LAPLACE_DATA/Wikidata/cartridges/cili-world
+files $LAPLACE_DATA/Wikidata/cartridges/cili-world/entities.jsonl
+files $LAPLACE_DATA/Wikidata/cartridges/cili-world/qualifiers.tsv
+files $LAPLACE_DATA/Wikidata/cartridges/cili-world/deprecated.tsv
+after unicode iso-639 cili wikidata-catalog

@@ -65,36 +65,46 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
-typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER, GENERALIZE_OUT } EndpointMode;
+typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER, GENERALIZE_OUT, FILTERED, OPPOSITE_OUT } EndpointMode;
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
                                    const lp_id *goal, EndpointMode mode, const lp_id *objects, int nd){
     EndpointRows result={0};
     if ((!nk && !nd) || (st->witness_scoped && !st->nwitness_scope)) return result;
     if (!require_probes(st,1)) return result;
     const Firmware *fw=st->fw;
-    int16_t claim=LP_KIND_CLAIM;
+    int16_t bits_buf[65];
+    int nbits = 0;
+    bits_buf[nbits++] = LP_KIND_CLAIM;
+    if (fw->nrequire_mask > 0) {
+        uint64_t rw = fw->id.require_mask_bits.w[0];
+        for (int b = 1; b < 64 && nbits < 65; b++)
+            if ((rw >> b) & 1ull) bits_buf[nbits++] = (int16_t)b;
+    }
     Args args={0};
     arg_ids(&args,keys,(size_t)nk);
     if (fw->fan > 0) arg_i64(&args,fw->fan);
     else arg_null(&args);
-    arg_i16_array(&args,&claim,1);
+    arg_i16_array(&args,bits_buf,(size_t)nbits);
     const bool equiv=mode==EQUIVALENCES;
     arg_ids(&args,fw->id.refuse,equiv ? 0 : (size_t)fw->nrefuse_predicate);
-    int16_t dir = mode==INCOMING ? 2 : mode==GENERALIZE_OUT ? 1 : 3;
+    int16_t dir = mode==INCOMING ? 2 : (mode==GENERALIZE_OUT || mode==OPPOSITE_OUT) ? 1 : 3;
     arg_i16(&args,dir);
     if (equiv) arg_ids(&args,st->lexical.eq,(size_t)st->lexical.neq);
+    else if (mode==FILTERED && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
     else if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
-    arg_i64(&args,(mode==INCOMING || mode==GENERALIZE_OUT) ? 3 : 0);
-    if (goal) arg_ids(&args,goal,1);
+    arg_i64(&args,(mode==INCOMING || mode==GENERALIZE_OUT || mode==FILTERED || mode==OPPOSITE_OUT) ? 3 : 0);
+    if (mode==OPPOSITE_OUT && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
+    else if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
-    else if (goal || need_matches || nd) arg_null(&args);
+    else if (goal || need_matches || (nd && mode==LAYER) || mode==OPPOSITE_OUT) arg_null(&args);
     /* Witness filtering always requires the scoped overload. LAYER also
      * checks positive testimony on activity and lexical projection edges. */
-    LpSqlId sql=goal ? (fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_CLAIMS_GOAL_EDGES) :
+    LpSqlId sql=mode==OPPOSITE_OUT ? LP_SQL_CLAIMS_GOAL_EDGES :
+        goal ? (fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_CLAIMS_GOAL_EDGES) :
         (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
-    if (nd) {
+    if (nd && mode==LAYER) {
         lp_idmap *middle=lp_idmap_new();
         if (st->lexical.has_gloss) lp_idmap_put(middle,&st->lexical.gloss,NULL);
         for (int i=0;i<fw->ngloss_predicate;i++)
@@ -115,10 +125,11 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     if (!result.n) return result;
     result.rows=lp_alloc((size_t)result.n*sizeof *result.rows);
     int invalid=0;
+    int max_ord = (mode == LAYER) ? (nk + nd) : nk;
     #pragma omp parallel for schedule(static) reduction(|:invalid)
     for (int r=0;r<result.n;r++){
         int64_t ordinal=col_i64(q,r,0);
-        if (ordinal<1 || ordinal>nk+nd || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
+        if (ordinal<1 || ordinal>max_ord || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
             invalid=1; continue;
         }
         result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=-1,.claim=1,.stood=1,
@@ -174,6 +185,16 @@ EndpointRows read_generalize_out(State *st, const lp_id *keys, int nk){
     return endpoint_query(st,keys,nk,true,NULL,GENERALIZE_OUT,NULL,0);
 }
 
+EndpointRows read_filtered_endpoints(State *st, const lp_id *keys, int nk, const lp_id *only_preds, int nonly){
+    if (!nk || !only_preds || nonly <= 0) return (EndpointRows){0};
+    return endpoint_query(st,keys,nk,true,NULL,FILTERED,only_preds,nonly);
+}
+
+EndpointRows read_opposite_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goals, int ngoal){
+    if (!nk || !goals || ngoal <= 0) return (EndpointRows){0};
+    return endpoint_query(st,keys,nk,false,NULL,OPPOSITE_OUT,goals,ngoal);
+}
+
 EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
     return endpoint_query(st,keys,nk,false,goal,BOTH_ENDS,NULL,0);
 }
@@ -181,6 +202,7 @@ EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_
 void release_endpoint_rows(EndpointRows *rows){
     if (rows->owner) PQclear(rows->owner);
     if (rows->owner2) PQclear(rows->owner2);
+    if (rows->owner3) PQclear(rows->owner3);
     lp_free(rows->rows);
     *rows=(EndpointRows){0};
 }
@@ -208,6 +230,12 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
         for (int r=0;r<nh;r++){
             int s=h[r].src;
             if (s<0 || s>=nk || (hub && hub[2*s]) || !h[r].claim || !h[r].stood) continue;
+            if (fw->min_tier > 0 && h[r].tier >= 0 && h[r].tier < fw->min_tier) continue;
+            if (fw->max_tier > 0 && h[r].tier >= 0 && h[r].tier > fw->max_tier) continue;
+            if (h[r].has_mask) {
+                if (fw->nrequire_mask > 0 && (h[r].mask & fw->id.require_mask_bits.w[0]) != fw->id.require_mask_bits.w[0]) continue;
+                if (fw->nforbid_mask > 0 && (h[r].mask & fw->id.forbid_mask_bits.w[0]) != 0) continue;
+            }
             active=1;
             if (lp_is_metadata_path(&tag,h[r].path,(size_t)h[r].path_len)) continue;
             lp_path path=endpoint_path(h+r);

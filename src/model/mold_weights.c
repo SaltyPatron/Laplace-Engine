@@ -242,8 +242,18 @@ void lp_mold_synthesize_readout(const LpMoldSpec *spec, const CompactPlane *lm_p
     int rc = LAPACKE_dgesdd(LAPACK_ROW_MAJOR, 'S', (lapack_int)na, (lapack_int)D,
                             A, (lapack_int)D, S, U, (lapack_int)k, Vt, (lapack_int)D);
     if (rc == 0 && S[0] > 0.0) {
+        /* Softmax is strictly shift-invariant per row: subtracting each row's
+         * constant floor rf sets 99.9% of entries to 0.0 while keeping exact
+         * (1 - delta) probabilities at na <= D, eliminating the rank-1 floor
+         * vector that otherwise dominates W_lm when na >> D.
+         * Above exact interpolation (na > D), smoothly apply PMI column-centering
+         * scaled by overdetermination beta = (na - D) / na so high-in-degree
+         * hub targets cannot hijack unrelated prompts via the mean of A. */
+        double beta = (na > D) ? ((double)(na - D) / (double)na) : 0.0;
         double *row_floors = malloc(sizeof(double) * na);
-        double *u_sum = calloc(k, sizeof(double));
+        double *u_ones = calloc(k, sizeof(double));
+        double *col_sum = calloc(n, sizeof(double));
+        uint32_t *col_df = calloc(n, sizeof(uint32_t));
         for (size_t ai = 0; ai < na; ai++) {
             size_t r = act_tok[ai];
             size_t kr = act_eos[ai] ? 1u : row_k[r];
@@ -254,17 +264,10 @@ void lp_mold_synthesize_readout(const LpMoldSpec *spec, const CompactPlane *lm_p
             }
             row_floors[ai] = rf;
             const double *ur = U + ai * k;
-            for (size_t z = 0; z < k; z++) u_sum[z] += ur[z] * rf;
+            for (size_t z = 0; z < k; z++) u_ones[z] += ur[z];
         }
 
         double *UtT = calloc(k * n, sizeof(double));
-        for (size_t z = 0; z < k; z++) {
-            double base = u_sum[z];
-            double *row = UtT + z * n;
-            for (size_t j = 0; j < n; j++) row[j] = base;
-        }
-        free(u_sum);
-
         for (size_t ai = 0; ai < na; ai++) {
             size_t r = act_tok[ai];
             double rf = row_floors[ai];
@@ -273,7 +276,11 @@ void lp_mold_synthesize_readout(const LpMoldSpec *spec, const CompactPlane *lm_p
                 double vk = (double)(n > 1u ? (n - 1u) : 1u);
                 double target = spec->lm_head_set_mode ? 0.0 : (rf + log(vk * (1.0 - delta) / delta));
                 double dlt = target - rf;
-                for (size_t z = 0; z < k; z++) UtT[z * n + safe_eos] += ur[z] * dlt;
+                if (dlt != 0.0) {
+                    col_sum[safe_eos] += dlt;
+                    col_df[safe_eos]++;
+                    for (size_t z = 0; z < k; z++) UtT[z * n + safe_eos] += ur[z] * dlt;
+                }
                 continue;
             }
 
@@ -292,12 +299,39 @@ void lp_mold_synthesize_readout(const LpMoldSpec *spec, const CompactPlane *lm_p
                 }
                 double dlt = target - rf;
                 if (dlt == 0.0) continue;
+                col_sum[c] += dlt;
+                if (dlt > 0.0) col_df[c]++;
                 for (size_t z = 0; z < k; z++) UtT[z * n + c] += ur[z] * dlt;
             }
         }
+        if (beta > 0.0) {
+            /* Subtract PMI column mean AND symmetrically equalize column L2 norm
+             * by col_df^{-beta/2} so high-in-degree hubs cannot overpower specific
+             * rare targets in compressed rank-D least-squares projection. */
+            double inv_na = beta / (double)na;
+            double *col_scale = malloc(sizeof(double) * n);
+            for (size_t j = 0; j < n; j++) {
+                col_scale[j] = (col_df[j] > 1u)
+                    ? pow((double)col_df[j], -0.5 * beta) : 1.0;
+            }
+            for (size_t z = 0; z < k; z++) {
+                double uz = u_ones[z] * inv_na;
+                double *row = UtT + z * n;
+                for (size_t j = 0; j < n; j++) {
+                    double v = row[j];
+                    if (col_sum[j] != 0.0) v -= uz * col_sum[j];
+                    row[j] = v * col_scale[j];
+                }
+            }
+            free(col_scale);
+        }
+        free(col_df);
+        free(col_sum);
+        free(u_ones);
         free(row_floors);
 
-        double ridge = (S[0] * 1e-3) * (S[0] * 1e-3);
+        double reg_ratio = 1e-3 + 9e-3 * beta;
+        double ridge = (S[0] * reg_ratio) * (S[0] * reg_ratio);
         double tol = S[0] * 1e-6;
         for (size_t z = 0; z < k; z++) {
             double inv = S[z] > tol ? (S[z] / (S[z] * S[z] + ridge)) : 0.0;
@@ -402,6 +436,8 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
 
         int rcB = LAPACKE_dgesdd(LAPACK_ROW_MAJOR, 'A', (lapack_int)D, (lapack_int)D, B, (lapack_int)D, SB, UB, (lapack_int)D, VtB, (lapack_int)D);
         int rcT = LAPACKE_dgesdd(LAPACK_ROW_MAJOR, 'A', (lapack_int)D, (lapack_int)D, T, (lapack_int)D, ST, UT, (lapack_int)D, VtT, (lapack_int)D);
+        double sB_norm = (rcB == 0 && SB[0] > 1.0) ? SB[0] : 1.0;
+        double sT_norm = (rcT == 0 && ST[0] > 1.0) ? ST[0] : 1.0;
 
         size_t kv = h / group;
         size_t mode_base = (occ_idx * HD) % D;
@@ -411,14 +447,14 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
             size_t krow = kv * HD + j;
             size_t mode = (mode_base + j) % D;
             if (rcB == 0 && SB[mode] > 0.0) {
-                double sgn = sqrt(SB[mode]) * depth_gain;
+                double sgn = sqrt(SB[mode] / sB_norm) * depth_gain;
                 for (size_t c = 0; c < D; c++) {
                     wq[qrow * D + c] = (float)(sgn * UB[c * D + mode]);
                     wk_acc[krow * D + c] += sgn * VtB[mode * D + c] * inv_g;
                 }
             }
             if (rcT == 0 && ST[mode] > 0.0) {
-                double sgn = sqrt(ST[mode]) * depth_gain / sqrt((double)NH);
+                double sgn = sqrt(ST[mode] / sT_norm) * 0.5 * depth_gain / sqrt((double)NH);
                 for (size_t c = 0; c < D; c++) {
                     wv_acc[krow * D + c] += sgn * UT[c * D + mode] * inv_g;
                     wo[c * qdim + qrow] = (float)(sgn * VtT[mode * D + c]);
@@ -448,14 +484,16 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
     memset(fu, 0, sizeof(float) * FF * D);
     memset(fd, 0, sizeof(float) * D * FF);
     if (rcFR == 0 && rcFB == 0) {
-        double ffn_norm = depth_gain / sqrt((double)(FF / D ? (FF / D) : 1u));
+        double sFB_norm = SB[0] > 1.0 ? SB[0] : 1.0;
+        double sFR_norm = ST[0] > 1.0 ? ST[0] : 1.0;
+        double ffn_norm = 0.5 * depth_gain / sqrt((double)(FF / D ? (FF / D) : 1u));
         for (size_t z = 0; z < FF; z++) {
             size_t mode = z % D;
             size_t harmonic_band = z / D;
             double phase_sign = (harmonic_band & 1u) ? -1.0 : 1.0;
             double band_scale = 1.0 / (double)(1u + harmonic_band);
-            double sf = (ST[mode] > 0.0 ? sqrt(ST[mode]) : 0.0) * ffn_norm * band_scale;
-            double sg = (SB[mode] > 0.0 ? sqrt(SB[mode]) : 1.0) * band_scale * phase_sign;
+            double sf = (ST[mode] > 0.0 ? sqrt(ST[mode] / sFR_norm) : 0.0) * ffn_norm * band_scale;
+            double sg = (SB[mode] > 0.0 ? sqrt(SB[mode] / sFB_norm) : 1.0) * band_scale * phase_sign;
             size_t rot_mode = (mode + L) % D;
             for (size_t c = 0; c < D; c++) {
                 fu[z * D + c] = (float)(sf * UT[c * D + mode]);

@@ -38,7 +38,7 @@ struct PlanState {
     double t_sc0;
     /* Persistent middleware cursor for re-entrant RECOUPLE dispatch */
     int layer_round_next;
-    int relax_done, walk_done, ctx_done, spec_done, scan_done, disc_done;
+    int relax_done, walk_done, ctx_done, spec_done, scan_done, disc_done, label_bridge_done;
     int reentry_count;
 };
 

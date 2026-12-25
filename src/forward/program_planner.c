@@ -379,8 +379,10 @@ static void mw_relax_invoke(MiddlewareRun *run, const PlannerDeficits *d, const 
 }
 
 static int mw_intersect_can(const PlanState *ps, const PlannerDeficits *d){
+    int can_label_bridge = (!ps->label_bridge_done && ps->st->fw->nlabel_predicate > 0 &&
+                            ps->st->nlang > 0 && d->n_anchors >= 2 && !ps->prompt_was_coordinated);
     return (d->disconnected > 0.0 || d->dead_end > 0.0 || d->uncovered > 0.0) &&
-           ((ps->layer_round_next < ps->st->fw->rounds) || (!ps->scan_done && lp_stage_scan_reachable(ps)));
+           ((ps->layer_round_next < ps->st->fw->rounds) || can_label_bridge || (!ps->scan_done && lp_stage_scan_reachable(ps)));
 }
 static double mw_intersect_score(const PlanState *ps, const PlannerDeficits *d){
     return ps->st->fw->planner_w_intersect * (0.65 * d->disconnected + 0.25 * d->dead_end + 0.10 * d->uncovered);
@@ -389,13 +391,19 @@ static Bits mw_intersect_slice(const PlanState *ps, const PlannerDeficits *d){
     (void)ps; return bit_any(&d->disconnected_occ) ? d->disconnected_occ : d->anchor_occ;
 }
 static void mw_intersect_invoke(MiddlewareRun *run, const PlannerDeficits *d, const LpStageSlice *slice){
-    (void)d;
     PlanState *ps = run->ps;
     int before_fd = ps->fd->n;
     if (ps->layer_round_next < ps->st->fw->rounds) {
         run->ran_expand = 1;
         int fresh = run_one_layer_round(run, &slice->target_occ);
         if (fresh || ps->fd->n > before_fd) run->dirty_orient = 1;
+    } else if (!ps->label_bridge_done && ps->st->fw->nlabel_predicate > 0 &&
+               ps->st->nlang > 0 && d->n_anchors >= 2 && !ps->prompt_was_coordinated) {
+        double tl = now();
+        ps->label_bridge_done = 1;
+        int grounded = lp_program_label_bridge(ps->st, ps->fd, ps->hw, &slice->target_occ);
+        run->t_layers += now() - tl;
+        if (grounded > 0 || ps->fd->n > before_fd) run->dirty_orient = 1;
     } else if (!ps->scan_done && lp_stage_scan_reachable(ps)) {
         double ts = now();
         ps->scan_done = 1; run->ran_scan = 1;
@@ -582,7 +590,7 @@ void lp_program_planner_run(const InternalFirmware *image, PlanState *ps,
     const Firmware *fw = st->fw;
     st->npos = st->nocc;
     ps->layer_round_next = 1;
-    ps->relax_done = ps->walk_done = ps->ctx_done = ps->spec_done = ps->scan_done = ps->disc_done = 0;
+    ps->relax_done = ps->walk_done = ps->ctx_done = ps->spec_done = ps->scan_done = ps->disc_done = ps->label_bridge_done = 0;
     ps->reentry_count = 0;
 
     if (!plan_pending) {

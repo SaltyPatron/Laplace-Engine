@@ -34,8 +34,10 @@ static int j_get_bool(const lp_json *j, uint32_t obj, const char *key, int *out)
 size_t lp_mold_schedule_add_plane(RecipeSchedule *rs, LpMoldPlaneKind kind, const char *subtype){
     char tag[96];
     const char *sub = (subtype && *subtype) ? subtype : "";
-    if (kind == LP_MOLD_PLANE_TRAJECTORY) snprintf(tag, sizeof tag, "trajectory");
-    else if (kind == LP_MOLD_PLANE_UNARY) snprintf(tag, sizeof tag, "unary");
+    if (kind == LP_MOLD_PLANE_TRAJECTORY) {
+        if (*sub && strcmp(sub, "trajectory") != 0) snprintf(tag, sizeof tag, "trajectory:%s", sub);
+        else snprintf(tag, sizeof tag, "trajectory");
+    } else if (kind == LP_MOLD_PLANE_UNARY) snprintf(tag, sizeof tag, "unary");
     else if (kind == LP_MOLD_PLANE_METRIC) snprintf(tag, sizeof tag, "metric:%s", *sub ? sub : "angular");
     else snprintf(tag, sizeof tag, "relation:%s", *sub ? sub : "*");
 
@@ -77,14 +79,26 @@ static size_t parse_op_object(const lp_json *j, uint32_t obj, RecipeSchedule *rs
     if (!strcmp(op, "relation") || !strcmp(op, "highway") || !strcmp(op, "couple")) {
         return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_RELATION, *rtype ? rtype : "*");
     }
-    if (!strcmp(op, "metric") || !strcmp(op, "frechet") || !strcmp(op, "angular") || !strcmp(op, "hausdorff")) {
+    if (!strcmp(op, "mask") || !strcmp(op, "syntax") || !strcmp(op, "deprel") || !strcmp(op, "upos") || !strcmp(op, "semantic")) {
+        char msub[64];
+        if (!strcmp(op, "semantic")) snprintf(msub, sizeof msub, "semantic");
+        else if (!strcmp(op, "deprel") || !strcmp(op, "syntax")) snprintf(msub, sizeof msub, "mask:deprel");
+        else if (!strcmp(op, "upos")) snprintf(msub, sizeof msub, "mask:upos");
+        else snprintf(msub, sizeof msub, "mask:%s", *rtype ? rtype : "upos");
+        return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_RELATION, msub);
+    }
+    if (!strcmp(op, "metric") || !strcmp(op, "frechet") || !strcmp(op, "frechet_outliers") || !strcmp(op, "frechet_sub") ||
+        !strcmp(op, "dtw") || !strcmp(op, "edr") || !strcmp(op, "angular") || !strcmp(op, "radial") || !strcmp(op, "hausdorff")) {
         const char *m = *metric ? metric : (!strcmp(op, "metric") ? "angular" : op);
         return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_METRIC, m);
     }
     if (!strcmp(op, "unary") || !strcmp(op, "standing") || !strcmp(op, "consensus") || !strcmp(op, "ffn") || !strcmp(op, "swiglu")) {
         return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_UNARY, "unary");
     }
-    return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_TRAJECTORY, "trajectory");
+    if (!strcmp(op, "follows") || !strcmp(op, "precedes") || !strcmp(op, "gapped")) {
+        return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_TRAJECTORY, op);
+    }
+    return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_TRAJECTORY, *rtype ? rtype : "trajectory");
 }
 
 void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
@@ -99,6 +113,11 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     }
 
     j_copy_str(j, LP_JSON_ROOT, "name", rs->name, sizeof rs->name);
+    char mode_str[32] = "";
+    j_copy_str(j, LP_JSON_ROOT, "mode", mode_str, sizeof mode_str);
+    if (!strcasecmp(mode_str, "causal")) rs->mode = LP_MOLD_MODE_CAUSAL;
+    else if (!strcasecmp(mode_str, "reranker") || !strcasecmp(mode_str, "embedding")) rs->mode = LP_MOLD_MODE_RERANKER;
+    else rs->mode = LP_MOLD_MODE_AUTO;
     double v = 0.0;
     if (j_get_num(j, LP_JSON_ROOT, "hidden_size", &v) && v > 0) rs->hidden_dim = (uint32_t)v;
     if (j_get_num(j, LP_JSON_ROOT, "num_layers", &v) && v > 0) rs->n_layers = (uint32_t)v;
@@ -338,22 +357,36 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
                                 size_t seeded_count, size_t nv){
     if (nv <= seeded_count + 1u) return;
     size_t nc = nv - seeded_count;
-    int use_frechet = (subtype && (!strcmp(subtype, "frechet") || !strcmp(subtype, "hausdorff")));
-    int use_hausdorff = (subtype && !strcmp(subtype, "hausdorff"));
+    enum { M_ANGULAR, M_RADIAL, M_FRECHET, M_FRECHET_OUT, M_FRECHET_SUB, M_DTW, M_EDR, M_HAUSDORFF } mode = M_ANGULAR;
+    if (subtype) {
+        if (!strcmp(subtype, "radial")) mode = M_RADIAL;
+        else if (!strcmp(subtype, "frechet")) mode = M_FRECHET;
+        else if (!strcmp(subtype, "frechet_outliers")) mode = M_FRECHET_OUT;
+        else if (!strcmp(subtype, "frechet_sub")) mode = M_FRECHET_SUB;
+        else if (!strcmp(subtype, "dtw")) mode = M_DTW;
+        else if (!strcmp(subtype, "edr")) mode = M_EDR;
+        else if (!strcmp(subtype, "hausdorff")) mode = M_HAUSDORFF;
+    }
+    int need_curves = (mode >= M_FRECHET);
 
     HilbSlot *order = malloc(sizeof(HilbSlot) * nc);
+    double *radii = (mode == M_RADIAL) ? malloc(sizeof(double) * nv) : NULL;
     for (size_t i = 0; i < nc; i++) {
         size_t ti = seeded_count + i;
         lp_coord c;
         lp_coord_trunc(coords4d + ti * 4u, &c);
         order[i].idx = ti;
         order[i].hkey = lp_hilbert4(&c);
+        if (radii) {
+            const double *p = coords4d + ti * 4u;
+            radii[ti] = sqrt(p[0]*p[0] + p[1]*p[1] + p[2]*p[2] + p[3]*p[3]);
+        }
     }
     lp_sort(order, nc, sizeof(HilbSlot), cmp_hilb_slot);
 
     double **curves = NULL;
     size_t *clens = NULL;
-    if (use_frechet && t0) {
+    if (need_curves && t0) {
         curves = calloc(nv, sizeof(double *));
         clens = calloc(nv, sizeof(size_t));
         for (size_t i = seeded_count; i < nv; i++) {
@@ -377,10 +410,27 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
         for (size_t q = lo; q < hi; q++) {
             if (q == p) continue;
             size_t j = order[q].idx;
-            double d = use_frechet && curves
-                ? (use_hausdorff ? lp_hausdorff4(curves[i], clens[i], curves[j], clens[j])
-                                 : lp_frechet4(curves[i], clens[i], curves[j], clens[j]))
-                : lp_angle4(coords4d + i * 4u, coords4d + j * 4u);
+            double d = INFINITY;
+            if (mode == M_ANGULAR) {
+                d = lp_angle4(coords4d + i * 4u, coords4d + j * 4u);
+            } else if (mode == M_RADIAL && radii) {
+                d = fabs(radii[i] - radii[j]) * 20.0;
+            } else if (curves) {
+                switch (mode) {
+                case M_FRECHET:     d = lp_frechet4(curves[i], clens[i], curves[j], clens[j]); break;
+                case M_FRECHET_OUT: d = lp_frechet4_outliers(curves[i], clens[i], curves[j], clens[j], 1u); break;
+                case M_FRECHET_SUB: d = lp_frechet4_sub(curves[i], clens[i], curves[j], clens[j], NULL, NULL); break;
+                case M_DTW: {
+                    size_t stp = 0;
+                    double raw = lp_dtw4(curves[i], clens[i], curves[j], clens[j], &stp);
+                    d = stp ? raw / (double)stp : raw;
+                    break;
+                }
+                case M_EDR:         d = (double)lp_edr4(curves[i], clens[i], curves[j], clens[j], 0.15); break;
+                case M_HAUSDORFF:   d = lp_hausdorff4(curves[i], clens[i], curves[j], clens[j]); break;
+                default:            d = lp_angle4(coords4d + i * 4u, coords4d + j * 4u); break;
+                }
+            }
             if (!isfinite(d) || d < 0.0) continue;
             if (nb < TOPK) {
                 best_j[nb] = (int)j; best_d[nb] = d; nb++;
@@ -400,6 +450,7 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
         for (size_t i = seeded_count; i < nv; i++) free(curves[i]);
         free(curves); free(clens);
     }
+    free(radii);
     free(order);
 }
 
@@ -425,9 +476,9 @@ static char *slurp_mold_file(const char *path){
 
 int cmd_mold(int argc, char **argv){
     const char *conninfo = laplace_db();
-    const char *out_path = NULL, *model_name = NULL, *recipe_arg = NULL, *fmt_str = NULL;
+    const char *out_path = NULL, *model_name = NULL, *recipe_arg = NULL, *fmt_str = NULL, *mode_str = NULL;
     uint32_t max_vocab = 0, hidden_dim = 0, n_layers = 0, n_heads = 0, n_kv_heads = 0, ffn_dim = 0;
-    int f16 = 0, tied = 0;
+    int f16 = 0, tied = 0, mode = LP_MOLD_MODE_AUTO;
     const char *wit_args[64];
     size_t n_wit_args = 0;
 
@@ -435,6 +486,7 @@ int cmd_mold(int argc, char **argv){
         if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[++a];
         else if (!strcmp(argv[a], "-o") && a + 1 < argc) out_path = argv[++a];
         else if (!strcmp(argv[a], "--format") && a + 1 < argc) fmt_str = argv[++a];
+        else if (!strcmp(argv[a], "--mode") && a + 1 < argc) mode_str = argv[++a];
         else if (!strcmp(argv[a], "--name") && a + 1 < argc) model_name = argv[++a];
         else if (!strcmp(argv[a], "--recipe") && a + 1 < argc) recipe_arg = argv[++a];
         else if (!strcmp(argv[a], "--vocab") && a + 1 < argc) {
@@ -475,8 +527,18 @@ int cmd_mold(int argc, char **argv){
     }
 
     if (!out_path || !*out_path) {
-        fprintf(stderr, "usage: laplace mold [-d conninfo] [-o out.gguf] [--format gguf|safetensors] [--name model] [--recipe file_or_id] [--vocab N] [--dim D] [--layers L] [--heads H] [--kv-heads KV] [--ffn FF] [--f16] [--tie-embeddings] [--witness W ...] [out_path]\n");
+        fprintf(stderr, "usage: laplace mold [-d conninfo] [-o out.gguf] [--format gguf|safetensors] [--mode auto|causal|reranker] [--name model] [--recipe file_or_id] [--vocab N] [--dim D] [--layers L] [--heads H] [--kv-heads KV] [--ffn FF] [--f16] [--tie-embeddings] [--witness W ...] [out_path]\n");
         return 2;
+    }
+
+    if (mode_str) {
+        if (!strcasecmp(mode_str, "auto")) mode = LP_MOLD_MODE_AUTO;
+        else if (!strcasecmp(mode_str, "causal")) mode = LP_MOLD_MODE_CAUSAL;
+        else if (!strcasecmp(mode_str, "reranker") || !strcasecmp(mode_str, "embedding")) mode = LP_MOLD_MODE_RERANKER;
+        else {
+            fprintf(stderr, "laplace mold: unsupported --mode '%s' (expected auto, causal, or reranker)\n", mode_str);
+            return 2;
+        }
     }
 
     int format = 0;
@@ -558,7 +620,7 @@ int cmd_mold(int argc, char **argv){
         .authority = n_wit_args > 0 ? &auth : NULL,
         .max_vocab = max_vocab, .hidden_dim = hidden_dim, .n_layers = n_layers, .n_heads = n_heads,
         .f16_weights = f16, .format = format, .n_kv_heads = n_kv_heads, .ffn_dim = ffn_dim,
-        .tied_embeddings = tied, .recipe_json = recipe_json, .recipe_id_prefix = recipe_id_prefix
+        .tied_embeddings = tied, .mode = mode, .recipe_json = recipe_json, .recipe_id_prefix = recipe_id_prefix
     };
     LpEngineMoldResponse resp;
     memset(&resp, 0, sizeof resp);

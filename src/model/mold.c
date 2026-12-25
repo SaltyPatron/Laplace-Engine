@@ -218,6 +218,7 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_gguf_writer_add_str(gw, "laplace.tokenizer.scheme", "laplace-blake3-v1");
         rc |= lp_gguf_writer_add_u32(gw, "laplace.vocab.size", (uint32_t)n);
         rc |= lp_gguf_writer_add_u8_array(gw, "laplace.vocab.blake3_ids", ids16, 16u * n);
+        rc |= lp_gguf_writer_add_str(gw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "auto");
         rc |= lp_gguf_writer_add_str_array(gw, "laplace.mold.planes", ptags, n_planes);
         rc |= lp_gguf_writer_add_str(gw, "laplace.mold.lm_head_plane", cplanes[lm_pi].tag);
         free(ptags);
@@ -252,6 +253,7 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.fisher_total_bp", "10000");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.raw_weight_bytes_retained", "0");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.tied_embeddings", spec->tied_embeddings ? "true" : "false");
+        rc |= lp_st_writer_add_meta(sw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "auto");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.lm_head_plane", cplanes[lm_pi].tag);
 
         size_t wlen_est = 16;
@@ -551,8 +553,9 @@ int lp_mold_export(const LpMoldSpec *spec){
         }
     }
 
-    printf("exported %s (%s): vocab %zu, dim %zu, rank %zu, planes %zu, chains %zu, fisher_bp 10000 (%zu witnesses), raw_weight_bytes_retained = 0\n",
-           spec->out_path, spec->format == 1 ? "safetensors" : "gguf", n, D, rank, n_planes, n_chains, n_witness);
+    printf("exported %s (%s, mode %s): vocab %zu, dim %zu, rank %zu, planes %zu, chains %zu, fisher_bp 10000 (%zu witnesses), raw_weight_bytes_retained = 0\n",
+           spec->out_path, spec->format == 1 ? "safetensors" : "gguf",
+           (spec->mode && *spec->mode) ? spec->mode : "auto", n, D, rank, n_planes, n_chains, n_witness);
 
     free(Xd); free(ones); free(wq); free(wk); free(wv); free(wo); free(fg); free(fu); free(fd);
     free(cal_q); free(cal_k); free(cal_v); free(cal_vfull); free(cal_out); free(cal_g); free(cal_u);

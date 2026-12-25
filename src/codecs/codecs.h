@@ -180,6 +180,7 @@ typedef struct {
     size_t                 lm_head_plane;    /* plane index driving lm_head */
     int                    lm_head_set_mode; /* 0 = weighted log-odds, 1 = set scoring */
     double                 lm_head_max_outside_prob; /* delta for M = log((V-K)*(1-delta)/(K*delta)) */
+    const char            *mode;             /* optional "auto", "causal", or "reranker" */
 } LpMoldSpec;
 
 int lp_mold_export(const LpMoldSpec *spec);

@@ -36,10 +36,12 @@ Run run_of(const uint8_t *ewkb, size_t len);                            /* ... f
  * standing = 1: typed consensus, read by the shared indexed ID frontier. claim is mask bit 0.
  * floor < 0 reads every tier. The caller frees the paths. */
 typedef struct {
-    lp_id entity; int src; int16_t tier; uint8_t claim, stood;
+    lp_id entity; int src; int16_t tier; uint8_t claim, stood, has_mask;
+    uint64_t mask;
     uint8_t *path; int path_len; lp_rating r; int64_t matches;
 } Hold;
 Hold *holds_above(PGconn *pg,const lp_id *keys, int nkeys, int floor, int each, int standing, int *nout);
+Hold *holds_claims_above(PGconn *pg,const lp_id *keys, int nkeys, int *nout);
 /* Union of keys with an additional required member; src is -1. */
 Hold *holds_pair(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,int standing,int *nout);
 /* Per-key holders with an additional required member; src is its input position. */

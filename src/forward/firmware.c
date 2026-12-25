@@ -209,6 +209,26 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         else if (!strcmp(tok, "emit")) COUNT(fw.emit,1);
         else if (!strcmp(tok, "enough")) { NUM(fw.enough); if (fw.enough < 0 || fw.enough > 1) rc = fw_fail(err, err_cap, 2, "%s:%d: enough is between 0 and 1\n", file_path, line); }
         else if (!strcmp(tok, "ooda")) COUNT(fw.ooda_rounds,0);
+        else if (!strcmp(tok, "window")) COUNT(fw.window,1);
+        else if (!strcmp(tok, "self")) {
+            char *nm = strtok(NULL, "\r\n");
+            if (nm) {
+                while (*nm == ' ' || *nm == '\t') nm++;
+                size_t ml = strlen(nm);
+                while (ml && (nm[ml - 1] == ' ' || nm[ml - 1] == '\t')) nm[--ml] = 0;
+                if (ml >= 2 && nm[0] == '"' && nm[ml - 1] == '"') { nm[ml - 1] = 0; nm++; }
+            }
+            if (!nm || !*nm || nm[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: self ENTITY\n", file_path, line);
+            else FIELD(fw.self_name, nm);
+        } else if (!strcmp(tok, "perspective")) {
+            int k_ = 0; char *nm;
+            while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
+                if (k_ == 4) { rc = fw_fail(err, err_cap, 2, "%s:%d: perspective ATTR2 VAL2 ATTR1 VAL1\n", file_path, line); goto done; }
+                FIELD(fw.perspective[k_++], nm);
+            }
+            if (k_ != 4) rc = fw_fail(err, err_cap, 2, "%s:%d: perspective ATTR2 VAL2 ATTR1 VAL1\n", file_path, line);
+            else fw.nperspective = 4;
+        }
         else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", file_path, line); }
         else if (!strcmp(tok, "multitier")) rc = parse_toggle(file_path, line, tok, &fw.multi_tier, err, err_cap);
         else if (!strcmp(tok, "combine")) rc = parse_toggle(file_path, line, tok, &fw.combine_clauses, err, err_cap);
@@ -262,7 +282,7 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         } else if (!strcmp(tok, "property")) {
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: property requires for pull\n",file_path,line);
             else {
-                rc=names_chk(fw.property,&fw.nproperty,FW_NAMES,file_path,line,err,err_cap);
+                rc=names_chk(fw.property,&fw.nproperty,FW_PROP_NAMES,file_path,line,err,err_cap);
                 if (!rc && fw.nproperty%2)
                     rc=fw_fail(err,err_cap,2,"%s:%d: property requires highway list and predicate pairs\n",file_path,line);
             }
@@ -421,8 +441,22 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc = names_chk(fw.gloss_reading, &fw.ngloss_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "translate_reading") && in == FW_PULL) {
             rc = names_chk(fw.translate_reading, &fw.ntranslate_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "provenance_reading") && in == FW_PULL) {
+            rc = names_chk(fw.provenance_reading, &fw.nprovenance_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "provenance_predicate") && in == FW_PULL) {
+            rc = names_chk(fw.provenance_predicate, &fw.nprovenance_predicate, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_sub") && in == FW_PULL) {
+            rc = names_chk(fw.arith_sub, &fw.narith_sub, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_add") && in == FW_PULL) {
+            rc = names_chk(fw.arith_add, &fw.narith_add, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_mul") && in == FW_PULL) {
+            rc = names_chk(fw.arith_mul, &fw.narith_mul, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "sense_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
             rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "label_predicate") && in == FW_PULL) {
+            rc = names_chk(fw.label_predicate, &fw.nlabel_predicate, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "response_predicate") && in == FW_PULL) {
+            rc = names_chk(fw.response_predicate, &fw.nresponse_predicate, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "language") && in == FW_PULL) {
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: language HELD-BY SAYS\n", file_path, line);
@@ -535,6 +569,7 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
     fw_heap->walks = 64; fw_heap->steps = 4; fw_heap->walk_fan = 0; fw_heap->nearest = -1; fw_heap->rounds = 2; fw_heap->breadth = 64;
     fw_heap->restart = 0.25; fw_heap->sure = 2.0; fw_heap->lift = 2.0; fw_heap->tie = FW_TIE_FIRST;
     fw_heap->ooda_rounds = 0; fw_heap->salience_floor = 0.0; fw_heap->multi_tier = 1; fw_heap->combine_clauses = 1;
+    fw_heap->window = 5;
     fw_heap->novelty_anchor = 0.25; fw_heap->novelty_floor = 1e-4;
     fw_heap->planner_w_relax = 1.0; fw_heap->planner_w_intersect = 1.15;
     fw_heap->planner_w_extend = 0.95; fw_heap->planner_w_discriminate = 1.0;
