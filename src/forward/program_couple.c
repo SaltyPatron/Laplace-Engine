@@ -394,7 +394,13 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         lp_id *hk = malloc(capacity*sizeof *hk);
         int *hof = malloc(capacity*sizeof *hof), nhk = 0;
         for (int k = 0; k < nk; k++) {
-            if (hub[2 * k] == 1 && lp_tier0_codepoint(T0, &keys[k]) < 0) { hk[nhk] = keys[k]; hof[nhk++] = of[k]; }
+            int raw_o = occ_of ? occ_of[of[k]] : -1;
+            int occ = raw_o >= 0 ? raw_o : (raw_o <= -case_slot_base(st) ? -(raw_o + case_slot_base(st)) : -1);
+            int is_deferred_anc = (hub[2 * k] == 2 && occ >= 0 && occ < st->nocc && bit_test(&prompt_anc_mask, occ));
+            if ((hub[2 * k] == 1 || is_deferred_anc) && lp_tier0_codepoint(T0, &keys[k]) < 0) {
+                hk[nhk] = keys[k];
+                hof[nhk++] = of[k];
+            }
         }
         /* The same firmware up operation must reach senses of witnessed
          * forms even if the surface spelling has no direct lexicalization. */

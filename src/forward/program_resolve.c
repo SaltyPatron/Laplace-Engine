@@ -1251,6 +1251,7 @@ void state_free(State *st){
     lp_idmap_free(st->span_present);
     lp_vec_free(&st->span_readings);
     lp_vec_free(&st->disc);
+    lp_free(st->stored_assistant);
     lp_vec_free(&st->traj);
     lp_vec_free(&st->pass);
     lp_vec_free(&st->emitted);

@@ -180,24 +180,49 @@ static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_id
     if (!props.n) { lp_idmap_free(subjects); return; }
 
     lp_idmap *labels=lp_idmap_sized(sizeof(WitnessPositions));
+    double j_mean_r = lp_mean_composed_role(st);
+    int j_n_anc = 0;
+    int64_t j_min_anc_df = INT64_MAX;
+    if (!focus && st->df_ready && !st->witness_scoped) {
+        for (int i = 0; i < st->nocc; i++) {
+            if (st->composed[i] && bit_test(&st->open, i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st, i, j_mean_r)) {
+                j_n_anc++;
+                if (st->df_exact[i] > 0 && st->df_exact[i] < j_min_anc_df) j_min_anc_df = st->df_exact[i];
+            }
+        }
+    }
+    int j_has_sel = (!focus && j_n_anc >= 2 && j_min_anc_df > 0 && j_min_anc_df <= (int64_t)fw->fan);
+    lp_idmap *deferred_keys = lp_idmap_new();
     for (int i=0;i<st->nocc;i++) {
         if (!st->composed[i] || st->polarity[i]<0 || !bit_test(&st->open,i)) continue;
+        int is_deferred_hub = 0;
+        if (!focus && st->df_ready && !st->witness_scoped) {
+            if (!lp_is_anchor_occ(st, i, j_mean_r) && st->df_exact[i] > (int64_t)fw->fan)
+                is_deferred_hub = 1;
+            else if (j_has_sel && st->df_exact[i] > (int64_t)fw->fan * 2 && st->df_exact[i] > j_min_anc_df * 4)
+                is_deferred_hub = 1;
+        }
         bit_set(st->pool,&position_entry(labels,&st->occ[i])->positions,i);
+        if (is_deferred_hub) lp_idmap_put(deferred_keys, &st->occ[i], NULL);
         lp_id key;
-        for (int title=0;title<=1;title++)
-            if (lp_program_case_key(st,i,title,&key))
+        for (int title=0;title<=1;title++) {
+            if (lp_program_case_key(st,i,title,&key)) {
                 bit_set(st->pool,&position_entry(labels,&key)->positions,i);
+                if (is_deferred_hub) lp_idmap_put(deferred_keys, &key, NULL);
+            }
+        }
     }
     /* FORWARD_HOLDERS returns the complete scoped claim posting for
      * each key, even when the separate observation posting saturates.
-     * Read only absent labels (including additional case variants).
-     * Join on the existing subject map instead of sending its keys
-     * back as a second GIN disjunction for each label window. */
+     * Read only absent non-deferred labels (including additional case variants).
+     * Never defeat query-conditioned hub deferral by re-querying deferred
+     * function-word or mega-hub case variants via incoming edges. */
     lp_idmap *unread=lp_idmap_new();
     for (size_t i=0;i<lp_idmap_count(labels);i++) {
         const lp_id *key=lp_idmap_key(labels,i);
-        if (lp_idmap_find(probed,key)<0) lp_idmap_put(unread,key,NULL);
+        if (lp_idmap_find(probed,key)<0 && lp_idmap_find(deferred_keys,key)<0) lp_idmap_put(unread,key,NULL);
     }
+    lp_idmap_free(deferred_keys);
     EndpointRows edges=read_incoming_edges(st,unread);
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] join subjects=%zu labels=%zu reused=%zu additional=%zu rows=%d\n",

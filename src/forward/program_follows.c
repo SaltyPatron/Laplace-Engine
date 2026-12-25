@@ -40,17 +40,38 @@ int lp_program_suffix_counts(lp_idmap *counts,lp_path path,lp_id source,int tier
 static int joint_follows(State *st,Next **result,int first){
     int n=st->ntraj;
     const lp_id *ids=st->traj.v;
-    /* If initial forward_holders already proved any required position has zero
-     * non-metadata observations (without hitting fan), the intersection is empty. */
+    /* If initial forward_holders or RESOLVE already proved any required position
+     * has zero substrate occurrences or zero non-metadata observations (without
+     * hitting fan), the set intersection is provably empty at zero DB cost. */
+    int pivot = first;
+    int64_t best_df = INT64_MAX;
     for (int k=first; k<n && k<st->nocc; k++) {
+        if (st->df_ready && st->composed[k] && st->df_exact[k] == 0) {
+            *result=NULL;
+            return 0;
+        }
         if (st->ctx[k] && !st->ctx_hub[k] && st->ctx_n[k]==0) {
             *result=NULL;
             return 0;
         }
+        if (st->df_ready && st->composed[k] && st->df_exact[k] > 0 && st->df_exact[k] < best_df) {
+            best_df = st->df_exact[k];
+            pivot = k;
+        }
+    }
+    /* Set intersection in laplace_holders is commutative: drive the GIN scan
+     * from the lowest-df suffix token so PostgreSQL opens the smallest posting
+     * list first rather than scanning a high-df leading word. */
+    int nrest = n - first - 1;
+    lp_id *rest = lp_alloc((size_t)(nrest > 0 ? nrest : 1) * sizeof *rest);
+    int rpos = 0;
+    for (int k = first; k < n; k++) {
+        if (k != pivot) rest[rpos++] = ids[k];
     }
     Args a={0};
-    arg_ids(&a,ids+first,1);
-    arg_ids(&a,ids+first+1,(size_t)(n-first-1));
+    arg_ids(&a,ids+pivot,1);
+    arg_ids(&a,rest,(size_t)rpos);
+    lp_free(rest);
     if (st->witness_scoped) arg_ids(&a,st->witness_scope,(size_t)st->nwitness_scope);
     PGresult *q=call_st(st,st->witness_scoped ? LP_SQL_SUFFIX_PATHS_SCOPED : LP_SQL_SUFFIX_PATHS,&a);
     lp_idmap *counts=lp_idmap_sized(sizeof(Next));

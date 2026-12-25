@@ -311,7 +311,11 @@ int test_live_regressions(const AbiVtable *abi){
                 { "Mary travelled to the bathroom. Mary got the football. Mary went back to the kitchen. Mary journeyed to the garden. Where was the football before the garden?", "kitchen", 0 },
                 { "Cats are afraid of wolves. Emily is a cat. What is emily afraid of?", "wolf", 0 },
                 { "Clarence's granddaughter, Emily, was busy helping her brother, Michael, move to college. How is Michael related to Clarence?", "grandson", 0 },
-                { "On what day, month, and year was Notepad++ version 7.8.8 released?", NULL, 1 }
+                { "Emily's grandfather Clarence recently passed away. She is taking a leave of absence. Emily went to her brother Glen's birthday party How is Glen related to Clarence?", "grandson", 0 },
+                { "Kim's father, Manuel, felt a wave of sadness when Kim left for college. Alice had a daughter named Earline. Kim went over to her uncle Dallas's house for dinner. Manuel needed to go pick his son Roger up a Christmas present. So he asked his daughter Kim to help pick something out for Roger. How is Dallas related to Roger?", "uncle", 0 },
+                { "On what day, month, and year was Notepad++ version 7.8.8 released?", NULL, 1 },
+                { "Who received the IEEE Frank Rosenblatt Award in 2010?", NULL, 1 },
+                { "What is the name F.R.I.D.A. an acronym for in Critical Role Campaign 3?", NULL, 1 }
             };
             for (size_t mi = 0; mi < sizeof MH_CASES / sizeof MH_CASES[0]; mi++) {
                 const LpEngineChatMessage mmsgs[1] = { { .role = "user", .content = MH_CASES[mi].prompt } };

@@ -187,6 +187,7 @@ typedef struct {
     double *role_lower, *role_tied;
     Ids disc;
     size_t stored_start, stored_count;
+    uint8_t *stored_assistant;
     Ids traj; int ntraj, path_error;
     uint64_t scan_depth_stops;
     Bits open;

@@ -303,6 +303,7 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
         }
     } else if (do_load > 0) {
         const char *app = os_config_var("LAPLACE_INGEST_APP_DATABASE");
+        if (!app || !*app) app = os_config_var("LAPLACE_APP_DBNAME");
         if (!app || !*app) {
             fprintf(stderr, "ingest: no application journal database configured for this operator; no receipt will be recorded\n");
             fflush(stderr);

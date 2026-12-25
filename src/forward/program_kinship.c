@@ -5,6 +5,7 @@
  * `agreement`). Output concepts are lexicalized back into the prompt's language
  * via `st->lexical.sense` and attested usage standings (`matches`). */
 #include "program_frames_internal.h"
+#include "program_endpoints.h"
 #include <ctype.h>
 #include <unicode/uchar.h>
 
@@ -48,8 +49,10 @@ static void clean_genitive(const Evidence *e, int idx, int total,
     if (!gen && idx + 1 < total && e->words[idx + 1].sentence == e->words[idx].sentence &&
         token_is_apos(&e->words[idx + 1])) {
         gen = 1; end = idx + 1;
-        if (idx + 2 < total && e->words[idx + 2].sentence == e->words[idx].sentence &&
-            token_is_single_s(&e->words[idx + 2])) end = idx + 2;
+        while (end + 1 < total && e->words[end + 1].sentence == e->words[idx].sentence &&
+               token_is_apos(&e->words[end + 1])) end++;
+        if (end + 1 < total && e->words[end + 1].sentence == e->words[idx].sentence &&
+            token_is_single_s(&e->words[end + 1])) end++;
     }
     *out_b = b; *out_n = n; *out_has_gen = gen; *out_end = end;
 }
@@ -266,12 +269,18 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     if (!fw || !fw->nkinship || !e->st->pg || !e->st->rd || !e->st->lexical.np ||
         missing(e->st->lexical.sense) || total <= 4 || focus < 0) return 0;
 
-    /* Find the question sentence (last sentence). Require >= 2 sentences total. */
-    size_t qsent = e->words[total - 1].sentence;
-    if (qsent == 0) return 0;
-    int qstart = total - 1;
-    while (qstart > 0 && e->words[qstart - 1].sentence == qsent) qstart--;
-    if (focus < qstart || qstart <= 0) return 0;
+    /* Locate the question clause boundary from the UD interrogative focus
+     * rather than assuming the last sentence has a preceding period (many real
+     * stories omit a period before "How is X related to Y?"). Step back over
+     * one immediately preceding ADP if attached to focus (e.g. "To whom"). */
+    int qstart = focus;
+    for (int j = focus - 1; j >= 0 && e->words[j].sentence == e->words[focus].sentence; j--) {
+        if (!e->words[j].composed) continue;
+        if (possible(e, j, LP_UPOS_SLOT_ADP) && !tag(e, j, LP_UPOS_SLOT_NOUN) && !tag(e, j, LP_UPOS_SLOT_PROPN))
+            qstart = j;
+        break;
+    }
+    if (qstart <= 2) return 0;
 
     /* Quick syntactic gate on question sentence BEFORE any DB probes:
      * must contain two distinct capitalized named entities (Q_B before ADP,
@@ -297,20 +306,42 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     clean_genitive(e, qa_occ, total, &qa_b, &qa_n, &qa_g, &qa_e);
     if (!qb_n || !qa_n || bytes_ci_eq(qb_b, qb_n, qa_b, qa_n)) return 0;
 
-    /* 1. Resolve all kinship CILI words (single words + hyphenated W-in-law + UD lemmas)
-     *    in the premise sentences [0..qstart-1] in two batched probes. */
-    lp_idmap *kforms = lp_idmap_new();
+    /* 1. Resolve all kinship CILI words from the compact firmware kinship basis
+     *    via one indexed CILI->word lookup (read_lexical_rows_langs on the ~31
+     *    rare CILI concepts, ~5 ms instead of scanning 80+ story words against
+     *    FB_LEMMA and lexical.sense), then expand UD lemmas ONLY for unmatched
+     *    dominant-NOUN premise tokens (e.g. plural "Grandsons", "siblings"). */
+    int *kin_at = lp_alloc((size_t)qstart * sizeof *kin_at);
+    int *kin_end = lp_alloc((size_t)qstart * sizeof *kin_end);
+    for (int i = 0; i < qstart; i++) { kin_at[i] = -1; kin_end[i] = i; }
+
+    lp_idmap *word_to_kin = lp_idmap_sized(sizeof(int));
+    {
+        lp_id *kcids = lp_alloc((size_t)fw->nkinship * sizeof *kcids);
+        for (int j = 0; j < fw->nkinship; j++) kcids[j] = fw->kinship[j].concept_id;
+        lp_id eng_id = lp_text_decompose(e->st->c, (const uint8_t *)"eng", 3, NULL, NULL).id;
+        const lp_id *langs = e->st->nlang > 0 ? e->st->lang : &eng_id;
+        int nlangs = e->st->nlang > 0 ? e->st->nlang : 1;
+        LexicalRows klex = read_lexical_rows_langs(e->st, kcids, fw->nkinship, langs, nlangs);
+        for (int r = 0; r < klex.n; r++) {
+            int j = klex.rows[r].src;
+            if (j < 0 || j >= fw->nkinship) continue;
+            bool fresh = false;
+            int *slot = lp_idmap_get(word_to_kin, &klex.rows[r].word, &fresh);
+            if (fresh || (fw->kinship[j].canonical && !fw->kinship[*slot].canonical)) *slot = j;
+        }
+        lp_free(klex.rows);
+        lp_free(kcids);
+    }
+
     lp_id *tok_low = lp_zalloc((size_t)qstart * sizeof *tok_low);
-    lp_id *tok_hyph = lp_zalloc((size_t)qstart * sizeof *tok_hyph);
-    int *tok_hyph_end = lp_zalloc((size_t)qstart * sizeof *tok_hyph_end);
+    lp_idmap *unmatched_nouns = lp_idmap_new();
     for (int i = 0; i < qstart; i++) {
         if (!e->words[i].composed || is_function_word_tag(e, i)) continue;
         const uint8_t *cb; size_t cn; int cg, ce;
         clean_genitive(e, i, qstart, &cb, &cn, &cg, &ce);
         if (!cn || cn >= 64) continue;
-        lp_id lid = lower_id(e->st->c, cb, cn);
-        if (!missing(lid)) { tok_low[i] = lid; lp_idmap_put(kforms, &lid, NULL); }
-        /* Check 5-token hyphenated compound (e.g. mother-in-law, father-in-law). */
+        /* Check 5-token hyphenated compound first (e.g. mother-in-law, father-in-law). */
         if (i + 4 < qstart && e->words[i + 4].sentence == e->words[i].sentence &&
             token_is_hyphen(&e->words[i + 1]) && e->words[i + 2].composed &&
             token_is_hyphen(&e->words[i + 3]) && e->words[i + 4].composed) {
@@ -322,94 +353,44 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                 memcpy(buf + pos, e->words[i + 2].bytes, e->words[i + 2].len); pos += e->words[i + 2].len; buf[pos++] = '-';
                 memcpy(buf + pos, b4, n4); pos += n4;
                 lp_id hid = lower_id(e->st->c, buf, pos);
-                if (!missing(hid)) { tok_hyph[i] = hid; tok_hyph_end[i] = e4; lp_idmap_put(kforms, &hid, NULL); }
+                int *hit = !missing(hid) ? lp_idmap_lookup(word_to_kin, &hid) : NULL;
+                if (hit) { kin_at[i] = *hit; kin_end[i] = e4; continue; }
             }
         }
-    }
-    /* Expand plural/inflected nouns via UD lemma ("Grandsons" -> "grandson", "siblings" -> "sibling"). */
-    Strands klms = {0};
-    if (!missing(e->schema[FB_LEMMA]) && lp_idmap_count(kforms) > 0 && room(e)) {
-        collect(e, kforms, &e->schema[FB_LEMMA], &klms);
-        for (size_t k = 0; k < klms.n; k++) lp_idmap_put(kforms, &klms.v[k].b, NULL);
+        lp_id lid = lower_id(e->st->c, cb, cn);
+        if (missing(lid)) continue;
+        tok_low[i] = lid;
+        int *hit = lp_idmap_lookup(word_to_kin, &lid);
+        if (hit) { kin_at[i] = *hit; kin_end[i] = i; continue; }
+        /* Also check exact-case form for languages with capitalized nouns (e.g. German). */
+        hit = lp_idmap_lookup(word_to_kin, &e->words[i].id);
+        if (hit) { kin_at[i] = *hit; kin_end[i] = i; continue; }
+        /* Queue only dominant-NOUN unmatched tokens for plural/inflected UD lemma expansion. */
+        if (tag(e, i, LP_UPOS_SLOT_NOUN) && !tag(e, i, LP_UPOS_SLOT_PROPN))
+            lp_idmap_put(unmatched_nouns, &lid, NULL);
     }
 
-    int *kin_at = lp_alloc((size_t)qstart * sizeof *kin_at);
-    int *kin_end = lp_alloc((size_t)qstart * sizeof *kin_end);
-    for (int i = 0; i < qstart; i++) { kin_at[i] = -1; kin_end[i] = i; }
-
-    int nkf = (int)lp_idmap_count(kforms);
-    if (nkf > 0 && room(e)) {
-        int nh = 0;
-        Hold *hs = holds_relations_scoped(e->st->pg, lp_idmap_keys(kforms), nkf, &e->st->lexical.sense,
-                                          e->st->witness_scope, e->st->nwitness_scope, e->st->witness_scoped, &nh);
-        e->st->trips++; e->st->work.db_probes++; e->st->work.rows_scanned += (uint64_t)nh;
-        if (nh > 0) {
-            lp_id *senses = lp_alloc((size_t)nh * sizeof *senses);
-            int *sform = lp_alloc((size_t)nh * sizeof *sform);
-            int ns = 0;
-            for (int r = 0; r < nh; r++) {
-                int s = hs[r].src;
-                if (s < 0 || s >= nkf || !hs[r].claim || !hs[r].stood || !(hs[r].r.rating > LP_GLICKO_RATING)) continue;
-                lp_path sp = lp_path_of(hs[r].path, (size_t)hs[r].path_len);
-                if (sp.n != 3 || !eq(lp_path_id(sp, 1), e->st->lexical.sense)) continue;
-                sform[ns] = s; senses[ns++] = lp_path_id(sp, 2);
-            }
-            if (ns > 0) {
-                uint64_t r0 = reader_trips(e->st->rd);
-                reader_prefetch_direct(e->st->rd, senses, (size_t)ns);
-                uint64_t rt = reader_trips(e->st->rd) - r0;
-                e->st->trips += rt; e->st->work.db_probes += rt;
-                int *fkin = lp_alloc((size_t)nkf * sizeof *fkin);
-                for (int i = 0; i < nkf; i++) fkin[i] = -1;
-                lp_id *sparts = lp_alloc((size_t)e->st->lexical.np * sizeof *sparts);
-                lp_id eng_id = lp_text_decompose(e->st->c, (const uint8_t *)"eng", 3, NULL, NULL).id;
-                for (int k = 0; k < ns; k++) {
-                    if (reader_parts(e->st->rd, &senses[k], sparts, (size_t)e->st->lexical.np) != (size_t)e->st->lexical.np) continue;
-                    if (e->st->lexical.lang >= 1 && e->st->lexical.lang < e->st->lexical.np) {
-                        lp_id lid = sparts[e->st->lexical.lang];
-                        int lang_ok = 0;
-                        if (e->st->nlang > 0) {
-                            for (int y = 0; y < e->st->nlang && !lang_ok; y++) lang_ok = eq(lid, e->st->lang[y]);
-                        } else lang_ok = eq(lid, eng_id);
-                        if (!lang_ok) continue;
-                    }
-                    lp_id cid = sparts[e->st->lexical.concept];
-                    for (int j = 0; j < fw->nkinship; j++) {
-                        if (eq(cid, fw->kinship[j].concept_id)) {
-                            if (fkin[sform[k]] < 0 || fw->kinship[j].canonical) fkin[sform[k]] = j;
-                            break;
-                        }
-                    }
+    if (!missing(e->schema[FB_LEMMA]) && lp_idmap_count(unmatched_nouns) > 0 && room(e)) {
+        Strands klms = {0};
+        collect(e, unmatched_nouns, &e->schema[FB_LEMMA], &klms);
+        for (int i = 0; i < qstart; i++) {
+            if (kin_at[i] >= 0 || missing(tok_low[i])) continue;
+            double best_lc = -1.0; int best_k = -1;
+            for (size_t k = 0; k < klms.n; k++) {
+                if (!eq(klms.v[k].a, tok_low[i])) continue;
+                int *hit = lp_idmap_lookup(word_to_kin, &klms.v[k].b);
+                if (hit && klms.v[k].confidence > best_lc) {
+                    best_lc = klms.v[k].confidence;
+                    best_k = *hit;
                 }
-                for (int i = 0; i < qstart; i++) {
-                    if (!missing(tok_hyph[i])) {
-                        int64_t hi = lp_idmap_find(kforms, &tok_hyph[i]);
-                        if (hi >= 0 && fkin[hi] >= 0) { kin_at[i] = fkin[hi]; kin_end[i] = tok_hyph_end[i]; continue; }
-                    }
-                    if (!missing(tok_low[i])) {
-                        int64_t li = lp_idmap_find(kforms, &tok_low[i]);
-                        if (li >= 0 && fkin[li] >= 0) { kin_at[i] = fkin[li]; kin_end[i] = i; continue; }
-                        /* Fallback to highest-confidence UD lemma. */
-                        double best_lc = -1.0; int best_k = -1;
-                        for (size_t k = 0; k < klms.n; k++) {
-                            if (!eq(klms.v[k].a, tok_low[i])) continue;
-                            int64_t lmi = lp_idmap_find(kforms, &klms.v[k].b);
-                            if (lmi >= 0 && fkin[lmi] >= 0 && klms.v[k].confidence > best_lc) {
-                                best_lc = klms.v[k].confidence; best_k = fkin[lmi];
-                            }
-                        }
-                        if (best_k >= 0) { kin_at[i] = best_k; kin_end[i] = i; }
-                    }
-                }
-                lp_free(sparts); lp_free(fkin);
             }
-            lp_free(sform); lp_free(senses);
+            if (best_k >= 0) { kin_at[i] = best_k; kin_end[i] = i; }
         }
-        holds_free(hs, nh);
+        lp_vec_free(&klms);
     }
-    lp_vec_free(&klms);
-    lp_idmap_free(kforms);
-    lp_free(tok_low); lp_free(tok_hyph); lp_free(tok_hyph_end);
+    lp_idmap_free(unmatched_nouns);
+    lp_idmap_free(word_to_kin);
+    lp_free(tok_low);
 
     int any_kin = 0;
     for (int i = 0; i < qstart; i++) if (kin_at[i] >= 0) { any_kin = 1; break; }
@@ -513,7 +494,7 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     /* 4. Extract directed kinship edges sentence by sentence. */
     KinEdge edges[256]; int nedges = 0;
     /* Track pending unnamed kinship mention from previous sentence for "Her/His name is Y". */
-    int prev_sent_ppl[16], nprev_ppl = 0;
+    int prev_sent_ppl[16], prev_sent_is_obj[16], nprev_ppl = 0;
     int pending_owner = -1, pending_kin = -1, pending_sent = -1;
 
     for (int s_lo = 0; s_lo < qstart; ) {
@@ -521,10 +502,31 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
         int s_hi = s_lo;
         while (s_hi < qstart && e->words[s_hi].sentence == cur_sent) s_hi++;
 
+        /* Split fused missing-period sentences inside [s_lo..s_hi-1]: when a
+         * capitalized person (not preceded by comma/CCONJ/SCONJ/ADP/VERB/AUX/DET/POSS)
+         * immediately follows a lowercase non-kinship noun or a genitive-owned
+         * capitalized place noun ("mall Michael", "House Harold's", "class Harold"),
+         * break the clause right before that person. */
+        for (int split = s_lo + 2; split < s_hi; split++) {
+            if (person_at[split] < 0) continue;
+            int prev_c = -1, has_comma = 0;
+            for (int j = split - 1; j >= s_lo; j--) {
+                if (token_is_comma(&e->words[j])) { has_comma = 1; break; }
+                if (e->words[j].composed) { prev_c = j; break; }
+            }
+            if (has_comma || prev_c < s_lo) continue;
+            if (kin_at[prev_c] >= 0 || person_at[prev_c] >= 0 || is_poss[prev_c] ||
+                is_function_word_tag(e, prev_c) || tag(e, prev_c, LP_UPOS_SLOT_VERB)) continue;
+            if (!word_is_capitalized(&e->words[prev_c]) || person_gen[split]) {
+                s_hi = split;
+                break;
+            }
+        }
+
         /* Check if this sentence is a naming continuation for a pending kinship
          * mention in the previous sentence: "[POSS/DET/K] [NOUN] cop Y"
          * (e.g. "Her name is Emily.", "The Grandsons name is Tony"). */
-        if (pending_owner >= 0 && pending_kin >= 0 && (int)cur_sent == pending_sent + 1) {
+        if (pending_owner >= 0 && pending_kin >= 0 && (int)cur_sent <= pending_sent + 1) {
             int cop = -1, named_p = -1, has_poss_or_k = 0, poss_g = 0;
             for (int i = s_lo; i < s_hi; i++) {
                 if (!e->words[i].composed) continue;
@@ -548,6 +550,7 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
 
         int cur_ppl[16], cur_ppl_is_obj[16], ncur_ppl = 0;
         int last_poss_owner = -1, last_poss_g = 0;
+        int last_gen_owner = -1;
         /* Track per-kinship owner in this sentence for chained genitives ("his son's daughter"). */
         int kin_anon_target[64], kin_tok_pos[64], nkin_seen = 0;
 
@@ -722,13 +725,21 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                             else chosen = any_unk;
                         }
                         if (chosen < 0) {
-                            int best_match = -1, best_unk = -1;
+                            int subj_match = -1, any_match = -1, subj_unk = -1, any_unk = -1;
                             for (int p = nprev_ppl - 1; p >= 0; p--) {
                                 int pid = prev_sent_ppl[p];
-                                if (ppl[pid].gender == pg) { best_match = pid; break; }
-                                if (ppl[pid].gender == 0 && best_unk < 0) best_unk = pid;
+                                if (ppl[pid].gender == pg) {
+                                    if (any_match < 0) any_match = pid;
+                                    if (!prev_sent_is_obj[p] && subj_match < 0) subj_match = pid;
+                                } else if (ppl[pid].gender == 0) {
+                                    if (any_unk < 0) any_unk = pid;
+                                    if (!prev_sent_is_obj[p] && subj_unk < 0) subj_unk = pid;
+                                }
                             }
-                            chosen = best_match >= 0 ? best_match : best_unk;
+                            if (subj_match >= 0) chosen = subj_match;
+                            else if (any_match >= 0) chosen = any_match;
+                            else if (subj_unk >= 0) chosen = subj_unk;
+                            else chosen = any_unk;
                         }
                         if (chosen >= 0) {
                             owners[nowners++] = chosen;
@@ -739,12 +750,20 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                     }
                     break;
                 }
+                /* Coordinated genitive/possessive head ("Bernardo's father, Antonio,
+                 * and grandfather, Harold"): inherit the active clause's prior genitive owner. */
+                if (tag(e, j, LP_UPOS_SLOT_CCONJ) && last_gen_owner >= 0 && skipped_mods <= 2) {
+                    owners[nowners++] = last_gen_owner;
+                    left_phrase_start = j;
+                    break;
+                }
                 /* Stop at verbs, prepositions, or conjunctions; skip adjectives/modifiers. */
                 if (tag(e, j, LP_UPOS_SLOT_VERB) || tag(e, j, LP_UPOS_SLOT_AUX) ||
                     tag(e, j, LP_UPOS_SLOT_ADP) || tag(e, j, LP_UPOS_SLOT_CCONJ) ||
                     tag(e, j, LP_UPOS_SLOT_SCONJ)) break;
                 skipped_mods++;
             }
+            if (nowners == 1 && !owner_from_poss) last_gen_owner = owners[0];
 
             /* Case A3: Prepositional "Y cop [DET] K of X". */
             int target = -1;
@@ -771,18 +790,33 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                     kin_anon_target[nkin_seen++] = target;
                 }
             }
-            /* B1: Immediately following person ("granddaughter, Emily", "brother Glen's", "son, Joshua"). */
+            /* B1: Immediately following person ("granddaughter, Emily", "brother Glen's",
+             *     "son, Joshua", or naming participle "daughter named Earline"). */
+            int target_from_named = 0;
             if (target < 0) {
                 int commas = 0, words_after = 0;
                 for (int j = (k_has_gen ? k_gen_end : kend) + 1; j < s_hi && words_after <= 2; j++) {
                     if (token_is_comma(&e->words[j])) { if (++commas > 1) break; continue; }
                     if (!e->words[j].composed) continue;
                     if (person_at[j] >= 0) { target = person_at[j]; break; }
-                    /* Allow "was/is Y" or a single intervening lowercase noun like "grandfather's house Clarence" ONLY if genitive. */
+                    /* Allow "was/is Y", one participle ("named/called Y"), or a single intervening lowercase noun if genitive. */
                     if (possible(e, j, LP_UPOS_SLOT_AUX)) { words_after++; continue; }
+                    if (!k_has_gen && words_after == 0 && possible(e, j, LP_UPOS_SLOT_VERB) && !word_is_capitalized(&e->words[j])) {
+                        words_after++; target_from_named = 1; continue;
+                    }
                     if (k_has_gen && words_after == 0 && tag(e, j, LP_UPOS_SLOT_NOUN) && !word_is_capitalized(&e->words[j])) { words_after++; continue; }
                     break;
                 }
+            }
+            /* Case A4: Possession-of-kin with explicit named target ("Alice had a daughter named Earline"). */
+            if (!nowners && target >= 0 && target_from_named && ncur_ppl > 0) {
+                int subj = -1;
+                for (int p = ncur_ppl - 1; p >= 0; p--) {
+                    if (cur_ppl[p] == target) continue;
+                    if (!cur_ppl_is_obj[p]) { subj = cur_ppl[p]; break; }
+                    if (subj < 0) subj = cur_ppl[p];
+                }
+                if (subj >= 0) owners[nowners++] = subj;
             }
             /* B2: Preceding "Y cop [owner's/poss] [mod*] K" or "Y , owner's K"
              *     ("Glen is Emily's brand new Baby brother", "Natasha, Francisco's daughter"). */
@@ -825,6 +859,7 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
         if (ncur_ppl > 0) {
             nprev_ppl = ncur_ppl;
             memcpy(prev_sent_ppl, cur_ppl, (size_t)ncur_ppl * sizeof(int));
+            memcpy(prev_sent_is_obj, cur_ppl_is_obj, (size_t)ncur_ppl * sizeof(int));
         }
         s_lo = s_hi;
     }
@@ -837,10 +872,10 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
 
     /* 5. BFS from Q_A to Q_B over the kinship graph to collect shortest simple
      *    path(s), reduce via {U, D, S} monoid rules, and verify uniqueness. */
-    typedef struct { int node, depth; char word[64]; uint64_t vis_lo, vis_hi; } BfsNode;
+    typedef struct { int node, prev_node, depth; char last_edge[12]; char word[64]; uint64_t vis_lo, vis_hi; } BfsNode;
     BfsNode *q = lp_alloc(1024 * sizeof *q);
     int qh = 0, qt = 0;
-    BfsNode start = { .node = qa_id, .depth = 0, .word = "", .vis_lo = 0, .vis_hi = 0 };
+    BfsNode start = { .node = qa_id, .prev_node = -1, .depth = 0, .last_edge = "", .word = "", .vis_lo = 0, .vis_hi = 0 };
     if (qa_id < 64) start.vis_lo |= (1ull << qa_id); else start.vis_hi |= (1ull << (qa_id - 64));
     q[qt++] = start;
 
@@ -870,12 +905,25 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
             int nxt = edges[i].v;
             int seen = (nxt < 64) ? ((cur.vis_lo >> nxt) & 1) : ((cur.vis_hi >> (nxt - 64)) & 1);
             if (seen) continue;
+            /* Contradiction guard on inferred single-hop co-parent step
+             * (u --["D"]--> child --["U"]--> v): two distinct people with the
+             * same strongly attested binary kinship gender (e.g. two attested
+             * fathers of the same child) cannot collapse to spouse via DU. */
+            if (cur.prev_node >= 0 && !strcmp(cur.last_edge, "D") && !strcmp(edges[i].word, "U") &&
+                ppl[cur.prev_node].gender_strong && ppl[nxt].gender_strong &&
+                ppl[cur.prev_node].gender == ppl[nxt].gender) {
+                continue;
+            }
             if (qt >= 1024) break;
             BfsNode nb = cur;
+            nb.prev_node = cur.node;
             nb.node = nxt;
             nb.depth = cur.depth + 1;
+            size_t el = strlen(edges[i].word);
+            strncpy(nb.last_edge, edges[i].word, sizeof(nb.last_edge) - 1);
+            nb.last_edge[sizeof(nb.last_edge) - 1] = 0;
             if (nxt < 64) nb.vis_lo |= (1ull << nxt); else nb.vis_hi |= (1ull << (nxt - 64));
-            size_t cl = strlen(nb.word), el = strlen(edges[i].word);
+            size_t cl = strlen(nb.word);
             if (cl + el + 1 >= sizeof nb.word) continue;
             memcpy(nb.word + cl, edges[i].word, el + 1);
             monoid_reduce(nb.word);

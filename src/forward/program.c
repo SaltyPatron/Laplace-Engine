@@ -156,6 +156,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
          * Append stored roots after the caller's separate discourse keys. */
         if (!req->nprior_messages && nturn > 0) {
             st->stored_start=st->disc.n;
+            size_t assistant_cap = 0;
             uint64_t before = reader_trips(st->rd);
             lp_id *turns = lp_alloc((size_t)nturn * sizeof *turns);
             int npair = 0;
@@ -171,7 +172,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     /* Prompt-only user observation turn [handle, who, pr]. */
                     lp_vec_reserve(&st->disc, st->disc.n + 1);
                     st->disc.v[st->disc.n++] = tc[i].part[2];
-                    st->stored_count += 1;
+                    lp_reserve((void **)&st->stored_assistant, &assistant_cap, st->stored_count + 1, 1);
+                    st->stored_assistant[st->stored_count++] = 0;
                     continue;
                 }
                 const lp_id *turn = &tc[i].part[1];
@@ -183,7 +185,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 }
                 lp_vec_reserve(&st->disc, st->disc.n + parts);
                 st->disc.n += reader_parts(st->rd, turn, st->disc.v + st->disc.n, parts);
-                st->stored_count+=parts;
+                lp_reserve((void **)&st->stored_assistant, &assistant_cap, st->stored_count + parts, 1);
+                st->stored_assistant[st->stored_count++] = 0;
+                st->stored_assistant[st->stored_count++] = 1;
             }
         }
         free(tc);
@@ -318,10 +322,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
          * Mark conditioned keys honestly as saturated in hub[] and the receipt. */
         double q_mean_r = lp_mean_composed_role(st);
         int q_n_anchors = 0;
+        int64_t min_anc_df = INT64_MAX;
         for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && bit_test(&st->open, i) && lp_is_anchor_occ(st, i, q_mean_r))
+            if (st->composed[i] && bit_test(&st->open, i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st, i, q_mean_r)) {
                 q_n_anchors++;
+                if (st->df_ready && st->df_exact[i] > 0 && st->df_exact[i] < min_anc_df)
+                    min_anc_df = st->df_exact[i];
+            }
         }
+        int has_selective_anchor = (q_n_anchors >= 2 && min_anc_df > 0 && min_anc_df <= (int64_t)fw.fan);
         lp_id *probe_keys = lp_alloc((size_t)(nb ? nb : 1) * sizeof *probe_keys);
         int *probe_map = lp_alloc((size_t)(nb ? nb : 1) * sizeof *probe_map);
         int nprobe = 0;
@@ -335,10 +344,19 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (vo >= 0 && vo < st->nocc) { occ = vo; is_case = 1; }
             }
             int defer_aux = 0;
-            if (!st->witness_scoped && q_n_anchors >= 1 && occ >= 0 &&
-                st->polarity[occ] >= 0 && !lp_is_anchor_occ(st, occ, q_mean_r)) {
+            if (!st->witness_scoped && q_n_anchors >= 1 && occ >= 0 && st->polarity[occ] >= 0) {
                 int64_t eff_df = is_case ? st->df[occ] : st->df_exact[occ];
-                if (eff_df > (int64_t)fw.fan) defer_aux = 1;
+                if (!lp_is_anchor_occ(st, occ, q_mean_r)) {
+                    if (eff_df > (int64_t)fw.fan) defer_aux = 1;
+                } else if (has_selective_anchor && eff_df > (int64_t)fw.fan * 2 && eff_df > min_anc_df * 4) {
+                    /* Set-theoretic anchor hub deferral: when a strictly more
+                     * selective anchor (df <= fw.fan) is probed exhaustively,
+                     * every claim linking it to this mega-hub (e.g. a year
+                     * numeral "2010" with 86K claims) already arrives from the
+                     * selective anchor's star, while hub-hub pairs intersect
+                     * positively via lp_joint_paths. */
+                    defer_aux = 1;
+                }
             }
             if (defer_aux) {
                 /* 2 = query-conditioned deferral (distinct from 1 = DB claim truncation):

@@ -334,9 +334,23 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
                               const uint8_t *is_boundary){
     if (c->predicate >= 0 && possible(e, c->predicate, LP_UPOS_SLOT_AUX)) return c->predicate;
     if (c->predicate >= 0) {
-        /* Guard against noun/verb homographs (e.g. "in the vault") after an
-         * explicit AUX copula + ADP/DET: if a unique AUX precedes c->predicate,
-         * c->predicate is also attested as a nominal, and an ADP/DET intervenes,
+        if (!tag(e, c->predicate, LP_UPOS_SLOT_VERB) &&
+            (tag(e, c->predicate, LP_UPOS_SLOT_NOUN) ||
+             tag(e, c->predicate, LP_UPOS_SLOT_PROPN) ||
+             tag(e, c->predicate, LP_UPOS_SLOT_ADJ))) {
+            int aux = -1;
+            for (int i = raw_start; i < raw_end; i++) {
+                if (!e->words[i].composed || is_boundary[i]) continue;
+                if (tag(e, i, LP_UPOS_SLOT_AUX)) {
+                    if (aux >= 0) { aux = -1; break; }
+                    aux = i;
+                }
+            }
+            if (aux >= 0) return aux;
+        }
+        /* Guard against noun/verb homographs (e.g. "in the vault", "is my name") after an
+         * explicit AUX copula + ADP/DET/PRON: if a unique AUX precedes c->predicate,
+         * c->predicate is also attested as a nominal, and an ADP/DET/PRON intervenes,
          * the clause is copular rather than a progressive/main-verb clause. */
         if (possible(e, c->predicate, LP_UPOS_SLOT_NOUN) ||
             possible(e, c->predicate, LP_UPOS_SLOT_PROPN) ||
@@ -350,6 +364,7 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
                     if (aux >= 0) { aux = -1; break; }
                     aux = i;
                 } else if (aux >= 0 && (tag(e, i, LP_UPOS_SLOT_ADP) || tag(e, i, LP_UPOS_SLOT_DET) ||
+                                        tag(e, i, LP_UPOS_SLOT_PRON) ||
                                         (possible(e, i, LP_UPOS_SLOT_ADP) && !tag(e, i, LP_UPOS_SLOT_NOUN)))) {
                     sep = 1;
                 }
@@ -1448,6 +1463,27 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         }
         out.reason="abstained: clause lacks a supported predicate or polarity analysis";
         goto done;
+    }
+    /* Fast CILI kinship graph composition before multi-clause VerbNet/FrameNet
+     * role-frame crosswalks (zero DB probes when the question does not match
+     * the 2-entity relational focus shape). */
+    if (e.st->fw->nkinship > 0 && focus >= 0) {
+        lp_id kin_word = {{0}}; double kin_conf = 0.0; int kin_ambig = 0;
+        if (lp_pf_try_kinship_graph(&e, total, focus, &kin_word, &kin_conf, &kin_ambig)) {
+            out.ordinal = -1;
+            out.prior_stored = 1;
+            out.attested_surface = 1;
+            out.proposal = (Prop){ .id = kin_word, .kind = P_BOUND, .occ = -1,
+                                   .shape = INFINITY, .conf = kin_conf, .force = kin_conf };
+            bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+            out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+            out.reason = NULL;
+            goto done;
+        }
+        if (kin_ambig) {
+            out.reason = "abstained: conflicting participant bindings";
+            goto done;
+        }
     }
     lp_pf_index_examples(&e,cs,n);
     if (!e.senses.n) out.reason="abstained: no permitted sense links for the identified predicates";

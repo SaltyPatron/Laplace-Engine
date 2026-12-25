@@ -129,9 +129,10 @@ static int index_message(HistoryIndex *index,lp_text *text,lp_id root,const uint
     for (size_t i=0;i<words.n;i++) {
         const FrameWord *w=words.v+i;
         Segment part={.id=w->id,.tier=w->tier,.sentence=w->sentence,.first=value.scalars.n};
-        /* Only adjacent word atoms can participate in a joined predicate. */
-        if (w->composed && ((i && words.v[i-1].composed) ||
-                (i+1<words.n && words.v[i+1].composed))) {
+        /* Retain Tier-0 codepoint handles for every composed word atom (never raw
+         * text pointers) so cross-turn case/Unicode comparisons work identically to
+         * live prompt tokens without caching raw bytes in HistoryIndex. */
+        if (w->composed) {
             size_t at=0;
             uint32_t cp;
             while (at<w->len && lp_utf8_next(w->bytes,w->len,&at,&cp)) {
@@ -212,7 +213,8 @@ lp_id lp_program_dialogue_id(State *st,const LpForwardRequest *req,const FrameIn
         lp_text_id(st->c,"assistant",9,&roles[1]);
         Ids utterances={0};
         for (size_t m=0;m<history->roots.n;m++) {
-            int speaker=st->stored_count ? (int)(m%2) : req->prior_messages[m].assistant;
+            int speaker=st->stored_count ? (st->stored_assistant ? (int)st->stored_assistant[m] : (int)(m%2))
+                                         : req->prior_messages[m].assistant;
             lp_push(&utterances,pair_id(roles[speaker],history->roots.v[m]));
         }
         lp_id sequence;
@@ -251,7 +253,9 @@ int lp_program_history_input(State *st,const LpForwardRequest *req,FrameInput *i
         for (size_t i=0;i<input->parents.n;i++) lp_push(&st->disc,input->parents.v[i]);
     for (size_t i=0;i<input->words.n;i++) {
         FrameWord *w=input->words.v+i;
-        w->assistant=stored ? (int)(w->message%2) : req->prior_messages[w->message].assistant;
+        w->assistant=stored ? (st->stored_assistant && w->message < st->stored_count
+                               ? (int)st->stored_assistant[w->message] : (int)(w->message%2))
+                            : req->prior_messages[w->message].assistant;
         lp_push(&st->disc,w->id);
     }
     return 1;

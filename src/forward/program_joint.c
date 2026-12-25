@@ -1,16 +1,30 @@
 #include "program_joint.h"
 
-static int complete_claims_for(const State *st,const lp_idmap *keys,const int *hub,const Bits *scope){
-    if (!st->witness_positions || !keys || !hub) return 0;
+/* Count scope occurrences deferred by query-conditioned hub deferral (hub==2).
+ * Missing keys or DB-truncated postings (hub==1) yield INT_MAX because an
+ * arbitrary claim could have been dropped. When only a strict subset of scope
+ * anchors were query-deferred (hub==2), at least one anchor has a complete
+ * claim posting list, so any claim touching only deferred anchors covers at
+ * most `deferred_count` anchors. */
+static int incomplete_scope_count(const State *st,const lp_idmap *keys,const int *hub,const Bits *scope,int need){
+    if (!st->witness_positions || !keys || !hub) return INT_MAX;
     int check_scope = scope && bit_any(scope);
+    Bits deferred = {0};
     for (size_t k=0;k<lp_idmap_count(st->witness_positions);k++){
         const WitnessPositions *w=lp_idmap_at(st->witness_positions,k);
         if (!bit_any(&w->positions) && !bit_any(&w->span)) continue;
         if (check_scope && !bit_count_and(&w->positions,scope) && !bit_count_and(&w->span,scope)) continue;
         int64_t i=lp_idmap_find(keys,lp_idmap_key(st->witness_positions,k));
-        if (i<0 || hub[2*i]) return 0;
+        if (i<0 || hub[2*i]==1) return INT_MAX;
+        if (hub[2*i]==2) {
+            bit_union(st->pool, &deferred, &w->positions);
+            bit_union(st->pool, &deferred, &w->span);
+        }
     }
-    return 1;
+    if (!bit_any(&deferred)) return 0;
+    int dcnt = check_scope ? bit_count_and(&deferred, scope) : bit_count_and(&deferred, &st->open);
+    if (need <= 0 || dcnt >= need) return INT_MAX;
+    return dcnt;
 }
 
 /* A predicate hit need not be linked via an endpoint. For claims with
@@ -18,8 +32,10 @@ static int complete_claims_for(const State *st,const lp_idmap *keys,const int *h
  * of every vertex, including mutually exclusive readings. */
 int lp_joint_claim_bound(const State *st,const lp_idmap *keys,const int *hub,
                          const Hold *rows,int nrows,Bits anchors){
-    if (!complete_claims_for(st,keys,hub,&anchors)) return INT_MAX;
-    int words=position_words(st), best=0, need=bit_count_and(&anchors,&anchors);
+    int need=bit_count_and(&anchors,&anchors);
+    int inc=incomplete_scope_count(st,keys,hub,&anchors,need);
+    if (inc==INT_MAX) return INT_MAX;
+    int words=position_words(st), best=inc;
     uint64_t *seen=lp_alloc((size_t)words*sizeof *seen);
     for (int r=0;r<nrows && best<need;r++){
         if (!rows[r].claim) continue;
@@ -158,8 +174,10 @@ int lp_scan_claim_coverage(const State *st, const lp_idmap *keys, const int *hub
             bit_set(st->pool,&anchors,i);
     }
     int use_anc=bit_any(&anchors);
-    if (!complete_claims_for(st,keys,hub,use_anc ? &anchors : NULL)) return INT_MAX;
-    int best=0;
+    int need_anc=use_anc ? bit_count_and(&anchors,&anchors) : bit_count_and(&st->open,&st->open);
+    int inc=incomplete_scope_count(st,keys,hub,use_anc ? &anchors : NULL,need_anc);
+    if (inc==INT_MAX) return INT_MAX;
+    int best=inc;
     int words=position_words(st);
     uint64_t *seen=use_anc ? lp_alloc((size_t)words*sizeof *seen) : NULL;
     for (int i=0;i<nrows;i++){

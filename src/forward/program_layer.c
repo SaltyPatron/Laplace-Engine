@@ -384,10 +384,11 @@ static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n
     lp_id *gfetch=lp_alloc((size_t)n*sizeof *gfetch);
     int *gslot=lp_alloc((size_t)n*sizeof *gslot),ng=0;
     size_t reuse=0;
+    int desc_cap = (st->fw && st->fw->breadth > 0) ? st->fw->breadth : 64;
     for (int i=0;i<n;i++) {
         if (!partial[2*i]) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
         if (partial[2*i]==GEN_ENDPOINTS) { gslot[ng]=i; gfetch[ng++]=keys[i]; continue; }
-        if (partial[2*i]==DESCRIPTION_ENDPOINTS) {
+        if (partial[2*i]==DESCRIPTION_ENDPOINTS && nd < desc_cap) {
             ++nd;
             slot[n-nd]=i;
             fetch[n-nd]=keys[i];
