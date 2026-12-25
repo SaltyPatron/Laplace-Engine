@@ -498,8 +498,16 @@ static void classify_transfer_verbs(Evidence *e, const int *verbs, int nv, int *
     for (int i = 0; i < nv; i++) {
         vexact[i] = e->words[verbs[i]].id;
         lp_idmap_put(vforms, &vexact[i], NULL);
-        for (size_t k = 0; k < e->lemmas.n; k++) {
-            if (eq(e->lemmas.v[k].a, vexact[i])) lp_idmap_put(vforms, &e->lemmas.v[k].b, NULL);
+    }
+    Strands local_lemmas = {0};
+    const Strands *lms = &e->lemmas;
+    if (!e->lemmas.n && !missing(e->schema[FB_LEMMA]) && room(e)) {
+        collect(e, vforms, &e->schema[FB_LEMMA], &local_lemmas);
+        lms = &local_lemmas;
+    }
+    for (int i = 0; i < nv; i++) {
+        for (size_t k = 0; k < lms->n; k++) {
+            if (eq(lms->v[k].a, vexact[i])) lp_idmap_put(vforms, &lms->v[k].b, NULL);
         }
     }
     int nf = (int)lp_idmap_count(vforms);
@@ -541,9 +549,9 @@ static void classify_transfer_verbs(Evidence *e, const int *verbs, int nv, int *
                 int mask = 0;
                 int64_t fi = lp_idmap_find(vforms, &vexact[i]);
                 if (fi >= 0) mask |= fkind[fi];
-                for (size_t k = 0; k < e->lemmas.n; k++) {
-                    if (!eq(e->lemmas.v[k].a, vexact[i])) continue;
-                    int64_t li = lp_idmap_find(vforms, &e->lemmas.v[k].b);
+                for (size_t k = 0; k < lms->n; k++) {
+                    if (!eq(lms->v[k].a, vexact[i])) continue;
+                    int64_t li = lp_idmap_find(vforms, &lms->v[k].b);
                     if (li >= 0) mask |= fkind[li];
                 }
                 if (mask == 1) kinds[i] = 1;
@@ -554,8 +562,30 @@ static void classify_transfer_verbs(Evidence *e, const int *verbs, int nv, int *
         lp_free(sform); lp_free(senses);
     }
     holds_free(hs, nh);
+    lp_vec_free(&local_lemmas);
     lp_free(vexact);
     lp_idmap_free(vforms);
+}
+
+/* Fallback predicate locator for rare inflected verbs absent from the active
+ * language's UD treebanks (e.g. "Mary journeyed to the bathroom"): when a
+ * clause has >= 3 composed tokens, no attested VERB or copula AUX, and its
+ * post-subject token carries no UPOS bits at all, treat that untagged token
+ * as the clause predicate so locative ADP and CILI transfer checks still apply. */
+static int clause_untagged_pred(const Evidence *e, const Clause *c, int raw_start, int raw_end,
+                                const uint8_t *is_boundary){
+    if (c->predicate >= 0) return c->predicate;
+    if (clause_copula_pred(e, c, raw_start, raw_end, is_boundary) >= 0) return -1;
+    int toks[8], nt = 0;
+    for (int i = raw_start; i < raw_end && nt < 8; i++) {
+        if (!e->words[i].composed || is_boundary[i]) continue;
+        toks[nt++] = i;
+    }
+    if (nt < 3) return -1;
+    int cand = toks[1];
+    if (missing(e->words[cand].role) && !(e->words[cand].mask & lp_mask_field(e->upos)))
+        return cand;
+    return -1;
 }
 
 /* Language-agnostic copular equative & multi-hop transitive prepositional chain
@@ -601,9 +631,11 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     if (focus_is_adv) {
         int nc_cls[128], nc_verbs[128], nnc = 0;
         for (int k = 0; k < nc - 1 && nnc < 128; k++) {
-            if (cs[k].predicate >= 0 && e->words[cs[k].predicate].polarity == qpol) {
+            int vp = cs[k].predicate >= 0 ? cs[k].predicate
+                     : clause_untagged_pred(e, &cs[k], offsets[k], offsets[k + 1], is_boundary);
+            if (vp >= 0 && e->words[vp].polarity == qpol) {
                 nc_cls[nnc] = k;
-                nc_verbs[nnc++] = cs[k].predicate;
+                nc_verbs[nnc++] = vp;
             }
         }
         if (nnc > 0) {
@@ -616,9 +648,11 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     for (int k = 0; k < nc - 1; k++) {
         int pstart = offsets[k], pend = offsets[k + 1];
         int trk = noncop_kind[k];
-        int ppred = trk != 0 ? cs[k].predicate : clause_copula_pred(e, &cs[k], pstart, pend, is_boundary);
+        int vp = cs[k].predicate >= 0 ? cs[k].predicate
+                 : (focus_is_adv ? clause_untagged_pred(e, &cs[k], pstart, pend, is_boundary) : -1);
+        int ppred = trk != 0 ? vp : clause_copula_pred(e, &cs[k], pstart, pend, is_boundary);
         int is_cop = (trk == 0 && ppred >= 0);
-        if (!is_cop && focus_is_adv && cs[k].predicate >= 0) ppred = cs[k].predicate;
+        if (!is_cop && focus_is_adv && vp >= 0) ppred = vp;
         if (ppred < 0 || e->words[ppred].polarity != qpol) continue;
         int pl[32], pr[32], npl = 0, npr = 0;
         split_raw_clause_around(e, pstart, pend, is_boundary, ppred, pl, &npl, pr, &npr, 32);
@@ -627,7 +661,8 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         int r_off = 0;
         /* Only scan for locative ADP when the clause is not an attested transfer verb.
          * Allow an optional directional particle/adverb (possible ADV/PART, e.g. "went back to")
-         * before the locative preposition. */
+         * before the locative preposition; when consecutive tokens both carry ADP
+         * ("back to", "out of"), take the rightmost one before the NP. */
         if (trk == 0) {
             for (int a = 0; a < npr - 1 && a <= 1; a++) {
                 if (a > 0 && !possible(e, pr[a - 1], LP_UPOS_SLOT_ADV) && !possible(e, pr[a - 1], LP_UPOS_SLOT_PART)) break;
@@ -635,7 +670,6 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                     !tag(e, pr[a], LP_UPOS_SLOT_NOUN) && !tag(e, pr[a], LP_UPOS_SLOT_PROPN)) {
                     adp = pr[a];
                     r_off = a + 1;
-                    break;
                 }
             }
         }
@@ -1362,7 +1396,8 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
             has_aux = tag(&e, cs[n-1].word[j], LP_UPOS_SLOT_AUX);
         for (int k = 0; k < n - 1 && has_aux && !copular_followup; k++) {
             if (cs[k].predicate < 0 &&
-                clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0) continue;
+                clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0 &&
+                clause_untagged_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0) continue;
             for (int a = 0; a < cs[k].n && !copular_followup; a++) {
                 int oa = cs[k].word[a];
                 if (tag(&e, oa, LP_UPOS_SLOT_ADP) || tag(&e, oa, LP_UPOS_SLOT_AUX) ||
@@ -1569,8 +1604,7 @@ resolve_answer:
                     for (size_t pi=0;pi<premises.n && !in_checked_premise;pi++)
                         if (premises.v[pi].verb==cs[k].predicate) in_checked_premise=1;
                 }
-                if (!in_event && !in_ant && !in_checked_premise && k < n - 1 && !ans.premise.predicate &&
-                    (clause_copula_pred(&e, &cs[k], offsets[k], end, is_boundary) >= 0 || cs[k].predicate >= 0))
+                if (!in_event && !in_ant && !in_checked_premise && k < n - 1 && !ans.premise.predicate)
                     in_checked_premise = 1;
                 if (!in_event && !in_ant && !in_checked_premise) continue;
                 for (int i=offsets[k];i<end;i++)
