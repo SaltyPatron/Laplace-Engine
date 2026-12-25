@@ -149,6 +149,14 @@ typedef struct {
 } LpMoldLayerSpec;
 
 typedef struct {
+    int     subj;
+    int     pred; /* -1 for single-anchor K=1 definition binding */
+    int     obj;
+    double  weight;
+    uint8_t hop;
+} LpMoldFact;
+
+typedef struct {
     const char *name;
     const char *out_path;
     size_t      n_vocab;
@@ -180,9 +188,13 @@ typedef struct {
     size_t                 lm_head_plane;    /* plane index driving lm_head */
     int                    lm_head_set_mode; /* 0 = weighted log-odds, 1 = set scoring */
     double                 lm_head_max_outside_prob; /* delta for M = log((V-K)*(1-delta)/(K*delta)) */
-    const char            *mode;             /* optional "auto", "causal", "reranker", or "handle" */
+    const char            *mode;             /* optional "auto", "causal", "reranker", "handle", "qa", or "qa-handle" */
+    const double          *token_salience;   /* optional n_vocab substrate salience * role_weight in [0, 1] */
+    const LpMoldFact      *facts;            /* optional attested (S, R) -> O and unary S -> def bindings */
+    size_t                 n_facts;
 } LpMoldSpec;
 
 int lp_mold_export(const LpMoldSpec *spec);
+int lp_mold_export_qa(const LpMoldSpec *spec);
 
 #endif

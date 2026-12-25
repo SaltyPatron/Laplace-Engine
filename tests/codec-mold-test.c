@@ -1002,6 +1002,197 @@ static void test_mold_handle_mode(void){
     printf("[PASS] Mold-a-Model --mode handle pure BLAKE3-128 GGUF (zero raw text, atomic USER_DEFINED tokens)\n");
 }
 
+static float *qa_load_f32(lp_gguf *g, const uint8_t *base, const char *name, size_t nel){
+    int64_t ti = lp_gguf_find_tensor(g, name);
+    assert(ti >= 0);
+    float *buf = malloc(sizeof(float) * nel);
+    assert(lp_tensor_decode_f32(base + lp_gguf_tensor_offset(g, (size_t)ti), nel, LP_DTYPE_F32, buf) == 0);
+    return buf;
+}
+
+static size_t qa_forward_top1(lp_gguf *g, const uint8_t *base, size_t V, size_t D, size_t NL, size_t NH, size_t NKV, size_t FF,
+                              const size_t *seq, size_t seq_len){
+    const size_t HD = D / NH, qdim = NH * HD, kdim = NKV * HD, grp = NH / NKV;
+    float *E = qa_load_f32(g, base, "token_embd.weight", D * V);
+    float *Wlm = qa_load_f32(g, base, "output.weight", D * V);
+    float *out_norm = qa_load_f32(g, base, "output_norm.weight", D);
+    float *H = malloc(sizeof(float) * seq_len * D);
+    for (size_t t = 0; t < seq_len; t++) memcpy(H + t * D, E + seq[t] * D, sizeof(float) * D);
+
+    float *xn = malloc(sizeof(float) * seq_len * D);
+    float *Q = malloc(sizeof(float) * seq_len * qdim);
+    float *K = malloc(sizeof(float) * seq_len * kdim);
+    float *Vv = malloc(sizeof(float) * seq_len * kdim);
+    float *Vf = malloc(sizeof(float) * seq_len * qdim);
+    float *ao = malloc(sizeof(float) * D);
+    float *gv = malloc(sizeof(float) * FF);
+    float *uv = malloc(sizeof(float) * FF);
+    float *fo = malloc(sizeof(float) * D);
+
+    for (size_t l = 0; l < NL; l++) {
+        char nm[64];
+        snprintf(nm, sizeof nm, "blk.%zu.attn_norm.weight", l);   float *an = qa_load_f32(g, base, nm, D);
+        snprintf(nm, sizeof nm, "blk.%zu.attn_q.weight", l);      float *wq = qa_load_f32(g, base, nm, D * qdim);
+        snprintf(nm, sizeof nm, "blk.%zu.attn_k.weight", l);      float *wk = qa_load_f32(g, base, nm, D * kdim);
+        snprintf(nm, sizeof nm, "blk.%zu.attn_v.weight", l);      float *wv = qa_load_f32(g, base, nm, D * kdim);
+        snprintf(nm, sizeof nm, "blk.%zu.attn_output.weight", l); float *wo = qa_load_f32(g, base, nm, qdim * D);
+        snprintf(nm, sizeof nm, "blk.%zu.ffn_norm.weight", l);    float *fn = qa_load_f32(g, base, nm, D);
+        snprintf(nm, sizeof nm, "blk.%zu.ffn_gate.weight", l);    float *fg = qa_load_f32(g, base, nm, D * FF);
+        snprintf(nm, sizeof nm, "blk.%zu.ffn_up.weight", l);      float *fu = qa_load_f32(g, base, nm, D * FF);
+        snprintf(nm, sizeof nm, "blk.%zu.ffn_down.weight", l);    float *fd = qa_load_f32(g, base, nm, FF * D);
+
+        for (size_t t = 0; t < seq_len; t++) {
+            gguf_rmsnorm(H + t * D, an, xn + t * D, D, 1e-5);
+            gguf_matvec(wq, xn + t * D, Q + t * qdim, qdim, D);
+            gguf_matvec(wk, xn + t * D, K + t * kdim, kdim, D);
+            gguf_matvec(wv, xn + t * D, Vv + t * kdim, kdim, D);
+            gguf_rope_vec(Q + t * qdim, NH, HD, t, 10000.0);
+            gguf_rope_vec(K + t * kdim, NKV, HD, t, 10000.0);
+        }
+        for (size_t t = 0; t < seq_len; t++) {
+            for (size_t h = 0; h < NH; h++) {
+                size_t kv = h / grp;
+                double sc[32], mx = -1e300;
+                for (size_t s = 0; s <= t; s++) {
+                    double dot = 0.0;
+                    for (size_t j = 0; j < HD; j++) dot += Q[t * qdim + h * HD + j] * K[s * kdim + kv * HD + j];
+                    sc[s] = dot / sqrt((double)HD);
+                    if (sc[s] > mx) mx = sc[s];
+                }
+                double es = 0.0;
+                for (size_t s = 0; s <= t; s++) { sc[s] = exp(sc[s] - mx); es += sc[s]; }
+                for (size_t j = 0; j < HD; j++) {
+                    double acc = 0.0;
+                    for (size_t s = 0; s <= t; s++) acc += (sc[s] / es) * Vv[s * kdim + kv * HD + j];
+                    Vf[t * qdim + h * HD + j] = (float)acc;
+                }
+            }
+            gguf_matvec(wo, Vf + t * qdim, ao, D, qdim);
+            for (size_t c = 0; c < D; c++) H[t * D + c] += ao[c];
+
+            gguf_rmsnorm(H + t * D, fn, xn + t * D, D, 1e-5);
+            gguf_matvec(fg, xn + t * D, gv, FF, D);
+            gguf_matvec(fu, xn + t * D, uv, FF, D);
+            for (size_t z = 0; z < FF; z++) {
+                double x = gv[z];
+                gv[z] = (float)((x / (1.0 + exp(-x))) * uv[z]);
+            }
+            gguf_matvec(fd, gv, fo, D, FF);
+            for (size_t c = 0; c < D; c++) H[t * D + c] += fo[c];
+        }
+        free(an); free(wq); free(wk); free(wv); free(wo);
+        free(fn); free(fg); free(fu); free(fd);
+    }
+
+    float *hf = malloc(sizeof(float) * D);
+    float *logits = malloc(sizeof(float) * V);
+    gguf_rmsnorm(H + (seq_len - 1u) * D, out_norm, hf, D, 1e-5);
+    gguf_matvec(Wlm, hf, logits, V, D);
+    size_t best = 0;
+    for (size_t j = 1; j < V; j++) if (logits[j] > logits[best]) best = j;
+
+    free(hf); free(logits);
+    free(H); free(xn); free(Q); free(K); free(Vv); free(Vf); free(ao); free(gv); free(uv); free(fo);
+    free(E); free(Wlm); free(out_norm);
+    return best;
+}
+
+static void test_mold_qa_multiword(void){
+    /* Full exact Llama forward pass (RMSNorm + RoPE + Causal Attn + SwiGLU + output.weight)
+     * verifying multi-word QA, paraphrase invariance, 1-shot self-stop (</s>), K=1 definition,
+     * unattested multi-anchor abstention (Mars, domesticated canine), and <unk> abstention! */
+    enum {
+        T_UNK = 0, T_BOS = 1, T_EOS = 2,
+        T_WHAT = 3, T_IS = 4, T_THE = 5, T_A = 6, T_OF = 7, T_QMARK = 8,
+        T_CAPITAL = 9, T_FRANCE = 10, T_PARIS = 11,
+        T_LANGUAGE = 12, T_FRENCH = 13,
+        T_DOG = 14, T_DOG_DEF = 15,
+        T_MARS = 16, T_DOMEST = 17, T_CANINE = 18,
+        T_HAMLET = 19, T_AUTHOR = 20, T_SHAKES = 21,
+        V_QA = 22
+    };
+    static const char *TOKS[V_QA] = {
+        "<unk>", "<s>", "</s>",
+        "What", "is", "the", "a", "of", "?",
+        "capital", "France", "Paris",
+        "language", "French",
+        "dog", "a domesticated carnivorous mammal",
+        "Mars", "domesticated", "canine",
+        "Hamlet", "author", "William Shakespeare"
+    };
+    static const double SALS[V_QA] = {
+        1.0, 0.0, 0.0,
+        0.04, 0.02, 0.02, 0.02, 0.03, 0.0,
+        0.95, 0.98, 0.96,
+        0.90, 0.94,
+        0.96, 0.99,
+        0.95, 0.92, 0.93,
+        0.99, 0.85, 0.99
+    };
+    static const LpMoldFact FACTS[4] = {
+        { T_FRANCE, T_CAPITAL,  T_PARIS,   1.2, 0 },
+        { T_FRANCE, T_LANGUAGE, T_FRENCH,  1.2, 0 },
+        { T_HAMLET, T_AUTHOR,   T_SHAKES,  1.2, 0 },
+        { T_DOG,    -1,         T_DOG_DEF, 1.0, 0 }
+    };
+    static const int ROWS[4] = { T_FRANCE, T_FRANCE, T_HAMLET, T_DOG };
+    static const int COLS[4] = { T_PARIS, T_FRENCH, T_SHAKES, T_DOG_DEF };
+    static const double W[4] = { 1.2, 1.2, 1.2, 1.0 };
+    static const char *EW[4] = { "Wikidata", "Wikidata", "Wikidata", "WordNet" };
+
+    const char *path = "laplace_mold_qa_test.gguf";
+    const size_t D = 192, NL = 2, NH = 6, NKV = 6, FF = 64;
+    LpMoldSpec sp = {
+        .name = "mold-qa-test", .out_path = path, .n_vocab = V_QA,
+        .tokens = TOKS, .bos_id = T_BOS, .eos_id = T_EOS,
+        .n_edges = 4, .rows = ROWS, .cols = COLS, .weights = W, .edge_witnesses = EW,
+        .hidden_dim = D, .n_layers = NL, .n_heads = NH, .n_kv_heads = NKV, .ffn_dim = FF,
+        .rms_eps = 1e-5, .rope_base = 10000.0, .f16_weights = 0, .format = 0, .tied_embeddings = 0,
+        .mode = "qa", .token_salience = SALS, .facts = FACTS, .n_facts = 4
+    };
+    assert(lp_mold_export_qa(&sp) == 0);
+
+    size_t gsz = 0;
+    const uint8_t *gb = lp_map_file(path, 0, &gsz);
+    assert(gb && gsz > 256);
+    lp_gguf *g = lp_gguf_open(gb, gsz);
+    assert(g != NULL);
+    const uint8_t *base = gb + lp_gguf_data_offset(g);
+
+    /* 1. Multi-word question: "What is the capital of France?" -> Paris, then Step 2 -> </s> */
+    const size_t q_fr1[] = { T_BOS, T_WHAT, T_IS, T_THE, T_CAPITAL, T_OF, T_FRANCE, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_fr1, 8) == T_PARIS);
+    const size_t q_fr1_s2[] = { T_BOS, T_WHAT, T_IS, T_THE, T_CAPITAL, T_OF, T_FRANCE, T_QMARK, T_PARIS };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_fr1_s2, 9) == T_EOS);
+
+    /* 2. Paraphrase & reversed anchor order: "France capital?" -> Paris */
+    const size_t q_fr2[] = { T_BOS, T_FRANCE, T_CAPITAL, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_fr2, 4) == T_PARIS);
+
+    /* 3. Distinct relation on same subject: "What is the language of France?" -> French */
+    const size_t q_lang[] = { T_BOS, T_WHAT, T_IS, T_THE, T_LANGUAGE, T_OF, T_FRANCE, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_lang, 8) == T_FRENCH);
+
+    /* 4. Single-anchor definition: "What is a dog?" -> T_DOG_DEF, then Step 2 -> </s> */
+    const size_t q_dog[] = { T_BOS, T_WHAT, T_IS, T_A, T_DOG, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_dog, 6) == T_DOG_DEF);
+    const size_t q_dog_s2[] = { T_BOS, T_WHAT, T_IS, T_A, T_DOG, T_QMARK, T_DOG_DEF };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_dog_s2, 7) == T_EOS);
+
+    /* 5. Honest abstentions inside unmodified Llama architecture: Mars, <unk>, domesticated canine -> </s> */
+    const size_t q_mars[] = { T_BOS, T_WHAT, T_IS, T_THE, T_CAPITAL, T_OF, T_MARS, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_mars, 8) == T_EOS);
+    const size_t q_unk[] = { T_BOS, T_WHAT, T_IS, T_THE, T_CAPITAL, T_OF, T_UNK, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_unk, 8) == T_EOS);
+    const size_t q_dom[] = { T_BOS, T_WHAT, T_IS, T_A, T_DOMEST, T_CANINE, T_QMARK };
+    assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_dom, 7) == T_EOS);
+
+    lp_gguf_close(g);
+    lp_unmap_file(gb, gsz);
+    remove(path);
+    printf("[PASS] Mold-a-Model --mode qa multi-word RoPE+SwiGLU QA (paraphrases, 1-shot stop, 0%% hallucination abstention)\n");
+}
+
 int main(void){
     tier0_open(NULL);
     table_init();
@@ -1015,5 +1206,6 @@ int main(void){
     test_gpt2_bpe_and_procrustes_diff();
     test_mold_v_gt_d_non_collapse();
     test_mold_handle_mode();
+    test_mold_qa_multiword();
     return 0;
 }

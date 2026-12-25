@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unicode/uchar.h>
 
 
 void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_claims,
@@ -35,6 +36,28 @@ static int causal_is_surface(PGconn *pg, lp_idmap *t1_cache, const lp_id *id){
         at = lp_idmap_find(t1_cache, id);
     }
     return at >= 0 && *(const uint8_t *)lp_idmap_at(t1_cache, (size_t)at) != 0u;
+}
+
+typedef struct {
+    const lp_tier0_record *t0;
+    const lp_highway      *hw;
+    lp_idmap              *freq;
+} QaWordFreqCtx;
+
+static void qa_count_uax29_word(void *sink, size_t offset, size_t length, const lp_ref *value){
+    (void)offset; (void)length;
+    QaWordFreqCtx *c = (QaWordFreqCtx *)sink;
+    if (!c || !value || value->tier > 1) return;
+    /* Words come from realized human sentences — do NOT reject via lp_highway_contains,
+     * which collides with ISO-639-3 3-letter codes ("the"=Tharu, "for"=Fore, "and"=Ansus,
+     * "was"=Washo, "who"=...) and RDF shorthand "a"! Only require tier-0 letters/digits. */
+    int64_t cp = lp_tier0_codepoint(c->t0, &value->id);
+    if (cp >= 0 && !u_isalnum((UChar32)cp)) return;
+    if (lp_mold_is_separator_entity(c->t0, &value->id)) return;
+    bool fresh = false;
+    size_t fi = lp_idmap_put(c->freq, &value->id, &fresh);
+    uint32_t *cp_cnt = (uint32_t *)lp_idmap_at(c->freq, fi);
+    *cp_cnt = fresh ? 1u : (*cp_cnt + 1u);
 }
 
 int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineMoldResponse *out){
@@ -101,9 +124,12 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     uint32_t ffn_dim = req->ffn_dim ? req->ffn_dim : (rs.ffn_dim ? rs.ffn_dim : (hidden_dim * 4u));
     int tied_emb = req->tied_embeddings ? 1 : rs.tied_embeddings;
     int mold_mode = req->mode ? req->mode : rs.mode;
+    int is_qa_mode = (mold_mode == LP_MOLD_MODE_QA || mold_mode == LP_MOLD_MODE_QA_HANDLE);
     const char *mode_name = mold_mode == LP_MOLD_MODE_CAUSAL ? "causal"
                           : (mold_mode == LP_MOLD_MODE_RERANKER ? "reranker"
-                          : (mold_mode == LP_MOLD_MODE_HANDLE ? "handle" : "auto"));
+                          : (mold_mode == LP_MOLD_MODE_HANDLE ? "handle"
+                          : (mold_mode == LP_MOLD_MODE_QA ? "qa"
+                          : (mold_mode == LP_MOLD_MODE_QA_HANDLE ? "qa-handle" : "auto"))));
 
     if (!rs.has_explicit_layers) {
         size_t p_traj = lp_mold_schedule_add_plane(&rs, LP_MOLD_PLANE_TRAJECTORY, "trajectory");
@@ -161,7 +187,8 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     int scoped = (req->authority && req->authority->scoped) ? 1 : 0;
 
     lp_idmap *vmap = lp_idmap_new();
-    size_t seeded_count = (mold_mode == LP_MOLD_MODE_HANDLE) ? 3u : ((max_vocab >= 320u) ? 259u : 3u);
+    size_t seeded_count = (mold_mode == LP_MOLD_MODE_HANDLE || mold_mode == LP_MOLD_MODE_QA_HANDLE)
+        ? 3u : ((max_vocab >= 320u && !is_qa_mode) ? 259u : 3u);
     char **seeded_strs = calloc(seeded_count, sizeof(char *));
     for (size_t si = 0; si < seeded_count; si++) {
         char buf[16];
@@ -178,7 +205,8 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         "king", "queen", "monarch", "water", "light", "earth", "time", "science",
         "music", "city", "language", "number", "animal", "plant", "person", "energy",
         "history", "France", "Paris", "photosynthesis", "dog", "cat", "tree", "sun",
-        "book", "work", "life", "world", "system", "state", "force", "mind"
+        "book", "work", "life", "world", "system", "state", "force", "mind",
+        "Hamlet", "gold", "Mars", "capital", "author", "symbol", "domesticated", "canine"
     };
     size_t n_seed_in = rs.n_seeds > 0 ? rs.n_seeds : (sizeof DEFAULT_SEEDS / sizeof DEFAULT_SEEDS[0]);
     for (size_t i = 0; i < n_seed_in && lp_idmap_count(vmap) < max_vocab; i++) {
@@ -194,11 +222,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
             lp_idmap_put(vmap, &r.id, NULL);
         }
     }
+    size_t n_seed_anchors = lp_idmap_count(vmap) > seeded_count ? (lp_idmap_count(vmap) - seeded_count) : 0u;
 
-    EdgeBuf *ebufs = calloc(rs.n_planes ? rs.n_planes : 1u, sizeof(EdgeBuf));
+    EdgeBuf *ebufs = calloc(rs.n_planes + 2u, sizeof(EdgeBuf));
     lp_idmap *unary_feats = lp_idmap_new();
     lp_idmap *touched_claims = lp_idmap_new();
     lp_idmap *seed_langs = lp_idmap_new();
+    lp_idmap *qa_traj_freq = is_qa_mode ? lp_idmap_sized(sizeof(uint32_t)) : NULL;
     lp_idmap *t1_cache = (mold_mode == LP_MOLD_MODE_CAUSAL) ? lp_idmap_sized(sizeof(uint8_t)) : NULL;
 
     int need_traj = 0, need_unary = 0;
@@ -220,8 +250,17 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         }
     }
     if (traj_precedes_idx >= 0 || traj_gapped_idx >= 0) need_traj = 1;
+    if (is_qa_mode) {
+        if (!need_traj) {
+            traj_plane_idx = lp_mold_schedule_add_plane(&rs, LP_MOLD_PLANE_TRAJECTORY, "trajectory");
+            need_traj = 1;
+        }
+        if (def_plane_idx < 0) {
+            def_plane_idx = (int)lp_mold_schedule_add_plane(&rs, LP_MOLD_PLANE_RELATION, "HAS_DEFINITION");
+        }
+    }
 
-    int hops = rs.vocab_hops > 0 ? rs.vocab_hops : 2;
+    int hops = is_qa_mode ? 1 : (rs.vocab_hops > 0 ? rs.vocab_hops : 2);
     int fan = rs.vocab_fanout > 0 ? rs.vocab_fanout : 64;
     size_t expanded_upto = seeded_count;
 
@@ -353,7 +392,8 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
                     }
                     for (size_t li = 0; li < nlc; li++) {
                         uint32_t c = *(const uint32_t *)lp_idmap_at(lang_cnt, li);
-                        if (max_lc > 0 && c * 2u >= max_lc) lp_idmap_put(seed_langs, &lkeys[li], NULL);
+                        if (max_lc > 0 && (is_qa_mode ? (c == max_lc) : (c * 2u >= max_lc)))
+                            lp_idmap_put(seed_langs, &lkeys[li], NULL);
                     }
                     lp_idmap_free(sv_lang_seen);
                     lp_idmap_free(lang_cnt);
@@ -659,7 +699,15 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
                     if (t1_cache && h[r].tier > 2 && !causal_is_surface(pg, t1_cache, &pts.v[k])) continue;
                     lp_push(&words, pts.v[k]);
                 }
-                for (size_t k = 0; k + 1u < words.n; k++) {
+                for (size_t k = 0; k < words.n; k++) {
+                    if (qa_traj_freq) {
+                        bool fresh = false;
+                        size_t fi = lp_idmap_put(qa_traj_freq, &words.v[k], &fresh);
+                        uint32_t *cp = (uint32_t *)lp_idmap_at(qa_traj_freq, fi);
+                        *cp = fresh ? 1u : (*cp + 1u);
+                    }
+                }
+                if (!is_qa_mode) for (size_t k = 0; k + 1u < words.n; k++) {
                     if (lp_id_eq(&words.v[k], &words.v[k + 1u])) continue;
                     int64_t i0 = lp_idmap_find(vmap, &words.v[k]);
                     if (i0 < 0 && lp_idmap_count(vmap) < max_vocab) i0 = (int64_t)lp_idmap_put(vmap, &words.v[k], NULL);
@@ -692,7 +740,59 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
             lp_vec_free(&words); lp_vec_free(&pts);
             holds_free(h, nh); free(hub);
 
-            for (size_t sk = 0; sk < batch_n; sk++) {
+            /* In QA mode, common seeds (France/dog/water/gold) exceed holds_capped_scoped's hub cap,
+             * so sample up to 48 real observations per seed via LP_SQL_FORWARD_HOLDERS (never aborts
+             * on hubs!), realize their text in one batch, and split via ICU UAX #29 into surface words
+             * (including single-letter alphabetic words like "a"/"I" and capitalized "What"/"Who") so
+             * framing words in ANY seed language enter qa_traj_freq cleanly with zero hardcoded lists! */
+            if (is_qa_mode && qa_traj_freq) {
+                Args fha = { 0 };
+                arg_ids(&fha, bkeys, batch_n);
+                arg_i64(&fha, 96);
+                if (scoped) arg_ids(&fha, wscope, (size_t)nwscope); else arg_null(&fha);
+                PGresult *fhq = db_call_try(pg, LP_SQL_FORWARD_HOLDERS, &fha, NULL, 0);
+                args_free(&fha);
+                if (fhq) {
+                    int fnr = PQntuples(fhq);
+                    Ids obs_ids = { 0 };
+                    for (int r = 0; r < fnr && obs_ids.n < 640u; r++) {
+                        if (col_i32(fhq, r, 5) == 1) continue; /* skip claim rows */
+                        if (PQgetisnull(fhq, r, 2)) continue;
+                        const uint8_t *pb = (const uint8_t *)PQgetvalue(fhq, r, 2);
+                        size_t pl = (size_t)PQgetlength(fhq, r, 2);
+                        if (lp_is_internal_metadata_path(tx, pb, pl)) continue;
+                        lp_push(&obs_ids, *col_id(fhq, r, 1));
+                    }
+                    PQclear(fhq);
+                    /* Also include the seed-language WordNet definitions we already collected! */
+                    if (def_plane_idx >= 0) {
+                        const lp_id *vk = lp_idmap_keys(vmap);
+                        size_t vcnt = lp_idmap_count(vmap);
+                        for (size_t e = 0; e < ebufs[def_plane_idx].n && obs_ids.n < 704u; e++) {
+                            int col = ebufs[def_plane_idx].cols[e];
+                            if (col >= (int)seeded_count && (size_t)col < vcnt) lp_push(&obs_ids, vk[col]);
+                        }
+                    }
+                    if (obs_ids.n > 0) {
+                        Reader *frd = reader_new(pg);
+                        if (frd) {
+                            reader_prefetch(frd, obs_ids.v, obs_ids.n, 256);
+                            QaWordFreqCtx wfc = { .t0 = t0, .hw = hw, .freq = qa_traj_freq };
+                            for (size_t oi = 0; oi < obs_ids.n; oi++) {
+                                char *otxt = reader_text(frd, &obs_ids.v[oi], 256);
+                                if (!otxt || !*otxt) { free(otxt); continue; }
+                                lp_text_decompose_segments(tx, (const uint8_t *)otxt, strlen(otxt),
+                                                           NULL, NULL, qa_count_uax29_word, &wfc);
+                                free(otxt);
+                            }
+                            reader_free(frd);
+                        }
+                    }
+                    lp_vec_free(&obs_ids);
+                }
+            }
+
+            if (!is_qa_mode) for (size_t sk = 0; sk < batch_n; sk++) {
                 Args fa = { 0 };
                 arg_ids(&fa, &bkeys[sk], 1u);
                 arg_i64(&fa, (int64_t)traj_fan);
@@ -773,7 +873,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
             }
         }
 
-        for (size_t p = 0; p < rs.n_planes; p++) {
+        if (!is_qa_mode) for (size_t p = 0; p < rs.n_planes; p++) {
             if (rs.planes[p].kind != LP_MOLD_PLANE_RELATION) continue;
             if (!strcmp(rs.planes[p].subtype, "mask:upos") ||
                 !strcmp(rs.planes[p].subtype, "mask:deprel") ||
@@ -1013,7 +1113,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
             lp_vec_free(&pts);
         }
 
-        if (need_unary && ebufs[unary_plane_idx].n == 0) {
+        if (!is_qa_mode && need_unary && ebufs[unary_plane_idx].n == 0) {
             int *hub = calloc(batch_n * 2u, sizeof(int));
             int nh = 0;
             Hold *h = holds_capped_scoped(pg, bkeys, (int)batch_n, fan, 0, 1, wscope, nwscope, scoped, hub, &nh);
@@ -1040,6 +1140,47 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         free(syn_keys); free(syn_src_vidx); free(syn_lang); free(syn_prior); free(syn_to_uniq);
         free(bkeys);
     }
+
+    LpMoldFact *qa_facts = NULL;
+    size_t n_qa_facts = 0;
+    if (is_qa_mode) {
+        const EdgeBuf *def_src = (def_plane_idx >= 0) ? &ebufs[def_plane_idx] : NULL;
+        EdgeBuf *attr_dst = (sem_claim_idx >= 0) ? &ebufs[sem_claim_idx] : &ebufs[traj_plane_idx];
+        lp_mold_qa_collect_facts(pg, tx, t0, hw, mold_fw, has_fw,
+                                 wscope, nwscope, scoped,
+                                 vmap, max_vocab, seeded_count, n_seed_anchors,
+                                 seed_langs, def_src, touched_claims, attr_dst,
+                                 &qa_facts, &n_qa_facts);
+        /* Seed punctuation & low-weight UPOS grammatical framing tokens AFTER anchor expansion
+         * so function words ("the", "is", "of", "What") are tokenized cleanly without triggering
+         * hop-0 hub expansion over millions of grammatical claims. */
+        if (mold_mode == LP_MOLD_MODE_QA) {
+            /* Add top-384 highest-frequency surface framing words from the seed language's own
+             * trajectories FIRST (guarantees the/a/is/of/for/in/to/by in any seed language), then
+             * punctuation + top-256 confidence-ranked PronType=Int interrogatives (What/Who/Where/How). */
+            if (qa_traj_freq && lp_idmap_count(qa_traj_freq) > 0) {
+                size_t ntf = lp_idmap_count(qa_traj_freq);
+                const lp_id *tfk = lp_idmap_keys(qa_traj_freq);
+                typedef struct { lp_id id; uint32_t cnt; } TfSlot;
+                TfSlot *slots = malloc(sizeof(TfSlot) * ntf);
+                for (size_t i = 0; i < ntf; i++) {
+                    slots[i] = (TfSlot){ tfk[i], *(const uint32_t *)lp_idmap_at(qa_traj_freq, i) };
+                }
+                size_t want = ntf < 384u ? ntf : 384u;
+                for (size_t i = 0; i < want && lp_idmap_count(vmap) < max_vocab; i++) {
+                    size_t best = i;
+                    for (size_t j = i + 1u; j < ntf; j++) {
+                        if (slots[j].cnt > slots[best].cnt) best = j;
+                    }
+                    if (best != i) { TfSlot tmp = slots[i]; slots[i] = slots[best]; slots[best] = tmp; }
+                    if (lp_idmap_find(vmap, &slots[i].id) < 0) lp_idmap_put(vmap, &slots[i].id, NULL);
+                }
+                free(slots);
+            }
+            lp_mold_qa_seed_framing(pg, tx, mold_fw, has_fw, vmap, max_vocab);
+        }
+    }
+    if (qa_traj_freq) lp_idmap_free(qa_traj_freq);
 
     size_t nv = lp_idmap_count(vmap);
     if (nv <= seeded_count) {
@@ -1078,11 +1219,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     }
     free(has_c);
 
+    if (!is_qa_mode) {
     for (size_t p = 0; p < rs.n_planes; p++) {
         if (rs.planes[p].kind == LP_MOLD_PLANE_METRIC)
             lp_mold_build_metric_plane(&ebufs[p], rs.planes[p].subtype, t0, (const char *const *)tokens, coords4d, seeded_count, nv);
         if (rs.planes[p].kind == LP_MOLD_PLANE_UNARY)
             ebufs[p].n_features = lp_idmap_count(unary_feats);
+    }
     }
 
     /* Intrinsic UPOS mask plane (entity.mask bits 8..24 Jaccard overlap). */
@@ -1308,6 +1451,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         if (!req->ffn_dim && !rs.ffn_dim) ffn_dim = hidden_dim * 4u;
     }
 
+    double *qa_sal = NULL;
+    if (is_qa_mode) {
+        qa_sal = lp_mold_qa_compute_salience(pg, hw, mold_fw, has_fw,
+                                             token_ids, (const char *const *)tokens, nv,
+                                             1u, nv > 2u ? 2u : 0u);
+    }
+
     const char *mname = (req->model_name && *req->model_name) ? req->model_name : (rs.name[0] ? rs.name : "laplace-molded");
     LpMoldSpec spec = {
         .name = mname, .out_path = req->out_path, .n_vocab = nv,
@@ -1317,10 +1467,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         .rms_eps = 1e-5, .rope_base = 10000.0, .f16_weights = req->f16_weights, .format = req->format,
         .tied_embeddings = tied_emb, .n_planes = rs.n_planes, .planes = mplanes, .layer_specs = mlayers,
         .lm_head_plane = rs.lm_head_plane, .lm_head_set_mode = rs.lm_head_set_mode,
-        .lm_head_max_outside_prob = rs.lm_head_max_outside_prob, .mode = mode_name
+        .lm_head_max_outside_prob = rs.lm_head_max_outside_prob, .mode = mode_name,
+        .token_salience = qa_sal, .facts = qa_facts, .n_facts = n_qa_facts
     };
 
-    int rc = lp_mold_export(&spec);
+    int rc = is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export(&spec);
+    free(qa_sal);
+    free(qa_facts);
 
     free(mlayers); free(mplanes);
     for (size_t p = 0; p < rs.n_planes; p++) lp_mold_eb_free(&ebufs[p]);

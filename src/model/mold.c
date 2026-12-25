@@ -225,7 +225,7 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_gguf_writer_add_str_array(gw, "tokenizer.ggml.tokens", ggml_tokens, n);
         rc |= lp_gguf_writer_add_f32_array(gw, "tokenizer.ggml.scores", scores, n);
         rc |= lp_gguf_writer_add_i32_array(gw, "tokenizer.ggml.token_type", tok_types, n);
-        rc |= lp_gguf_writer_add_u32(gw, "tokenizer.ggml.unk_token_id", unk_id);
+        rc |= lp_gguf_writer_add_u32(gw, "tokenizer.ggml.unknown_token_id", unk_id);
         rc |= lp_gguf_writer_add_u32(gw, "tokenizer.ggml.bos_token_id", (uint32_t)spec->bos_id);
         rc |= lp_gguf_writer_add_u32(gw, "tokenizer.ggml.eos_token_id", (uint32_t)spec->eos_id);
         rc |= lp_gguf_writer_add_u32(gw, "tokenizer.ggml.padding_token_id", (uint32_t)spec->eos_id);

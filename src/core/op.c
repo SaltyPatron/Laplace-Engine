@@ -119,7 +119,7 @@ static const Param
     MODEL_JSON = { "json", "--json", ARG_FLAG, NULL, "emit JSON report" },
     MOLD_OUT = { "output", "-o", ARG_PATH, NULL, "output GGUF or SafeTensors checkpoint path" },
     MOLD_FORMAT = { "format", "--format", ARG_TEXT, "from extension", "gguf or safetensors" },
-    MOLD_MODE = { "mode", "--mode", ARG_TEXT, "auto", "auto, causal, reranker, or handle (pure BLAKE3-128 tokens)" },
+    MOLD_MODE = { "mode", "--mode", ARG_TEXT, "auto", "auto, causal, reranker, handle, qa, or qa-handle" },
     MOLD_NAME = { "name", "--name", ARG_TEXT, "laplace-mold", "model name" },
     REALIZE_PROV = { "provenance", "--provenance", ARG_FLAG, NULL, "include tier, Glicko-2 standing, and witness provenance" },
     REALIZE_HANDLE = { "handle", NULL, ARG_TEXT, "stdin", "BLAKE3-128 handle(s) (<lp:32-hex> or 32-hex)" },

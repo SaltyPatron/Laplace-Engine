@@ -15,7 +15,9 @@ enum {
     LP_MOLD_MODE_AUTO = 0,
     LP_MOLD_MODE_CAUSAL = 1,
     LP_MOLD_MODE_RERANKER = 2,
-    LP_MOLD_MODE_HANDLE = 3
+    LP_MOLD_MODE_HANDLE = 3,
+    LP_MOLD_MODE_QA = 4,
+    LP_MOLD_MODE_QA_HANDLE = 5
 };
 
 #define MAX_MOLD_PLANES 128
@@ -124,5 +126,21 @@ int    lp_mold_cmp_def_cand(const void *a, const void *b);
 
 /* mold_query.c */
 int    lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineMoldResponse *out);
+
+/* mold_qa.c */
+void   lp_mold_qa_seed_framing(PGconn *pg, lp_text *tx, const Firmware *fw, int has_fw,
+                               lp_idmap *vmap, uint32_t max_vocab);
+void   lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0, const lp_highway *hw,
+                                const Firmware *fw, int has_fw,
+                                const lp_id *wscope, int nwscope, int scoped,
+                                lp_idmap *vmap, uint32_t max_vocab,
+                                size_t seeded_count, size_t n_seed_anchors,
+                                const lp_idmap *seed_langs,
+                                const EdgeBuf *def_ebuf,
+                                lp_idmap *touched_claims, EdgeBuf *attr_ebuf,
+                                LpMoldFact **facts_out, size_t *n_facts_out);
+double *lp_mold_qa_compute_salience(PGconn *pg, const lp_highway *hw, const Firmware *fw, int has_fw,
+                                    const lp_id *token_ids, const char *const *tokens, size_t nv,
+                                    size_t bos_id, size_t eos_id);
 
 #endif
