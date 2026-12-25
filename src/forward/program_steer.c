@@ -550,6 +550,7 @@ int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw,
     if (!join) return 0;
     const lp_tier0_record *verb = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_VERB);
     const lp_tier0_record *aux  = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_AUX);
+    const lp_tier0_record *adp  = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_ADP);
     int cconj_at = -1;
     for (int k = first_anc + 1; k < last_anc; k++) {
         if (st->composed[k] && lp_id_eq(&st->role_read[k], &join->id) &&
@@ -560,11 +561,11 @@ int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw,
     }
     if (cconj_at < 0) return 0;
     /* A single-sentence event question containing an embedded conjunction
-     * (e.g. "On what day, month, and year was X born?" or a title "... on
-     * The Young and the Restless?") has an attested non-copular VERB inside
-     * [first_anc..last_anc] or an AUX following the conjunction without a
-     * second interrogative clause; it is one relational question, never a
-     * multi-topic definition list. */
+     * (e.g. "On what day, month, and year was X born?" or "What were the
+     * date, month, and year of death of X?") has an attested non-copular VERB
+     * inside [first_anc..last_anc], or an AUX/ADP relational attachment
+     * strictly after the conjunction with none before it; it is one relational
+     * question, never a multi-topic definition list. */
     if (verb) {
         for (int k = first_anc; k <= last_anc; k++) {
             if (!st->composed[k]) continue;
@@ -582,6 +583,17 @@ int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw,
             else if (k > cconj_at && k <= last_anc) aux_after = 1;
         }
         if (aux_after && !aux_before) return 0;
+    }
+    if (adp) {
+        int adp_before = 0, adp_after = 0;
+        for (int k = first_anc; k <= last_anc; k++) {
+            if (!st->composed[k]) continue;
+            if (!lp_id_eq(&st->role_read[k], &adp->id) ||
+                lp_id_eq(&st->role_claim[k], &(lp_id){{0}})) continue;
+            if (k < cconj_at) adp_before = 1;
+            else if (k > cconj_at) adp_after = 1;
+        }
+        if (adp_after && !adp_before) return 0;
     }
     return 1;
 }

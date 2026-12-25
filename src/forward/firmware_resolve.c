@@ -179,6 +179,10 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         lp_id pf[2] = { NAMED(fw->possessive_feature[0]), NAMED(fw->possessive_feature[1]) };
         lp_id_compose(pf, 2, &fw->possessive_feature_id);
     }
+    if (!rc && fw->narticle_feature == 2) {
+        lp_id af[2] = { NAMED(fw->article_feature[0]), NAMED(fw->article_feature[1]) };
+        lp_id_compose(af, 2, &fw->article_feature_id);
+    }
     for (int i = 0; !rc && i < fw->nkinship; i++)
         rc = firmware_name_chk(c, fw, fw->kinship[i].concept, &fw->kinship[i].concept_id, err, err_cap);
     if (!rc && fw->self_name[0]) fw->id.self_entity = NAMED(fw->self_name);

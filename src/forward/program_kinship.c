@@ -365,8 +365,9 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
         /* Also check exact-case form for languages with capitalized nouns (e.g. German). */
         hit = lp_idmap_lookup(word_to_kin, &e->words[i].id);
         if (hit) { kin_at[i] = *hit; kin_end[i] = i; continue; }
-        /* Queue only dominant-NOUN unmatched tokens for plural/inflected UD lemma expansion. */
-        if (tag(e, i, LP_UPOS_SLOT_NOUN) && !tag(e, i, LP_UPOS_SLOT_PROPN))
+        /* Queue unmatched non-function, non-verb, non-adj tokens for plural/inflected
+         * UD lemma expansion (including mid-sentence capitalized plurals like "Grandsons"). */
+        if (!tag(e, i, LP_UPOS_SLOT_VERB) && !tag(e, i, LP_UPOS_SLOT_ADJ))
             lp_idmap_put(unmatched_nouns, &lid, NULL);
     }
 
@@ -396,10 +397,11 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     for (int i = 0; i < qstart; i++) if (kin_at[i] >= 0) { any_kin = 1; break; }
     if (!any_kin) { lp_free(kin_at); lp_free(kin_end); return 0; }
 
-    /* 2. Batch-probe pronoun UD features: Poss=Yes, Gender=Masc, Gender=Fem. */
+    /* 2. Batch-probe pronoun UD features: Poss=Yes, Gender=Masc, Gender=Fem, PronType=Art. */
     uint8_t *is_poss = lp_zalloc((size_t)qstart);
     uint8_t *pron_g = lp_zalloc((size_t)qstart);
     lp_id f_poss = fw->possessive_feature_id;
+    lp_id f_art  = fw->article_feature_id;
     lp_id f_masc = {{0}}, f_fem = {{0}};
     for (int i = 0; i + 1 < fw->nagreement; i += 2) {
         if (!strcmp(fw->agreement[i], "Gender") && !strcmp(fw->agreement[i + 1], "Masc"))
@@ -416,16 +418,17 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
         }
         size_t npw = lp_idmap_count(pwords);
         if (npw > 0 && room(e)) {
-            lp_id *tests = lp_alloc(npw * 3 * sizeof *tests);
-            double *confs = lp_zalloc(npw * 3 * sizeof *confs);
+            lp_id *tests = lp_alloc(npw * 4 * sizeof *tests);
+            double *confs = lp_zalloc(npw * 4 * sizeof *confs);
             const lp_id *pkeys = lp_idmap_keys(pwords);
             for (size_t i = 0; i < npw; i++) {
-                tests[3 * i + 0] = !missing(f_poss) ? pair_id(pkeys[i], f_poss) : (lp_id){{0}};
-                tests[3 * i + 1] = !missing(f_masc) ? pair_id(pkeys[i], f_masc) : (lp_id){{0}};
-                tests[3 * i + 2] = !missing(f_fem)  ? pair_id(pkeys[i], f_fem)  : (lp_id){{0}};
+                tests[4 * i + 0] = !missing(f_poss) ? pair_id(pkeys[i], f_poss) : (lp_id){{0}};
+                tests[4 * i + 1] = !missing(f_masc) ? pair_id(pkeys[i], f_masc) : (lp_id){{0}};
+                tests[4 * i + 2] = !missing(f_fem)  ? pair_id(pkeys[i], f_fem)  : (lp_id){{0}};
+                tests[4 * i + 3] = !missing(f_art)  ? pair_id(pkeys[i], f_art)  : (lp_id){{0}};
             }
-            for (size_t s = 0; s < npw * 3 && room(e); ) {
-                size_t len = npw * 3 - s; if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+            for (size_t s = 0; s < npw * 4 && room(e); ) {
+                size_t len = npw * 4 - s; if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
                 probe_conf(e, tests + s, (int)len, confs + s);
                 s += len;
             }
@@ -433,8 +436,10 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                 if (!e->words[i].composed) continue;
                 int64_t pi = lp_idmap_find(pwords, &e->words[i].id);
                 if (pi < 0) continue;
-                double cp = confs[3 * pi + 0], cm = confs[3 * pi + 1], cf = confs[3 * pi + 2];
-                if (cp > 0.0 && (possible(e, i, LP_UPOS_SLOT_PRON) || possible(e, i, LP_UPOS_SLOT_DET)) &&
+                double cp = confs[4 * pi + 0], cm = confs[4 * pi + 1], cf = confs[4 * pi + 2], ca = confs[4 * pi + 3];
+                /* Require Poss=Yes to beat PronType=Art so articles ("a", "an", "the")
+                 * carrying cross-lingual possessive homograph attestations never fire as possessives. */
+                if (cp > 0.0 && cp > ca && (possible(e, i, LP_UPOS_SLOT_PRON) || possible(e, i, LP_UPOS_SLOT_DET)) &&
                     !tag(e, i, LP_UPOS_SLOT_NOUN) && !tag(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_VERB))
                     is_poss[i] = 1;
                 if (cm > cf + 1e-6 && cm > 0.0) pron_g[i] = 1;
@@ -478,8 +483,12 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
             if (pass == 0 && sent_start) continue;
             if (pass == 1 && !sent_start) continue;
             if (pass == 1) {
-                /* Sentence-initial word: accept if already known as a name OR attested PROPN (not VERB/ADJ). */
-                if (!known && !(possible(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_VERB) && !tag(e, i, LP_UPOS_SLOT_ADJ)))
+                /* Sentence-initial word: accept if already known as a name, attested PROPN
+                 * (not VERB/ADJ), genitive-marked ("Belva's"), or unattested OOV capitalized
+                 * proper name (missing role and zero UPOS mask bits). */
+                int oov_name = (missing(e->words[i].role) && !(e->words[i].mask & lp_mask_field(e->upos)));
+                if (!known && !cg && !oov_name &&
+                    !(possible(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_VERB) && !tag(e, i, LP_UPOS_SLOT_ADJ)))
                     continue;
             }
             int pid = find_or_add_person(ppl, &nppl, 128, cb, cn, i);
@@ -515,6 +524,11 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                 if (e->words[j].composed) { prev_c = j; break; }
             }
             if (has_comma || prev_c < s_lo) continue;
+            /* Also split exact consecutive repeated person name ("Tony Tony", "Nicolas Nicolas"). */
+            if (person_at[prev_c] == person_at[split]) {
+                s_hi = split;
+                break;
+            }
             if (kin_at[prev_c] >= 0 || person_at[prev_c] >= 0 || is_poss[prev_c] ||
                 is_function_word_tag(e, prev_c) || tag(e, prev_c, LP_UPOS_SLOT_VERB)) continue;
             if (!word_is_capitalized(&e->words[prev_c]) || person_gen[split]) {
@@ -725,21 +739,49 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                             else chosen = any_unk;
                         }
                         if (chosen < 0) {
-                            int subj_match = -1, any_match = -1, subj_unk = -1, any_unk = -1;
-                            for (int p = nprev_ppl - 1; p >= 0; p--) {
-                                int pid = prev_sent_ppl[p];
-                                if (ppl[pid].gender == pg) {
-                                    if (any_match < 0) any_match = pid;
-                                    if (!prev_sent_is_obj[p] && subj_match < 0) subj_match = pid;
-                                } else if (ppl[pid].gender == 0) {
-                                    if (any_unk < 0) any_unk = pid;
-                                    if (!prev_sent_is_obj[p] && subj_unk < 0) subj_unk = pid;
+                            /* Across a sentence boundary (Centering Theory):
+                             * - If an earlier non-possessive subject pronoun of matching
+                             *   gender opened this sentence ("So he asked his daughter..."),
+                             *   the possessive continues the previous sentence's SUBJECT.
+                             * - If the possessive opens the sentence directly ("Her brother
+                             *   Wallace..."), it binds the most recently introduced matching
+                             *   referent from the previous sentence. */
+                            int has_subj_pron = 0;
+                            for (int t = s_lo; t < j && !has_subj_pron; t++) {
+                                if (e->words[t].composed && pron_g[t] == pg &&
+                                    possible(e, t, LP_UPOS_SLOT_PRON)) {
+                                    for (int v = t + 1; v < j; v++) {
+                                        if (e->words[v].composed &&
+                                            (tag(e, v, LP_UPOS_SLOT_VERB) || tag(e, v, LP_UPOS_SLOT_AUX))) {
+                                            has_subj_pron = 1;
+                                            break;
+                                        }
+                                    }
                                 }
                             }
-                            if (subj_match >= 0) chosen = subj_match;
-                            else if (any_match >= 0) chosen = any_match;
-                            else if (subj_unk >= 0) chosen = subj_unk;
-                            else chosen = any_unk;
+                            if (has_subj_pron) {
+                                int subj_match = -1, any_match = -1, subj_unk = -1, any_unk = -1;
+                                for (int p = nprev_ppl - 1; p >= 0; p--) {
+                                    int pid = prev_sent_ppl[p];
+                                    if (ppl[pid].gender == pg) {
+                                        if (any_match < 0) any_match = pid;
+                                        if (!prev_sent_is_obj[p] && subj_match < 0) subj_match = pid;
+                                    } else if (ppl[pid].gender == 0) {
+                                        if (any_unk < 0) any_unk = pid;
+                                        if (!prev_sent_is_obj[p] && subj_unk < 0) subj_unk = pid;
+                                    }
+                                }
+                                if (subj_match >= 0) chosen = subj_match;
+                                else if (any_match >= 0) chosen = any_match;
+                                else if (subj_unk >= 0) chosen = subj_unk;
+                                else chosen = any_unk;
+                            } else {
+                                for (int p = nprev_ppl - 1; p >= 0; p--) {
+                                    int pid = prev_sent_ppl[p];
+                                    if (ppl[pid].gender == pg) { chosen = pid; break; }
+                                    if (ppl[pid].gender == 0 && chosen < 0) chosen = pid;
+                                }
+                            }
                         }
                         if (chosen >= 0) {
                             owners[nowners++] = chosen;
@@ -906,13 +948,29 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
             int seen = (nxt < 64) ? ((cur.vis_lo >> nxt) & 1) : ((cur.vis_hi >> (nxt - 64)) & 1);
             if (seen) continue;
             /* Contradiction guard on inferred single-hop co-parent step
-             * (u --["D"]--> child --["U"]--> v): two distinct people with the
-             * same strongly attested binary kinship gender (e.g. two attested
-             * fathers of the same child) cannot collapse to spouse via DU. */
-            if (cur.prev_node >= 0 && !strcmp(cur.last_edge, "D") && !strcmp(edges[i].word, "U") &&
-                ppl[cur.prev_node].gender_strong && ppl[nxt].gender_strong &&
-                ppl[cur.prev_node].gender == ppl[nxt].gender) {
-                continue;
+             * (u --["D"]--> child --["U"]--> v): block if u and v share an attested
+             * binary gender, OR if u already has an explicit spouse or another
+             * distinct co-parent (monogamous kinship contradiction). */
+            if (cur.prev_node >= 0 && !strcmp(cur.last_edge, "D") && !strcmp(edges[i].word, "U")) {
+                int u = cur.prev_node;
+                if (ppl[u].gender != 0 && ppl[nxt].gender != 0 && ppl[u].gender == ppl[nxt].gender)
+                    continue;
+                int has_other_partner = 0;
+                for (int j = 0; j < nedges && !has_other_partner; j++) {
+                    if (edges[j].u == u && !strcmp(edges[j].word, "S") && edges[j].v != nxt)
+                        has_other_partner = 1;
+                    else if (edges[j].u == u && !strcmp(edges[j].word, "D")) {
+                        int child_j = edges[j].v;
+                        for (int k = 0; k < nedges; k++) {
+                            if (edges[k].u == child_j && !strcmp(edges[k].word, "U") &&
+                                edges[k].v != u && edges[k].v != nxt) {
+                                has_other_partner = 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (has_other_partner) continue;
             }
             if (qt >= 1024) break;
             BfsNode nb = cur;

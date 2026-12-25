@@ -1359,7 +1359,8 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         for (int j = 0; j < cs[n-1].n && !has_aux; j++)
             has_aux = tag(&e, cs[n-1].word[j], LP_UPOS_SLOT_AUX);
         for (int k = 0; k < n - 1 && has_aux && !copular_followup; k++) {
-            if (cs[k].predicate < 0) continue;
+            if (cs[k].predicate < 0 &&
+                clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0) continue;
             for (int a = 0; a < cs[k].n && !copular_followup; a++) {
                 int oa = cs[k].word[a];
                 if (tag(&e, oa, LP_UPOS_SLOT_ADP) || tag(&e, oa, LP_UPOS_SLOT_AUX) ||
@@ -1397,6 +1398,10 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     }
     lp_pf_bind_passives(&e,cs,n);
     if (cs[n-1].predicate<0) {
+        if (focus >= 0) {
+            try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
+            if (ans.answer >= 0 || ans.ambiguous) goto resolve_answer;
+        }
         if (e.st->fw->nkinship > 0 && focus >= 0) {
             lp_id kin_word = {{0}}; double kin_conf = 0.0; int kin_ambig = 0;
             if (lp_pf_try_kinship_graph(&e, total, focus, &kin_word, &kin_conf, &kin_ambig)) {
@@ -1429,6 +1434,13 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         parsed++;
     }
     if (parsed<2) {
+        /* Try copular equative & prepositional chains before bailing when clean
+         * language-scoped UD tags copula "is" strictly as AUX (so copular
+         * premise clauses have no main VERB predicate). */
+        if (focus >= 0) {
+            try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
+            if (ans.answer >= 0 || ans.ambiguous) goto resolve_answer;
+        }
         /* Try CILI kinship graph composition before bailing when commas split a
          * multi-sentence story into verbless appositive clauses. */
         if (e.st->fw->nkinship > 0 && focus >= 0) {
@@ -1519,6 +1531,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         }
         if (kin_ambig) ans.ambiguous = 1;
     }
+resolve_answer:
     if (ans.ambiguous) out.reason="abstained: conflicting participant bindings";
     else {
         if (ans.answer>=0 && tag(&e,ans.answer,LP_UPOS_SLOT_PRON)) {

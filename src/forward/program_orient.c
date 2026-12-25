@@ -138,6 +138,27 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
     lp_vec(lp_reached) wave={0};
     lp_vec(int) sources={0};
     Ids operands={0};
+    /* Per-hop selectivity cache and open-anchor goal set so intermediate
+     * ontology/surface mega-hubs (df > fw->fan) never spray 4,096 random
+     * unconditioned claims per wave; they only probe conditioned goal edges
+     * back into open anchors/centres in O(log N + K). */
+    lp_idmap *df_cache = lp_idmap_sized(sizeof(int64_t));
+    if (st->df_ready && st->df_exact) {
+        for (int i = 0; i < st->nocc; i++) {
+            if (!st->composed[i]) continue;
+            bool fresh = false;
+            int64_t *slot = lp_idmap_get(df_cache, &st->occ[i], &fresh);
+            if (fresh) *slot = st->df_exact[i];
+        }
+    }
+    lp_idmap *goal_set = lp_idmap_new();
+    for (int i = 0; i < st->nocc; i++) {
+        if (st->composed[i] && bit_test(&req_mask, i))
+            lp_idmap_put(goal_set, &st->occ[i], NULL);
+    }
+    for (int i = 0; i < nc; i++) lp_idmap_put(goal_set, &centre[i], NULL);
+    const lp_id *open_goals = lp_idmap_keys(goal_set);
+    int n_open_goals = (int)lp_idmap_count(goal_set);
     /* A* optimality termination: every edge costs at least fw->lambda and
      * 0 <= h_est <= fw->lambda, so once lp_frontier_least(fr) > best_bound
      * no unexplored path can beat or tie the best grounded solution.
@@ -258,7 +279,63 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             if (!m) continue;
         }
         double scan_start=now();
-        EndpointRows rows=read_endpoints(st,ids,m,false);
+        EndpointRows rows={0};
+        if (fw->fan > 0 && !st->witness_scoped && st->pg && m > 0 && rounds > 1) {
+            Ids uncached = {0};
+            for (int e = 0; e < m; e++) {
+                if (!lp_idmap_lookup(df_cache, &ids[e])) lp_push(&uncached, ids[e]);
+            }
+            if (uncached.n > 0 && require_probes(st, 1)) {
+                LpPostingStats *pst = lp_alloc(uncached.n * sizeof *pst);
+                posting_stats_of(st->pg, uncached.v, (int)uncached.n, NULL, NULL, pst);
+                st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)uncached.n;
+                for (size_t u = 0; u < uncached.n; u++) {
+                    bool fresh = false;
+                    int64_t *slot = lp_idmap_get(df_cache, &uncached.v[u], &fresh);
+                    *slot = pst[u].df;
+                }
+                lp_free(pst);
+            }
+            lp_vec_free(&uncached);
+
+            lp_id *sel_ids = lp_alloc((size_t)m * sizeof *sel_ids);
+            int *sel_map = lp_alloc((size_t)m * sizeof *sel_map);
+            lp_id *hub_ids = lp_alloc((size_t)m * sizeof *hub_ids);
+            int *hub_map = lp_alloc((size_t)m * sizeof *hub_map);
+            int nsel = 0, nhub = 0;
+            for (int e = 0; e < m; e++) {
+                const int64_t *dfp = lp_idmap_lookup(df_cache, &ids[e]);
+                if (dfp && *dfp > (int64_t)fw->fan) {
+                    hub_ids[nhub] = ids[e]; hub_map[nhub++] = e;
+                } else {
+                    sel_ids[nsel] = ids[e]; sel_map[nsel++] = e;
+                }
+            }
+            EndpointRows sel_r = nsel > 0 ? read_endpoints(st, sel_ids, nsel, false) : (EndpointRows){0};
+            for (int r = 0; r < sel_r.n; r++) sel_r.rows[r].src = sel_map[sel_r.rows[r].src];
+            EndpointRows hub_r = (nhub > 0 && n_open_goals > 0 && !envelope_hit(st))
+                ? read_opposite_endpoints(st, hub_ids, nhub, open_goals, n_open_goals)
+                : (EndpointRows){0};
+            for (int r = 0; r < hub_r.n; r++) hub_r.rows[r].src = hub_map[hub_r.rows[r].src];
+            if (sel_r.n > 0 && hub_r.n > 0) {
+                rows.owner = sel_r.owner; rows.owner2 = hub_r.owner;
+                rows.n = sel_r.n + hub_r.n;
+                rows.rows = lp_alloc((size_t)rows.n * sizeof *rows.rows);
+                memcpy(rows.rows, sel_r.rows, (size_t)sel_r.n * sizeof *rows.rows);
+                memcpy(rows.rows + sel_r.n, hub_r.rows, (size_t)hub_r.n * sizeof *rows.rows);
+                lp_free(sel_r.rows); lp_free(hub_r.rows);
+            } else if (sel_r.n > 0) {
+                rows = sel_r; release_endpoint_rows(&hub_r);
+            } else {
+                rows = hub_r; release_endpoint_rows(&sel_r);
+            }
+            if (lp_program_cli_times && st->trace_out && nhub > 0)
+                fprintf(st->trace_out, "[TIME] scan[%d] hub_filter sel=%d hubs=%d->goal_rows=%d\n",
+                        rounds, nsel, nhub, hub_r.n);
+            lp_free(sel_ids); lp_free(sel_map); lp_free(hub_ids); lp_free(hub_map);
+        } else {
+            rows=read_endpoints(st,ids,m,false);
+        }
         int nh=rows.n;
         Hold *hh=rows.rows;
 
@@ -528,6 +605,8 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] scan done waves=%d frontier=%zu best_bound=%.4g least_f=%.4g\n",
                 rounds, lp_frontier_count(fr), best_bound, lp_frontier_least(fr));
+    lp_idmap_free(goal_set);
+    lp_idmap_free(df_cache);
     lp_free(anchor_best);
     lp_vec_free(&operands); lp_vec_free(&sources); lp_vec_free(&wave);
     lp_frontier_free(fr);

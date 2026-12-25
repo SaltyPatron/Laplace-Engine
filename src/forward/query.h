@@ -90,6 +90,8 @@ typedef struct {
     lp_id transfer_release_id[FW_CHAIN * 2];
     char possessive_feature[2][32]; int npossessive_feature;
     lp_id possessive_feature_id;
+    char article_feature[2][32]; int narticle_feature;
+    lp_id article_feature_id;
     struct {
         char concept[32];
         char word[12];

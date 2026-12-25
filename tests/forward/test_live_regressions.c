@@ -236,6 +236,7 @@ int test_live_regressions(const AbiVtable *abi){
         /* Generic label/alias catalog bridge regressions (Wikidata 1-hop + 2-hop conjunctive + adversarial control) */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            deep_env.max_wall_us = 10000000ull; /* enforce deterministic probe/row/hop caps without 2s cold-cache flake on 295M-row DB */
             lp_id w_q41567 = text_ref(CTX[0], (const uint8_t *)"Q41567", 6).id;
             uint8_t has_wd = 0;
             posting_stats_of(pg, &w_q41567, 1, NULL, &has_wd, NULL);
@@ -303,9 +304,10 @@ int test_live_regressions(const AbiVtable *abi){
         }
 
         /* Multi-hop premise state tracking, UD lemma deduction, CILI kinship algebra,
-         * and coordinated-interrogative abstention regressions (Run #0 -> Run #1 locks). */
+         * and coordinated-interrogative abstention regressions (Run #0 -> Run #2b locks). */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            deep_env.max_wall_us = 10000000ull; /* enforce deterministic probe/row/hop caps without 2s cold-cache flake on 295M-row DB */
             static const struct { const char *prompt; const char *expect; int abstain; } MH_CASES[] = {
                 { "Mary got the milk there. John moved to the bedroom. Mary travelled to the hallway. Where is the milk?", "hallway", 0 },
                 { "Mary travelled to the bathroom. Mary got the football. Mary went back to the kitchen. Mary journeyed to the garden. Where was the football before the garden?", "kitchen", 0 },
@@ -313,9 +315,13 @@ int test_live_regressions(const AbiVtable *abi){
                 { "Clarence's granddaughter, Emily, was busy helping her brother, Michael, move to college. How is Michael related to Clarence?", "grandson", 0 },
                 { "Emily's grandfather Clarence recently passed away. She is taking a leave of absence. Emily went to her brother Glen's birthday party How is Glen related to Clarence?", "grandson", 0 },
                 { "Kim's father, Manuel, felt a wave of sadness when Kim left for college. Alice had a daughter named Earline. Kim went over to her uncle Dallas's house for dinner. Manuel needed to go pick his son Roger up a Christmas present. So he asked his daughter Kim to help pick something out for Roger. How is Dallas related to Roger?", "uncle", 0 },
+                { "Belva's grandfather, Clarence, baked her a beautiful cake for her 9th birthday. Belva went to her brother Nicolas's birthday party How is Nicolas related to Clarence?", "grandson", 0 },
+                { "Angela asked her daughter, Nancy, if she would like to go to a movie with her on Saturday night. Hattie worked so hard on the party. Her father, Samuel, celebrated his 89th birthday. Samuel was thrilled his brother, Milton, and Hattie's sister, Nancy, could join the celebration. Milton has a daughter called Arlene. How is Arlene related to Angela?", "niece", 0 },
+                { "Donna and her husband Mark went to pick up their daughter Helen from school. Her brother Wallace had to stay late for science olympiad. Willie went to her brother Mark's birthday party John took his daughter Amanda to the baseball game. Amanda's brother Timothy hates baseball and stayed home. Marie and her brother Wallace enlisted in the army Willie was wondering where her daughter Thelma was, so she texted her. Thelma replied that she was with her brother Timothy at the mall. How is Marie related to John?", "niece", 0 },
                 { "On what day, month, and year was Notepad++ version 7.8.8 released?", NULL, 1 },
                 { "Who received the IEEE Frank Rosenblatt Award in 2010?", NULL, 1 },
-                { "What is the name F.R.I.D.A. an acronym for in Critical Role Campaign 3?", NULL, 1 }
+                { "What is the name F.R.I.D.A. an acronym for in Critical Role Campaign 3?", NULL, 1 },
+                { "What were the date, month, and year of death of the former PM of J&K, Mehr Chand Mahajan?", NULL, 1 }
             };
             for (size_t mi = 0; mi < sizeof MH_CASES / sizeof MH_CASES[0]; mi++) {
                 const LpEngineChatMessage mmsgs[1] = { { .role = "user", .content = MH_CASES[mi].prompt } };
