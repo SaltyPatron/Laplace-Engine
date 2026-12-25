@@ -59,7 +59,7 @@ static void historical_roles(Evidence *e,FrameWords *words){
             int64_t slot=lp_highway_slot(e->hw,e->upos->list,&fw->id.role[role]);
             if (slot<0) continue;
             lp_mask_put(&w->mask,e->upos,(uint32_t)slot);
-            lp_program_role_vote(fw,role,ids[i],&ratings[i],&w->role,&w->role_claim,&w->confidence,&w->lower);
+            lp_program_role_vote(fw,role,ids[i],&ratings[i],&w->role,&w->role_claim,&w->confidence,&w->lower,NULL);
         }
         lp_free(ids); lp_free(ratings); lp_free(has);
         at+=len;

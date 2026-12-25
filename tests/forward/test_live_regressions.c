@@ -66,6 +66,36 @@ int test_live_regressions(const AbiVtable *abi){
             assert(fr_ok);
             printf("[PASS] Regression capital of France == Paris (wall=%.2f ms)\n", (double)fresp.work.wall_us / 1000.0);
             abi->turn_free(&fresp);
+
+            /* UPOS tie-weight regression: equal-confidence NOUN/ADJ tie on "canine" must preserve
+             * conservative role weight rather than dropping the head noun below anchor weight and
+             * falsely committing to a 1-of-2 modifier gloss ("converted or adapted to domestic use"). */
+            const LpEngineChatMessage can_msgs[1] = { { .role = "user", .content = "What is a domesticated canine?" } };
+            LpEngineTurnRequest cantr = { .model_name = "program", .messages = can_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
+            LpEngineTurnResponse canresp = { 0 };
+            int canrc = abi->turn(h, &cantr, &canresp);
+            int can_ok = (canrc == 0 && canresp.work.truncated == 0 &&
+                          (!canresp.text || strstr(canresp.text, "converted or adapted") == NULL) &&
+                          ((canresp.text_len == 0 && strstr(canresp.disposition, "abstained:") != NULL) ||
+                           (canresp.text && (strstr(canresp.text, "dog") != NULL || strstr(canresp.text, "Canis") != NULL))));
+            if (!can_ok) fprintf(stderr, "[DIAG] domesticated canine canrc=%d disp=\"%s\" text=\"%s\"\n",
+                                 canrc, canresp.disposition, canresp.text ? canresp.text : "");
+            assert(can_ok);
+            printf("[PASS] Regression UPOS tie preserves compound anchor (domesticated canine -> disp=\"%s\", text=\"%s\", wall=%.2f ms)\n",
+                   canresp.disposition, canresp.text ? canresp.text : "", (double)canresp.work.wall_us / 1000.0);
+            abi->turn_free(&canresp);
+
+            const LpEngineChatMessage fl_msgs[1] = { { .role = "user", .content = "What is a flightless bird?" } };
+            LpEngineTurnRequest fltr = { .model_name = "program", .messages = fl_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
+            LpEngineTurnResponse flresp = { 0 };
+            int flrc = abi->turn(h, &fltr, &flresp);
+            int fl_ok = (flrc == 0 && flresp.work.truncated == 0 && flresp.text && strstr(flresp.text, "ratite") != NULL);
+            if (!fl_ok) fprintf(stderr, "[DIAG] flightless bird flrc=%d disp=\"%s\" text=\"%s\"\n",
+                                flrc, flresp.disposition, flresp.text ? flresp.text : "");
+            assert(fl_ok);
+            printf("[PASS] Regression compound-anchor intersection (flightless bird -> \"%s\", wall=%.2f ms)\n",
+                   flresp.text, (double)flresp.work.wall_us / 1000.0);
+            abi->turn_free(&flresp);
         }
 
         static const int32_t ENVS[3] = { LP_ENVELOPE_STANDARD, LP_ENVELOPE_DEEP, LP_ENVELOPE_UNLIMITED };

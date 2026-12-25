@@ -184,7 +184,7 @@ typedef struct {
     lp_id *occ; int nocc; double *role; int *composed;
     int8_t *polarity;
     lp_id *role_read, *role_claim; double *role_confidence;
-    double *role_lower;
+    double *role_lower, *role_tied;
     Ids disc;
     size_t stored_start, stored_count;
     Ids traj; int ntraj, path_error;
@@ -898,7 +898,7 @@ FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
 FrameProjection lp_program_self_identity(State *, const LpForwardRequest *);
 FrameProjection lp_program_epistemic(State *, const LpForwardRequest *, const Field *);
 FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, FILE *);
-void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *);
+void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *, double *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;
 typedef struct { int ncand, choice, level, capped; double score; } Bind;

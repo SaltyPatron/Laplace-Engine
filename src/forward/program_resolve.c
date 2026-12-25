@@ -611,7 +611,7 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
  * COUPLE. A firmware weight applies after selection. It is not evidence.
  * Equal support for different tags leaves the occurrence unresolved. */
 void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_rating *rating,
-                          lp_id *winner, lp_id *proof, double *best, double *lower){
+                          lp_id *winner, lp_id *proof, double *best, double *lower, double *tied_role){
     /* Even a refuted role has a nonzero logistic probability. */
     if (!(rating->rating > LP_GLICKO_RATING)) return;
     double confidence = lp_confidence(rating, fw->k);
@@ -624,6 +624,7 @@ void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_ra
         if (!lp_id_eq(&tag, &(*winner))) {
             (*winner) = (lp_id){{0}};
             (*proof) = (lp_id){{0}};
+            if (tied_role && fw->role[role] < *tied_role) *tied_role = fw->role[role];
             return;
         }
         if (memcmp(claim.b, (*proof).b, sizeof claim.b) >= 0) return;
@@ -631,10 +632,11 @@ void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_ra
     (*winner) = tag;
     (*proof) = claim;
     (*best) = confidence;
+    if (tied_role) *tied_role = fw->role[role];
 }
 static void consider_role(State *st, int i, int role, lp_id claim, const lp_rating *rating){
     lp_program_role_vote(st->fw,role,claim,rating,&st->role_read[i],&st->role_claim[i],
-                         &st->role_confidence[i],&st->role_lower[i]);
+                         &st->role_confidence[i],&st->role_lower[i],&st->role_tied[i]);
 }
 
 static void weight_roles(State *st, double *resolved){
@@ -665,7 +667,19 @@ static void weight_roles(State *st, double *resolved){
     for (int i = 0; i < st->nocc; i++) {
         resolved[i] = 0.0;
         st->role[i] = st->composed[i] ? neutral : 0.0;
-        if (!st->composed[i] || lp_id_eq(&st->role_read[i], &(lp_id){{0}})) continue;
+        if (!st->composed[i]) continue;
+        if (lp_id_eq(&st->role_read[i], &(lp_id){{0}})) {
+            /* Equal-confidence UPOS tie (e.g. NOUN=1.0 tied with ADJ=1.0 on "canine",
+             * or DET=0.25 tied with PRON=0.25): keep the tag unresolved while using
+             * the conservative minimum firmware role weight of the tied winners
+             * instead of collapsing content nouns down to neutral or inflating
+             * function words up to neutral. */
+            if (st->role_confidence[i] > 0.0 && st->role_tied[i] > 0.0) {
+                st->role[i] = st->role_tied[i];
+                resolved[i] = 1.0;
+            }
+            continue;
+        }
         for (int z = 0; z < fw->nrole; z++) {
             if (!lp_id_eq(&fw->id.role[z], &st->role_read[i])) continue;
             st->role[i] = fw->role[z];
@@ -840,6 +854,7 @@ void resolve_roles(State *st){
         st->role_read[i] = st->role_claim[i] = (lp_id){{0}};
         st->role_confidence[i] = 0.0;
         st->role_lower[i] = 0.0;
+        st->role_tied[i] = 0.0;
         if (!st->composed[i]) continue;
         for (int j=0;j<neligible;j++) {
             int z=eligible[j];
