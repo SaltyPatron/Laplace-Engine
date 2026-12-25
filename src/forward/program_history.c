@@ -152,7 +152,7 @@ void lp_program_history_admit(State *st,const LpForwardRequest *req,lp_id respon
     if (!req->history_index) return;
     HistoryIndex *index=index_for(req->history_index,st->handle);
     if (!index_message(index,st->c,st->prompt,req->prompt_text,req->prompt_len) ||
-        !index_message(index,st->c,response,(const uint8_t *)output,length))
+        (output && length > 0 && !index_message(index,st->c,response,(const uint8_t *)output,length)))
         fputs("turn: admitted message failed history index identity verification\n",stderr);
 }
 

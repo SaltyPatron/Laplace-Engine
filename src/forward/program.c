@@ -158,13 +158,22 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             st->stored_start=st->disc.n;
             uint64_t before = reader_trips(st->rd);
             lp_id *turns = lp_alloc((size_t)nturn * sizeof *turns);
-            for (int i = 0; i < nturn; i++) turns[i] = tc[i].part[1];
-            reader_prefetch_direct(st->rd, turns, (size_t)nturn);
+            int npair = 0;
+            for (int i = 0; i < nturn; i++)
+                if (tc[i].np == 2) turns[npair++] = tc[i].part[1];
+            if (npair > 0) reader_prefetch_direct(st->rd, turns, (size_t)npair);
             lp_free(turns);
             uint64_t trips = reader_trips(st->rd) - before;
             st->trips += trips;
             st->work.db_probes += trips;
             for (int i = 0; i < nturn; i++) {
+                if (tc[i].np == 3) {
+                    /* Prompt-only user observation turn [handle, who, pr]. */
+                    lp_vec_reserve(&st->disc, st->disc.n + 1);
+                    st->disc.v[st->disc.n++] = tc[i].part[2];
+                    st->stored_count += 1;
+                    continue;
+                }
                 const lp_id *turn = &tc[i].part[1];
                 size_t parts = reader_parts(st->rd, turn, NULL, 0);
                 if (parts != 2) {
@@ -343,7 +352,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
         int *phub = lp_zalloc((size_t)(nprobe ? nprobe * 2 : 2) * sizeof(int));
-        initial=forward_holders(st->pg,probe_keys,nprobe,fw.fan,
+        int eff_fan = fw.fan;
+        if (!st->witness_scoped && nprobe > 12 && fw.fan > 1024) {
+            int scaled = (fw.fan * 12) / nprobe;
+            eff_fan = scaled > 1024 ? scaled : 1024;
+        }
+        initial=forward_holders(st->pg,probe_keys,nprobe,eff_fan,
             st->witness_scope,st->nwitness_scope,st->witness_scoped,phub);
         for (int p = 0; p < nprobe; p++) {
             hub[2 * probe_map[p]] = phub[2 * p];

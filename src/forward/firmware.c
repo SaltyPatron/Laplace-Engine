@@ -451,6 +451,28 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc = names_chk(fw.arith_add, &fw.narith_add, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "arith_mul") && in == FW_PULL) {
             rc = names_chk(fw.arith_mul, &fw.narith_mul, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "transfer_acquire") && in == FW_PULL) {
+            rc = names_chk(fw.transfer_acquire, &fw.ntransfer_acquire, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "transfer_release") && in == FW_PULL) {
+            rc = names_chk(fw.transfer_release, &fw.ntransfer_release, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "possessive_feature") && in == FW_PULL) {
+            char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
+            if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: possessive_feature ATTR VALUE\n", file_path, line);
+            else { FIELD(fw.possessive_feature[0], a_); FIELD(fw.possessive_feature[1], b_); fw.npossessive_feature = 2; }
+        } else if (!strcmp(tok, "kinship") && in == FW_PULL) {
+            char *c_ = strtok(NULL, " \t\r\n"), *w_ = strtok(NULL, " \t\r\n"),
+                 *g_ = strtok(NULL, " \t\r\n"), *k_ = strtok(NULL, " \t\r\n");
+            if (!c_ || !w_ || !g_ || !k_)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: kinship CILI WORD GENDER CANONICAL\n", file_path, line);
+            else if (fw.nkinship >= 64)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: too many kinship declarations\n", file_path, line);
+            else {
+                int idx = fw.nkinship++;
+                FIELD(fw.kinship[idx].concept, c_);
+                FIELD(fw.kinship[idx].word, w_);
+                fw.kinship[idx].gender = (!strcmp(g_, "M")) ? 1 : (!strcmp(g_, "F") ? 2 : 0);
+                fw.kinship[idx].canonical = atoi(k_) != 0 ? 1 : 0;
+            }
         } else if (!strcmp(tok, "sense_predicate") && (in < 0 || in == FW_PULL || in == FW_TRANSLATE)) {
             rc = names_chk(fw.sense_predicate, &fw.nsense_predicate, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "label_predicate") && in == FW_PULL) {

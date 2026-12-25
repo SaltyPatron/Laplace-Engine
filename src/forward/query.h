@@ -84,6 +84,20 @@ typedef struct {
     lp_id arith_add_id[FW_CHAIN * 2];
     char arith_mul[FW_CHAIN * 2][96]; int narith_mul;
     lp_id arith_mul_id[FW_CHAIN * 2];
+    char transfer_acquire[FW_CHAIN * 2][96]; int ntransfer_acquire;
+    lp_id transfer_acquire_id[FW_CHAIN * 2];
+    char transfer_release[FW_CHAIN * 2][96]; int ntransfer_release;
+    lp_id transfer_release_id[FW_CHAIN * 2];
+    char possessive_feature[2][32]; int npossessive_feature;
+    lp_id possessive_feature_id;
+    struct {
+        char concept[32];
+        char word[12];
+        int gender;
+        int canonical;
+        lp_id concept_id;
+    } kinship[64];
+    int nkinship;
     char activity[FW_CHAIN][96]; int nactivity;
     char sense_predicate[FW_CHAIN][96]; int nsense_predicate;
     char label_predicate[FW_CHAIN][96]; int nlabel_predicate;

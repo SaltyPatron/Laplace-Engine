@@ -171,6 +171,16 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->arith_add[i], &fw->arith_add_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->narith_mul; i++)
         rc = firmware_name_chk(c, fw, fw->arith_mul[i], &fw->arith_mul_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ntransfer_acquire; i++)
+        rc = firmware_name_chk(c, fw, fw->transfer_acquire[i], &fw->transfer_acquire_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ntransfer_release; i++)
+        rc = firmware_name_chk(c, fw, fw->transfer_release[i], &fw->transfer_release_id[i], err, err_cap);
+    if (!rc && fw->npossessive_feature == 2) {
+        lp_id pf[2] = { NAMED(fw->possessive_feature[0]), NAMED(fw->possessive_feature[1]) };
+        lp_id_compose(pf, 2, &fw->possessive_feature_id);
+    }
+    for (int i = 0; !rc && i < fw->nkinship; i++)
+        rc = firmware_name_chk(c, fw, fw->kinship[i].concept, &fw->kinship[i].concept_id, err, err_cap);
     if (!rc && fw->self_name[0]) fw->id.self_entity = NAMED(fw->self_name);
     if (!rc && fw->nperspective == 4) {
         lp_id p2[2] = { NAMED(fw->perspective[0]), NAMED(fw->perspective[1]) };

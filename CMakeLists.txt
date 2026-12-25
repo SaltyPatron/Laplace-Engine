@@ -42,6 +42,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_resolve_lang.c
     src/forward/program_frames.c
     src/forward/program_frames_bind.c
+    src/forward/program_kinship.c
     src/forward/program_epistemic.c
     src/forward/program_observation.c
     src/forward/program_history.c

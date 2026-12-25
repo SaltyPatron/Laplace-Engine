@@ -68,6 +68,41 @@ for pull
   arith_sub i32755 i32953 i33072 i33073 i33171 i33176 i27450 i27518
   arith_add i32788 i32799 i32803 i33548 i33181
   arith_mul i35330 i35160
+  transfer_acquire i32803 i28924 i34687 i25099 i32788 i32799 i33548 i33181
+  transfer_release i31618 i32857 i31785 i29197 i32755 i32953 i33072 i33073 i33171 i33176
+  possessive_feature Poss Yes
+  # CILI kinship basis algebra over {U=parent, D=child, S=spouse} + gender {M, F, U} + canonical flag.
+  kinship i89901 U M 1
+  kinship i89370 U M 0
+  kinship i91462 U F 1
+  kinship i91123 U F 0
+  kinship i91858 U U 1
+  kinship i93143 D M 1
+  kinship i89398 D F 1
+  kinship i88965 D U 1
+  kinship i90626 S M 1
+  kinship i94123 S F 1
+  kinship i93233 S U 1
+  kinship i88708 UD M 1
+  kinship i93018 UD F 1
+  kinship i92980 UD U 1
+  kinship i90287 UU M 1
+  kinship i90289 UU F 1
+  kinship i90292 UU U 1
+  kinship i90293 DD M 1
+  kinship i90281 DD F 1
+  kinship i90280 DD U 1
+  kinship i93825 UUD M 1
+  kinship i88357 UUD F 1
+  kinship i91586 UDD M 1
+  kinship i91615 UDD F 1
+  kinship i89276 UUDD U 1
+  kinship i89906 SU M 1
+  kinship i91467 SU F 1
+  kinship i93147 DS M 1
+  kinship i89399 DS F 1
+  kinship i88712 SUD M 1
+  kinship i93022 SUD F 1
   self Laplace
   perspective Person 2 Person 1
   window 5

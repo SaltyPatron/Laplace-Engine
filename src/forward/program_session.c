@@ -19,7 +19,7 @@ Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *han
     positions_of(pg, tc, n); lp_sort(tc, (size_t)n, sizeof(Claim), claim_by_position);
     *ordinal = 1;
     for (int i = 0; i < n; i++) {
-        if (tc[i].np != 2 || memcmp(&tc[i].part[0], handle, 16)) continue;
+        if ((tc[i].np != 2 && tc[i].np != 3) || memcmp(&tc[i].part[0], handle, 16)) continue;
         if (tc[i].position >= *ordinal) *ordinal = tc[i].position + 1;
         tc[kept++] = tc[i];
     }
@@ -51,6 +51,36 @@ int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, R
     free(f[0].ev.e); free(f[1].ev.e);
     if (rc_) return 1;
     *turn_id = turn.id; return 0;
+}
+
+/* Witness a declarative / abstained user turn into the session trajectory as
+ * the 3-part claim [handle, who, pr] at `ordinal` so subsequent turns recover
+ * the user's observation in exact chronological order without fabricating a
+ * reply entity. */
+int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref handle, Ref pr, int ordinal, LoadStats *ls, lp_id *turn_id){
+    const lp_trust_class *uc = lp_trust_class_named("UserPromptContent");
+    File f; memset(&f, 0, sizeof f);
+    Ref p1[3] = { handle, who, pr };
+    p1[0].said = LP_SAID_TUPLE; p1[1].said = 0; p1[2].said = 0;
+    Ref c1 = said_claim(compose(p1, 3, ref_above(p1, 3)));
+    c1.outcome = (uint8_t)lp_outcome_of(1.0, &c1.spare);
+    c1.position = (uint32_t)ordinal;
+    Ref u_tr[2] = { said_metadata(who), c1 };
+    Ref u_trunk = compose(u_tr, 2, ref_above(u_tr, 2));
+    f.path = "the prompt"; f.witness = who; f.lineage = who; f.has_lineage = 1;
+    f.trust = uc ? uc->prior : 0.3; f.trunk = u_trunk; f.file = u_trunk; f.has_file = 1;
+    Event e1 = { .claim = c1.id, .witnessed = c1.id, .score = 1.0f, .enter_rating = 1500.0f,
+                 .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+    ev_push(&f.ev, &e1);
+    Fold *fold = fold_new(); fold_events(fold, &f, 1);
+    LoadWitness lw = { .id = u_trunk.id, .lineage = who.id, .trust = f.trust, .has_lineage = 1 };
+    int rc_ = (pg && lp_stage_publish_fast(pg, fold, &lw, 1, &f, 1, ls) == 0) ? 0
+        : (load(conninfo, 1, &f, 1, ls) || load_register(conninfo, 1, &lw, 1, &f, 1) || merge(conninfo, 1, ls));
+    fold_free(fold);
+    free(f.ev.e);
+    if (rc_) return 1;
+    *turn_id = pr.id;
+    return 0;
 }
 
 static void receipt_id(FILE *R, const char *key, const lp_id *id){ char h[33]; lp_id_hex(id, h); fprintf(R, ",\"%s\":\"%s\"", key, h); }
@@ -356,7 +386,8 @@ void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *
 
 void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *response, int ordinal, unsigned long long entities){
     if (!R) return;
-    fputs("{\"event\":\"witness\",\"witnessed\":true", R); receipt_id(R, "turn", turn); receipt_id(R, "response", response);
+    fputs("{\"event\":\"witness\",\"witnessed\":true", R); receipt_id(R, "turn", turn);
+    if (response) receipt_id(R, "response", response); else fputs(",\"response\":null", R);
     fprintf(R, ",\"ordinal\":%d,\"entities\":%llu", ordinal, entities); receipt_end(R);
 }
 

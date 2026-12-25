@@ -5,6 +5,7 @@
  * mapping through another example is not independent corroboration. */
 typedef struct {
     int answer, focus, ambiguous;
+    lp_id answer_id;
     Frame premise, query;
     Strands evidence;
     lp_id support[FW_CHAIN*8];
@@ -289,19 +290,38 @@ static int resolve_pronoun_antecedent(Evidence *e, const Clause *cs, int nc,
     return best_occ;
 }
 
-/* Language-agnostic case-folded token equality for equative copular span matching. */
+/* Decode next Unicode codepoint from either UTF-8 bytes or stored tier-0 scalars. */
+static int frame_word_next_cp(const FrameWord *w, size_t *pos, uint32_t *cp){
+    if (w->bytes && w->len) return lp_utf8_next(w->bytes, w->len, pos, cp);
+    if (w->scalars && *pos < w->nscalars) {
+        int64_t v = T0 ? lp_tier0_codepoint(T0, &w->scalars[(*pos)++]) : -1;
+        if (v < 0) return 0;
+        *cp = (uint32_t)v;
+        return 1;
+    }
+    return 0;
+}
+
+static int frame_word_at_end(const FrameWord *w, size_t pos){
+    if (w->bytes && w->len) return pos == w->len;
+    if (w->scalars) return pos == w->nscalars;
+    return 1;
+}
+
+/* Language-agnostic case-folded token equality for equative copular span matching
+ * (supports both live UTF-8 prompt tokens and stored session tier-0 scalar tokens). */
 static int frame_word_ci_eq(const Evidence *e, int a, int b){
     if (eq(e->words[a].id, e->words[b].id)) return 1;
-    const uint8_t *sa = e->words[a].bytes, *sb = e->words[b].bytes;
-    size_t la = e->words[a].len, lb = e->words[b].len;
-    if (!sa || !sb || !la || !lb) return 0;
+    const FrameWord *wa = &e->words[a], *wb = &e->words[b];
+    if ((!wa->bytes || !wa->len) && (!wa->scalars || !wa->nscalars)) return 0;
+    if ((!wb->bytes || !wb->len) && (!wb->scalars || !wb->nscalars)) return 0;
     size_t pa = 0, pb = 0;
-    while (pa < la && pb < lb) {
+    while (!frame_word_at_end(wa, pa) && !frame_word_at_end(wb, pb)) {
         uint32_t ca, cb;
-        if (!lp_utf8_next(sa, la, &pa, &ca) || !lp_utf8_next(sb, lb, &pb, &cb)) return 0;
+        if (!frame_word_next_cp(wa, &pa, &ca) || !frame_word_next_cp(wb, &pb, &cb)) return 0;
         if (u_tolower((UChar32)ca) != u_tolower((UChar32)cb)) return 0;
     }
-    return pa == la && pb == lb;
+    return frame_word_at_end(wa, pa) && frame_word_at_end(wb, pb);
 }
 
 static int span_matches_ci(const Evidence *e, const int *a, int na, const int *b, int nb){
@@ -381,12 +401,153 @@ static int span_matches_norm(const Evidence *e, const int *a, int na, const int 
     return span_matches_ci(e, sa, nsa, sb, nsb);
 }
 
+/* Helper: case-insensitive or UD-lemma-normalized word match (e.g. "Cats" <-> "cat"). */
+static int frame_word_lemma_eq(const Evidence *e, int a, int b, const lp_id *lemmas, int nwords){
+    if (frame_word_ci_eq(e, a, b)) return 1;
+    if (!lemmas || a < 0 || a >= nwords || b < 0 || b >= nwords) return 0;
+    lp_id la = !missing(lemmas[a]) ? lemmas[a] : e->words[a].id;
+    lp_id lb = !missing(lemmas[b]) ? lemmas[b] : e->words[b].id;
+    return eq(la, lb) || eq(la, e->words[b].id) || eq(e->words[a].id, lb);
+}
+
+static void resolve_span_lemmas(Evidence *e, lp_id *out_lemmas, int nwords){
+    if (!e || !e->st || !e->st->pg || nwords <= 0 || missing(e->schema[FB_LEMMA])) return;
+    lp_idmap *wmap = lp_idmap_new();
+    for (int i = 0; i < nwords; i++) {
+        if (!e->words[i].composed) continue;
+        lp_idmap_put(wmap, &e->words[i].id, NULL);
+        if (e->words[i].bytes && e->words[i].len > 0 && e->words[i].len < 128) {
+            uint8_t low[256]; size_t nl = 0;
+            for (size_t p = 0; p < e->words[i].len; ) {
+                uint32_t cp;
+                if (!lp_utf8_next(e->words[i].bytes, e->words[i].len, &p, &cp)) break;
+                nl += lp_utf8_put((uint32_t)u_tolower((UChar32)cp), low + nl);
+            }
+            if (nl > 0) {
+                lp_id lid = lp_text_decompose(e->st->c, low, nl, NULL, NULL).id;
+                lp_idmap_put(wmap, &lid, NULL);
+            }
+        }
+    }
+    Strands lms = {0};
+    collect(e, wmap, &e->schema[FB_LEMMA], &lms);
+    lp_idmap_free(wmap);
+    for (int i = 0; i < nwords; i++) {
+        if (!e->words[i].composed) continue;
+        lp_id exact = e->words[i].id, low_id = exact;
+        if (e->words[i].bytes && e->words[i].len > 0 && e->words[i].len < 128) {
+            uint8_t low[256]; size_t nl = 0;
+            for (size_t p = 0; p < e->words[i].len; ) {
+                uint32_t cp;
+                if (!lp_utf8_next(e->words[i].bytes, e->words[i].len, &p, &cp)) break;
+                nl += lp_utf8_put((uint32_t)u_tolower((UChar32)cp), low + nl);
+            }
+            if (nl > 0) low_id = lp_text_decompose(e->st->c, low, nl, NULL, NULL).id;
+        }
+        double best_c = -1.0;
+        for (size_t k = 0; k < lms.n; k++) {
+            if (!eq(lms.v[k].a, exact) && !eq(lms.v[k].a, low_id)) continue;
+            if (lms.v[k].confidence > best_c) {
+                best_c = lms.v[k].confidence;
+                out_lemmas[i] = lms.v[k].b;
+            }
+        }
+    }
+    lp_vec_free(&lms);
+}
+
+/* Strip leading DET and optional leading/trailing PART/ADV/ADP particles on an NP
+ * (e.g. "up the milk there" -> "milk", "down the football" -> "football", "back to the kitchen" -> "kitchen"). */
+static void strip_np_modifiers(const Evidence *e, const int *span, int n, const int **out_span, int *out_n){
+    int lo = 0, hi = n;
+    while (lo < hi - 1 && (tag(e, span[lo], LP_UPOS_SLOT_PART) || tag(e, span[lo], LP_UPOS_SLOT_ADV) ||
+                           (tag(e, span[lo], LP_UPOS_SLOT_ADP) && !tag(e, span[lo], LP_UPOS_SLOT_NOUN) && !tag(e, span[lo], LP_UPOS_SLOT_PROPN)) ||
+                           (tag(e, span[lo], LP_UPOS_SLOT_DET) && !tag(e, span[lo], LP_UPOS_SLOT_PRON)))) lo++;
+    while (hi > lo + 1 && (tag(e, span[hi - 1], LP_UPOS_SLOT_ADV) || tag(e, span[hi - 1], LP_UPOS_SLOT_PART))) hi--;
+    *out_span = span + lo;
+    *out_n = hi - lo;
+}
+
+/* Classify non-copular verbs against firmware-declared CILI transfer_acquire /
+ * transfer_release concepts via attested UD lemmas + lexical senses (zero
+ * hardcoded verb strings). Returns +1 acquire, -1 release, 0 neither. */
+static void classify_transfer_verbs(Evidence *e, const int *verbs, int nv, int *kinds){
+    const Firmware *fw = e->st->fw;
+    memset(kinds, 0, (size_t)(nv ? nv : 1) * sizeof *kinds);
+    if (!nv || (!fw->ntransfer_acquire && !fw->ntransfer_release) ||
+        !e->st->pg || !e->st->rd || !e->st->lexical.np || missing(e->st->lexical.sense) || !room(e)) return;
+    lp_idmap *vforms = lp_idmap_new();
+    lp_id *vexact = lp_alloc((size_t)nv * sizeof *vexact);
+    for (int i = 0; i < nv; i++) {
+        vexact[i] = e->words[verbs[i]].id;
+        lp_idmap_put(vforms, &vexact[i], NULL);
+        for (size_t k = 0; k < e->lemmas.n; k++) {
+            if (eq(e->lemmas.v[k].a, vexact[i])) lp_idmap_put(vforms, &e->lemmas.v[k].b, NULL);
+        }
+    }
+    int nf = (int)lp_idmap_count(vforms);
+    int nh = 0;
+    Hold *hs = holds_relations_scoped(e->st->pg, lp_idmap_keys(vforms), nf, &e->st->lexical.sense,
+                                      e->st->witness_scope, e->st->nwitness_scope, e->st->witness_scoped, &nh);
+    e->st->trips++; e->st->work.db_probes++; e->st->work.rows_scanned += (uint64_t)nh;
+    if (nh > 0) {
+        lp_id *senses = lp_alloc((size_t)nh * sizeof *senses);
+        int *sform = lp_alloc((size_t)nh * sizeof *sform);
+        int ns = 0;
+        for (int r = 0; r < nh; r++) {
+            int s = hs[r].src;
+            if (s < 0 || s >= nf || !hs[r].claim || !hs[r].stood || !(hs[r].r.rating > LP_GLICKO_RATING)) continue;
+            lp_path sp = lp_path_of(hs[r].path, (size_t)hs[r].path_len);
+            if (sp.n != 3 || !eq(lp_path_id(sp, 1), e->st->lexical.sense)) continue;
+            sform[ns] = s;
+            senses[ns++] = lp_path_id(sp, 2);
+        }
+        if (ns > 0) {
+            uint64_t r0 = reader_trips(e->st->rd);
+            reader_prefetch_direct(e->st->rd, senses, (size_t)ns);
+            uint64_t rt = reader_trips(e->st->rd) - r0;
+            e->st->trips += rt; e->st->work.db_probes += rt;
+            int *fkind = lp_zalloc((size_t)nf * sizeof *fkind);
+            lp_id *sparts = lp_alloc((size_t)e->st->lexical.np * sizeof *sparts);
+            for (int k = 0; k < ns; k++) {
+                if (reader_parts(e->st->rd, &senses[k], sparts, (size_t)e->st->lexical.np) != (size_t)e->st->lexical.np) continue;
+                lp_id cid = sparts[e->st->lexical.concept];
+                int hit_acq = 0, hit_rel = 0;
+                for (int j = 0; j < fw->ntransfer_acquire && !hit_acq; j++)
+                    if (eq(cid, fw->transfer_acquire_id[j])) hit_acq = 1;
+                for (int j = 0; j < fw->ntransfer_release && !hit_rel; j++)
+                    if (eq(cid, fw->transfer_release_id[j])) hit_rel = 1;
+                if (hit_acq && !hit_rel) fkind[sform[k]] |= 1;
+                else if (hit_rel && !hit_acq) fkind[sform[k]] |= 2;
+            }
+            for (int i = 0; i < nv; i++) {
+                int mask = 0;
+                int64_t fi = lp_idmap_find(vforms, &vexact[i]);
+                if (fi >= 0) mask |= fkind[fi];
+                for (size_t k = 0; k < e->lemmas.n; k++) {
+                    if (!eq(e->lemmas.v[k].a, vexact[i])) continue;
+                    int64_t li = lp_idmap_find(vforms, &e->lemmas.v[k].b);
+                    if (li >= 0) mask |= fkind[li];
+                }
+                if (mask == 1) kinds[i] = 1;
+                else if (mask == 2) kinds[i] = -1;
+            }
+            lp_free(sparts); lp_free(fkind);
+        }
+        lp_free(sform); lp_free(senses);
+    }
+    holds_free(hs, nh);
+    lp_free(vexact);
+    lp_idmap_free(vforms);
+}
+
 /* Language-agnostic copular equative & multi-hop transitive prepositional chain
  * binding: handles 1-hop equatives (LHS cop RHS), arbitrary N-hop transitive
- * containment/location chains (LHS cop ADP RHS -> RHS cop ADP RHS2 -> ...), and
- * adverbial-locative motion clauses (LHS verb ADP NP when focus is UD ADV).
- * Uses strictly attested UD UPOS tags (AUX, ADP, DET, PRON, ADV) with zero
- * hardcoded language strings; rejects broken chains and ambiguous forks. */
+ * containment/location chains (LHS cop ADP RHS -> RHS cop ADP RHS2 -> ...),
+ * chronological CILI-grounded object-carrier & temporal-history tracking,
+ * 2-hop class deduction/induction over UD lemmas, and adverbial-locative motion
+ * clauses. Uses strictly attested UD UPOS tags, UD lemmas, and firmware CILI
+ * concepts with zero hardcoded language strings. */
 static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int *offsets,
                                 int total, const uint8_t *is_boundary, int focus, Solution *out){
     int qstart = offsets[nc - 1], qend = total;
@@ -395,26 +556,51 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     int ql[32], qr[32], nql = 0, nqr = 0;
     split_raw_clause_around(e, qstart, qend, is_boundary, qpred, ql, &nql, qr, &nqr, 32);
     const int *qspan = NULL; int nqs = 0;
+    int q_attr_occ = -1;
     if (nql == 1 && ql[0] == focus && nqr >= 1) { qspan = qr; nqs = nqr; }
     else if (nqr == 1 && qr[0] == focus && nql >= 1) { qspan = ql; nqs = nql; }
+    else if (nql == 2 && ql[0] == focus && nqr >= 1) { q_attr_occ = ql[1]; qspan = qr; nqs = nqr; }
+    else if (nqr == 2 && qr[0] == focus && nql >= 1) { q_attr_occ = qr[1]; qspan = ql; nqs = nql; }
     else return 0;
 
     int qpol = e->words[qpred].polarity;
-    int focus_is_adv = possible(e, focus, LP_UPOS_SLOT_ADV) && !tag(e, focus, LP_UPOS_SLOT_PRON);
+    int focus_is_adv = tag(e, focus, LP_UPOS_SLOT_ADV);
 
     typedef struct {
-        int clause, pred, adp, is_cop;
+        int clause, pred, adp, is_cop, tr_kind;
         int lhs[32], nl;
         int rhs[32], nr;
     } ChainEdge;
     int max_e = nc > 1 ? nc - 1 : 1;
     ChainEdge *edges = lp_zalloc((size_t)max_e * sizeof *edges);
     int ne = 0;
+    int tr_edge_idx[128], tr_verbs[128], ntr = 0;
+
+    /* Pre-classify ALL premise verbs against firmware CILI transfer_acquire /
+     * transfer_release concepts BEFORE checking copula or locative prepositions,
+     * so verbs with a secondary passive-AUX tag ("got") and phrasal particles
+     * ("picked up", "put down") are classified cleanly as transfers. */
+    int *noncop_kind = lp_zalloc((size_t)max_e * sizeof *noncop_kind);
+    if (focus_is_adv) {
+        int nc_cls[128], nc_verbs[128], nnc = 0;
+        for (int k = 0; k < nc - 1 && nnc < 128; k++) {
+            if (cs[k].predicate >= 0 && e->words[cs[k].predicate].polarity == qpol) {
+                nc_cls[nnc] = k;
+                nc_verbs[nnc++] = cs[k].predicate;
+            }
+        }
+        if (nnc > 0) {
+            int kinds[128];
+            classify_transfer_verbs(e, nc_verbs, nnc, kinds);
+            for (int i = 0; i < nnc; i++) noncop_kind[nc_cls[i]] = kinds[i];
+        }
+    }
 
     for (int k = 0; k < nc - 1; k++) {
         int pstart = offsets[k], pend = offsets[k + 1];
-        int ppred = clause_copula_pred(e, &cs[k], pstart, pend, is_boundary);
-        int is_cop = (ppred >= 0);
+        int trk = noncop_kind[k];
+        int ppred = trk != 0 ? cs[k].predicate : clause_copula_pred(e, &cs[k], pstart, pend, is_boundary);
+        int is_cop = (trk == 0 && ppred >= 0);
         if (!is_cop && focus_is_adv && cs[k].predicate >= 0) ppred = cs[k].predicate;
         if (ppred < 0 || e->words[ppred].polarity != qpol) continue;
         int pl[32], pr[32], npl = 0, npr = 0;
@@ -422,19 +608,298 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         if (npl <= 0 || npr <= 0) continue;
         int adp = -1;
         int r_off = 0;
-        if (npr >= 2 && possible(e, pr[0], LP_UPOS_SLOT_ADP) && !tag(e, pr[0], LP_UPOS_SLOT_DET) &&
-            !tag(e, pr[0], LP_UPOS_SLOT_NOUN) && !tag(e, pr[0], LP_UPOS_SLOT_PROPN)) {
-            adp = pr[0];
-            r_off = 1;
+        /* Only scan for locative ADP when the clause is not an attested transfer verb.
+         * Allow an optional directional particle/adverb (possible ADV/PART, e.g. "went back to")
+         * before the locative preposition. */
+        if (trk == 0) {
+            for (int a = 0; a < npr - 1 && a <= 1; a++) {
+                if (a > 0 && !possible(e, pr[a - 1], LP_UPOS_SLOT_ADV) && !possible(e, pr[a - 1], LP_UPOS_SLOT_PART)) break;
+                if (possible(e, pr[a], LP_UPOS_SLOT_ADP) && !tag(e, pr[a], LP_UPOS_SLOT_DET) &&
+                    !tag(e, pr[a], LP_UPOS_SLOT_NOUN) && !tag(e, pr[a], LP_UPOS_SLOT_PROPN)) {
+                    adp = pr[a];
+                    r_off = a + 1;
+                    break;
+                }
+            }
         }
-        /* Non-copular verb clauses only supply locative ADP edges for ADV focus. */
-        if (!is_cop && adp < 0) continue;
+        if (!is_cop && adp < 0) {
+            if (trk != 0 && ntr < 128) {
+                tr_edge_idx[ntr] = ne;
+                tr_verbs[ntr++] = ppred;
+                ChainEdge *ce = &edges[ne++];
+                ce->clause = k; ce->pred = ppred; ce->adp = -1; ce->is_cop = 0; ce->tr_kind = trk;
+                ce->nl = npl; memcpy(ce->lhs, pl, (size_t)npl * sizeof(int));
+                ce->nr = npr; memcpy(ce->rhs, pr, (size_t)npr * sizeof(int));
+            }
+            continue;
+        }
         ChainEdge *ce = &edges[ne++];
-        ce->clause = k; ce->pred = ppred; ce->adp = adp; ce->is_cop = is_cop;
+        ce->clause = k; ce->pred = ppred; ce->adp = adp; ce->is_cop = is_cop; ce->tr_kind = trk;
         ce->nl = npl; memcpy(ce->lhs, pl, (size_t)npl * sizeof(int));
         ce->nr = npr - r_off; memcpy(ce->rhs, pr + r_off, (size_t)ce->nr * sizeof(int));
     }
+    lp_free(noncop_kind);
     if (!ne) { lp_free(edges); return 0; }
+
+    /* 0. Attribute-class induction ("Bernhard is a lion. Bernhard is white. Brian is a lion. What color is Brian?"):
+     *    When question asks [focus, ATTR_TYPE] cop SUBJ, find SUBJ's attested
+     *    class peers and project their unique consistent non-class property. */
+    if (q_attr_occ >= 0) {
+        const int *qsubj = qspan; int nqs_norm = nqs;
+        strip_leading_det(e, qspan, nqs, &qsubj, &nqs_norm);
+        int cls_edge = -1;
+        const int *cls_span = NULL; int ncls = 0;
+        for (int i = ne - 1; i >= 0; i--) {
+            if (!edges[i].is_cop || edges[i].adp >= 0) continue;
+            if (!span_matches_norm(e, edges[i].lhs, edges[i].nl, qsubj, nqs_norm)) continue;
+            const int *rn = edges[i].rhs; int nrn = edges[i].nr;
+            int had_det = strip_leading_det(e, edges[i].rhs, edges[i].nr, &rn, &nrn);
+            if (nrn == 1 && (had_det || tag(e, rn[0], LP_UPOS_SLOT_NOUN))) {
+                cls_edge = i; cls_span = rn; ncls = nrn;
+                break;
+            }
+        }
+        if (cls_edge >= 0) {
+            int best_attr = -1, best_peer_cls = -1, best_peer_attr = -1;
+            int conflict = 0;
+            for (int p = 0; p < ne && !conflict; p++) {
+                if (p == cls_edge || !edges[p].is_cop || edges[p].adp >= 0) continue;
+                const int *prn = edges[p].rhs; int nprn = edges[p].nr;
+                strip_leading_det(e, edges[p].rhs, edges[p].nr, &prn, &nprn);
+                if (!span_matches_ci(e, prn, nprn, cls_span, ncls)) continue;
+                if (span_matches_norm(e, edges[p].lhs, edges[p].nl, qsubj, nqs_norm)) continue;
+                /* Peer found; inspect its other non-class copular attributes. */
+                for (int a = 0; a < ne && !conflict; a++) {
+                    if (a == p || !edges[a].is_cop || edges[a].adp >= 0) continue;
+                    if (!span_matches_norm(e, edges[a].lhs, edges[a].nl, edges[p].lhs, edges[p].nl)) continue;
+                    const int *arn = edges[a].rhs; int narn = edges[a].nr;
+                    strip_leading_det(e, edges[a].rhs, edges[a].nr, &arn, &narn);
+                    if (narn != 1 || span_matches_ci(e, arn, narn, cls_span, ncls)) continue;
+                    if (best_attr >= 0 && !frame_word_ci_eq(e, best_attr, arn[0])) { conflict = 1; break; }
+                    best_attr = arn[0]; best_peer_cls = p; best_peer_attr = a;
+                }
+            }
+            if (conflict) { out->ambiguous = 1; lp_free(edges); return 0; }
+            if (best_attr >= 0) {
+                out->answer = best_attr;
+                out->focus = focus;
+                out->premise = (Frame){ .verb = edges[best_peer_attr].pred };
+                out->query = (Frame){ .verb = qpred };
+                out->strength = 1.0; out->weakest = 1.0;
+                rely_annotation(e, out, e->focus_claim);
+                use_analysis(e, out, &cs[edges[cls_edge].clause]);
+                use_analysis(e, out, &cs[edges[best_peer_cls].clause]);
+                use_analysis(e, out, &cs[edges[best_peer_attr].clause]);
+                use_analysis(e, out, &cs[nc - 1]);
+                double c1 = e->words[edges[best_peer_attr].pred].confidence, c2 = e->words[qpred].confidence;
+                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                out->weakest = cf; out->strength = cf;
+                lp_free(edges);
+                return 1;
+            }
+        }
+        lp_free(edges);
+        return 0;
+    }
+
+    /* 0b. 2-hop class deduction over UD lemmas ("Cats are afraid of wolves.
+     *     Emily is a cat. What is emily afraid of?" -> "wolf"):
+     *     When question span is [SUBJ, PRED_COMP...] (nqs >= 2) with non-ADV focus,
+     *     bind SUBJ -> CLASS via copular premise, match lemma(CLASS) == lemma(LHS)
+     *     on a premise whose RHS begins with PRED_COMP... followed by TARGET. */
+    if (!focus_is_adv && nqs >= 2) {
+        int cls_edge = -1;
+        const int *cls_span = NULL; int ncls = 0;
+        for (int i = ne - 1; i >= 0; i--) {
+            if (!edges[i].is_cop || edges[i].adp >= 0) continue;
+            if (!span_matches_norm(e, edges[i].lhs, edges[i].nl, qspan, 1)) continue;
+            const int *rn = edges[i].rhs; int nrn = edges[i].nr;
+            strip_leading_det(e, edges[i].rhs, edges[i].nr, &rn, &nrn);
+            if (nrn == 1) { cls_edge = i; cls_span = rn; ncls = 1; break; }
+        }
+        if (cls_edge >= 0 && ncls == 1) {
+            lp_id *wlemmas = lp_zalloc((size_t)(total > 0 ? total : 1) * sizeof *wlemmas);
+            resolve_span_lemmas(e, wlemmas, total);
+            int best_tgt = -1, best_rule = -1, conflict = 0;
+            for (int i = 0; i < ne && !conflict; i++) {
+                if (i == cls_edge || !edges[i].is_cop || edges[i].adp >= 0) continue;
+                const int *ln = edges[i].lhs; int nln = edges[i].nl;
+                strip_leading_det(e, edges[i].lhs, edges[i].nl, &ln, &nln);
+                if (nln != 1 || !frame_word_lemma_eq(e, ln[0], cls_span[0], wlemmas, total)) continue;
+                int comp_len = nqs - 1;
+                if (edges[i].nr <= comp_len) continue;
+                if (!span_matches_ci(e, edges[i].rhs, comp_len, qspan + 1, comp_len)) continue;
+                const int *tn = edges[i].rhs + comp_len; int ntn = edges[i].nr - comp_len;
+                strip_leading_det(e, tn, ntn, &tn, &ntn);
+                if (ntn != 1) continue;
+                if (best_tgt >= 0 && !frame_word_lemma_eq(e, best_tgt, tn[0], wlemmas, total)) { conflict = 1; break; }
+                best_tgt = tn[0]; best_rule = i;
+            }
+            if (conflict) { lp_free(wlemmas); out->ambiguous = 1; lp_free(edges); return 0; }
+            if (best_tgt >= 0) {
+                /* Prefer singular UD lemma occurrence in context when target is plural
+                 * (e.g. "wolves" -> attested UD lemma "wolf"), or emit the attested
+                 * substrate lemma ID directly when the singular form does not appear
+                 * verbatim in the prompt. */
+                int ans_occ = best_tgt;
+                lp_id direct_lemma = {{0}};
+                if (!missing(wlemmas[best_tgt]) && !eq(wlemmas[best_tgt], e->words[best_tgt].id)) {
+                    int found_occ = -1;
+                    for (int w = 0; w < total; w++) {
+                        if (e->words[w].composed && eq(e->words[w].id, wlemmas[best_tgt])) {
+                            found_occ = w;
+                            break;
+                        }
+                    }
+                    if (found_occ >= 0) ans_occ = found_occ;
+                    else direct_lemma = wlemmas[best_tgt];
+                }
+                lp_free(wlemmas);
+                out->answer = ans_occ;
+                out->answer_id = direct_lemma;
+                out->focus = focus;
+                out->premise = (Frame){ .verb = edges[best_rule].pred };
+                out->query = (Frame){ .verb = qpred };
+                out->strength = 1.0; out->weakest = 1.0;
+                rely_annotation(e, out, e->focus_claim);
+                use_analysis(e, out, &cs[edges[cls_edge].clause]);
+                use_analysis(e, out, &cs[edges[best_rule].clause]);
+                use_analysis(e, out, &cs[nc - 1]);
+                double c1 = e->words[edges[best_rule].pred].confidence, c2 = e->words[qpred].confidence;
+                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                out->weakest = cf; out->strength = cf;
+                lp_free(edges);
+                return 1;
+            }
+            lp_free(wlemmas);
+        }
+    }
+
+    /* 0c. Chronological CILI-grounded object-carrier & temporal-history tracking
+     *     ("Mary got the milk there. ... Mary travelled to the hallway. Where is the milk?"
+     *      and "Where was the apple before the bathroom?"):
+     *     Runs only for ADV locative focus when non-copular transfer clauses exist. */
+    if (focus_is_adv && ntr > 0) {
+        int any_tr = 1;
+        if (any_tr) {
+            /* Parse question into target entity + optional temporal ADP location
+             * ("the apple before the bathroom" -> target=apple, before=bathroom). */
+            int before_adp = -1;
+            for (int i = 1; i < nqs - 1; i++) {
+                if (possible(e, qspan[i], LP_UPOS_SLOT_ADP) && !tag(e, qspan[i], LP_UPOS_SLOT_DET) &&
+                    !tag(e, qspan[i], LP_UPOS_SLOT_NOUN) && !tag(e, qspan[i], LP_UPOS_SLOT_PROPN)) {
+                    before_adp = i;
+                    break;
+                }
+            }
+            const int *qobj = qspan; int nqobj = before_adp > 0 ? before_adp : nqs;
+            strip_np_modifiers(e, qobj, nqobj, &qobj, &nqobj);
+            const int *qref_loc = NULL; int nqref = 0;
+            if (before_adp > 0) strip_np_modifiers(e, qspan + before_adp + 1, nqs - before_adp - 1, &qref_loc, &nqref);
+
+            typedef struct {
+                int head_occ;
+                int loc_occ, loc_clause;
+                int carrier_idx;
+                int hist_loc[64], hist_clause[64], nhist;
+            } TrackEnt;
+            TrackEnt ents[64]; int nents = 0;
+            #define FIND_OR_ADD_ENT(OCC_VAL, IDX_OUT) do { \
+                (IDX_OUT) = -1; \
+                for (int _ei = 0; _ei < nents; _ei++) { \
+                    if (frame_word_ci_eq(e, ents[_ei].head_occ, (OCC_VAL))) { (IDX_OUT) = _ei; break; } \
+                } \
+                if ((IDX_OUT) < 0 && nents < 64) { \
+                    (IDX_OUT) = nents++; \
+                    memset(&ents[(IDX_OUT)], 0, sizeof(TrackEnt)); \
+                    ents[(IDX_OUT)].head_occ = (OCC_VAL); \
+                    ents[(IDX_OUT)].loc_occ = -1; \
+                    ents[(IDX_OUT)].loc_clause = -1; \
+                    ents[(IDX_OUT)].carrier_idx = -1; \
+                } \
+            } while (0)
+            #define PUSH_ENT_LOC(EIDX, LOCC, CLIDX) do { \
+                TrackEnt *_te = &ents[(EIDX)]; \
+                _te->loc_occ = (LOCC); _te->loc_clause = (CLIDX); \
+                if (_te->nhist == 0 || !frame_word_ci_eq(e, _te->hist_loc[_te->nhist - 1], (LOCC))) { \
+                    if (_te->nhist < 64) { _te->hist_loc[_te->nhist] = (LOCC); _te->hist_clause[_te->nhist] = (CLIDX); _te->nhist++; } \
+                } \
+            } while (0)
+
+            for (int i = 0; i < ne; i++) {
+                const int *ln = edges[i].lhs; int nln = edges[i].nl;
+                strip_np_modifiers(e, edges[i].lhs, edges[i].nl, &ln, &nln);
+                const int *rn = edges[i].rhs; int nrn = edges[i].nr;
+                strip_np_modifiers(e, edges[i].rhs, edges[i].nr, &rn, &nrn);
+                if (nln != 1 || nrn != 1) continue;
+                int aidx = -1, bidx = -1;
+                if (edges[i].adp >= 0 && !edges[i].is_cop) {
+                    /* Motion: AGENT moved ADP LOC -> updates agent and all carried objects. */
+                    FIND_OR_ADD_ENT(ln[0], aidx);
+                    if (aidx < 0) continue;
+                    PUSH_ENT_LOC(aidx, rn[0], edges[i].clause);
+                    for (int o = 0; o < nents; o++) {
+                        if (ents[o].carrier_idx == aidx) PUSH_ENT_LOC(o, rn[0], edges[i].clause);
+                    }
+                } else if (edges[i].tr_kind == 1) {
+                    /* Acquire: AGENT acquires OBJ. */
+                    FIND_OR_ADD_ENT(ln[0], aidx);
+                    FIND_OR_ADD_ENT(rn[0], bidx);
+                    if (aidx < 0 || bidx < 0) continue;
+                    ents[bidx].carrier_idx = aidx;
+                    if (ents[aidx].loc_occ >= 0) PUSH_ENT_LOC(bidx, ents[aidx].loc_occ, edges[i].clause);
+                } else if (edges[i].tr_kind == -1) {
+                    /* Release: AGENT releases OBJ at AGENT's current location. */
+                    FIND_OR_ADD_ENT(ln[0], aidx);
+                    FIND_OR_ADD_ENT(rn[0], bidx);
+                    if (aidx < 0 || bidx < 0) continue;
+                    if (ents[aidx].loc_occ >= 0) PUSH_ENT_LOC(bidx, ents[aidx].loc_occ, edges[i].clause);
+                    if (ents[bidx].carrier_idx == aidx) ents[bidx].carrier_idx = -1;
+                }
+            }
+            #undef FIND_OR_ADD_ENT
+            #undef PUSH_ENT_LOC
+
+            if (nqobj == 1) {
+                int tidx = -1;
+                for (int i = 0; i < nents; i++) {
+                    if (frame_word_ci_eq(e, ents[i].head_occ, qobj[0])) { tidx = i; break; }
+                }
+                if (tidx >= 0) {
+                    int ans_loc = -1, ans_clause = -1;
+                    if (before_adp > 0 && nqref == 1) {
+                        for (int h = ents[tidx].nhist - 1; h >= 1; h--) {
+                            if (frame_word_ci_eq(e, ents[tidx].hist_loc[h], qref_loc[0])) {
+                                ans_loc = ents[tidx].hist_loc[h - 1];
+                                ans_clause = ents[tidx].hist_clause[h - 1];
+                                break;
+                            }
+                        }
+                    } else if (before_adp < 0 && ents[tidx].loc_occ >= 0) {
+                        ans_loc = ents[tidx].loc_occ;
+                        ans_clause = ents[tidx].loc_clause;
+                    }
+                    if (ans_loc >= 0 && ans_loc != focus) {
+                        int pverb = (ans_clause >= 0 && cs[ans_clause].predicate >= 0) ? cs[ans_clause].predicate : qpred;
+                        out->answer = ans_loc;
+                        out->focus = focus;
+                        out->premise = (Frame){ .verb = pverb };
+                        out->query = (Frame){ .verb = qpred };
+                        out->strength = 1.0; out->weakest = 1.0;
+                        rely_annotation(e, out, e->focus_claim);
+                        for (int h = 0; h < ents[tidx].nhist; h++)
+                            if (ents[tidx].hist_clause[h] >= 0) use_analysis(e, out, &cs[ents[tidx].hist_clause[h]]);
+                        use_analysis(e, out, &cs[nc - 1]);
+                        double c1 = e->words[pverb].confidence, c2 = e->words[qpred].confidence;
+                        double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                        out->weakest = cf; out->strength = cf;
+                        lp_free(edges);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
 
     /* 1. Direct 1-hop copular equative match (symmetric LHS <-> RHS without ADP). */
     int best_occ = -1, best_clause = -1, best_pred = -1;
@@ -862,6 +1327,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
          * are not interrogative foci even when a cross-lingual UD homograph
          * carries PronType=Int. */
         if (tag(&e,o,LP_UPOS_SLOT_ADP) || tag(&e,o,LP_UPOS_SLOT_AUX) ||
+            tag(&e,o,LP_UPOS_SLOT_PART) || tag(&e,o,LP_UPOS_SLOT_VERB) ||
             tag(&e,o,LP_UPOS_SLOT_NOUN) || tag(&e,o,LP_UPOS_SLOT_PROPN) ||
             (cs[n-1].predicate>=0 && o==cs[n-1].predicate)) continue;
         if (cs[n-1].predicate>=0 && i>0 && i<cs[n-1].n && cs[n-1].word[i]==o &&
@@ -916,6 +1382,24 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     }
     lp_pf_bind_passives(&e,cs,n);
     if (cs[n-1].predicate<0) {
+        if (e.st->fw->nkinship > 0 && focus >= 0) {
+            lp_id kin_word = {{0}}; double kin_conf = 0.0; int kin_ambig = 0;
+            if (lp_pf_try_kinship_graph(&e, total, focus, &kin_word, &kin_conf, &kin_ambig)) {
+                out.ordinal = -1;
+                out.prior_stored = 1;
+                out.attested_surface = 1;
+                out.proposal = (Prop){ .id = kin_word, .kind = P_BOUND, .occ = -1,
+                                       .shape = INFINITY, .conf = kin_conf, .force = kin_conf };
+                bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+                out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+                out.reason = NULL;
+                goto done;
+            }
+            if (kin_ambig) {
+                out.reason = "abstained: conflicting participant bindings";
+                goto done;
+            }
+        }
         out.reason="abstained: clause lacks a supported predicate or polarity analysis";
         goto done;
     }
@@ -930,6 +1414,26 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         parsed++;
     }
     if (parsed<2) {
+        /* Try CILI kinship graph composition before bailing when commas split a
+         * multi-sentence story into verbless appositive clauses. */
+        if (e.st->fw->nkinship > 0 && focus >= 0) {
+            lp_id kin_word = {{0}}; double kin_conf = 0.0; int kin_ambig = 0;
+            if (lp_pf_try_kinship_graph(&e, total, focus, &kin_word, &kin_conf, &kin_ambig)) {
+                out.ordinal = -1;
+                out.prior_stored = 1;
+                out.attested_surface = 1;
+                out.proposal = (Prop){ .id = kin_word, .kind = P_BOUND, .occ = -1,
+                                       .shape = INFINITY, .conf = kin_conf, .force = kin_conf };
+                bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+                out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+                out.reason = NULL;
+                goto done;
+            }
+            if (kin_ambig) {
+                out.reason = "abstained: conflicting participant bindings";
+                goto done;
+            }
+        }
         /* A single-turn prompt with a non-verbal vocative/greeting clause before
          * a comma (e.g. "Hello, how are you?") has no premise event for frame
          * transfer; yield cleanly to the normal forward pass instead of aborting. */
@@ -964,6 +1468,21 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         for (size_t q=0;q<questions.n;q++) unify(&e,&premises.v[p],&questions.v[q],focus,cs,n,&ans);
     if (ans.answer < 0 && !ans.ambiguous)
         try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
+    if (ans.answer < 0 && !ans.ambiguous && e.st->fw->nkinship > 0) {
+        lp_id kin_word = {{0}}; double kin_conf = 0.0; int kin_ambig = 0;
+        if (lp_pf_try_kinship_graph(&e, total, focus, &kin_word, &kin_conf, &kin_ambig)) {
+            out.ordinal = -1;
+            out.prior_stored = 1;
+            out.attested_surface = 1;
+            out.proposal = (Prop){ .id = kin_word, .kind = P_BOUND, .occ = -1,
+                                   .shape = INFINITY, .conf = kin_conf, .force = kin_conf };
+            bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+            out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+            out.reason = NULL;
+            goto done;
+        }
+        if (kin_ambig) ans.ambiguous = 1;
+    }
     if (ans.ambiguous) out.reason="abstained: conflicting participant bindings";
     else {
         if (ans.answer>=0 && tag(&e,ans.answer,LP_UPOS_SLOT_PRON)) {
@@ -975,7 +1494,16 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
                 ans.answer = -1;
             }
         }
-        if (ans.answer>=0 && lp_program_is_realizable_id(st,hw,&e.words[ans.answer].id)) {
+        if (ans.answer>=0 && !missing(ans.answer_id) && lp_program_is_realizable_id(st,hw,&ans.answer_id)) {
+            out.ordinal = -1;
+            out.prior_stored = 1;
+            out.attested_surface = 1;
+            out.proposal = (Prop){ .id = ans.answer_id, .kind = P_BOUND, .occ = -1,
+                                   .shape = INFINITY, .conf = ans.weakest, .force = ans.strength };
+            bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+            out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+            out.reason = NULL;
+        } else if (ans.answer>=0 && lp_program_is_realizable_id(st,hw,&e.words[ans.answer].id)) {
             out.ordinal=ans.answer;
             out.proposal=(Prop){ .id=e.words[ans.answer].id, .kind=P_BOUND, .occ=ans.answer<base ? -1 : ans.answer-base,
                                   .shape=INFINITY, .conf=ans.weakest, .force=ans.strength };

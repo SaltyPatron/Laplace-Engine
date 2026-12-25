@@ -55,5 +55,6 @@ int lp_pf_analyze(Evidence *e, Clause *c, int question, const lp_id *ids, const 
 void lp_pf_bind_passives(Evidence *e, Clause *cs, int nc);
 int lp_pf_bind_frame(Evidence *e, const Clause *c, const Frame *pattern, Frame *bound);
 const Strand *lp_pf_slot_of(const Evidence *e, lp_id sense, lp_id slot);
+int lp_pf_try_kinship_graph(Evidence *e, int total, int focus, lp_id *out_word_id, double *out_conf, int *out_ambig);
 
 #endif

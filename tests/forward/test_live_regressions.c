@@ -301,6 +301,37 @@ int test_live_regressions(const AbiVtable *abi){
                 abi->turn_free(&dresp);
             }
         }
+
+        /* Multi-hop premise state tracking, UD lemma deduction, CILI kinship algebra,
+         * and coordinated-interrogative abstention regressions (Run #0 -> Run #1 locks). */
+        {
+            lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            static const struct { const char *prompt; const char *expect; int abstain; } MH_CASES[] = {
+                { "Mary got the milk there. John moved to the bedroom. Mary travelled to the hallway. Where is the milk?", "hallway", 0 },
+                { "Mary travelled to the bathroom. Mary got the football. Mary went back to the kitchen. Mary journeyed to the garden. Where was the football before the garden?", "kitchen", 0 },
+                { "Cats are afraid of wolves. Emily is a cat. What is emily afraid of?", "wolf", 0 },
+                { "Clarence's granddaughter, Emily, was busy helping her brother, Michael, move to college. How is Michael related to Clarence?", "grandson", 0 },
+                { "On what day, month, and year was Notepad++ version 7.8.8 released?", NULL, 1 }
+            };
+            for (size_t mi = 0; mi < sizeof MH_CASES / sizeof MH_CASES[0]; mi++) {
+                const LpEngineChatMessage mmsgs[1] = { { .role = "user", .content = MH_CASES[mi].prompt } };
+                LpEngineTurnRequest mtr = { .model_name = "program", .messages = mmsgs, .nmessages = 1, .read_only = 1, .envelope = &deep_env };
+                LpEngineTurnResponse mresp = { 0 };
+                int mrc = abi->turn(h, &mtr, &mresp);
+                int ok = MH_CASES[mi].abstain
+                    ? (mrc == 0 && !mresp.work.truncated && mresp.text_len == 0 && strstr(mresp.disposition, "abstained:") != NULL)
+                    : (mrc == 0 && !mresp.work.truncated && mresp.text && strstr(mresp.text, MH_CASES[mi].expect) != NULL);
+                if (!ok) {
+                    fprintf(stderr, "[DIAG] multihop[%zu] mrc=%d trunc=%u disp=\"%s\" text=\"%s\"\n",
+                            mi, mrc, (unsigned)mresp.work.truncated, mresp.disposition, mresp.text ? mresp.text : "");
+                    fflush(stderr);
+                }
+                assert(ok);
+                printf("[PASS] Regression multihop[%zu] -> \"%s\" (wall=%.2f ms)\n",
+                       mi, mresp.text ? mresp.text : "", (double)mresp.work.wall_us / 1000.0);
+                abi->turn_free(&mresp);
+            }
+        }
         }
     }
     abi->free_fn(h);

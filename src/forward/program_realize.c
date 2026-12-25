@@ -294,16 +294,19 @@ int lp_stage_witness(WitnessState *ws){
         }
         receipt_witnessed(req->receipt_out, &turn, &ws->resp.id, ws->ordinal, (unsigned long long)ls.ent_rows);
     } else if (!req->read_only && !ws->outn && (st->pg || ws->conninfo)) {
-        File pf; memset(&pf, 0, sizeof pf);
-        pf.path = "the prompt"; pf.witness = ws->who; pf.trust = 0.0; pf.trunk = ws->pr;
-        LoadStats ls = { 0 };
-        int prc = (st->pg && lp_stage_publish_fast(st->pg, NULL, NULL, 0, &pf, 1, &ls) == 0) ? 0
-            : (load(ws->conninfo, 1, &pf, 1, &ls) || merge(ws->conninfo, 1, &ls));
-        if (prc) return 1;
+        LoadStats ls = { 0 }; lp_id turn = { 0 };
+        if (lp_program_prompt_witness(st->pg, ws->conninfo, ws->who, ws->handle, ws->pr, ws->ordinal, &ls, &turn))
+            return 1;
         TABLE_EACH(x) x->keep = 0;
         st->admitted = ls.ent_rows;
-        if (st->trace_out) fprintf(st->trace_out, "WITNESS    nothing emitted: prompt admitted (%llu entities new)\n", (unsigned long long)ls.ent_rows);
-        receipt_unwitnessed(req->receipt_out, NULL, 0, "nothing emitted: nothing to witness");
+        out->turn_id = turn;
+        lp_program_history_admit(st, req, (lp_id){{0}}, NULL, 0);
+        if (st->trace_out) {
+            char ti[33]; lp_id_hex(&turn, ti);
+            fprintf(st->trace_out, "WITNESS    prompt turn %s, at %d in the session: %llu entities new\n",
+                    ti, ws->ordinal, (unsigned long long)ls.ent_rows);
+        }
+        receipt_witnessed(req->receipt_out, &turn, NULL, ws->ordinal, (unsigned long long)ls.ent_rows);
     } else if (st->trace_out || req->receipt_out) {
         const char *why = req->read_only ? "a read: nothing is witnessed" : "nothing emitted: nothing to witness";
         if (st->trace_out) fprintf(st->trace_out, "WITNESS    %s\n", why);

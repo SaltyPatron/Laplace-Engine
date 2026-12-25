@@ -389,11 +389,13 @@ void test_forward_unicode_and_multiclause(void){
     assert(lp_program_format_claim_clause("France", "definition", "A country in Europe.", cbuf, sizeof cbuf) == 0);
     assert(lp_program_format_claim_clause("France", "capital", "Paris is in France", cbuf, sizeof cbuf) == 0);
 
-    /* 6. Firmware lateral directive parsed from program.firmware (no C hardcoding override) */
+    /* 6. Firmware lateral, transfer, and kinship directives parsed from program.firmware (no C hardcoding override) */
     {
         Firmware pfw = { 0 }; char perr[512] = "";
         assert(firmware_load_checked("program", FW_PULL, &pfw, perr, sizeof perr) == 0 && perr[0] == 0);
         assert(pfw.nlateral_relation >= 10);
+        assert(pfw.ntransfer_acquire >= 8 && pfw.ntransfer_release >= 10);
+        assert(pfw.nkinship >= 30 && pfw.npossessive_feature == 2);
     }
     printf("[PASS] Unicode realization and echo, clause formatting, stopping rule and lateral firmware parsing\n");
 }

@@ -470,6 +470,16 @@ int lp_program_label_bridge(State *st, Field *fd, const lp_highway *hw, const Bi
                     const lp_id *tgt_id = lp_id_eq(&pts.v[0], &inter[s].target) ? &pts.v[2]
                                         : (lp_id_eq(&pts.v[2], &inter[s].target) ? &pts.v[0] : NULL);
                     if (!tgt_id || lp_id_eq(tgt_id, &inter[s].via)) continue;
+                    /* Reject same-predicate co-value reversal (S --P--> V <--P-- S2,
+                     * e.g. Malawi --P625--> Q2(Earth) <--P625-- Chamber of Deputies)
+                     * and reject raw URI globe/reference nodes as Hop-2 join bridges. */
+                    if (lp_id_eq(&pts.v[1], &inter[s].rel)) continue;
+                    if (st->rd) {
+                        char *itxt = reader_text(st->rd, &inter[s].target, 48);
+                        int is_uri = itxt && lp_program_is_raw_uri_artifact(itxt, strlen(itxt), st->prompt_text, st->prompt_len);
+                        free(itxt);
+                        if (is_uri) continue;
+                    }
                     for (size_t pi = 0; pi < nkept; pi++) {
                         if (!lp_id_eq(&kept[pi].id, &pts.v[1])) continue;
                         if (bit_count_and(&inter[s].sup, &kept[pi].sup) > 0) continue;
