@@ -210,8 +210,11 @@ void fold_events(Fold *f, const File *files, int nfiles){
         Ref source = file->has_file ? file->file : file->witness;
         double trust = file->trust;
         if (file->source) {
-            const char *name = source_called(file->source);
-            if (!name) { fprintf(stderr,"source %s has no declared source record\n",file->source->name); exit(1); }
+            char wbuf[512];
+            const char *name = source_has_witness_template(file->source)
+                ? (source_named_for(file->source->witness, file->path, wbuf, sizeof wbuf), wbuf)
+                : source_called(file->source);
+            if (!name || !*name) { fprintf(stderr,"source %s has no declared source record\n",file->source->name); exit(1); }
             source = text_ref(CTX[0],(const uint8_t *)name,strlen(name)); trust = file->source->trust;
         }
         if (!isfinite(trust) || trust < -1 || trust > 1) { fprintf(stderr,"invalid declared witness trust\n"); exit(1); }

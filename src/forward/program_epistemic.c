@@ -169,8 +169,10 @@ static int find_epistemic_occ(State *st, const Field *fd, int *ep_occ_out, lp_id
 
     if (fw->nframe >= FB_LEMMA + 1 && !lp_id_eq(&fw->id.frame[FB_LEMMA], &(lp_id){{0}}) && require_probes(st, 1)) {
         int nl = 0;
+        const lp_id *wscope = NULL; int nwscope = 0, is_scoped = 0;
+        lp_morph_scope(st, &wscope, &nwscope, &is_scoped);
         Hold *lh = holds_relations_scoped(st->pg, vkeys, nv, &fw->id.frame[FB_LEMMA],
-                                          st->witness_scope, st->nwitness_scope, st->witness_scoped, &nl);
+                                          wscope, nwscope, is_scoped, &nl);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nl;
         for (int r = 0; r < nl && nf < nv * 4; r++) {
             int s = lh[r].src;

@@ -520,7 +520,57 @@ void test_standardization_offline(void){
     assert(strstr((const char *)pj.b, "\"abstained\":true") != NULL);
     assert(strstr((const char *)pj.b, "\"source\":\"abstained\"") != NULL);
     lp_buf_free(&pj);
-    puts("[PASS] Standardization offline suite (LpTrajField, proof_search fail-closed, lineage attribution, firmware include/cycle)");
+
+    /* 5. Multi-witness path templates ({dir}, {name}, {prefix _}) & per-group witness trunks */
+    {
+        Source s = {0};
+        snprintf(s.name, sizeof s.name, "test-ud");
+        snprintf(s.witness, sizeof s.witness, "{dir}");
+        snprintf(s.called, sizeof s.called, "Test UD treebanks");
+        snprintf(s.witness_lang, sizeof s.witness_lang, "{prefix _}");
+        assert(source_has_witness_template(&s) == 1);
+        assert(strcmp(source_called(&s), "Test UD treebanks") == 0);
+
+        char out[256];
+        source_named_for("{dir}", "/data/UD/UD_English-EWT/en_ewt-ud-train.conllu", out, sizeof out);
+        assert(strcmp(out, "UD_English-EWT") == 0);
+        source_named_for("{dir}", "E:\\Data\\UD\\UD_Dutch-Alpino\\nl_alpino-ud-test.conllu", out, sizeof out);
+        assert(strcmp(out, "UD_Dutch-Alpino") == 0);
+        source_named_for("{prefix _}", "/data/UD/UD_English-EWT/en_ewt-ud-train.conllu", out, sizeof out);
+        assert(strcmp(out, "en") == 0);
+        source_named_for("{prefix _}", "/data/UD/UD_Dutch-Alpino/nl_alpino-ud-test.conllu", out, sizeof out);
+        assert(strcmp(out, "nl") == 0);
+        source_named_for("{name}", "/data/UD/UD_English-EWT/en_ewt-ud-train.conllu", out, sizeof out);
+        assert(strcmp(out, "en_ewt-ud-train") == 0);
+
+        table_init(); ctx_open(1); table_size(1u << 20);
+        File fs[2] = {0};
+        fs[0].path = "/data/UD/UD_English-EWT/en_ewt-ud-train.conllu";
+        fs[0].source = &s; fs[0].has_file = 1;
+        fs[0].file = text_ref(CTX[0], (const uint8_t *)"english file", 12);
+        fs[1].path = "/data/UD/UD_Dutch-Alpino/nl_alpino-ud-test.conllu";
+        fs[1].source = &s; fs[1].has_file = 1;
+        fs[1].file = text_ref(CTX[0], (const uint8_t *)"dutch file", 10);
+
+        SourceGroup *groups = NULL; size_t ng = 0; Ref parent = {0};
+        assert(source_group_trunks(&s, fs, 2, &groups, &ng, &parent) == 1);
+        assert(ng == 2);
+        assert(strcmp(groups[0].name, "UD_Dutch-Alpino") == 0);
+        assert(strcmp(groups[1].name, "UD_English-EWT") == 0);
+        assert(!lp_id_eq(&groups[0].trunk.id, &groups[1].trunk.id));
+        assert(!lp_id_eq(&parent.id, &groups[0].trunk.id) && !lp_id_eq(&parent.id, &groups[1].trunk.id));
+        assert(groups[0].has_lang == 1 && groups[1].has_lang == 1);
+        assert(!lp_id_eq(&groups[0].lang_claim.id, &groups[1].lang_claim.id));
+        free(groups);
+
+        /* Mixed language prefixes in the same witness group must fail loud */
+        File bad[2] = { fs[0], fs[0] };
+        bad[1].path = "/data/UD/UD_English-EWT/nl_wrong-ud-test.conllu";
+        groups = NULL; ng = 0;
+        assert(source_group_trunks(&s, bad, 2, &groups, &ng, &parent) < 0);
+        table_reset();
+    }
+    puts("[PASS] Standardization offline suite (LpTrajField, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups)");
 }
 
 /* Caller supplies a multilingual word, two independently verified

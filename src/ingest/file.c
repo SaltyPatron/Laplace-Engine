@@ -211,6 +211,41 @@ void file_close(File *f){
  * witness, or its called line where the witness is named file by file. Its ID follows from its constituents and is
  * looked for like any other. A user's prompt has none: it has its turn, session and user. */
 const char *source_called(const Source *s){ return s->witness[0] && !strchr(s->witness, '{') ? s->witness : s->called[0] ? s->called : NULL; }
+int source_has_witness_template(const Source *s){ return s && s->witness[0] && strchr(s->witness, '{') != NULL; }
+void source_named_for(const char *tpl, const char *path, char *out, size_t cap){
+    if (!cap) return;
+    out[0] = 0;
+    if (!tpl) return;
+    const char *base = path ? path : "";
+    for (const char *q = base; *q; q++) if (*q == '/' || *q == '\\') base = q + 1;
+    const char *pr = strstr(tpl, "{prefix ");
+    if (pr) {
+        const char *pe = strchr(pr, '}');
+        if (pe && pe > pr + 8) {
+            size_t sl = (size_t)(pe - (pr + 8));
+            char sep[32];
+            if (sl >= sizeof sep) sl = sizeof sep - 1;
+            memcpy(sep, pr + 8, sl); sep[sl] = 0;
+            const char *hit = sl ? strstr(base, sep) : NULL;
+            if (!hit || hit == base) { out[0] = 0; return; }
+            snprintf(out, cap, "%.*s%.*s%s", (int)(pr - tpl), tpl, (int)(hit - base), base, pe + 1);
+            return;
+        }
+    }
+    const char *nm = strstr(tpl, "{name}");
+    if (nm) {
+        const char *d = strrchr(base, '.'); size_t l = d && d > base ? (size_t)(d - base) : strlen(base);
+        snprintf(out, cap, "%.*s%.*s%s", (int)(nm - tpl), tpl, (int)l, base, nm + 6);
+        return;
+    }
+    const char *at = strstr(tpl, "{dir}");
+    if (!at) { snprintf(out, cap, "%s", tpl); return; }
+    const char *e = NULL;
+    if (path) for (const char *q = path; *q; q++) if (*q == '/' || *q == '\\') e = q;
+    const char *s = e;
+    while (s && s > path && s[-1] != '/' && s[-1] != '\\') s--;
+    snprintf(out, cap, "%.*s%.*s%s", (int)(at - tpl), tpl, e ? (int)(e - s) : 0, e ? s : "", at + 5);
+}
 static const File *by_path_of;
 static int by_path(const void *a, const void *b){ return strcmp(by_path_of[*(const int *)a].path, by_path_of[*(const int *)b].path); }
 int source_trunk(const Source *s, const File *files, int nfiles, Ref *out){
@@ -223,4 +258,116 @@ int source_trunk(const Source *s, const File *files, int nfiles, Ref *out){
     Ref content = compose(t, (uint32_t)n, ref_above(t, (uint64_t)n)); content.said = 0;
     Ref two[2] = { said_metadata(text_ref(CTX[0], (const uint8_t *)what, strlen(what))), content }; two[1].said = 0;
     *out = compose(two, 2, ref_above(two, 2)); out->said = 0; free(t); free(at); return 1;
+}
+typedef struct { char group[256]; int file_idx; } GroupFile;
+static const File *by_group_files;
+static int by_group_and_path(const void *a, const void *b){
+    const GroupFile *x = a, *y = b;
+    int c = strcmp(x->group, y->group);
+    return c ? c : strcmp(by_group_files[x->file_idx].path, by_group_files[y->file_idx].path);
+}
+int source_group_trunks(const Source *s, const File *files, int nfiles,
+                        SourceGroup **groups_out, size_t *ngroups_out, Ref *parent_out){
+    *groups_out = NULL; *ngroups_out = 0;
+    const char *what = source_called(s);
+    if (!what || !source_has_witness_template(s)) return 0;
+    GroupFile *gf = malloc(sizeof *gf * (size_t)(nfiles ? nfiles : 1));
+    int n = 0;
+    for (int i = 0; i < nfiles; i++) {
+        if (files[i].source != s || !files[i].has_file || files[i].skipped) continue;
+        source_named_for(s->witness, files[i].path, gf[n].group, sizeof gf[n].group);
+        if (!gf[n].group[0]) {
+            fprintf(stderr, "source %s: empty witness group name for %s\n", s->name, files[i].path);
+            free(gf); return -1;
+        }
+        gf[n].file_idx = i;
+        n++;
+    }
+    if (!n) { free(gf); return 0; }
+    by_group_files = files;
+    lp_sort(gf, (size_t)n, sizeof *gf, by_group_and_path);
+
+    size_t ng = 0, gcap = 64;
+    SourceGroup *groups = calloc(gcap, sizeof *groups);
+    Ref *gtrunks = malloc(gcap * sizeof *gtrunks);
+    Ref *lang_claims = malloc(gcap * sizeof *lang_claims);
+    size_t nlang_claims = 0;
+    Ref *t = malloc(sizeof(Ref) * (size_t)n);
+    Ref lang_rel = s->witness_lang[0] ? text_ref(CTX[0], (const uint8_t *)"language", 8) : (Ref){0};
+    lang_rel.said = 0;
+
+    for (int lo = 0; lo < n; ) {
+        int hi = lo + 1;
+        while (hi < n && !strcmp(gf[hi].group, gf[lo].group)) hi++;
+        size_t cnt = (size_t)(hi - lo);
+        for (size_t k = 0; k < cnt; k++) {
+            t[k] = files[gf[lo + (int)k].file_idx].file;
+            if (t[k].said != LP_SAID_HOLDS && t[k].said != LP_SAID_RECORD) {
+                t[k].said = 0; t[k].outcome = 0; t[k].position = 0; t[k].spare = 0;
+            }
+        }
+        Ref content = compose(t, (uint32_t)cnt, ref_above(t, cnt));
+        content.said = 0;
+        Ref two[2] = { said_metadata(text_ref(CTX[0], (const uint8_t *)gf[lo].group, strlen(gf[lo].group))), content };
+        two[1].said = 0;
+        Ref gtrunk = compose(two, 2, ref_above(two, 2));
+        gtrunk.said = 0;
+
+        if (ng == gcap) {
+            gcap *= 2;
+            groups = xrealloc(groups, gcap * sizeof *groups);
+            gtrunks = xrealloc(gtrunks, gcap * sizeof *gtrunks);
+            lang_claims = xrealloc(lang_claims, gcap * sizeof *lang_claims);
+        }
+        SourceGroup g = {0};
+        snprintf(g.name, sizeof g.name, "%s", gf[lo].group);
+        g.trunk = gtrunk;
+
+        if (s->witness_lang[0]) {
+            char lang[64] = {0}, next_lang[64] = {0};
+            for (int k = lo; k < hi; k++) {
+                source_named_for(s->witness_lang, files[gf[k].file_idx].path, next_lang, sizeof next_lang);
+                if (!next_lang[0]) continue;
+                if (!lang[0]) snprintf(lang, sizeof lang, "%s", next_lang);
+                else if (strcmp(lang, next_lang)) {
+                    fprintf(stderr, "source %s: witness group %s mixes languages '%s' and '%s'\n",
+                            s->name, g.name, lang, next_lang);
+                    free(t); free(lang_claims); free(gtrunks); free(groups); free(gf);
+                    return -1;
+                }
+            }
+            if (lang[0]) {
+                int has = 0;
+                Ref lref = HW ? highway_typed("language", (const uint8_t *)lang, strlen(lang), &has) : (Ref){0};
+                if (has != 1) lref = text_ref(CTX[0], (const uint8_t *)lang, strlen(lang));
+                lref.said = 0;
+                Ref subj = gtrunk; subj.said = 0;
+                Ref triple[3] = { subj, lang_rel, lref };
+                Ref claim = compose(triple, 3, ref_above(triple, 3));
+                claim.said = LP_SAID_CLAIM;
+                Node *cn = table_find(&claim.id);
+                if (cn) cn->kind |= (uint8_t)(1u << LP_KIND_CLAIM);
+                g.lang_claim = claim;
+                g.has_lang = 1;
+                lang_claims[nlang_claims++] = claim;
+            }
+        }
+        groups[ng] = g;
+        gtrunks[ng] = gtrunk;
+        ng++;
+        lo = hi;
+    }
+
+    Ref gcontent = compose(gtrunks, (uint32_t)ng, ref_above(gtrunks, ng));
+    gcontent.said = 0;
+    Ref pparts[3] = { said_metadata(text_ref(CTX[0], (const uint8_t *)what, strlen(what))), gcontent };
+    uint32_t np = 2;
+    if (nlang_claims > 0) pparts[np++] = recs_of(lang_claims, nlang_claims);
+    *parent_out = compose(pparts, np, ref_above(pparts, np));
+    parent_out->said = 0;
+
+    free(t); free(lang_claims); free(gtrunks); free(gf);
+    *groups_out = groups;
+    *ngroups_out = ng;
+    return 1;
 }

@@ -151,6 +151,7 @@ typedef struct {
     char aliases[8][64]; int naliases;                 /* accepted names declared beside the source */
     char witness[128], lineage[128]; double trust;
     char called[128];                                 /* what the source is, where its witness is named file by file (called NAME) */
+    char witness_lang[64];                            /* optional path template deriving each witness group's ISO-639 language */
     char held[256];                                   /* held REASON: a source not here yet, by its keeper's choice; absent, it is said so with the reason and fails no plan */
     char root[8][512]; int nroot;                     /* where it may be kept: the first that exists, newest of a pattern */
     double room;                                      /* what it takes in the database, in times what its files hold, as measured (0: not measured) */
@@ -366,7 +367,11 @@ struct Layout;
 int file_retain_syntax(File *, const struct TSTree *, const uint8_t *, size_t, const struct Layout *, lp_strmap *);
 Ref file_packaging(const File *);
 int file_matches_input(const lp_id *, const struct SInput *);
+typedef struct { char name[256]; Ref trunk; Ref lang_claim; int has_lang; } SourceGroup;
 int  source_trunk(const Source *, const File *, int nfiles, Ref *out);  /* the source's trunk: [its record, its files' trunks] */
+int  source_has_witness_template(const Source *);                       /* 1 when source declares a path-templated witness (e.g. witness {dir}) */
+void source_named_for(const char *tpl, const char *path, char *out, size_t cap); /* expand {dir}, {name}, {prefix SEP} from path */
+int  source_group_trunks(const Source *, const File *, int nfiles, SourceGroup **groups_out, size_t *ngroups_out, Ref *parent_out);
 const char *source_called(const Source *);                            /* its record: its witness, or its called line */
 size_t file_record(const Recipe *, const File *, Ref *out, size_t cap);   /* the OS's record of a file, its parts as its recipes dispose of them */
 int  file_os(const Recipe *, const File *, Ref *out);                   /* the OS's record of a file as one node, from stat alone */

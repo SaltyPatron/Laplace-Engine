@@ -162,8 +162,10 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
     for (int i = 0; i < nv && nf < 192; i++) { all_forms[nf] = vkeys[i]; all_occ[nf++] = vocc[i]; }
     if (fw->nframe >= FB_LEMMA + 1 && !lp_id_eq(&fw->id.frame[FB_LEMMA], &(lp_id){{0}})) {
         int nl = 0;
+        const lp_id *wscope = NULL; int nwscope = 0, is_scoped = 0;
+        lp_morph_scope(st, &wscope, &nwscope, &is_scoped);
         Hold *lh = holds_relations_scoped(st->pg, vkeys, nv, &fw->id.frame[FB_LEMMA],
-                                          st->witness_scope, st->nwitness_scope, st->witness_scoped, &nl);
+                                          wscope, nwscope, is_scoped, &nl);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nl;
         for (int r = 0; r < nl && nf < 192; r++) {
             int s = lh[r].src;

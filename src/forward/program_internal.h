@@ -213,6 +213,7 @@ typedef struct {
     lp_idmap **ctx; int *ctx_n, *ctx_hub; lp_idmap *ctx_all; int ctx_total;
     lp_idmap *heads, *ctx_obs, *internal_heads;
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
+    lp_id *lang_witnesses; int nlang_witnesses;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
     double *salience, max_salience; LpSalienceRow *salience_rows; int nsalience;
     double *info_bits, max_info_bits;
@@ -235,6 +236,16 @@ typedef struct {
     size_t span_cap; int nspans;
     FILE *trace_out;
 } State;
+
+static inline void lp_morph_scope(const State *st, const lp_id **w, int *nw, int *scoped){
+    if (st->witness_scoped) {
+        *w = st->witness_scope; *nw = st->nwitness_scope; *scoped = 1;
+    } else if (st->nlang_witnesses > 0) {
+        *w = st->lang_witnesses; *nw = st->nlang_witnesses; *scoped = 1;
+    } else {
+        *w = NULL; *nw = 0; *scoped = 0;
+    }
+}
 
 void lp_program_positions(State *st, int count);
 void lp_program_positions_free(State *st);

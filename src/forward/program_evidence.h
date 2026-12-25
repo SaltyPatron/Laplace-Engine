@@ -91,8 +91,14 @@ static inline void collect(Evidence *e, lp_idmap *keys, const lp_id *rel, Strand
     int nk = (int)lp_idmap_count(keys);
     if (!nk || (rel && !allowed(e, *rel)) || !room(e)) return;
     int nh = 0;
+    const lp_id *wscope = st->witness_scope;
+    int nwscope = st->nwitness_scope, is_scoped = st->witness_scoped;
+    if (rel && !st->witness_scoped && st->nlang_witnesses > 0 &&
+        st->fw->nframe >= FB_LEMMA + 1 && eq(*rel, st->fw->id.frame[FB_LEMMA])) {
+        lp_morph_scope(st, &wscope, &nwscope, &is_scoped);
+    }
     Hold *h = holds_relations_scoped(st->pg, lp_idmap_keys(keys), nk, rel,
-        st->witness_scope, st->nwitness_scope, st->witness_scoped, &nh);
+        wscope, nwscope, is_scoped, &nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
     for (int i = 0; i < nh; i++) {
         if (!h[i].claim || !h[i].stood || h[i].matches <= 0 || h[i].r.rating <= LP_GLICKO_RATING) continue;
@@ -133,7 +139,9 @@ static inline void probe_conf(Evidence *e, const lp_id *ids, int n, double *conf
     if (!n || !room(e)) return;
     lp_rating *rs = malloc((size_t)n * sizeof *rs);
     uint8_t *yes = malloc((size_t)n);
-    standings_of_ids(st->pg, ids, n, st->witness_scope, st->nwitness_scope, st->witness_scoped, rs, NULL, yes);
+    const lp_id *wscope = NULL; int nwscope = 0, is_scoped = 0;
+    lp_morph_scope(st, &wscope, &nwscope, &is_scoped);
+    standings_of_ids(st->pg, ids, n, wscope, nwscope, is_scoped, rs, NULL, yes);
     st->work.db_probes++; st->trips++;
     for (int i = 0; i < n; i++) {
         if (yes[i]) st->work.rows_scanned++;

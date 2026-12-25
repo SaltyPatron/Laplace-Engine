@@ -1,6 +1,232 @@
 /* Forward stage RESOLVE: salience, UPOS mask roles, polarity, multi-tier spans, and language resolution. */
 #include "program_endpoints.h"
+#include "laplace/os.h"
 #include <unicode/uchar.h>
+
+static double occ_info_fraction(const State *st, int i);
+
+typedef struct { lp_id witness, lang; } WitnessLangPair;
+typedef lp_vec(WitnessLangPair) WitnessLangVec;
+static pthread_mutex_t lp_wit_lang_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int ready;
+    lp_id digest;
+    WitnessLangPair *pairs;
+    size_t n;
+} lp_wit_lang_cache;
+
+static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
+    if (!st || !st->pg) return;
+    PGresult *wr = db_call(st->pg, LP_SQL_WITNESS_TRUST_ID_ORDERED, NULL);
+    if (!wr) return;
+    int nw = PQntuples(wr);
+    lp_id *wids = nw > 0 ? lp_alloc((size_t)nw * sizeof *wids) : NULL;
+    blake3_hasher bh; blake3_hasher_init(&bh);
+    int64_t nw64 = nw; blake3_hasher_update(&bh, &nw64, sizeof nw64);
+    for (int i = 0; i < nw; i++) {
+        wids[i] = *col_id(wr, i, 0);
+        blake3_hasher_update(&bh, wids[i].b, sizeof(lp_id));
+    }
+    PQclear(wr);
+    lp_id digest = {{0}};
+    blake3_hasher_finalize(&bh, digest.b, sizeof digest.b);
+
+    pthread_mutex_lock(&lp_wit_lang_mu);
+    if (lp_wit_lang_cache.ready && lp_id_eq(&lp_wit_lang_cache.digest, &digest)) {
+        for (size_t i = 0; i < lp_wit_lang_cache.n; i++) lp_push(out, lp_wit_lang_cache.pairs[i]);
+        pthread_mutex_unlock(&lp_wit_lang_mu);
+        lp_free(wids);
+        return;
+    }
+    pthread_mutex_unlock(&lp_wit_lang_mu);
+
+    WitnessLangVec fresh = {0};
+    if (nw > 0) {
+        lp_id lang_rel = lp_text_decompose(st->c, (const uint8_t *)"language", 8, NULL, NULL).id;
+        Args args = {0};
+        int16_t claim = LP_KIND_CLAIM;
+        arg_ids(&args, wids, (size_t)nw);
+        arg_null(&args);
+        arg_i16_array(&args, &claim, 1);
+        arg_ids(&args, NULL, 0);
+        arg_i16(&args, 1);
+        arg_ids(&args, &lang_rel, 1);
+        arg_i64(&args, 0);
+        arg_null(&args);
+        PGresult *lr = db_call(st->pg, LP_SQL_CLAIMS_EACH_FULL, &args);
+        args_free(&args);
+        if (lr) {
+            int nr = PQntuples(lr);
+            for (int r = 0; r < nr; r++) {
+                int64_t ord = col_i64(lr, r, 0);
+                if (ord < 1 || ord > nw) continue;
+                lp_path p = col_path(lr, r, 2);
+                if (p.n != 3) continue;
+                lp_id p0 = lp_path_id(p, 0), p1 = lp_path_id(p, 1), p2 = lp_path_id(p, 2);
+                if (!lp_id_eq(&p0, &wids[ord - 1]) || !lp_id_eq(&p1, &lang_rel)) continue;
+                lp_push(&fresh, ((WitnessLangPair){ p0, p2 }));
+            }
+            PQclear(lr);
+        }
+    }
+    lp_free(wids);
+
+    pthread_mutex_lock(&lp_wit_lang_mu);
+    free(lp_wit_lang_cache.pairs);
+    lp_wit_lang_cache.n = fresh.n;
+    lp_wit_lang_cache.pairs = fresh.n ? malloc(fresh.n * sizeof *lp_wit_lang_cache.pairs) : NULL;
+    if (lp_wit_lang_cache.pairs) memcpy(lp_wit_lang_cache.pairs, fresh.v, fresh.n * sizeof *fresh.v);
+    lp_wit_lang_cache.digest = digest;
+    lp_wit_lang_cache.ready = 1;
+    pthread_mutex_unlock(&lp_wit_lang_mu);
+
+    for (size_t i = 0; i < fresh.n; i++) lp_push(out, fresh.v[i]);
+    lp_vec_free(&fresh);
+}
+
+/* When registered witnesses carry attested language links ([W, "language", L],
+ * e.g. per-treebank UD witnesses), detect the prompt's language(s) from
+ * self-information-weighted lexical senses and collect matching witnesses so
+ * UPOS, mask bits, lemmas, and morphological features never suffer cross-lingual
+ * homograph collisions. Zero overhead when no language-tagged witnesses exist. */
+static void resolve_lang_witnesses(State *st){
+    lp_free(st->lang_witnesses);
+    st->lang_witnesses = NULL;
+    st->nlang_witnesses = 0;
+    if (!st || st->witness_scoped || !st->pg || !st->rd || !st->fw || !st->fw->lexical[0][0]) return;
+    WitnessLangVec pairs = {0};
+    refresh_witness_lang_cache(st, &pairs);
+    if (!pairs.n) { lp_vec_free(&pairs); return; }
+
+    if (!st->lexical.np && !lexicalization_of(st->c, st->fw, &st->lexical)) {
+        lp_vec_free(&pairs);
+        return;
+    }
+    const Lexicalization *lx = &st->lexical;
+    if (lx->np <= 0 || lx->lang < 0 || lx->lang >= lx->np) { lp_vec_free(&pairs); return; }
+
+    lp_idmap *wmap = lp_idmap_sized(sizeof(double));
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i]) continue;
+        double f = occ_info_fraction(st, i);
+        double w = f * f;
+        bool fresh = false;
+        double *wp = lp_idmap_get(wmap, &st->occ[i], &fresh);
+        if (fresh || w > *wp) *wp = w;
+        if (st->has_occ_lower[i]) {
+            double *lp = lp_idmap_get(wmap, &st->occ_lower[i], &fresh);
+            if (fresh || w > *lp) *lp = w;
+        }
+    }
+    int nk = (int)lp_idmap_count(wmap);
+    if (!nk || !require_probes(st, 1)) { lp_idmap_free(wmap); lp_vec_free(&pairs); return; }
+
+    Args args = {0};
+    int16_t claim = LP_KIND_CLAIM;
+    arg_ids(&args, lp_idmap_keys(wmap), (size_t)nk);
+    arg_null(&args);
+    arg_i16_array(&args, &claim, 1);
+    arg_ids(&args, NULL, 0);
+    arg_i16(&args, 1);
+    arg_ids(&args, &lx->sense, 1);
+    arg_i64(&args, 0);
+    arg_null(&args);
+    PGresult *rows = call_st(st, LP_SQL_CLAIMS_EACH_FULL, &args);
+    args_free(&args);
+    if (!rows) { lp_idmap_free(wmap); lp_vec_free(&pairs); return; }
+    int count = PQntuples(rows);
+    lp_id *senses = count > 0 ? lp_alloc((size_t)count * sizeof *senses) : NULL;
+    int *origins = count > 0 ? lp_alloc((size_t)count * sizeof *origins) : NULL;
+    int used = 0;
+    for (int i = 0; i < count; i++) {
+        int64_t ord = col_i64(rows, i, 0);
+        lp_path path = col_path(rows, i, 2);
+        if (ord < 1 || ord > nk || !path.n) continue;
+        origins[used] = (int)ord - 1;
+        senses[used++] = lp_path_id(path, path.n - 1);
+    }
+    PQclear(rows);
+    if (used > 0) reader_prefetch_direct(st->rd, senses, (size_t)used);
+
+    typedef struct { double score; } LangScore;
+    lp_idmap *lscores = lp_idmap_sized(sizeof(LangScore));
+    lp_strmap *seen_wl = lp_strmap_sized(1);
+    for (int i = 0; i < used; i++) {
+        lp_id lang;
+        if (!reader_field(st->rd, &senses[i], (size_t)lx->np, (size_t)lx->lang, &lang)) continue;
+        uint8_t wlkey[20];
+        memcpy(wlkey, &origins[i], 4);
+        memcpy(wlkey + 4, lang.b, 16);
+        bool fresh_wl = false;
+        lp_strmap_put(seen_wl, wlkey, sizeof wlkey, &fresh_wl);
+        if (!fresh_wl) continue;
+        double w = *(const double *)lp_idmap_at(wmap, (size_t)origins[i]);
+        bool fresh_l = false;
+        LangScore *ls = lp_idmap_get(lscores, &lang, &fresh_l);
+        if (fresh_l) ls->score = 0.0;
+        ls->score += w;
+    }
+    lp_strmap_free(seen_wl);
+    lp_free(origins);
+    lp_free(senses);
+    lp_idmap_free(wmap);
+
+    double best = 0.0;
+    for (size_t i = 0; i < lp_idmap_count(lscores); i++) {
+        double sc = ((const LangScore *)lp_idmap_at(lscores, i))->score;
+        if (sc > best) best = sc;
+    }
+    Ids langs = {0};
+    if (best > 0.0) {
+        for (size_t i = 0; i < lp_idmap_count(lscores); i++) {
+            double sc = ((const LangScore *)lp_idmap_at(lscores, i))->score;
+            if (sc >= best - 1e-9) lp_push(&langs, *lp_idmap_key(lscores, i));
+        }
+    }
+    lp_idmap_free(lscores);
+
+    if (langs.n > 0 && lx->neq > 0) {
+        int base_nl = (int)langs.n;
+        EndpointRows aliases = read_equivalences(st, langs.v, base_nl);
+        Ids eq_pts = {0};
+        for (int k = 0; k < lx->neq; k++) {
+            for (int r = 0; r < aliases.n; r++) {
+                int s_ = aliases.rows[r].src;
+                lp_path path = endpoint_path(aliases.rows + r);
+                if (!lp_path_middle_any(path, lx->eq + k, 1)) continue;
+                path_into(&eq_pts, path);
+                int o = lp_tuple_other(eq_pts.v, eq_pts.n, &langs.v[s_]);
+                if (o < 0) continue;
+                int dup = 0;
+                for (size_t y = 0; y < langs.n && !dup; y++) dup = lp_id_eq(&langs.v[y], &eq_pts.v[o]);
+                if (!dup) lp_push(&langs, eq_pts.v[o]);
+            }
+        }
+        lp_vec_free(&eq_pts);
+        release_endpoint_rows(&aliases);
+    }
+
+    if (langs.n > 0) {
+        lp_idmap *matched = lp_idmap_new();
+        for (size_t i = 0; i < pairs.n; i++) {
+            for (size_t y = 0; y < langs.n; y++) {
+                if (lp_id_eq(&pairs.v[i].lang, &langs.v[y])) {
+                    lp_idmap_put(matched, &pairs.v[i].witness, NULL);
+                    break;
+                }
+            }
+        }
+        size_t nm = lp_idmap_count(matched);
+        if (nm > 0) {
+            st->lang_witnesses = lp_alloc(nm * sizeof *st->lang_witnesses);
+            memcpy(st->lang_witnesses, lp_idmap_keys(matched), nm * sizeof *st->lang_witnesses);
+            st->nlang_witnesses = (int)nm;
+        }
+        lp_idmap_free(matched);
+    }
+    lp_vec_free(&langs);
+    lp_vec_free(&pairs);
+}
 
 static void init_content_positions(State *st){
     for (int i = 0; i < st->nocc; i++) {
@@ -874,16 +1100,69 @@ void resolve_roles(State *st){
      * immediately fetches every [word, UPOS] claim in scope with its standing,
      * and lp_program_roles_fallback resolves them without a separate round trip. */
     if (!st->witness_scoped && nrcands > 0 && st->pg && require_probes(st,1)) {
+        resolve_lang_witnesses(st);
+        const lp_id *rscope = NULL; int nrscope = 0, is_rscoped = 0;
+        lp_morph_scope(st, &rscope, &nrscope, &is_rscoped);
         lp_rating *crats = malloc(sizeof(lp_rating) * (size_t)nrcands);
         uint8_t *chas = malloc((size_t)nrcands);
-        standings_of_ids(st->pg, cids, nrcands,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, crats, NULL, chas);
+        standings_of_ids(st->pg, cids, nrcands, rscope, nrscope, is_rscoped, crats, NULL, chas);
         st->trips++; st->work.db_probes++;
+        uint64_t *lang_upos_mask = (is_rscoped && upos_bank) ? lp_zalloc((size_t)st->nocc * sizeof *lang_upos_mask) : NULL;
+        uint8_t *occ_has_lang = is_rscoped ? lp_zalloc((size_t)st->nocc) : NULL;
         for (int k = 0; k < nrcands; k++) {
             if (!chas[k]) continue;
             st->work.rows_scanned++;
             consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &crats[k]);
+            if (is_rscoped && crats[k].rating > LP_GLICKO_RATING) {
+                occ_has_lang[rcands[k].occ] = 1;
+                if (upos_bank) {
+                    int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[rcands[k].role_idx]);
+                    if (slot >= 0) lp_mask_put(&lang_upos_mask[rcands[k].occ], upos_bank, (uint32_t)slot);
+                }
+            }
         }
+        if (is_rscoped && upos_bank) {
+            /* Replace only the UPOS bank bits of st->occ_mask[i] with the
+             * language-scoped positive UPOS set so foreign treebanks cannot
+             * leak spurious POS bits (e.g. VERB on English "the"). */
+            lp_mask upos_field = lp_mask_field(upos_bank);
+            for (int i = 0; i < st->nocc; i++) {
+                if (!occ_has_lang[i]) continue;
+                lp_mask_clear(&st->occ_mask[i], upos_bank);
+                st->occ_mask[i] |= (lang_upos_mask[i] & upos_field);
+                st->has_occ_mask[i] = 1;
+            }
+        }
+        /* For any occurrence absent from the prompt language's treebanks (e.g.
+         * rare proper nouns / loanwords), fall back strictly for that occurrence
+         * to unscoped global standings so valid UPOS tags are never dropped. */
+        if (is_rscoped && require_probes(st, 1)) {
+            int nfb = 0;
+            for (int k = 0; k < nrcands; k++) if (!occ_has_lang[rcands[k].occ]) nfb++;
+            if (nfb > 0) {
+                lp_id *fb_ids = lp_alloc((size_t)nfb * sizeof *fb_ids);
+                int *fb_map = lp_alloc((size_t)nfb * sizeof *fb_map);
+                int fi = 0;
+                for (int k = 0; k < nrcands; k++) {
+                    if (occ_has_lang[rcands[k].occ]) continue;
+                    fb_ids[fi] = cids[k];
+                    fb_map[fi++] = k;
+                }
+                lp_rating *fbr = malloc(sizeof(lp_rating) * (size_t)nfb);
+                uint8_t *fbh = malloc((size_t)nfb);
+                standings_of_ids(st->pg, fb_ids, nfb, NULL, 0, 0, fbr, NULL, fbh);
+                st->trips++; st->work.db_probes++;
+                for (int j = 0; j < nfb; j++) {
+                    if (!fbh[j]) continue;
+                    st->work.rows_scanned++;
+                    int k = fb_map[j];
+                    consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &fbr[j]);
+                }
+                free(fbr); free(fbh); lp_free(fb_map); lp_free(fb_ids);
+            }
+        }
+        lp_free(lang_upos_mask);
+        lp_free(occ_has_lang);
         free(crats); free(chas);
     }
     lp_free(cids);
@@ -986,6 +1265,7 @@ void state_free(State *st){
     lp_idmap_free(st->internal_heads);
     free(st->salience_rows);
     free(st->owned_witness_scope);
+    lp_free(st->lang_witnesses);
     lp_spectral_field_free(&st->spectral);
     for (size_t i=0; i<st->context_maps.n; i++) lp_idmap_free(st->context_maps.v[i]);
     lp_vec_free(&st->context_maps);

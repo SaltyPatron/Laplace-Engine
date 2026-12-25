@@ -334,7 +334,7 @@ static uint8_t *read_recipe_input(const Recipe *recipe, const char *path, size_t
     if (!close_recipe_reader(&reader) || !b) { free(b); return NULL; }
     return b;
 }
-/* A witness's name, with {dir} as the directory the file is in. */
+/* A witness's name, with {dir}, {name}, {prefix SEP}, or {first ATTR}. */
 static void named_for(const char *name, const char *path, const uint8_t *src, size_t n, char *out, size_t cap){
     const char *fa = strstr(name, "{first ");
     if (fa) {                                                              /* what the file first writes as NAME="..." */
@@ -343,14 +343,7 @@ static void named_for(const char *name, const char *path, const uint8_t *src, si
         uint8_t val[400]; size_t vl = 0; if (q && (size_t)(q - v - kl) < 200) vl = xml_unescape(v + kl, (size_t)(q - v - kl), val);
         snprintf(out, cap, "%.*s%.*s%s", (int)(fa - name), name, (int)vl, (const char *)val, fe ? fe + 1 : ""); return;
     }
-    const char *nm = strstr(name, "{name}");
-    if (nm) {                                                              /* the file's own name, without what follows its last dot */
-        const char *b = strrchr(path, '/'); b = b ? b + 1 : path; const char *d = strrchr(b, '.'); size_t l = d && d > b ? (size_t)(d - b) : strlen(b);
-        snprintf(out, cap, "%.*s%.*s%s", (int)(nm - name), name, (int)l, b, nm + 6); return;
-    }
-    const char *at = strstr(name, "{dir}"); if (!at) { snprintf(out, cap, "%s", name); return; }
-    const char *e = strrchr(path, '/'), *s = e; while (s && s > path && s[-1] != '/') s--;
-    snprintf(out, cap, "%.*s%.*s%s", (int)(at - name), name, e ? (int)(e - s) : 0, e ? s : "", at + 5);
+    source_named_for(name, path, out, cap);
 }
 /* A file read for the highway: what its recipe says of its types (laplace highway). */
 void highway_file(Ctx *c, File *f, Hw *hw){
@@ -377,13 +370,19 @@ int recipe_record_streamable(const Recipe *recipe){
 static int recipe_accepts_stream(const Recipe *recipe){
     return recipe && !recipe->input_frame.width && recipe->curated && (recipe->native ? recipe->native->input != NULL : say_input_compiled(recipe));
 }
+static int is_path_only_template(const char *tpl){
+    if (!tpl) return 1;
+    const char *p = strchr(tpl, '{');
+    if (!p) return 1;
+    return !strncmp(p, "{dir}", 5) || !strncmp(p, "{name}", 6) || !strncmp(p, "{prefix ", 8);
+}
 static void decompose_input(Ctx *c, File *f){
     const Recipe *r = f->recipe;
-    const char *witness_tpl = r ? (f->source ? source_called(f->source) : r->witness[0] ? r->witness : r->name) : NULL;
+    const char *witness_tpl = r ? (f->source ? (f->source->witness[0] ? f->source->witness : source_called(f->source)) : r->witness[0] ? r->witness : r->name) : NULL;
     const char *lineage_tpl = r ? (f->source ? f->source->lineage : r->lineage) : NULL;
     if (recipe_accepts_stream(r) && witness_tpl && !strstr(witness_tpl, "{first ") && (!lineage_tpl || !strstr(lineage_tpl, "{first "))) {
-        if (recipe_record_streamable(r) && (strchr(witness_tpl, '{') || (lineage_tpl && strchr(lineage_tpl, '{')))) {
-            file_read_failed(f,"streaming records require declared source and lineage without witness templates"); return;
+        if (recipe_record_streamable(r) && (!is_path_only_template(witness_tpl) || (lineage_tpl && strchr(lineage_tpl, '{')))) {
+            file_read_failed(f,"streaming records require declared source and lineage without content witness templates"); return;
         }
         RecipeInput reader;
         f->bytes=0;

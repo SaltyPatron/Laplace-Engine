@@ -813,6 +813,8 @@ int cmd_ingest(int argc, char **argv){
     printf("    %llu presence calls, %llu cached roots, %llu handed-off windows, %.3f s before join, %.3f s waiting\n",
         (unsigned long long)st.presence_calls,(unsigned long long)st.cached,(unsigned long long)st.queued_windows,st.t_overlap,st.t_wait);
     fflush(stdout);
+    SourceGroup *witness_groups = NULL;
+    size_t nwitness_groups = 0;
     { const Source *one = NULL; int many = 0; Ref trunk;                    /* one source, every file of it recorded: its trunk, last of all */
       for (int i = 0; i < nfiles; i++) { if (files[i].skipped) continue; if (!files[i].source) { many = 1; break; } if (!one) one = files[i].source; else if (one != files[i].source) many = 1; }
       /* The witness is the source's trunk (Semantics: Attestations, Witnesses): its trust and lineage are the source's,
@@ -826,16 +828,41 @@ int cmd_ingest(int argc, char **argv){
         if (un) printf("  %'llu claims could be put in no record: their provenance is lost\n", (unsigned long long)un); }
       fold_free(fold); fold = NULL;
       if (one && !many && !mism && !of) { table_reset(); table_size(64u << 20);   /* the last batch is written: an empty table for the trunk alone */
-          if (source_trunk(one, files, nfiles, &trunk)) { File sf; memset(&sf, 0, sizeof sf); sf.path = one->name; sf.source = one; sf.trunk = trunk; sf.file = trunk; sf.has_file = 1;
+          int trunk_rc = source_has_witness_template(one)
+              ? source_group_trunks(one, files, nfiles, &witness_groups, &nwitness_groups, &trunk)
+              : source_trunk(one, files, nfiles, &trunk);
+          if (trunk_rc < 0) { free(witness_groups); progress_end("failed", NULL, "source witness grouping failed"); return 1; }
+          if (trunk_rc > 0) {
+              File sf; memset(&sf, 0, sizeof sf); sf.path = one->name; sf.trunk = trunk; sf.file = trunk; sf.has_file = 1;
+              sf.trust = trust;
+              if (!nwitness_groups) sf.source = one;
               /* Source lineage belongs to the declaration even when all
                * file structures already exist. Stage its entity too. */
               if (one->lineage[0]) {
                   sf.lineage=text_ref(CTX[0],(const uint8_t *)one->lineage,strlen(one->lineage));
                   sf.has_lineage=1;
               }
+              Fold *meta_fold = NULL;
+              if (nwitness_groups > 0) {
+                  for (size_t g = 0; g < nwitness_groups; g++) {
+                      if (!witness_groups[g].has_lang) continue;
+                      Event ev = { .claim = witness_groups[g].lang_claim.id, .witnessed = witness_groups[g].lang_claim.id,
+                                   .score = 1.0f, .kind = EV_CLAIM, .run = 1 };
+                      ev_push(&sf.ev, &ev);
+                  }
+                  if (sf.ev.n > 0) {
+                      meta_fold = fold_new();
+                      fold_events(meta_fold, &sf, 1);
+                  }
+              }
               progress_phase("source-trunk", &trunk.id);
-              LoadStats ss = { 0 }; double ts = now(); if (load(conninfo, threads, &sf, 1, &ss)) { progress_end("failed", &trunk.id, "source trunk load failed"); return 1; }
+              LoadStats ss = { 0 }; double ts = now();
+              int lrc = load(conninfo, threads, &sf, 1, &ss);
+              free(sf.ev.e);
+              if (meta_fold) fold_free(meta_fold);
+              if (lrc) { free(witness_groups); progress_end("failed", &trunk.id, "source trunk load failed"); return 1; }
               printf("  %-44s %8.2f s   %s%s\n", "the source's trunk", now() - ts, source_called(one), ss.ent_rows ? "" : ": already recorded");
+              if (nwitness_groups > 0) printf("  %-44s %zu independent group witnesses\n", "witness groups", nwitness_groups);
               st.ent_rows += ss.ent_rows; st.phy_rows += ss.phy_rows;fflush(stdout); 
               { char hx[33]; id_text(&trunk.id, hx); printf("  %-44s %s\n", "its ID, the witness", hx); }
               witness_trunk = trunk.id; witness_trust = trust; has_witness_trunk = 1; witness_supersedes = one->supersede;
@@ -844,9 +871,15 @@ int cmd_ingest(int argc, char **argv){
           table_reset(); }
       else if (do_load > 0 && nev) printf("  no source's trunk (%s): what these files say is held by their trunks, and no witness holds them\n", of ? "a part of a source" : many ? "files of several sources, or of none" : "a file did not recompose"); }
     if (do_load > 0 && !mism) {
-        LoadWitness *roots = calloc((size_t)nfiles + 1, sizeof *roots); size_t nr = 0;
-        if (has_witness_trunk) roots[nr++] = (LoadWitness){.id=witness_trunk, .lineage=witness_lineage,
-            .trust=witness_trust, .has_lineage=has_witness_lineage};
+        LoadWitness *roots = calloc(nwitness_groups + (size_t)nfiles + 2, sizeof *roots); size_t nr = 0;
+        if (has_witness_trunk) {
+            roots[nr++] = (LoadWitness){.id=witness_trunk, .lineage=witness_lineage,
+                .trust=witness_trust, .has_lineage=has_witness_lineage};
+            for (size_t g = 0; g < nwitness_groups; g++) {
+                roots[nr++] = (LoadWitness){.id=witness_groups[g].trunk.id, .lineage=witness_lineage,
+                    .trust=witness_trust, .has_lineage=has_witness_lineage};
+            }
+        }
         else if (!of) {
             lp_idmap *seen = lp_idmap_new();
             for (int i=0; i<nfiles; i++) {
@@ -858,6 +891,7 @@ int cmd_ingest(int argc, char **argv){
             }
             lp_idmap_free(seen);
         }
+        free(witness_groups); witness_groups = NULL; nwitness_groups = 0;
         double publication_started=now(), gin_before=st.t_index;
         progress_phase("source-publication", has_witness_trunk ? &witness_trunk : NULL);
         /* Completed input windows already sent their testimony. There are
