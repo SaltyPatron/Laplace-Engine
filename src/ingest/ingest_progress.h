@@ -27,10 +27,23 @@ static struct {
     double started_at;
     LoadStats *stats;
     const char *source;
+    const char *run_kind;
     char generation[sizeof("4294967295/4294967295/4294967295")];
     char run_id[64];
+    char parent_run_id[64];
+    char trace_id[128];
     char host[128];
     long pid;
+    uint64_t records_done;
+    uint64_t compositions_total;
+    uint64_t compositions_reused;
+    int64_t decompose_ms;
+    int64_t verify_ms;
+    int64_t dedup_ms;
+    int64_t copy_ms;
+    int64_t publish_ms;
+    int64_t gin_ms;
+    int has_phases;
 } ingest_progress;
 
 /* A supervising application renders the structured stream. Carriage-return
@@ -92,7 +105,7 @@ static void progress_make_uuid(char out[37]) {
         b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
 }
 
-static void progress_write(const char *event, File *file, const lp_id *source_id, const char *error) {
+static void progress_write_msg(const char *event, File *file, const lp_id *source_id, const char *error, const char *message) {
     if (!ingest_progress.out && !ingest_progress.journal) return;
     lp_buf frame = {0}; lp_buf *out = &frame;
     char ts[32];
@@ -102,27 +115,47 @@ static void progress_write(const char *event, File *file, const lp_id *source_id
     lp_buf_cstr(out, "{\"event\":"); lp_json_cstr(out, event);
     lp_buf_cstr(out, ",\"ts\":"); lp_json_cstr(out, ts);
     lp_buf_cstr(out, ",\"run_id\":"); lp_json_cstr(out, ingest_progress.run_id);
+    if (*ingest_progress.parent_run_id) { lp_buf_cstr(out, ",\"parent_run_id\":"); lp_json_cstr(out, ingest_progress.parent_run_id); }
+    if (*ingest_progress.trace_id) { lp_buf_cstr(out, ",\"trace_id\":"); lp_json_cstr(out, ingest_progress.trace_id); }
+    if (ingest_progress.run_kind) { lp_buf_cstr(out, ",\"run_kind\":"); lp_json_cstr(out, ingest_progress.run_kind); }
     lp_buf_fmt(out, ",\"pid\":%ld,\"host\":", ingest_progress.pid); lp_json_cstr(out, ingest_progress.host);
     if (ingest_progress.source) { lp_buf_cstr(out, ",\"source\":"); lp_json_cstr(out, ingest_progress.source); }
     if (!strcmp(event, "inventory")) {
         if (*ingest_progress.generation) {
-            lp_buf_cstr(out, ",\"scope\":\"recipe\",\"substrate_generation\":");
+            lp_buf_cstr(out, ",\"scope\":"); lp_json_cstr(out, ingest_progress.run_kind ? ingest_progress.run_kind : "recipe");
+            lp_buf_cstr(out, ",\"substrate_generation\":");
             lp_json_cstr(out, ingest_progress.generation);
         } else lp_buf_cstr(out, ",\"scope\":\"input\"");
     }
-    lp_buf_fmt(out, ",\"files_total\":%d,\"files_done\":%d,\"bytes_done\":%llu,\"bytes_total\":%llu,\"elapsed_ms\":%llu,\"entities\":%llu,\"physicalities\":%llu",
+    uint64_t rec_sum = ingest_progress.records_done;
+    if (ingest_progress.files) {
+        uint64_t cur_recs = 0;
+        for (int i = 0; i < ingest_progress.nfiles; i++)
+            if (!ingest_progress.files[i].skipped) cur_recs += ingest_progress.files[i].records;
+        if (cur_recs > rec_sum) rec_sum = cur_recs;
+    }
+    lp_buf_fmt(out, ",\"files_total\":%d,\"files_done\":%d,\"bytes_done\":%llu,\"bytes_total\":%llu,\"elapsed_ms\":%llu,\"entities\":%llu,\"physicalities\":%llu,\"records_done\":%llu",
         ingest_progress.total, ingest_progress.done,
         (unsigned long long)ingest_progress.bytes,
         (unsigned long long)ingest_progress.bytes_total,
         (unsigned long long)elapsed_ms,
         (unsigned long long)ingest_progress.stats->ent_rows,
-        (unsigned long long)ingest_progress.stats->phy_rows);
-    lp_buf_fmt(out, ",\"presence_rounds\":%llu,\"presence_calls\":%llu,\"presence_ids\":%llu,\"cached_roots\":%llu,\"staged_observations\":%llu",
+        (unsigned long long)ingest_progress.stats->phy_rows,
+        (unsigned long long)rec_sum);
+    lp_buf_fmt(out, ",\"presence_rounds\":%llu,\"presence_calls\":%llu,\"presence_ids\":%llu,\"cached_roots\":%llu,\"staged_observations\":%llu,\"compositions_total\":%llu,\"compositions_reused\":%llu",
         (unsigned long long)ingest_progress.stats->rounds,
         (unsigned long long)ingest_progress.stats->presence_calls,
         (unsigned long long)ingest_progress.stats->checked,
         (unsigned long long)ingest_progress.stats->cached,
-        (unsigned long long)ingest_progress.stats->staged);
+        (unsigned long long)ingest_progress.stats->staged,
+        (unsigned long long)ingest_progress.compositions_total,
+        (unsigned long long)ingest_progress.compositions_reused);
+    if (ingest_progress.has_phases) {
+        lp_buf_fmt(out, ",\"decompose_ms\":%lld,\"verify_ms\":%lld,\"dedup_ms\":%lld,\"copy_ms\":%lld,\"publish_ms\":%lld,\"gin_ms\":%lld",
+            (long long)ingest_progress.decompose_ms, (long long)ingest_progress.verify_ms,
+            (long long)ingest_progress.dedup_ms, (long long)ingest_progress.copy_ms,
+            (long long)ingest_progress.publish_ms, (long long)ingest_progress.gin_ms);
+    }
     lp_buf_fmt(out, ",\"attestations\":%llu,\"attestations_measured\":%s",
         (unsigned long long)ingest_progress.stats->attestations,
         ingest_progress.stats->attestations_measured ? "true" : "false");
@@ -135,6 +168,9 @@ static void progress_write(const char *event, File *file, const lp_id *source_id
     }
     if (source_id) { char id[33]; id_text(source_id, id);
         lp_buf_cstr(out, ",\"source_id\":"); lp_json_cstr(out, id); }
+    if (message && *message) {
+        lp_buf_cstr(out, ",\"message\":"); lp_json_cstr(out, message);
+    }
     if (error && *error) {
         lp_buf_cstr(out, ",\"error\":"); lp_json_cstr(out, error);
     }
@@ -170,26 +206,54 @@ static void progress_write(const char *event, File *file, const lp_id *source_id
     lp_buf_free(&frame);
 }
 
+static void progress_write(const char *event, File *file, const lp_id *source_id, const char *error) {
+    progress_write_msg(event, file, source_id, error, NULL);
+}
+
+static void progress_set_phases(uint64_t comp_total, uint64_t comp_reused,
+                                double t_dec, double t_rec, double t_dedup,
+                                double t_copy, double t_publish, double t_gin) {
+    ingest_progress.compositions_total = comp_total;
+    ingest_progress.compositions_reused = comp_reused;
+    ingest_progress.decompose_ms = t_dec > 0.0 ? (int64_t)(t_dec * 1000.0) : 0;
+    ingest_progress.verify_ms    = t_rec > 0.0 ? (int64_t)(t_rec * 1000.0) : 0;
+    ingest_progress.dedup_ms     = t_dedup > 0.0 ? (int64_t)(t_dedup * 1000.0) : 0;
+    ingest_progress.copy_ms      = t_copy > 0.0 ? (int64_t)(t_copy * 1000.0) : 0;
+    ingest_progress.publish_ms   = t_publish > 0.0 ? (int64_t)(t_publish * 1000.0) : 0;
+    ingest_progress.gin_ms       = t_gin > 0.0 ? (int64_t)(t_gin * 1000.0) : 0;
+    ingest_progress.has_phases   = 1;
+}
+
 static const char *ingest_cli_run_id = NULL;
 static const char *ingest_cli_progress_path = NULL;
-static void ingest_progress_set_cli(const char *run_id, const char *progress_path) {
+static int ingest_cli_no_journal = 0;
+static void ingest_progress_set_cli(const char *run_id, const char *progress_path, int no_journal) {
     ingest_cli_run_id = (run_id && *run_id) ? run_id : NULL;
     ingest_cli_progress_path = (progress_path && *progress_path) ? progress_path : NULL;
+    ingest_cli_no_journal = no_journal ? 1 : 0;
 }
 
 static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64_t *sizes, int do_load,
-                         PGconn **batch_pg, const char *conninfo) {
+                         PGconn **batch_pg, const char *conninfo, int is_overridden_db) {
     memset(&ingest_progress, 0, sizeof ingest_progress);
     const char *path = ingest_cli_progress_path ? ingest_cli_progress_path : getenv("LAPLACE_INGEST_PROGRESS_PATH");
     const Source *source = NULL;
+    const Source *runtime_src = NULL;
+    int all_same_src = 1;
     for (int i = 0; i < nfiles; ++i) {
         if (files[i].skipped) continue;
-        if (!files[i].source || files[i].source->runtime || (source && files[i].source != source)) {
+        if (!files[i].source) { all_same_src = 0; source = NULL; runtime_src = NULL; break; }
+        if (files[i].source->runtime) {
+            if (runtime_src && files[i].source != runtime_src) { all_same_src = 0; runtime_src = NULL; break; }
+            runtime_src = files[i].source;
             source = NULL;
-            break;
+        } else {
+            if (source && files[i].source != source) { all_same_src = 0; source = NULL; break; }
+            source = files[i].source;
+            runtime_src = NULL;
         }
-        source = files[i].source;
     }
+    (void)all_same_src;
     ingest_progress.started_at = now();
     ingest_progress.files = files;
     ingest_progress.nfiles = nfiles;
@@ -247,11 +311,12 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
     if (unknown) ingest_progress.bytes_total = 0;
     if (disk_unknown) ingest_progress.disk_total = 0;
 
-    /* A direct input has no recipe-source identity. Never turn its path or
-     * prompt into a source label. An explicit progress pipe is still usable. */
-    if (!source && (!path || !*path)) return 0;
-    if (source) ingest_progress.source = source->name;
-    if (source && do_load > 0) {
+    const char *kind = source ? "recipe" : runtime_src ? "witness" : "direct";
+    const char *label = source ? source->name : runtime_src ? runtime_src->witness : "direct";
+    if (!source && (!path || !*path) && (do_load <= 0 || ingest_cli_no_journal)) return 0;
+    ingest_progress.run_kind = kind;
+    ingest_progress.source = label;
+    if (do_load > 0) {
         char err[512] = "";
         PGconn *pg = ingest_pg_ensure(batch_pg, conninfo);
         PGresult *r = db_call_try(pg, LP_SQL_INGEST_GENERATION, NULL, err, sizeof err);
@@ -272,6 +337,13 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
         snprintf(ingest_progress.run_id, sizeof ingest_progress.run_id, "%s", env_run);
     else
         progress_make_uuid(ingest_progress.run_id);
+
+    const char *env_parent = getenv("LAPLACE_INGEST_PARENT_RUN_ID");
+    if (env_parent && *env_parent && strlen(env_parent) < sizeof ingest_progress.parent_run_id)
+        snprintf(ingest_progress.parent_run_id, sizeof ingest_progress.parent_run_id, "%s", env_parent);
+    const char *env_trace = getenv("LAPLACE_INGEST_TRACE_ID");
+    if (env_trace && *env_trace && strlen(env_trace) < sizeof ingest_progress.trace_id)
+        snprintf(ingest_progress.trace_id, sizeof ingest_progress.trace_id, "%s", env_trace);
 
     ingest_progress.pid = (long)getpid();
 #ifdef _WIN32
@@ -301,17 +373,12 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
             memset(&ingest_progress, 0, sizeof ingest_progress);
             return 1;
         }
-    } else if (do_load > 0) {
-        const char *app = os_config_var("LAPLACE_INGEST_APP_DATABASE");
-        if (!app || !*app) app = os_config_var("LAPLACE_APP_DBNAME");
-        if (!app || !*app) {
-            fprintf(stderr, "ingest: no application journal database configured for this operator; no receipt will be recorded\n");
-            fflush(stderr);
-            return 0;
-        }
+    } else if (do_load > 0 && !ingest_cli_no_journal) {
         char err[512] = "";
-        ingest_progress.journal = db_connect_admin(conninfo, app, NULL, 0, err, sizeof err);
+        int configured = 0;
+        ingest_progress.journal = db_connect_journal(conninfo, is_overridden_db, &configured, err, sizeof err);
         if (!ingest_progress.journal) {
+            if (!configured) return 0;
             fprintf(stderr, "ingest: cannot connect to app journal: %s\n", err);
             free(ingest_progress.state); free(ingest_progress.reported); free(ingest_progress.file_sizes);
             free(ingest_progress.disk_sizes); free(ingest_progress.is_gz);
@@ -457,6 +524,20 @@ static void progress_log_window(uint64_t window_no) {
             elapsed_buf, eta_buf);
     }
     fflush(stderr);
+    if (ingest_progress.journal) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "window %llu%s | source %.1f MB (%d/%d files) | committed %llu entities, %llu staged claims | elapsed %s, est remaining %s",
+            (unsigned long long)window_no, file_part,
+            (double)ingest_progress.bytes / 1e6,
+            ingest_progress.done, ingest_progress.total,
+            (unsigned long long)ingest_progress.stats->ent_rows,
+            (unsigned long long)ingest_progress.stats->staged,
+            elapsed_buf, eta_buf);
+        #pragma omp critical(ingest_progress_write)
+        {
+            progress_write_msg("window", NULL, NULL, NULL, msg);
+        }
+    }
 }
 
 /* Count each byte once, even if a deferred file emits more than one frame

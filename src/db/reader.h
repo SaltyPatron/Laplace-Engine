@@ -26,6 +26,7 @@ PGconn *db_read(const char *conninfo);               /* db_connect for a read: o
 PGconn *db_try(const char *conninfo);                /* a connection, or NULL when there is none to be had: for what can do without */
 PGconn *db_try_err(const char *conninfo, char *err, size_t err_cap);
 PGconn *db_connect_admin(const char *conninfo, const char *admin_db, char *dbname_out, size_t dbname_cap, char *err, size_t err_cap);
+PGconn *db_connect_journal(const char *substrate_conninfo, int is_overridden_db, int *configured_out, char *err, size_t err_cap);
 
 /* ---- the database, as the engine speaks to it (pg.c): a statement's parameters, its columns read back, COPY */
 void   id_text(const lp_id *id, char out[33]);                        /* 32 hexadecimal digits */

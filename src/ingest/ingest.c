@@ -238,9 +238,10 @@ const char *ingest_database(void){ return ingesting ? ingesting : laplace_db(); 
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
     int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, list_categories = 0;
-    int foundation = 0, allow_opt_in = 0;
+    int foundation = 0, allow_opt_in = 0, cli_no_journal = 0;
     int cli_trunks = 0, cli_one = 0; long long cli_batch_mb = 0;
     const char *cli_run_id = NULL, *cli_progress = NULL, *category = NULL;
+    const char *default_conninfo = conninfo;
     const char *of = NULL; extern int load_whole;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-t", .kind = 's', .at = &t0p }, { .flag = "-r", .kind = 's', .at = &rdir }, { .flag = "-j", .kind = 'i', .at = &threads },
         { .flag = "-s", .kind = 's', .at = &of },                                                       /* the files named are this source's: a part of it at a time */
@@ -259,10 +260,11 @@ int cmd_ingest(int argc, char **argv){
         { .flag = "--batch-mb", .kind = 'l', .at = &cli_batch_mb },
         { .flag = "--trunks", .kind = 'b', .at = &cli_trunks },
         { .flag = "--one", .kind = 'b', .at = &cli_one },
+        { .flag = "--no-journal", .kind = 'b', .at = &cli_no_journal },
         { .flag = "--run-id", .kind = 's', .at = &cli_run_id },
         { .flag = "--progress", .kind = 's', .at = &cli_progress },
         { 0 } });
-    ingest_progress_set_cli(cli_run_id, cli_progress);
+    ingest_progress_set_cli(cli_run_id, cli_progress, cli_no_journal);
     cli_trunks_flag = cli_trunks;
     ingesting = conninfo;
     if (catalog || list || list_categories) {
@@ -483,7 +485,7 @@ int cmd_ingest(int argc, char **argv){
     uint64_t *size = calloc((size_t)nfiles, 8);
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
     #define CLOSE_BATCH_PG() do { finish_window(&window); if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
-    if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo)) { CLOSE_BATCH_PG(); return 1; }
+    if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo, conninfo != default_conninfo)) { CLOSE_BATCH_PG(); return 1; }
     if(do_load){load_budget(working_bytes);load_begin(conninfo,threads);chess_cache_database(conninfo);math_cache_database(conninfo,db_recorded);}   /* what of the chess/math perf-caches it holds: asked once, when first wanted */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
     /* What was read of a file is kept for its content; a file read to its end gets its trunk. */
@@ -797,6 +799,9 @@ int cmd_ingest(int argc, char **argv){
         fprintf(stderr,"%s; source and observation windows were not published\n", errmsg);
         fold_free(fold); progress_end("failed",NULL,errmsg); return 1;
     }
+    uint64_t comp_total_final = table_total(), comp_reused_final = table_hits();
+    double pub_total_s = st.t_publish;
+    progress_set_phases(comp_total_final, comp_reused_final, t_dec, t_rec, st.t_dedup, st.t_copy, pub_total_s, st.t_index);
     printf("\n== phases\n");
     printf("  %-44s %8.2f s   %8.1f MB/s\n", "decompose (all threads)", t_dec, bytes / 1e6 / (t_dec > 0 ? t_dec : 1));
     printf("  %-44s %8.2f s\n", "recompose and compare", t_rec);
@@ -898,6 +903,8 @@ int cmd_ingest(int argc, char **argv){
          * no unparsed stored files to recover at registration. */
         if (load_register(conninfo, threads, roots, nr, NULL, 0) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
+        pub_total_s += now() - publication_started;
+        progress_set_phases(comp_total_final, comp_reused_final, t_dec, t_rec, st.t_dedup, st.t_copy, pub_total_s, st.t_index);
         if(st.t_index > gin_before)printf("    %-42s %8.2f s   included in source publication\n", "GIN maintenance", st.t_index - gin_before);
         free(roots);
         if (has_witness_trunk && witness_supersedes) {

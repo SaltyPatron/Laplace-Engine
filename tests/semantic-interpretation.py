@@ -63,7 +63,7 @@ def main():
 <example name="second"><text>PersonX ducks.</text><propbank><arg type="ARG0">PersonX</arg><arg type="ARG1">PersonY</arg></propbank></example></roleset>
 </predicate></frameset>''', encoding='utf-8')
         env = dict(os.environ, LAPLACE_RECIPES=str(recipes), LAPLACE_DATA=str(root / 'data'),
-                   LAPLACE_WORK=str(root / 'work'), LAPLACE_INGEST_ONE='1')
+                   LAPLACE_WORK=str(root / 'work'), LAPLACE_INGEST_ONE='1', LAPLACE_INGEST_JOURNAL='off')
 
         def run(*arguments, expected=0, extra=None):
             result = subprocess.run([str(engine), *map(str, arguments)], env=dict(env, **(extra or {})),

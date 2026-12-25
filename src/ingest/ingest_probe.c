@@ -1,6 +1,10 @@
 #include "ingest_internal.h"
 #include "zip_input.h"
 #include <sys/statvfs.h>
+#include <time.h>
+#ifdef _WIN32
+#include <process.h>
+#endif
 /* ---- recomposition: an entity back to its bytes, from the node table and tier 0 */
 typedef struct { uint8_t *b; size_t n, cap; } Buf;
 static int expand(const lp_id *id, Buf *o){
@@ -373,17 +377,92 @@ static void after_recorded(PGconn **pg_slot, const char *conninfo, const char *t
     }
     free(names); free(of);
 }
+static void camp_upsert(PGconn *pg, const char *run_id, const char *label, const char *trace_id,
+                        const char *host, long pid, const char *status, const char *phase,
+                        int64_t done, int64_t total, int64_t elapsed_ms, const char *error) {
+    if (!pg || !run_id || !*run_id) return;
+    char pid_s[32], done_s[32], total_s[32], el_s[32], err[256] = "";
+    snprintf(pid_s, sizeof pid_s, "%ld", pid);
+    snprintf(done_s, sizeof done_s, "%lld", (long long)done);
+    snprintf(total_s, sizeof total_s, "%lld", (long long)total);
+    snprintf(el_s, sizeof el_s, "%lld", (long long)elapsed_ms);
+    Args a = {0};
+    arg_text(&a, run_id); arg_text(&a, label); arg_text(&a, trace_id ? trace_id : "");
+    arg_text(&a, host); arg_text(&a, pid_s); arg_text(&a, status); arg_text(&a, phase);
+    arg_text(&a, done_s); arg_text(&a, total_s); arg_text(&a, el_s); arg_text(&a, error ? error : "");
+    PGresult *r = db_call_try(pg, LP_SQL_INGEST_CAMPAIGN_UPSERT, &a, err, sizeof err);
+    args_free(&a);
+    PQclear(r);
+}
+static void camp_event(PGconn *pg, const char *run_id, const char *level, const char *phase,
+                       const char *kind, const char *source_name, const char *msg) {
+    if (!pg || !run_id || !*run_id) return;
+    char err[256] = "";
+    Args a = {0};
+    arg_text(&a, run_id); arg_text(&a, level); arg_text(&a, phase); arg_text(&a, kind);
+    arg_text(&a, source_name ? source_name : ""); arg_text(&a, msg); arg_text(&a, "");
+    PGresult *r = db_call_try(pg, LP_SQL_INGEST_EVENT_INSERT, &a, err, sizeof err);
+    args_free(&a);
+    PQclear(r);
+}
 int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int nrec, const int *want){
     char self[4096]; if (os_self_exe(self, sizeof self) < 0) { perror("os_self_exe"); return 1; }
     const char *work = os_config_var("LAPLACE_WORK");
     setlocale(LC_NUMERIC, "en_US.UTF-8");
-    const char *conninfo = laplace_db(), *t0p = NULL; int loads = 1, plans = 0, allow_opt_in = 0;
+    const char *conninfo = laplace_db(), *default_conninfo = conninfo, *t0p = NULL, *cat_label = NULL;
+    int loads = 1, plans = 0, allow_opt_in = 0, foundation = 0, no_journal = 0;
     for (int a = 1; a < argc; a++) {
         if (!strcmp(argv[a], "-d") && a + 1 < argc) conninfo = argv[a + 1];
         if (!strcmp(argv[a], "-t") && a + 1 < argc) t0p = argv[a + 1];
+        if (!strcmp(argv[a], "--category") && a + 1 < argc) cat_label = argv[a + 1];
+        if (!strcmp(argv[a], "--foundation")) foundation = 1;
+        if (!strcmp(argv[a], "--no-journal")) no_journal = 1;
         if (!strcmp(argv[a], "--no-load") || !strcmp(argv[a], "--plan") || !strcmp(argv[a], "--claims") || !strcmp(argv[a], "--claims-tsv")) loads = 0;
         if (!strcmp(argv[a], "--plan")) plans = 1;
         if (!strcmp(argv[a], "--allow-opt-in")) allow_opt_in = 1;
+    }
+    /* Campaign journal row in app.ingest_runs when loading multiple sources. */
+    PGconn *camp_pg = NULL;
+    char camp_id[64] = "", camp_label[128] = "ingest-batch", camp_host[128] = "", camp_trace[128] = "";
+    long camp_pid = (long)
+#ifdef _WIN32
+        _getpid();
+#else
+        getpid();
+#endif
+    if (foundation) snprintf(camp_label, sizeof camp_label, "foundation");
+    else if (cat_label && *cat_label) snprintf(camp_label, sizeof camp_label, "category:%s", cat_label);
+    if (loads && !no_journal) {
+        char jerr[512] = "";
+        int jconf = 0;
+        camp_pg = db_connect_journal(conninfo, conninfo != default_conninfo, &jconf, jerr, sizeof jerr);
+        if (!camp_pg && jconf) {
+            fprintf(stderr, "ingest campaign: cannot connect to app journal: %s\n", jerr);
+            return 1;
+        }
+        if (camp_pg) {
+            const char *er = getenv("LAPLACE_INGEST_RUN_ID");
+            if (er && *er && strlen(er) < sizeof camp_id) snprintf(camp_id, sizeof camp_id, "%s", er);
+            else {
+                uint64_t seed = (uint64_t)time(NULL) ^ ((uint64_t)camp_pid << 32) ^ (uint64_t)(now() * 1e9);
+                uint64_t hi = (seed * UINT64_C(0x9e3779b97f4a7c15)) ^ (seed >> 27);
+                uint64_t lo = ((seed + 1) * UINT64_C(0xbf58476d1ce4e5b9)) ^ (seed >> 31);
+                unsigned char b[16];
+                for (int bi = 0; bi < 8; bi++) { b[bi] = (unsigned char)(hi >> (56 - 8 * bi)); b[8 + bi] = (unsigned char)(lo >> (56 - 8 * bi)); }
+                b[6] = (unsigned char)((b[6] & 0x0F) | 0x40); b[8] = (unsigned char)((b[8] & 0x3F) | 0x80);
+                snprintf(camp_id, sizeof camp_id, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                    b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+            }
+            const char *et = getenv("LAPLACE_INGEST_TRACE_ID");
+            if (et && *et) snprintf(camp_trace, sizeof camp_trace, "%s", et);
+#ifdef _WIN32
+            const char *hn = getenv("COMPUTERNAME");
+            snprintf(camp_host, sizeof camp_host, "%s", (hn && *hn) ? hn : "local");
+#else
+            if (gethostname(camp_host, sizeof camp_host - 1) != 0 || !camp_host[0]) snprintf(camp_host, sizeof camp_host, "local");
+            camp_host[sizeof camp_host - 1] = 0;
+#endif
+        }
     }
     /* What a source takes is not its bytes times a ratio: content is recorded once, so what an earlier source measured
      * (bytes the database grew over bytes its files hold, room.tsv) falls as what is recorded covers more of what is read.
@@ -414,6 +493,33 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
       for (int i = 0; i < nsrc; i++) if (need[i] && src[i].unset[0]) { fprintf(stderr, "source %s: its root names $%s, which the environment does not set (Laplace-Operations laplace.env)\n", src[i].name, src[i].unset); unset++; }
       if (unset) { if (probe_pg) PQfinish(probe_pg); free(recorded); free(need); return 2; } }
     int *wentin = calloc((size_t)nsrc, sizeof(int));                       /* 1: it went in in this run, or has nothing to go in */
+    int camp_total = 0, camp_done = 0;
+    for (int i = 0; i < nsrc; i++) if (!want || want[i]) camp_total++;
+    if (camp_pg) {
+        PGconn *sub = ingest_pg_try(&probe_pg, conninfo);
+        if (sub) {
+            char gerr[256] = "";
+            PGresult *gr = db_call_try(sub, LP_SQL_INGEST_GENERATION, NULL, gerr, sizeof gerr);
+            if (gr && PQntuples(gr) == 1 && !PQgetisnull(gr, 0, 0)) {
+                Args ga = {0}; arg_text(&ga, col_str(gr, 0, 0));
+                PGresult *sr = db_call_try(camp_pg, LP_SQL_INGEST_CAMPAIGN_GEN, &ga, gerr, sizeof gerr);
+                args_free(&ga); PQclear(sr);
+            }
+            PQclear(gr);
+        }
+        camp_upsert(camp_pg, camp_id, camp_label, camp_trace, camp_host, camp_pid,
+                    "running", "orchestrating", 0, camp_total, 0, NULL);
+        char start_msg[256];
+        snprintf(start_msg, sizeof start_msg, "Started %s campaign (%d candidate sources)", camp_label, camp_total);
+        camp_event(camp_pg, camp_id, "info", "orchestrating", "campaign-start", NULL, start_msg);
+#ifdef _WIN32
+        _putenv_s("LAPLACE_INGEST_PARENT_RUN_ID", camp_id);
+        _putenv_s("LAPLACE_INGEST_RUN_ID", "");
+#else
+        setenv("LAPLACE_INGEST_PARENT_RUN_ID", camp_id, 1);
+        unsetenv("LAPLACE_INGEST_RUN_ID");
+#endif
+    }
     const char *mode = plans ? "plan" : loads ? "load" : "inspect";
     const char *success = plans ? "planned" : loads ? "completed" : "inspected";
     printf("laplace ingest   %s   %s, in order\n\n", mode, want ? "the sources named" : "every source");
@@ -423,6 +529,8 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         if (want && !want[i]) continue;
         if (!want && src[i].opt_in && !allow_opt_in) {
             printf("%-4d %-38s %-10s %10s   opt-in source; name explicitly or pass --allow-opt-in\n", i + 1, src[i].name, "opt-in", "");
+            camp_event(camp_pg, camp_id, "info", "orchestrating", "source-skipped", src[i].name, "opt-in source skipped");
+            camp_done++;
             opt_in_skipped++;
             continue;
         }
@@ -432,21 +540,36 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
                                : "only what is in already comes after it: not read")
                 : "in already, its files not read";
             printf("%-4d %-38s %-10s %10s   %s\n", i + 1, src[i].name, "recorded", "", why);
+            camp_event(camp_pg, camp_id, "info", "orchestrating", "source-skipped", src[i].name, why);
+            camp_done++;
             wentin[i] = 1;
             continue;
         }
         { const char *b = NULL;                                             /* recipes/order: what it comes after went in first, in this run */
           for (int a = 0; a < src[i].nafter && !b; a++) for (int j = 0; j < i; j++) if (!strcmp(src[j].name, src[i].after[a]) && wentin[j] != 1) b = src[j].name;
-          if (b) { printf("%-4d %-38s %-10s %10s   it comes after %s, which did not go in\n", i + 1, src[i].name, "not begun", "", b); short_of_order++; continue; } }
+          if (b) { printf("%-4d %-38s %-10s %10s   it comes after %s, which did not go in\n", i + 1, src[i].name, "not begun", "", b);
+                   camp_event(camp_pg, camp_id, "warning", "orchestrating", "source-skipped", src[i].name, "blocked by prerequisite");
+                   short_of_order++; continue; } }
         int mine = 0; for (int k = 0; k < nrec; k++) mine += rec[k].source == i; mine += src[i].nreads;
-        if (!mine) { printf("%-4d %-38s %-10s %10s   no recipe reads it yet\n", i + 1, src[i].name, "passed", ""); empty++; wentin[i] = 1; continue; }
-        if (!src[i].found[0]) { printf("%-4d %-38s %-10s %10s   it is at none of its roots%s%s\n", i + 1, src[i].name, src[i].held[0] ? "held" : "absent", "", src[i].held[0] ? ": " : "", src[i].held); if (src[i].held[0]) held++; else absent++; continue; }
+        if (!mine) { printf("%-4d %-38s %-10s %10s   no recipe reads it yet\n", i + 1, src[i].name, "passed", ""); empty++; camp_done++; wentin[i] = 1; continue; }
+        if (!src[i].found[0]) { printf("%-4d %-38s %-10s %10s   it is at none of its roots%s%s\n", i + 1, src[i].name, src[i].held[0] ? "held" : "absent", "", src[i].held[0] ? ": " : "", src[i].held);
+            camp_event(camp_pg, camp_id, "info", "orchestrating", "source-skipped", src[i].name, src[i].held[0] ? "held" : "absent on disk");
+            camp_done++;
+            if (src[i].held[0]) held++; else absent++; continue; }
         double bytes_in = (double)source_bytes(&src[i], rec, nrec), before = loads ? db_bytes(&probe_pg, conninfo) : -1;
-        if (bytes_in <= 0) { printf("%-4d %-38s %-10s %10s   its root holds no files%s%s\n", i + 1, src[i].name, src[i].held[0] ? "held" : "absent", "", src[i].held[0] ? ": " : "", src[i].held); if (src[i].held[0]) held++; else absent++; continue; }
+        if (bytes_in <= 0) { printf("%-4d %-38s %-10s %10s   its root holds no files%s%s\n", i + 1, src[i].name, src[i].held[0] ? "held" : "absent", "", src[i].held[0] ? ": " : "", src[i].held);
+            camp_event(camp_pg, camp_id, "info", "orchestrating", "source-skipped", src[i].name, "root holds no files");
+            camp_done++;
+            if (src[i].held[0]) held++; else absent++; continue; }
         if (loads) { double whole = 0, have = room_left(&probe_pg, conninfo, &whole);
             if (have >= 0 && have < whole / 10) { char why[128]; snprintf(why, sizeof why, "no room: %.0f GB is left of %.0f GB", have, whole);
-                printf("%-4d %-38s %-10s %10s   %s\n", i + 1, src[i].name, "not begun", "", why); short_of_room++; continue; } }
+                printf("%-4d %-38s %-10s %10s   %s\n", i + 1, src[i].name, "not begun", "", why);
+                camp_event(camp_pg, camp_id, "warning", "orchestrating", "source-skipped", src[i].name, why);
+                short_of_room++; continue; } }
         fprintf(stderr, "laplace ingest   %s   %s\n", mode, src[i].name); fflush(stderr);
+        camp_upsert(camp_pg, camp_id, camp_label, camp_trace, camp_host, camp_pid,
+                    "running", src[i].name, camp_done, camp_total, (int64_t)((now() - T) * 1000.0), NULL);
+        camp_event(camp_pg, camp_id, "info", "orchestrating", "source-queued", src[i].name, "starting source ingest");
         double t = now();
         int code;
         { char **av = malloc(sizeof(char *) * (size_t)(argc + 3)); int n = 0; av[n++] = self; av[n++] = "ingest";
@@ -456,14 +579,6 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
               av[n++] = argv[a];
           }
           av[n++] = (char *)src[i].name; av[n] = NULL;
-          /* When orchestrating multiple sources sequentially, only the first inherits an explicit LAPLACE_INGEST_RUN_ID. */
-          if (went > 0 && getenv("LAPLACE_INGEST_RUN_ID")) {
-#ifdef _WIN32
-              _putenv_s("LAPLACE_INGEST_RUN_ID", "");
-#else
-              unsetenv("LAPLACE_INGEST_RUN_ID");
-#endif
-          }
           code = os_run_logged(self, av, NULL, "LAPLACE_INGEST_ONE", "1"); free(av);
           if (code < 0) { fprintf(stderr, "%s: cannot start %s: %s\n", self, src[i].name, strerror(errno)); failed = 1; break; } }
         printf("%-4d %-38s %-10s %'10.1f\n", i + 1, src[i].name, code ? "FAILED" : success, now() - t);
@@ -471,8 +586,27 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         fflush(stdout);
         if (code) {
             failed = 1; fprintf(stderr, "%s: %s failed (exit %d)\n", src[i].name, mode, code);
-        } else { went++; wentin[i] = 1; }
+            camp_event(camp_pg, camp_id, "error", "orchestrating", "failed", src[i].name, "source ingest failed");
+        } else {
+            went++; camp_done++; wentin[i] = 1;
+            camp_event(camp_pg, camp_id, "info", "orchestrating", "complete", src[i].name, "source ingest completed");
+        }
+        camp_upsert(camp_pg, camp_id, camp_label, camp_trace, camp_host, camp_pid,
+                    "running", src[i].name, camp_done, camp_total, (int64_t)((now() - T) * 1000.0), NULL);
         if (!code && loads && before >= 0 && bytes_in > 0) { double after = db_bytes(&probe_pg, conninfo); if (after > before) room_keep(roomf, src[i].name, (after - before) / bytes_in); }     /* what it took, for the next run's check */
+    }
+    if (camp_pg) {
+        int camp_err = failed || short_of_order || short_of_room;
+        char summary[256];
+        snprintf(summary, sizeof summary, "%d sources %s, %d absent, %d held, %d opt-in skipped, %d blocked",
+                 went, success, absent, held, opt_in_skipped, short_of_order + short_of_room);
+        camp_event(camp_pg, camp_id, camp_err ? "error" : "info", "complete",
+                   camp_err ? "failed" : "complete", NULL, summary);
+        camp_upsert(camp_pg, camp_id, camp_label, camp_trace, camp_host, camp_pid,
+                    camp_err ? "failed" : "completed", camp_err ? "failed" : "complete",
+                    camp_done, camp_total, (int64_t)((now() - T) * 1000.0), camp_err ? summary : NULL);
+        PQfinish(camp_pg);
+        camp_pg = NULL;
     }
     if (probe_pg) { PQfinish(probe_pg); probe_pg = NULL; }
     printf("\n%d sources %s, %d absent, %d held, %d opt-in skipped, %d without a recipe, %d short of space, %d blocked by prerequisites%s   %'.1f s\n",

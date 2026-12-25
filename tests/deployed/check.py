@@ -157,7 +157,8 @@ class Fixture:
         self.witnesses = []            # witnesses named outside a source (laplace witness --as, said --as): forgotten by name
         self.trunks_recorded = set()
         self.env = dict(os.environ, LAPLACE_RECIPES=str(self.recipes), LAPLACE_WORK=str(self.work),
-                        LAPLACE_CONNINFO=connection(), LAPLACE_DATA=str(self.data))
+                        LAPLACE_CONNINFO=connection(), LAPLACE_DATA=str(self.data),
+                        LAPLACE_INGEST_JOURNAL='off')
         self.env.pop('LAPLACE_INGEST_ONE', None)
 
     def __enter__(self):

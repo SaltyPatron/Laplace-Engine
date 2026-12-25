@@ -185,3 +185,52 @@ PGconn *db_connect_admin(const char *conninfo, const char *admin_db, char *dbnam
     db_notices(pg);
     return pg;
 }
+
+static int conninfo_dbname_eq(const char *conninfo, const char *expected) {
+    if (!expected || !*expected) return 1;
+    char *perr = NULL;
+    PQconninfoOption *o = PQconninfoParse(conninfo ? conninfo : "", &perr);
+    if (!o) { if (perr) PQfreemem(perr); return 0; }
+    int eq = 0;
+    for (PQconninfoOption *x = o; x->keyword; x++) {
+        if (!strcmp(x->keyword, "dbname") && x->val) {
+            eq = !strcmp(x->val, expected);
+            break;
+        }
+    }
+    PQconninfoFree(o);
+    return eq;
+}
+
+PGconn *db_connect_journal(const char *substrate_conninfo, int is_overridden_db, int *configured_out, char *err, size_t err_cap) {
+    if (configured_out) *configured_out = 0;
+    if (err && err_cap) err[0] = '\0';
+    const char *mode = getenv("LAPLACE_INGEST_JOURNAL");
+    if (mode && (!strcmp(mode, "off") || !strcmp(mode, "0") || !strcmp(mode, "false")))
+        return NULL;
+    int require = (mode && !strcmp(mode, "require"));
+
+    const char *jconn = os_config_var("LAPLACE_JOURNAL_CONNINFO");
+    if (jconn && *jconn) {
+        if (configured_out) *configured_out = 1;
+        return db_try_err(jconn, err, err_cap);
+    }
+
+    const char *app = os_config_var("LAPLACE_INGEST_APP_DATABASE");
+    if (!app || !*app) app = os_config_var("LAPLACE_APP_DBNAME");
+    if (app && *app) {
+        const os_config_t *cfg = os_config();
+        if (is_overridden_db && !require && cfg->db_name[0] &&
+            !conninfo_dbname_eq(substrate_conninfo, cfg->db_name))
+            return NULL;
+        if (configured_out) *configured_out = 1;
+        return db_connect_admin(substrate_conninfo, app, NULL, 0, err, err_cap);
+    }
+
+    if (require) {
+        if (configured_out) *configured_out = 1;
+        if (err && err_cap)
+            snprintf(err, err_cap, "LAPLACE_INGEST_JOURNAL=require but neither LAPLACE_JOURNAL_CONNINFO nor LAPLACE_INGEST_APP_DATABASE is configured");
+    }
+    return NULL;
+}
