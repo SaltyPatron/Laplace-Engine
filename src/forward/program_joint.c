@@ -261,7 +261,13 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
     lp_id *missing=lp_alloc(na*sizeof *missing);
     for (int kind=0;kind<2;kind++){
         int n=0;
-        for (size_t j=0;j<na;j++){
+        /* anchors is already ordered by highest self-information first; for
+         * observation containers (kind==1), bound pairwise GIN intersections
+         * to the top 6 saturated anchors so long multi-sentence prompts don't
+         * compute O(k^2) common-word sentence pairs (e.g. 120 pairs -> 118K
+         * noise rows). Attested claim intersections (kind==0) stay unbounded. */
+        int obs_cap = (kind == 1 && !st->witness_scoped) ? 6 : (int)na;
+        for (size_t j=0;j<na && n<obs_cap;j++){
             const lp_id *key=lp_idmap_key(anchors,j);
             int64_t k=lp_idmap_find(probed,key);
             if (k<0 || hub[2*k+kind]) missing[n++]=*key;

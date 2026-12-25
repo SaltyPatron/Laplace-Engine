@@ -344,11 +344,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 if (vo >= 0 && vo < st->nocc) { occ = vo; is_case = 1; }
             }
             int defer_aux = 0;
-            if (!st->witness_scoped && q_n_anchors >= 1 && occ >= 0 && st->polarity[occ] >= 0) {
+            if (!st->witness_scoped && q_n_anchors >= 1 && occ >= 0) {
                 int64_t eff_df = is_case ? st->df[occ] : st->df_exact[occ];
                 if (!lp_is_anchor_occ(st, occ, q_mean_r)) {
                     if (eff_df > (int64_t)fw.fan) defer_aux = 1;
-                } else if (has_selective_anchor && eff_df > (int64_t)fw.fan * 2 && eff_df > min_anc_df * 4) {
+                } else if (st->polarity[occ] >= 0 && has_selective_anchor && eff_df > (int64_t)fw.fan * 2 && eff_df > min_anc_df * 4) {
                     /* Set-theoretic anchor hub deferral: when a strictly more
                      * selective anchor (df <= fw.fan) is probed exhaustively,
                      * every claim linking it to this mega-hub (e.g. a year

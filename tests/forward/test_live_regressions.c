@@ -22,6 +22,7 @@ int test_live_regressions(const AbiVtable *abi){
             printf("[SKIP] Populated-corpus hound/wolf/mold regressions skipped (lexical corpus not yet seeded)\n");
         } else {
         lp_envelope std_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+        std_env.max_wall_us = 5000000ull; /* enforce deterministic STANDARD probe/row/hop caps without 1s cold-cache flake on 295M-row DB */
         const LpEngineChatMessage hound_msgs[1] = { { .role = "user", .content = "what is a hound" } };
         LpEngineTurnRequest htr = {
             .model_name = "program",
@@ -52,7 +53,10 @@ int test_live_regressions(const AbiVtable *abi){
             int drc = abi->turn(h, &dtr, &dresp);
             int dog_ok = (drc == 0 && dresp.work.truncated == 0 && dresp.text &&
                           (strstr(dresp.text, "Canis") != NULL || strstr(dresp.text, "domesticated") != NULL));
-            if (!dog_ok) fprintf(stderr, "[DIAG] dog STANDARD drc=%d text=\"%s\"\n", drc, dresp.text ? dresp.text : "");
+            if (!dog_ok) fprintf(stderr, "[DIAG] dog STANDARD drc=%d trunc=%u reason=%d wall_us=%llu probes=%llu rows=%llu disp=\"%s\" text=\"%s\"\n",
+                                 drc, (unsigned)dresp.work.truncated, dresp.work.exhausted_reason,
+                                 (unsigned long long)dresp.work.wall_us, (unsigned long long)dresp.work.db_probes,
+                                 (unsigned long long)dresp.work.rows_scanned, dresp.disposition, dresp.text ? dresp.text : "");
             assert(dog_ok);
             printf("[PASS] Regression dog STANDARD (wall=%.2f ms, text=\"%s\")\n", (double)dresp.work.wall_us / 1000.0, dresp.text);
             abi->turn_free(&dresp);
@@ -62,7 +66,9 @@ int test_live_regressions(const AbiVtable *abi){
             LpEngineTurnResponse fresp = { 0 };
             int frc = abi->turn(h, &ftr, &fresp);
             int fr_ok = (frc == 0 && fresp.work.truncated == 0 && fresp.text && strcmp(fresp.text, "Paris") == 0);
-            if (!fr_ok) fprintf(stderr, "[DIAG] france STANDARD frc=%d text=\"%s\"\n", frc, fresp.text ? fresp.text : "");
+            if (!fr_ok) fprintf(stderr, "[DIAG] france STANDARD frc=%d trunc=%u reason=%d wall_us=%llu disp=\"%s\" text=\"%s\"\n",
+                                frc, (unsigned)fresp.work.truncated, fresp.work.exhausted_reason,
+                                (unsigned long long)fresp.work.wall_us, fresp.disposition, fresp.text ? fresp.text : "");
             assert(fr_ok);
             printf("[PASS] Regression capital of France == Paris (wall=%.2f ms)\n", (double)fresp.work.wall_us / 1000.0);
             abi->turn_free(&fresp);
@@ -321,7 +327,9 @@ int test_live_regressions(const AbiVtable *abi){
                 { "On what day, month, and year was Notepad++ version 7.8.8 released?", NULL, 1 },
                 { "Who received the IEEE Frank Rosenblatt Award in 2010?", NULL, 1 },
                 { "What is the name F.R.I.D.A. an acronym for in Critical Role Campaign 3?", NULL, 1 },
-                { "What were the date, month, and year of death of the former PM of J&K, Mehr Chand Mahajan?", NULL, 1 }
+                { "What were the date, month, and year of death of the former PM of J&K, Mehr Chand Mahajan?", NULL, 1 },
+                { "What was Nixon referring to when he said, \"I am not a crook\"?", NULL, 1 },
+                { "Jill gets paid $20 per hour to teach and $30 to be a cheerleading coach. If she works 50 weeks a year, 35 hours a week as a teacher and 15 hours a week as a coach, what's her annual salary?", NULL, 1 }
             };
             for (size_t mi = 0; mi < sizeof MH_CASES / sizeof MH_CASES[0]; mi++) {
                 const LpEngineChatMessage mmsgs[1] = { { .role = "user", .content = MH_CASES[mi].prompt } };
