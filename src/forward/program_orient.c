@@ -119,11 +119,27 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
     double goal_c[4] = { 0 };
     int has_goal = 0, goal_checked = 0;
     uint64_t anchor_masks[64];
+    uint64_t anchor_lf = 0, anchor_wf = 0;
     int n_anchor_masks = 0;
+    const lp_bank *lexfile_bk = hw ? lp_highway_bank(hw, "lexfile") : NULL;
+    const lp_bank *wnframe_bk = hw ? lp_highway_bank(hw, "wnframe") : NULL;
     for (int i = 0; i < st->nocc && n_anchor_masks < 64; i++) {
         if (st->composed[i] && bit_test(&req_mask, i) && st->has_occ_mask[i]) {
             uint64_t am = st->occ_mask[i] & ~UINT64_C(0xFF);
             if (am) anchor_masks[n_anchor_masks++] = am;
+        }
+    }
+    for (int i = 0; i < nc && n_anchor_masks < 64; i++) {
+        const Cell *cc = cell_find(fd, &centre[i]);
+        if (cc) {
+            anchor_lf |= cc->lexfile_bits;
+            anchor_wf |= cc->wnframe_bits;
+            if (cc->has_mask) {
+                uint64_t cm = cc->mask & ~UINT64_C(0xFF);
+                if (cm) anchor_masks[n_anchor_masks++] = cm;
+                if (lexfile_bk) { int lfs = lp_mask_get(cc->mask, lexfile_bk); if (lfs >= 0 && lfs < 64) anchor_lf |= (UINT64_C(1) << lfs); }
+                if (wnframe_bk) { int wfs = lp_mask_get(cc->mask, wnframe_bk); if (wfs >= 0 && wfs < 64) anchor_wf |= (UINT64_C(1) << wfs); }
+            }
         }
     }
 
@@ -165,14 +181,23 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
      * When no grounded solution has been found yet (!isfinite(best_bound)),
      * cap unreachable expansion at fw->hops lowest-cost waves so dead-end
      * queries never crawl unbounded components. */
+    int stall_rounds = 0;
+    int best_cov_seen = 0;
+    for (int z = 0; z < fd->n; z++) {
+        if (!fd->c[z].lateral_hop) {
+            int cv = bit_count_and(&fd->c[z].support, &req_mask);
+            if (cv > best_cov_seen) best_cov_seen = cv;
+        }
+    }
     size_t pop_cap = fw->breadth > 0 ? (size_t)fw->breadth : SIZE_MAX;
     while (!envelope_hit(st)) {
         double least_f = lp_frontier_least(fr);
         if (!isfinite(least_f) || least_f > best_bound) break;
-        if (!isfinite(best_bound) && rounds >= fw->hops) break;
+        if (!isfinite(best_bound) && (rounds >= fw->hops || rounds >= 3 || stall_rounds >= 1)) break;
         rounds++;
         wave.n=0;
-        while (wave.n < pop_cap && lp_frontier_least(fr) <= best_bound && (x=lp_frontier_next(fr)))
+        size_t wave_cap = (!isfinite(best_bound) && pop_cap > 16u) ? 16u : pop_cap;
+        while (wave.n < wave_cap && lp_frontier_least(fr) <= best_bound && (x=lp_frontier_next(fr)))
             lp_push(&wave,*x);
         if (!wave.n) break;
         int n=(int)wave.n,m=0;
@@ -192,7 +217,10 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             }
             /* This counts unexpanded frontier visits, not missing results.
              * The terminal itself remains eligible at the declared depth. */
-            if (batch[i].hops >= (uint32_t)fw->hops) {
+            uint32_t max_d = (uint32_t)fw->hops;
+            if (st->envelope && st->envelope->max_hops > 0 && st->envelope->max_hops < max_d)
+                max_d = st->envelope->max_hops;
+            if (batch[i].hops >= max_d) {
                 st->scan_depth_stops++;
                 continue;
             }
@@ -280,21 +308,36 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
         }
         double scan_start=now();
         EndpointRows rows={0};
-        if (fw->fan > 0 && !st->witness_scoped && st->pg && m > 0 && rounds > 1) {
+        if (fw->fan > 0 && !st->witness_scoped && st->pg && m > 0) {
             Ids uncached = {0};
             for (int e = 0; e < m; e++) {
-                if (!lp_idmap_lookup(df_cache, &ids[e])) lp_push(&uncached, ids[e]);
+                const Cell *ec = cell_find(fd, &ids[e]);
+                if (ec && ec->has_df) {
+                    bool fresh = false;
+                    int64_t *slot = lp_idmap_get(df_cache, &ids[e], &fresh);
+                    if (fresh) *slot = ec->cached_df;
+                } else if (!lp_idmap_lookup(df_cache, &ids[e])) {
+                    lp_push(&uncached, ids[e]);
+                }
             }
             if (uncached.n > 0 && require_probes(st, 1)) {
+                lp_mask *um = lp_zalloc(uncached.n * sizeof *um);
                 LpPostingStats *pst = lp_alloc(uncached.n * sizeof *pst);
-                posting_stats_of(st->pg, uncached.v, (int)uncached.n, NULL, NULL, pst);
+                posting_stats_of(st->pg, uncached.v, (int)uncached.n, um, NULL, pst);
                 st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)uncached.n;
                 for (size_t u = 0; u < uncached.n; u++) {
                     bool fresh = false;
                     int64_t *slot = lp_idmap_get(df_cache, &uncached.v[u], &fresh);
                     *slot = pst[u].df;
+                    Cell *uc = cell_find(fd, &uncached.v[u]);
+                    if (uc) {
+                        uc->mask = um[u]; uc->has_mask = 1;
+                        uc->cached_df = pst[u].df; uc->has_df = 1;
+                    }
+                    if (rounds == 1 && n_anchor_masks < 64 && (um[u] & ~UINT64_C(0xFF)))
+                        anchor_masks[n_anchor_masks++] = um[u] & ~UINT64_C(0xFF);
                 }
-                lp_free(pst);
+                lp_free(pst); lp_free(um);
             }
             lp_vec_free(&uncached);
 
@@ -436,6 +479,16 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                         }
                     }
                     if (any_has_bank && !any_matches) bank_cost = fw->lambda;
+                }
+                if (bank_cost == 0.0 && existing && !meets_other && !has_pred && !linked) {
+                    uint64_t tlf = existing->lexfile_bits;
+                    uint64_t twf = existing->wnframe_bits;
+                    if (existing->has_mask) {
+                        if (lexfile_bk) { int lfs = lp_mask_get(existing->mask, lexfile_bk); if (lfs >= 0 && lfs < 64) tlf |= (UINT64_C(1) << lfs); }
+                        if (wnframe_bk) { int wfs = lp_mask_get(existing->mask, wnframe_bk); if (wfs >= 0 && wfs < 64) twf |= (UINT64_C(1) << wfs); }
+                    }
+                    if (anchor_lf && tlf && !(anchor_lf & tlf)) bank_cost += fw->lambda * 0.5;
+                    if (anchor_wf && twf && !(anchor_wf & twf)) bank_cost += fw->lambda * 0.5;
                 }
             }
             double cost = at->cost + lp_cost(&rt, fw->k, fw->lambda) - log(sw) + spec_cost + ctx_cost + bank_cost;
@@ -599,6 +652,19 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                 cx->r = sp->r; cx->has_r = 1; cx->via = *from; cx->rel = sp->rel; cx->claim_id = sp->entity;
             }
             scan_update_bound(st, hw, &req_mask, need, multi_joint, anchor_best, &best_bound, cx, sp->g);
+        }
+        int wave_best_cov = best_cov_seen;
+        for (int z = 0; z < fd->n; z++) {
+            if (!fd->c[z].lateral_hop) {
+                int cv = bit_count_and(&fd->c[z].support, &req_mask);
+                if (cv > wave_best_cov) wave_best_cov = cv;
+            }
+        }
+        if (wave_best_cov > best_cov_seen || isfinite(best_bound)) {
+            best_cov_seen = wave_best_cov;
+            stall_rounds = 0;
+        } else {
+            stall_rounds++;
         }
         lp_free(angles); lp_free(pts); lp_free(has); lp_free(parents); lp_free(pushes);
     }

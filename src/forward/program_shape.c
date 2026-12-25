@@ -321,24 +321,69 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
 
     int knn_k = (fw->nearest > 0) ? fw->nearest : (fw->breadth > 0 ? fw->breadth / 2 : 16);
     if (knn_k < 4) knn_k = 4;
+    if (knn_k > 32) knn_k = 32;
     uint8_t pt[64];
     size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
     Args a = {0}; arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
-    PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
+    /* Single-anchor relaxation nominates form-nearest tier-1 words (case/accent/
+     * spelling variants on S^3/B^4); multi-anchor relaxation nominates tier-3+
+     * trajectories for ordered 4D Fréchet/DTW/EDR comparison. Plane 3 nominates
+     * only — Plane 4 attestations/consensus still govern every commitment. */
+    PGresult *q = call_st(st, nanc == 1 ? LP_SQL_SHAPE_NEAREST_WORDS : LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
     int nq = PQntuples(q);
     lp_id *gid = lp_alloc((size_t)(nq ? nq : 1) * sizeof *gid);
     int nk = 0;
     for (int r = 0; r < nq; r++) {
         lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
         if (lp_id_eq(&id, &st->prompt) || lp_tier0_codepoint(T0, &id) >= 0) continue;
+        if (nanc == 1 && lp_id_eq(&id, &anc[0])) continue;
         gid[nk++] = id;
     }
     PQclear(q); args_free(&a);
     if (nk <= 0 || !require_probes(st, 1)) { lp_free(gid); lp_free(anc); lp_free(occ_of); return 0; }
 
+    /* When relaxing a single uncovered word form (tier-1), rank nominated words
+     * by exact ordered 4D curve distance (Fréchet/DTW/EDR) over their character
+     * trajectories so anagrams ("dog" vs "god") separate geometrically before
+     * probing their Plane-4 attestations. */
+    if (nanc == 1 && nk > 1) {
+        int np_w = 0;
+        Hold *wp = paths_of(st->pg, gid, nk, &np_w);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)np_w;
+        int np_a = 0;
+        Hold *ap = require_probes(st, 1) ? paths_of(st->pg, &anc[0], 1, &np_a) : NULL;
+        if (ap) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)np_a; }
+        if (np_a > 0 && np_w > 0) {
+            size_t nav = lp_path_ids(ap[0].path, (size_t)ap[0].path_len, NULL, 0);
+            if (nav >= 2) {
+                lp_id *av = lp_alloc(nav * sizeof *av);
+                lp_path_ids(ap[0].path, (size_t)ap[0].path_len, av, nav);
+                Curve *wc = NULL;
+                int nwc = lp_program_shape_measured(st, av, (int)nav, NULL, wp, np_w, &wc);
+                if (nwc > 0) {
+                    int keep = nwc < 8 ? nwc : 8;
+                    nk = 0;
+                    for (int i = 0; i < keep; i++) {
+                        gid[nk++] = wc[i].id;
+                        if (distances) {
+                            bool fresh;
+                            double *d = lp_idmap_get(distances, &wc[i].id, &fresh);
+                            if (fresh || wc[i].d < *d) *d = wc[i].d;
+                        }
+                    }
+                    for (int i = 0; i < nwc; i++) free(wc[i].v);
+                    free(wc);
+                }
+                lp_free(av);
+            }
+        }
+        holds_free(ap, np_a);
+        holds_free(wp, np_w);
+    }
+
     int *hub = lp_zalloc((size_t)nk * 2 * sizeof *hub);
     int nh = 0;
-    Hold *h = holds_capped_scoped(st->pg, gid, nk, fw->fan, 0, 2,
+    Hold *h = holds_capped_scoped(st->pg, gid, nk, fw->fan, 0, nanc == 1 ? 1 : 2,
                                   st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
     int added = 0;
@@ -347,7 +392,7 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
         int *seq = lp_alloc((size_t)nk * sizeof *seq);
         int *pos = lp_alloc((size_t)nk * sizeof *pos);
         for (int i = 0; i < nk; i++) { seq[i] = i; pos[i] = occ_of[0]; }
-        couple_ingest_holds(st, fd, h, nh, hub, gid, seq, nk, pos, R_CONTAIN);
+        couple_ingest_holds(st, fd, h, nh, hub, gid, seq, nk, pos, nanc == 1 ? R_CLAIM : R_CONTAIN);
         lp_free(seq); lp_free(pos);
         added = fd->n - before;
         if (distances && nanc >= 2) {

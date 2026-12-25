@@ -55,7 +55,6 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_endpoints.c
     src/forward/program_walk.c
     src/forward/program_layer.c
-    src/forward/program_label_bridge.c
     src/forward/program_chain.c
     src/forward/program_spectral.c
     src/forward/program_activity.c

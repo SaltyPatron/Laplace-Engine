@@ -78,6 +78,17 @@ typedef struct {
     int evidence_predicate;
     lp_rating r;
     int has_r, hub, shared, segment, bridge, tier, lateral_hop, inlang, traj_votes;
+    /* Cached entity.mask (upos flags / claim enum) + lossless RAM bitsets of observed
+     * lexfile/wnframe claims and posting count for O(1) bank gating & hub filtering. */
+    uint64_t mask;
+    uint64_t lexfile_bits, wnframe_bits;
+    int64_t cached_df;
+    uint8_t has_mask, has_df;
+    /* Unified catalog/label origin metadata (firmware `label_predicate` [E, label|alias, [lang, surf]]). */
+    uint8_t label_origin;
+    Bits label_support;
+    double label_conf;
+    lp_id label_claim;
     /* How this cell was reached, independently of which standing wins. */
     enum { ROUTE_UNSET, ROUTE_PROPERTY, ROUTE_OPEN } onward;
     int layer;
@@ -175,7 +186,7 @@ typedef struct {
     lp_vec(ActivityProof *) activities;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
-    lp_idmap *predicate_ends; /* endpoints joined against complete prompt predicates during EXPAND */
+    lp_idmap *predicate_ends; /* endpoints joined against non-saturated prompt predicates during EXPAND */
     lp_vec(PredicateHit) predicate_hits;
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
@@ -958,6 +969,7 @@ void lp_program_couple_scope_args(Args *args, const State *st);
 int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result);
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
+int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw);
 void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
@@ -996,7 +1008,6 @@ void lp_layer_sort_cells(const State *st, const Field *fd, const Cell **sorted);
 lp_idmap *lp_layer_predicate_ends(State *,const lp_idmap *,const int *,const Hold *,int);
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *heads_out, const Bits *target_occ);
-int lp_program_label_bridge(State *st, Field *fd, const lp_highway *hw, const Bits *target_occ);
 void heads_say(State *st, lp_idmap *hm, const char *label);
 void walk_seed_holds(State *st, const lp_id *keys, int nk, const Hold *hh, int nh, const int *hub);
 void lp_program_walk(State *st, int from, int to);

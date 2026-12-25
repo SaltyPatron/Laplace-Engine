@@ -1,7 +1,9 @@
 /* Forward stage COUPLE: indexed container/claim coupling, 4D trajectory shape metrics, continuations, and context. */
 #include "program_internal.h"
+#include "program_endpoints.h"
 #include "program_joint.h"
 #include "laplace/geometry.h"
+#include <unicode/uchar.h>
 #include <omp.h>
 
 /* Each vertex contributes a set of occurrence positions, including repeated
@@ -855,4 +857,330 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
     lp_idmap_free(voted_paths);
     lp_idmap_free(vmap);
     lp_vec_free(&prn);
+}
+
+/* Unified catalog/label coupling inside COUPLE:
+ * Resolves open prompt anchors, multi-word spans, attested lateral base forms,
+ * 0-ms in-RAM tier0.highway frame-element role names (ili -> fnframe -> fnfe),
+ * and attested verbal activity relatives into language-tagged [lang, surface]
+ * tuples (local BLAKE3), pre-filters via entity PK, and ingests resolved catalog
+ * entities directly into the shared Field `fd` as first-class layer-0 cells.
+ * Zero hardcoded entity/property IDs, relation names, or English words. */
+typedef struct { lp_id surf; Bits sup; double qual; } LabelSurfCand;
+typedef struct { lp_id id, claim; Bits sup; lp_rating r; double conf, score; } LabelEntCand;
+
+static int cmp_label_ent(const void *a, const void *b){
+    const LabelEntCand *x = a, *y = b;
+    if (x->score != y->score) return x->score > y->score ? -1 : 1;
+    if (x->conf != y->conf) return x->conf > y->conf ? -1 : 1;
+    return memcmp(x->id.b, y->id.b, sizeof x->id.b);
+}
+
+static void push_label_surf(LabelSurfCand **arr, size_t *n, size_t *cap,
+                            lp_idmap *seen, const lp_id *surf, Bits sup, double qual){
+    if (!surf || !bit_any(&sup)) return;
+    bool fresh = false;
+    size_t idx = lp_idmap_put(seen, surf, &fresh);
+    if (!fresh) {
+        size_t at = *(size_t *)lp_idmap_at(seen, idx);
+        if (at < *n) {
+            int nc = bit_count_and(&sup, &sup), oc = bit_count_and(&(*arr)[at].sup, &(*arr)[at].sup);
+            if (nc > oc || (nc == oc && qual > (*arr)[at].qual)) {
+                (*arr)[at].sup = sup;
+                (*arr)[at].qual = qual;
+            }
+        }
+        return;
+    }
+    lp_reserve((void **)arr, cap, *n + 1, sizeof **arr);
+    *(size_t *)lp_idmap_at(seen, idx) = *n;
+    (*arr)[(*n)++] = (LabelSurfCand){ .surf = *surf, .sup = sup, .qual = qual };
+}
+
+static void push_label_ent(LabelEntCand **arr, size_t *n, size_t *cap,
+                           const lp_id *id, Bits sup, lp_rating r, double conf, double score, lp_id claim){
+    for (size_t i = 0; i < *n; i++) {
+        if (lp_id_eq(&(*arr)[i].id, id) && bit_equal(&(*arr)[i].sup, &sup)) {
+            if (score > (*arr)[i].score || (score == (*arr)[i].score && conf > (*arr)[i].conf)) {
+                (*arr)[i].r = r; (*arr)[i].conf = conf; (*arr)[i].score = score; (*arr)[i].claim = claim;
+            }
+            return;
+        }
+    }
+    lp_reserve((void **)arr, cap, *n + 1, sizeof **arr);
+    (*arr)[(*n)++] = (LabelEntCand){ .id = *id, .claim = claim, .sup = sup, .r = r, .conf = conf, .score = score };
+}
+
+static lp_id lower_text_id(lp_text *c, const char *s, size_t n){
+    if (!c || !s || !n || n >= 120) return (lp_id){{0}};
+    uint8_t low[256]; size_t nl = 0;
+    for (size_t p = 0; p < n; ) {
+        uint32_t cp = 0;
+        if (!lp_utf8_next((const uint8_t *)s, n, &p, &cp)) break;
+        if (nl + 4 >= sizeof low) break;
+        nl += lp_utf8_put((uint32_t)u_tolower((UChar32)cp), low + nl);
+    }
+    return nl ? lp_text_decompose(c, low, nl, NULL, NULL).id : (lp_id){{0}};
+}
+
+int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
+    if (!st || !st->pg || !st->fw || !fd || envelope_hit(st)) return 0;
+    const Firmware *fw = st->fw;
+    if (fw->nlabel_predicate <= 0 || st->nlang <= 0) return 0;
+
+    double mean_r = lp_mean_composed_role(st);
+    Bits anc = {0};
+    for (int i = 0; i < st->nocc; i++) {
+        if (st->composed[i] && bit_test(&st->open, i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st, i, mean_r))
+            bit_set(st->pool, &anc, i);
+    }
+    int n_anc = bit_count_and(&anc, &anc);
+    if (n_anc <= 0) return 0;
+
+    /* Zero extra probes on single-anchor or coordinated prompts whose anchors
+     * already resolved to WordNet/CILI lexical origins (e.g. "What is a dog?"). */
+    int coordinated = (n_anc >= 2) && lp_program_anchors_coordinated(st, hw);
+    if (n_anc == 1 || coordinated) {
+        Bits lex_cov = {0};
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *cx = &fd->c[z];
+            if (cx->lexical_conf > 0.0 && bit_count_and(&cx->lexical_support, &anc) > 0)
+                bit_union(st->pool, &lex_cov, &cx->lexical_support);
+        }
+        if (bit_count_and(&lex_cov, &anc) >= n_anc) return 0;
+    }
+
+    LabelSurfCand *surfs = NULL;
+    size_t nsurf = 0, surf_cap = 0;
+    lp_idmap *surf_seen = lp_idmap_sized(sizeof(size_t));
+
+    for (int i = 0; i < st->nocc; i++) {
+        if (!bit_test(&anc, i) || !st->composed[i] || st->polarity[i] < 0) continue;
+        Bits b = {0}; bit_set(st->pool, &b, i);
+        push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &st->occ[i], b, 1.0);
+        if (st->has_occ_lower[i])
+            push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &st->occ_lower[i], b, 0.95);
+    }
+    for (int s = 0; s < st->nspans; s++) {
+        if (st->spans[s].length < 2 || st->spans[s].length > 9) continue;
+        Bits sp = st->spans[s].support;
+        bit_intersect(st->pool, &sp, &anc);
+        int cnt = bit_count_and(&sp, &sp);
+        if (cnt >= 1)
+            push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &st->spans[s].id, sp, cnt >= 2 ? 1.15 : 0.90);
+    }
+
+    /* Pull 1-hop attested base forms in fd (e.g. wrote -> write) plus 0-ms
+     * in-RAM tier0.highway crosswalks from verbal CILI concepts -> FrameNet
+     * frames -> FrameNet frame-element role names (e.g. Text_creation -> Author). */
+    const lp_bank *upos_bank = hw ? lp_highway_bank(hw, "upos") : NULL;
+    const lp_tier0_record *verb_rec = (upos_bank && upos_bank->list)
+        ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB) : NULL;
+    const lp_list *fnfe_list = hw ? lp_highway_list(hw, "fnfe") : NULL;
+    typedef struct { lp_id id, rel; Bits sup; double conf; } LabelBase;
+    LabelBase *bases = NULL; size_t nbase = 0, base_cap = 0;
+    lp_idmap *base_seen = lp_idmap_new();
+
+    for (int z = 0; z < fd->n; z++) {
+        const Cell *x = &fd->c[z];
+        if (x->hub) continue;
+        /* In-RAM tier0.highway: verbal CILI concept -> fnframe -> fnfe role names (0 DB trips). */
+        if (hw && fnfe_list && x->lexical_conf > 0.0 && bit_count_and(&x->lexical_support, &anc) == 1) {
+            Bits xs = x->lexical_support;
+            bit_intersect(st->pool, &xs, &anc);
+            int is_verb_anc = 0;
+            for (int i = 0; i < st->nocc && !is_verb_anc; i++)
+                if (bit_test(&xs, i) && verb_rec && lp_id_eq(&st->role_read[i], &verb_rec->id)) is_verb_anc = 1;
+            int list; uint32_t slot;
+            if (is_verb_anc && lp_reading_of(hw, &x->id, &list, &slot)) {
+                const lp_edge *fe = NULL;
+                size_t nfe = lp_highway_edges(hw, hw->list[list].name, slot, "fnframe", &fe);
+                for (size_t k = 0; k < nfe && nsurf < 128u; k++) {
+                    const lp_edge *roles = NULL;
+                    size_t nr = lp_highway_edges(hw, "fnframe", fe[k].to, "fnfe", &roles);
+                    for (size_t r = 0; r < nr && nsurf < 128u; r++) {
+                        const char *const *parts = NULL;
+                        size_t np = lp_highway_identifier_parts(hw, fnfe_list, roles[r].to, &parts);
+                        if (np >= 2 && parts[np - 1] && *parts[np - 1]) {
+                            lp_id rid = lower_text_id(st->c, parts[np - 1], strlen(parts[np - 1]));
+                            if (!lp_id_eq(&rid, &(lp_id){{0}}))
+                                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &rid, xs, 0.72 * x->lexical_conf);
+                        }
+                    }
+                }
+            }
+        }
+        if (!x->has_r || x->segment || !lp_is_uax29_word_atom_id(&x->id)) continue;
+        if (hw && lp_highway_contains(hw, &x->id)) continue;
+        Bits xs = x->support;
+        bit_intersect(st->pool, &xs, &anc);
+        if (bit_count_and(&xs, &xs) != 1) continue;
+        double c = lp_confidence(&x->r, fw->k);
+        if (!(c > 0.0) || !is_lateral_hop_rel(st, &x->rel)) continue;
+        push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c);
+        int is_verb_anc = 0;
+        for (int i = 0; i < st->nocc && !is_verb_anc; i++)
+            if (bit_test(&xs, i) && verb_rec && lp_id_eq(&st->role_read[i], &verb_rec->id)) is_verb_anc = 1;
+        if (x->layer == 0 && is_verb_anc && nbase < 16u) {
+            bool fresh = false;
+            lp_idmap_put(base_seen, &x->id, &fresh);
+            if (fresh) {
+                lp_reserve((void **)&bases, &base_cap, nbase + 1, sizeof *bases);
+                bases[nbase++] = (LabelBase){ .id = x->id, .rel = x->rel, .sup = xs, .conf = c };
+            }
+        }
+    }
+    lp_idmap_free(base_seen);
+
+    if (nbase > 0 && n_anc >= 2 && require_probes(st, 1)) {
+        lp_id *bkeys = lp_alloc(nbase * sizeof *bkeys);
+        lp_idmap *rels = lp_idmap_new();
+        for (size_t i = 0; i < nbase; i++) { bkeys[i] = bases[i].id; lp_idmap_put(rels, &bases[i].rel, NULL); }
+        for (int a = 0; a < fw->nactivity; a++) lp_idmap_put(rels, &fw->id.activity[a], NULL);
+        EndpointRows rel_rows = read_filtered_endpoints(st, bkeys, (int)nbase,
+            lp_idmap_keys(rels), (int)lp_idmap_count(rels));
+        lp_idmap_free(rels); lp_free(bkeys);
+        Ids pts = {0};
+        for (int r = 0; r < rel_rows.n && nsurf < 128u; r++) {
+            int s = rel_rows.rows[r].src;
+            if (s < 0 || (size_t)s >= nbase || !rel_rows.rows[r].claim || !rel_rows.rows[r].stood) continue;
+            path_into(&pts, endpoint_path(&rel_rows.rows[r]));
+            if (pts.n != 3 || lp_tuple_other(pts.v, pts.n, &bases[s].id) != 0) continue;
+            if (!lp_is_uax29_word_atom_id(&pts.v[0]) || (hw && lp_highway_contains(hw, &pts.v[0]))) continue;
+            double ec = lp_confidence(&rel_rows.rows[r].r, fw->k);
+            if (ec > 0.0)
+                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &pts.v[0], bases[s].sup,
+                                0.70 * lp_cond_series(bases[s].conf, ec));
+        }
+        lp_vec_free(&pts);
+        release_endpoint_rows(&rel_rows);
+    }
+    lp_free(bases);
+    lp_idmap_free(surf_seen);
+
+    if (nsurf == 0 || envelope_hit(st)) { lp_free(surfs); return 0; }
+    if (nsurf > 128u) nsurf = 128u;
+
+    int nlang_use = st->nlang < 2 ? st->nlang : 2;
+    size_t nlbl = nsurf * (size_t)nlang_use;
+    lp_id *lbl_ids = lp_alloc(nlbl * sizeof *lbl_ids);
+    size_t *lbl_surf = lp_alloc(nlbl * sizeof *lbl_surf);
+    size_t li_at = 0;
+    for (size_t si = 0; si < nsurf; si++) {
+        for (int y = 0; y < nlang_use; y++) {
+            lp_id pair[2] = { st->lang[y], surfs[si].surf };
+            lp_id_compose(pair, 2, &lbl_ids[li_at]);
+            lbl_surf[li_at] = si;
+            li_at++;
+        }
+    }
+
+    size_t nlive = nlbl;
+    if (!st->witness_scoped && nlbl > 16u && require_probes(st, 1)) {
+        uint8_t *lbl_has = lp_zalloc(nlbl);
+        posting_stats_of(st->pg, lbl_ids, (int)nlbl, NULL, lbl_has, NULL);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nlbl;
+        nlive = 0;
+        for (size_t k = 0; k < nlbl; k++) {
+            if (lbl_has[k]) {
+                lbl_ids[nlive] = lbl_ids[k];
+                lbl_surf[nlive] = lbl_surf[k];
+                nlive++;
+            }
+        }
+        lp_free(lbl_has);
+    }
+
+    LabelEntCand *ents = NULL; size_t nent = 0, ent_cap = 0;
+    if (nlive > 0 && require_probes(st, 1)) {
+        EndpointRows lrows = read_filtered_endpoints(st, lbl_ids, (int)nlive,
+            fw->id.label_rel, fw->nlabel_predicate);
+        Ids pts = {0};
+        for (int r = 0; r < lrows.n; r++) {
+            int src = lrows.rows[r].src;
+            if (src < 0 || (size_t)src >= nlive || !lrows.rows[r].claim || !lrows.rows[r].stood) continue;
+            path_into(&pts, endpoint_path(&lrows.rows[r]));
+            if (pts.n != 3 || !lp_id_eq(&pts.v[2], &lbl_ids[src])) continue;
+            if (lp_id_eq(&pts.v[0], &st->prompt) || lp_id_eq(&pts.v[0], &st->handle)) continue;
+            double ec = lp_confidence(&lrows.rows[r].r, fw->k);
+            if (!(ec > 0.0)) continue;
+            int is_primary = lp_id_eq(&pts.v[1], &fw->id.label_rel[0]);
+            size_t si = lbl_surf[src];
+            double sc = ec * (is_primary ? 1.0 : 0.90) * surfs[si].qual;
+            push_label_ent(&ents, &nent, &ent_cap, &pts.v[0], surfs[si].sup, lrows.rows[r].r, ec, sc, lrows.rows[r].entity);
+        }
+        lp_vec_free(&pts);
+        release_endpoint_rows(&lrows);
+    }
+    lp_free(lbl_ids); lp_free(lbl_surf); lp_free(surfs);
+
+    if (nent == 0 || envelope_hit(st)) { lp_free(ents); return 0; }
+    lp_sort(ents, nent, sizeof *ents, cmp_label_ent);
+
+    /* Keep top-6 highest-standing catalog entities per distinct prompt support mask (cap 48). */
+    LabelEntCand *kept = lp_alloc(nent * sizeof *kept);
+    size_t nkept = 0;
+    for (size_t i = 0; i < nent && nkept < 48u; i++) {
+        int same_sup = 0;
+        for (size_t j = 0; j < nkept; j++)
+            if (bit_equal(&kept[j].sup, &ents[i].sup)) same_sup++;
+        if (same_sup < 6) kept[nkept++] = ents[i];
+    }
+    lp_free(ents);
+    if (nkept == 0) { lp_free(kept); return 0; }
+
+    /* Batch-fetch entity.mask and posting df (~1 ms PK lookup) so LAYER immediately
+     * separates selective catalog entities (df <= fan) from mega-hubs (df > fan). */
+    lp_idmap *emap = lp_idmap_new();
+    for (size_t i = 0; i < nkept; i++) lp_idmap_put(emap, &kept[i].id, NULL);
+    size_t nu = lp_idmap_count(emap);
+    lp_mask *emasks = lp_zalloc(nu * sizeof *emasks);
+    LpPostingStats *estats = lp_zalloc(nu * sizeof *estats);
+    int have_stats = 0;
+    if (!st->witness_scoped && nu > 0 && require_probes(st, 1)) {
+        posting_stats_of(st->pg, lp_idmap_keys(emap), (int)nu, emasks, NULL, estats);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nu;
+        have_stats = 1;
+    }
+
+    int added = 0;
+    for (size_t i = 0; i < nkept; i++) {
+        Cell *x = cell(fd, &kept[i].id);
+        int64_t ui = lp_idmap_find(emap, &kept[i].id);
+        if (have_stats && ui >= 0) {
+            x->mask = emasks[ui]; x->has_mask = 1;
+            x->cached_df = estats[ui].df; x->has_df = 1;
+        }
+        int new_cov = bit_count_and(&kept[i].sup, &anc);
+        int old_cov = x->label_origin ? bit_count_and(&x->label_support, &anc) : 0;
+        if (!x->label_origin || new_cov > old_cov ||
+            (new_cov == old_cov && kept[i].conf > x->label_conf)) {
+            x->label_origin = 1;
+            x->label_support = kept[i].sup;
+            x->label_conf = kept[i].conf;
+            x->label_claim = kept[i].claim;
+        } else if (x->label_origin && !bit_equal(&x->label_support, &kept[i].sup)) {
+            bit_union(st->pool, &x->label_support, &kept[i].sup);
+        }
+        x->bridge = 1;
+        x->layer = 0;
+        x->lateral_hop = 0;
+        x->onward = ROUTE_OPEN;
+        x->routes[R_CLAIM]++;
+        x->force = lp_cond_parallel(x->force, kept[i].score);
+        bit_union(st->pool, &x->support, &kept[i].sup);
+        bit_union(st->pool, &x->direct_support, &kept[i].sup);
+        if (!x->has_r || kept[i].conf > lp_confidence(&x->r, fw->k)) {
+            x->r = kept[i].r; x->has_r = 1; x->rel = fw->id.label_rel[0]; x->claim_id = kept[i].claim;
+        }
+        if (kept[i].conf > x->chain_conf) x->chain_conf = kept[i].conf;
+        added++;
+    }
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out, "[TIME] couple_labels anc=%d kept=%zu unique=%zu\n", n_anc, nkept, nu);
+
+    lp_free(emasks); lp_free(estats);
+    lp_idmap_free(emap);
+    lp_free(kept);
+    return added;
 }

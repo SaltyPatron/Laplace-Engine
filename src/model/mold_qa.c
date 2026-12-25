@@ -855,7 +855,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
     uint32_t fact_vocab_limit = max_vocab > 512u ? (max_vocab - 448u) : ((max_vocab * 3u) / 4u);
 
     /* 2a. Label-bridged catalog triples FIRST (Wikidata Q/P via firmware label_predicate, zero hardcoded Q/P IDs):
-     *   Wikidata labels are stored as [Q, label, [lang, surface]] (matching program_label_bridge.c).
+     *   Wikidata labels are stored as [Q, label, [lang, surface]] (matching unified COUPLE/LAYER label handling).
      *   Resolve [lang, S] <-label- Q (top-2 highest-df Qs per anchor for polysemy like gold/Mars)
      *   -P(outgoing dir=1)-> V -> unwrap [lang, label(P)] & [lang, label(V)] => (S, prop_word, V). */
     if (has_fw && fw->nlabel_predicate > 0) {

@@ -360,7 +360,9 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
                 if (!e->words[i].composed || is_boundary[i]) continue;
                 if (tag(e, i, LP_UPOS_SLOT_AUX) ||
                     (possible(e, i, LP_UPOS_SLOT_AUX) && !tag(e, i, LP_UPOS_SLOT_NOUN) &&
-                     !tag(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_ADP) && !tag(e, i, LP_UPOS_SLOT_DET))) {
+                     !tag(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_ADP) &&
+                     !tag(e, i, LP_UPOS_SLOT_DET) && !tag(e, i, LP_UPOS_SLOT_PRON) &&
+                     !tag(e, i, LP_UPOS_SLOT_ADV) && !tag(e, i, LP_UPOS_SLOT_VERB))) {
                     if (aux >= 0) { aux = -1; break; }
                     aux = i;
                 } else if (aux >= 0 && (tag(e, i, LP_UPOS_SLOT_ADP) || tag(e, i, LP_UPOS_SLOT_DET) ||

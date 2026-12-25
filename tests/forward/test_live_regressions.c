@@ -73,22 +73,21 @@ int test_live_regressions(const AbiVtable *abi){
             printf("[PASS] Regression capital of France == Paris (wall=%.2f ms)\n", (double)fresp.work.wall_us / 1000.0);
             abi->turn_free(&fresp);
 
-            /* UPOS tie-weight regression: equal-confidence NOUN/ADJ tie on "canine" must preserve
-             * conservative role weight rather than dropping the head noun below anchor weight and
-             * falsely committing to a 1-of-2 modifier gloss ("converted or adapted to domestic use"). */
+            /* UPOS tie-weight + CILI spec ∩ gloss convergence regression: equal-confidence
+             * NOUN/ADJ tie on "canine" preserves the head noun anchor and converges via
+             * spec(canine) ∩ gloss(domesticated) onto "dog" (never the 1-of-2 modifier gloss). */
             const LpEngineChatMessage can_msgs[1] = { { .role = "user", .content = "What is a domesticated canine?" } };
             LpEngineTurnRequest cantr = { .model_name = "program", .messages = can_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
             LpEngineTurnResponse canresp = { 0 };
             int canrc = abi->turn(h, &cantr, &canresp);
             int can_ok = (canrc == 0 && canresp.work.truncated == 0 &&
-                          (!canresp.text || strstr(canresp.text, "converted or adapted") == NULL) &&
-                          ((canresp.text_len == 0 && strstr(canresp.disposition, "abstained:") != NULL) ||
-                           (canresp.text && (strstr(canresp.text, "dog") != NULL || strstr(canresp.text, "Canis") != NULL))));
+                          canresp.text && strstr(canresp.text, "converted or adapted") == NULL &&
+                          (strstr(canresp.text, "dog") != NULL || strstr(canresp.text, "Canis") != NULL));
             if (!can_ok) fprintf(stderr, "[DIAG] domesticated canine canrc=%d disp=\"%s\" text=\"%s\"\n",
                                  canrc, canresp.disposition, canresp.text ? canresp.text : "");
             assert(can_ok);
-            printf("[PASS] Regression UPOS tie preserves compound anchor (domesticated canine -> disp=\"%s\", text=\"%s\", wall=%.2f ms)\n",
-                   canresp.disposition, canresp.text ? canresp.text : "", (double)canresp.work.wall_us / 1000.0);
+            printf("[PASS] Regression compound-anchor CILI spec∩gloss (domesticated canine -> \"%s\", wall=%.2f ms)\n",
+                   canresp.text ? canresp.text : "", (double)canresp.work.wall_us / 1000.0);
             abi->turn_free(&canresp);
 
             const LpEngineChatMessage fl_msgs[1] = { { .role = "user", .content = "What is a flightless bird?" } };
@@ -239,7 +238,8 @@ int test_live_regressions(const AbiVtable *abi){
             abi->turn_free(&resp);
         }
 
-        /* Generic label/alias catalog bridge regressions (Wikidata 1-hop + 2-hop conjunctive + adversarial control) */
+        /* Unified COUPLE/LAYER catalog convergence regressions (1-hop, 2-hop conjunctive,
+         * description∩entity convergence, and adversarial control) */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
             deep_env.max_wall_us = 10000000ull; /* enforce deterministic probe/row/hop caps without 2s cold-cache flake on 295M-row DB */
@@ -252,7 +252,8 @@ int test_live_regressions(const AbiVtable *abi){
                     { "What is the chemical symbol for gold?", "Au", 0 },
                     { "What is the official language of France?", "French", 0 },
                     { "What is the official language of the country whose capital is Paris?", "French", 0 },
-                    { "What is the official language of the planet whose capital is Paris?", NULL, 1 }
+                    { "What is the official language of the planet whose capital is Paris?", NULL, 1 },
+                    { "What is the women's college in Cambridge, Massachusetts?", "Radcliffe College", 0 }
                 };
                 for (size_t wi = 0; wi < sizeof WD_CASES / sizeof WD_CASES[0]; wi++) {
                     const LpEngineChatMessage wmsgs[1] = { { .role = "user", .content = WD_CASES[wi].prompt } };
@@ -268,13 +269,13 @@ int test_live_regressions(const AbiVtable *abi){
                               strstr(wresp.text, WD_CASES[wi].expect) != NULL);
                     }
                     if (!ok) {
-                        fprintf(stderr, "[DIAG] label_bridge[%zu] \"%s\" wrc=%d trunc=%u disp=\"%s\" text=\"%s\"\n",
+                        fprintf(stderr, "[DIAG] unified_layer[%zu] \"%s\" wrc=%d trunc=%u disp=\"%s\" text=\"%s\"\n",
                                 wi, WD_CASES[wi].prompt, wrc, (unsigned)wresp.work.truncated,
                                 wresp.disposition, wresp.text ? wresp.text : "");
                         fflush(stderr);
                     }
                     assert(ok);
-                    printf("[PASS] Regression label_bridge[%zu] \"%s\" -> \"%s\" (wall=%.2f ms)\n",
+                    printf("[PASS] Regression unified_layer[%zu] \"%s\" -> \"%s\" (wall=%.2f ms)\n",
                            wi, WD_CASES[wi].prompt, wresp.text ? wresp.text : "",
                            (double)wresp.work.wall_us / 1000.0);
                     abi->turn_free(&wresp);

@@ -203,6 +203,8 @@ void release_endpoint_rows(EndpointRows *rows){
     if (rows->owner) PQclear(rows->owner);
     if (rows->owner2) PQclear(rows->owner2);
     if (rows->owner3) PQclear(rows->owner3);
+    if (rows->owner4) PQclear(rows->owner4);
+    if (rows->owner5) PQclear(rows->owner5);
     lp_free(rows->rows);
     *rows=(EndpointRows){0};
 }

@@ -214,7 +214,10 @@ void lp_stage_route(PlanState *ps){
                         ps->early_count = follows(st, &ps->early_next, ps->early_first);
                         ps->early_checked = 1;
                     }
-                    if (!ps->early_count && !envelope_hit(st)) ps->need_scan = 0;
+                    /* Do NOT disable A* SCAN simply because the exact prompt sequence
+                     * never appeared verbatim in a stored trajectory (`early_count == 0`):
+                     * multi-hop relational/highway queries must still traverse rated claims
+                     * and tier0.highway crosswalks under SCAN's per-hop hub filter. */
                     if (ps->req->receipt_out && !envelope_hit(st))
                         fprintf(ps->req->receipt_out, "{\"event\":\"scan_plan\",\"claim_coverage_bound\":%d,\"required\":%d,\"successors\":%d,\"scan\":%s}\n",
                                 ps->scan_coverage, n_init_operands, ps->early_count, ps->need_scan ? "true" : "false");

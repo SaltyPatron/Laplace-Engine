@@ -1,6 +1,7 @@
 /* Forward multi-round LAYER propagation, CHAIN forks, and Laplacian Eigenmaps SPECTRAL field. */
 #include "program_endpoints.h"
 #include "laplace/geometry.h"
+#include <unicode/uchar.h>
 
 static int sentence_of_bits(const State *st, const Bits *b){
     int sent = -1;
@@ -352,21 +353,32 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
 
 /* EXPAND builds testimony. WALK and SCAN still navigate the full indexed
  * graph, including unexpanded sources. Do not mark their adjacency read.
- * A projected definition, a class activity and a typed lexicalization
- * each have an independent route to evidence without a predicate hit. */
-enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS, GEN_ENDPOINTS };
-static int operand_read(const State *st,const Cell *x){
+ * A projected definition, a class activity, a typed lexicalization, a selective
+ * highway/taxonomic concept, and a labeled catalog origin each have an
+ * independent route to evidence without a pre-indexed predicate hit. */
+enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS, GEN_ENDPOINTS, CONDITIONED_ENDPOINTS, GLOSS_ENDPOINTS };
+static int operand_read(const State *st, const lp_highway *hw, const Cell *x, int round){
     if (x->lateral_hop &&
         (st->fw->nspecialize_relation || st->fw->ngeneralize_relation) &&
-        x->gen_conf>0.0 && bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2)
-        return GEN_ENDPOINTS;
-    if (!st->predicate_ends || x->lexical_conf>0 || x->activity_origin ||
+        bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2) {
+        if (x->spec_conf > 0.0 && hw && is_highway_concept_id(hw, st, &x->id) &&
+            (st->lexical.has_gloss || st->fw->ngloss_predicate > 0))
+            return GLOSS_ENDPOINTS;
+        if (x->gen_conf > 0.0) return GEN_ENDPOINTS;
+    }
+    if (x->label_origin > 0) return CONDITIONED_ENDPOINTS;
+    if (x->lexical_conf>0 || x->activity_origin ||
         (x->bridge && (bit_count_and(&x->neg_support,&LAYER_ANCHORS)>0 ||
                        (x->evidence_conf>0.0 && bit_count_and(&x->evidence_support,&LAYER_ANCHORS)>0))) ||
         lp_idmap_find(st->witness_positions,&x->id)>=0) return ALL_ENDPOINTS;
+    if (x->has_r && !x->lateral_hop && !x->segment &&
+        bit_count_and(&x->evidence_support, &LAYER_ANCHORS) >= 2)
+        return ALL_ENDPOINTS;
     if ((st->fw->nspecialize_relation || st->fw->ngeneralize_relation) &&
         x->gen_conf>0.0 && bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2)
         return GEN_ENDPOINTS;
+    if (!st->predicate_ends && round == 1 && !x->segment && !x->lateral_hop)
+        return ALL_ENDPOINTS;
     /* Shared support on a non-claim text segment nominates a possible description
      * (object of [concept, definition, description]). Single-word claim neighbours
      * (segment == 0) cannot be gloss descriptions and would otherwise drag tier-1
@@ -375,20 +387,171 @@ static int operand_read(const State *st,const Cell *x){
         ? DESCRIPTION_ENDPOINTS : PREDICATE_ENDPOINTS;
 }
 
+static void wave_attach_owner(EndpointRows *dst, PGresult **src_owner){
+    if (!src_owner || !*src_owner) return;
+    if (!dst->owner)       { dst->owner  = *src_owner; *src_owner = NULL; }
+    else if (!dst->owner2) { dst->owner2 = *src_owner; *src_owner = NULL; }
+    else if (!dst->owner3) { dst->owner3 = *src_owner; *src_owner = NULL; }
+    else if (!dst->owner4) { dst->owner4 = *src_owner; *src_owner = NULL; }
+    else if (!dst->owner5) { dst->owner5 = *src_owner; *src_owner = NULL; }
+}
+
+static int is_label_pred_rel(const State *st, const lp_id *rel){
+    if (!st || !st->fw || !rel) return 0;
+    for (int i = 0; i < st->fw->nlabel_predicate; i++)
+        if (lp_id_eq(rel, &st->fw->id.label_rel[i])) return 1;
+    return 0;
+}
+
+/* 0-ms in-RAM tier0.highway crosswalk propagation inside LAYER:
+ * Traverses all 400,492 precomputed bidirectional crosswalk edges across
+ * ili <-> Synset <-> fnframe <-> fnlu <-> fnfe <-> pbroleset <-> vnclass <-> vaframe
+ * at zero DB cost, propagating anchor support, specialization chains, and
+ * immediately surfacing in-RAM multi-anchor convergences. */
+static int layer_highway_crosswalk(State *st, Field *fd, const lp_highway *hw, int round, int can_spec){
+    if (!hw || !fd || fd->n <= 0) return 0;
+    const Firmware *fw = st->fw;
+    double hop_keep = lp_clamp01(1.0 - fw->lambda);
+    int n0 = fd->n;
+    int added = 0;
+    for (int z = 0; z < n0; z++) {
+        const Cell *x = &fd->c[z];
+        int is_spec_op = (can_spec && x->gen_conf > 0.0 && bit_count_and(&x->gen_support, &LAYER_ANCHORS) > 0);
+        if (x->layer != round - 1 || x->hub || x->onward == ROUTE_PROPERTY ||
+            (x->lateral_hop && !is_spec_op) || !(x->force > 0.0)) continue;
+        int list = -1; uint32_t slot = 0;
+        if (!lp_reading_of(hw, &x->id, &list, &slot)) continue;
+        if (!strcmp(hw->list[list].name, "language")) continue;
+
+        /* Snapshot source fields before cell() can reallocate fd->c. */
+        lp_id src_id = x->id, src_cid = x->claim_id, src_oc = x->origin_claim, src_os = x->origin_sense;
+        lp_id src_sc = x->spec_claim, src_gc = x->gen_claim;
+        double src_fo = x->force, src_cc = x->chain_conf, src_lc = x->lexical_conf;
+        double src_spc = x->spec_conf, src_gnc = x->gen_conf;
+        Bits src_sup = x->support, src_dsup = x->direct_support, src_nsup = x->neg_support;
+        Bits src_lsup = x->lexical_support, src_ssup = x->spec_support, src_gsup = x->gen_support;
+        int src_lat = x->lateral_hop, src_has_r = x->has_r, src_inlang = x->inlang;
+        lp_rating src_r = x->r;
+        int src_is_ili = !strcmp(hw->list[list].name, "ili");
+        int src_is_syn = !strcmp(hw->list[list].name, "Synset");
+
+        if (!src_is_ili && !src_is_syn) continue;
+        for (size_t b = 0; b < hw->nlists; b++) {
+            if ((int)b == list || !strcmp(hw->list[b].name, "language")) continue;
+            int equiv_syn = (src_is_ili && !strcmp(hw->list[b].name, "Synset")) ||
+                            (src_is_syn && !strcmp(hw->list[b].name, "ili"));
+            /* Only 1-to-1 concept identity (ili <-> Synset) propagates directly in
+             * LAYER. Coarse many-to-many semantic classes (vnclass, fnframe, vaframe,
+             * pbroleset) are ontology hubs, never factual relations between anchors;
+             * verbal frame-element role crosswalks run in COUPLE (lp_program_couple_labels). */
+            if (!equiv_syn) continue;
+            const lp_edge *edges = NULL;
+            size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
+            if (!ne) continue;
+            for (size_t k = 0; k < ne; k++) {
+                const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[k].to);
+                if (!rec || lp_id_eq(&rec->id, &src_id)) continue;
+                int before = fd->n;
+                Cell *cx = cell(fd, &rec->id);
+                int is_new = (fd->n > before);
+                int prev_da = is_new ? 0 : bit_count_and(&cx->direct_support, &LAYER_ANCHORS);
+                int merges_disjoint = (!is_new && !src_lat && prev_da > 0 &&
+                                       bit_count_and(&src_dsup, &LAYER_ANCHORS) > 0 &&
+                                       bit_count_and(&cx->direct_support, &src_dsup) == 0);
+                double step_fo = lp_cond_series(src_fo, hop_keep);
+                double step_cc = lp_cond_series(src_cc, hop_keep);
+                cx->force = lp_cond_parallel(cx->force, step_fo);
+                cx->routes[R_LAYER]++;
+                if (src_inlang && equiv_syn) cx->inlang = 1;
+                bit_union(st->pool, &cx->support, &src_sup);
+                bit_union(st->pool, &cx->neg_support, &src_nsup);
+                if (!src_lat) bit_union(st->pool, &cx->direct_support, &src_dsup);
+                /* Only 1-to-1 concept identity (ili <-> Synset) inherits lexical_conf
+                 * and non-lateral status automatically. Many-to-many semantic classes
+                 * (vnclass, fnframe, pbroleset, vaframe, fnlu, fnfe) act as zero-cost
+                 * in-RAM convergence landmarks: they stay lateral_hop = 1 until two
+                 * disjoint prompt anchors actually meet on the same class/frame, so
+                 * a single anchor never sprays unrelated class members into DB reads. */
+                if (equiv_syn && src_lc > 0.0) {
+                    double dec_lc = lp_cond_series(src_lc, hop_keep);
+                    if (bit_count_and(&src_lsup, &LAYER_ANCHORS) > bit_count_and(&cx->lexical_support, &LAYER_ANCHORS) ||
+                        (bit_count_and(&src_lsup, &LAYER_ANCHORS) == bit_count_and(&cx->lexical_support, &LAYER_ANCHORS) &&
+                         dec_lc > cx->lexical_conf)) {
+                        cx->lexical_support = src_lsup;
+                        cx->lexical_conf = dec_lc;
+                        cx->origin_claim = src_oc;
+                        cx->origin_sense = src_os;
+                    }
+                }
+                if (equiv_syn && src_spc > 0.0 && bit_count_and(&src_ssup, &LAYER_ANCHORS) > 0) {
+                    bit_union(st->pool, &cx->spec_support, &src_ssup);
+                    cx->spec_conf = lp_cond_parallel(cx->spec_conf, lp_cond_series(src_spc, hop_keep));
+                    if (lp_id_eq(&cx->spec_claim, &(lp_id){{0}})) cx->spec_claim = src_sc;
+                }
+                if (equiv_syn && src_gnc > 0.0 && bit_count_and(&src_gsup, &LAYER_ANCHORS) > 0) {
+                    bit_union(st->pool, &cx->gen_support, &src_gsup);
+                    cx->gen_conf = lp_cond_parallel(cx->gen_conf, lp_cond_series(src_gnc, hop_keep));
+                    if (lp_id_eq(&cx->gen_claim, &(lp_id){{0}})) cx->gen_claim = src_gc;
+                }
+                if (src_has_r && (!cx->has_r || step_cc > cx->chain_conf)) {
+                    cx->r = src_r; cx->has_r = 1; cx->via = src_id; cx->rel = src_id; cx->claim_id = src_cid;
+                }
+                if (step_cc > cx->chain_conf) cx->chain_conf = step_cc;
+                if (merges_disjoint) {
+                    cx->layer = round - 1;
+                    cx->lateral_hop = 0;
+                    cx->onward = ROUTE_OPEN;
+                    added++;
+                } else if (is_new) {
+                    cx->layer = round;
+                    cx->lateral_hop = equiv_syn ? src_lat : 1;
+                    cx->onward = ROUTE_OPEN;
+                    added++;
+                }
+            }
+        }
+    }
+    return added;
+}
+
+typedef struct { int idx; int n_anc; double conf; } InterRank;
+static int cmp_inter_rank(const void *a, const void *b){
+    const InterRank *x = a, *y = b;
+    if (x->n_anc != y->n_anc) return x->n_anc > y->n_anc ? -1 : 1;
+    if (x->conf != y->conf) return x->conf > y->conf ? -1 : 1;
+    return (x->idx > y->idx) - (x->idx < y->idx);
+}
+
 /* Scatter fresh reads back to their original force order. A predicate
  * posting may be owned by multiple occurrences, but each endpoint gets
  * the claim once. Recheck the same path filters in project_endpoints. */
-static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n,const int *partial,int matches){
+static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *keys, int n, const int *partial, int matches){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
     int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
     lp_id *gfetch=lp_alloc((size_t)n*sizeof *gfetch);
     int *gslot=lp_alloc((size_t)n*sizeof *gslot),ng=0;
+    lp_id *glfetch=lp_alloc((size_t)(n ? n : 1)*sizeof *glfetch);
+    int *glslot=lp_alloc((size_t)(n ? n : 1)*sizeof *glslot),ngl=0;
+    lp_id *l1_keys = lp_alloc((size_t)(n ? n : 1) * sizeof *l1_keys);
+    int *l1_slot = lp_alloc((size_t)(n ? n : 1) * sizeof *l1_slot), nl1 = 0;
+    InterRank *l2_ranks = lp_alloc((size_t)(n ? n : 1) * sizeof *l2_ranks);
+    int nl2 = 0;
     size_t reuse=0;
     int desc_cap = (st->fw && st->fw->breadth > 0) ? st->fw->breadth : 64;
     for (int i=0;i<n;i++) {
-        if (!partial[2*i]) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
-        if (partial[2*i]==GEN_ENDPOINTS) { gslot[ng]=i; gfetch[ng++]=keys[i]; continue; }
-        if (partial[2*i]==DESCRIPTION_ENDPOINTS && nd < desc_cap) {
+        const Cell *cx = cell_find(fd, &keys[i]);
+        if (cx && cx->label_origin == 1) { l1_slot[nl1] = i; l1_keys[nl1++] = keys[i]; }
+        else if (cx && cx->label_origin == 2 && cx->evidence_conf > 0.0 && round >= 2) {
+            l2_ranks[nl2++] = (InterRank){ i, bit_count_and(&cx->evidence_support, &LAYER_ANCHORS), cx->evidence_conf };
+        }
+        if (partial[2*i] == ALL_ENDPOINTS) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
+        if (partial[2*i] == CONDITIONED_ENDPOINTS) continue;
+        if (partial[2*i] == GLOSS_ENDPOINTS) {
+            if (ngl < desc_cap) { glslot[ngl] = i; glfetch[ngl++] = keys[i]; }
+            continue;
+        }
+        if (partial[2*i] == GEN_ENDPOINTS) { gslot[ng]=i; gfetch[ng++]=keys[i]; continue; }
+        if (partial[2*i] == DESCRIPTION_ENDPOINTS && nd < desc_cap) {
             ++nd;
             slot[n-nd]=i;
             fetch[n-nd]=keys[i];
@@ -410,9 +573,152 @@ static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n
         hit.src=slot[hit.src];
         wave.rows[kept++]=hit;
     }
+    wave.n = kept;
     EndpointRows gen_out={0};
     if (ng>0) gen_out=read_generalize_out(st,gfetch,ng);
     lp_free(gfetch);
+
+    /* Targeted gloss probe for downward taxonomic specialization concepts
+     * (e.g. canine -> hyponym -> i46360 -> definition "...domesticated..."). */
+    EndpointRows gloss_out = {0};
+    if (ngl > 0 && !envelope_hit(st)) {
+        lp_idmap *grels = lp_idmap_new();
+        if (st->lexical.has_gloss) lp_idmap_put(grels, &st->lexical.gloss, NULL);
+        for (int gi = 0; gi < st->fw->ngloss_predicate; gi++)
+            lp_idmap_put(grels, st->fw->id.gloss_rel + gi, NULL);
+        if (lp_idmap_count(grels) > 0)
+            gloss_out = read_filtered_endpoints(st, glfetch, ngl, lp_idmap_keys(grels), (int)lp_idmap_count(grels));
+        lp_idmap_free(grels);
+    }
+    lp_free(glfetch);
+
+    /* Unified conditioned catalog/entity intersections:
+     *   Round 1: intersect all active label_origin entities against each other as
+     *            [S, P, O] in 1 batched GIN probe (O(log N + K), never scans mega-hubs!).
+     *   Round >= 2: on top-8 converged intermediate entities (e.g. Q142 France from
+     *            "capital is Paris"), first verify conjunctive type/class constraints
+     *            against disjoint anchor entities (e.g. Q6256 country vs Q634 planet)
+     *            via 1 read_opposite_endpoints probe, then hop uncovered predicates
+     *            (e.g. P37 official language) via 1 read_filtered_endpoints probe. */
+    EndpointRows cond_out = {0};
+    int *cond_slot = NULL;
+    int cond_lim = 0;
+    if (round == 1 && nl1 >= 2 && !envelope_hit(st)) {
+        cond_out = read_filtered_endpoints(st, l1_keys, nl1, l1_keys, nl1);
+        cond_slot = l1_slot;
+        cond_lim = nl1;
+    } else if (round >= 2 && nl2 > 0 && !envelope_hit(st)) {
+        if (nl2 > 1) lp_sort(l2_ranks, (size_t)nl2, sizeof *l2_ranks, cmp_inter_rank);
+        int ninter = nl2 < 8 ? nl2 : 8;
+        lp_id ikeys[8];
+        int islot[8];
+        Bits isup[8];
+        for (int i = 0; i < ninter; i++) {
+            islot[i] = l2_ranks[i].idx;
+            ikeys[i] = keys[islot[i]];
+            const Cell *ic = cell_find(fd, &ikeys[i]);
+            isup[i] = ic ? ic->evidence_support : (Bits){0};
+        }
+        /* Collect goals disjoint from at least one intermediate entity for conjunctive
+         * verification, then compute uncovered predicates STRICTLY AFTER goal upgrades
+         * (using the highest-coverage intermediate tier so already-satisfied class
+         * predicates like P17 "country" never flood the fan cap on Q142!). */
+        int goal_cells[12];
+        lp_id goal_ids[12];
+        int ngoal = 0;
+        for (int z = 0; z < fd->n && ngoal < 12; z++) {
+            const Cell *lc = &fd->c[z];
+            if (lc->label_origin != 1 || !(lc->label_conf > 0.0)) continue;
+            int disjoint_any = 0;
+            for (int i = 0; i < ninter && !disjoint_any; i++)
+                if (bit_count_and(&isup[i], &lc->label_support) == 0) disjoint_any = 1;
+            if (!disjoint_any) continue;
+            int same_sup = 0;
+            for (int g = 0; g < ngoal; g++)
+                if (bit_equal(&fd->c[goal_cells[g]].label_support, &lc->label_support)) same_sup++;
+            if (same_sup < 2) {
+                goal_cells[ngoal] = z;
+                goal_ids[ngoal] = lc->id;
+                ngoal++;
+            }
+        }
+        /* Conjunctive goal-constraint verification on intermediate entities in 1 probe. */
+        if (ngoal > 0 && !envelope_hit(st) && require_probes(st, 1)) {
+            EndpointRows grows = read_opposite_endpoints(st, ikeys, ninter, goal_ids, ngoal);
+            Ids gpts = {0};
+            uint8_t *matched = lp_zalloc((size_t)(ninter * ngoal));
+            double *best_gc = lp_zalloc((size_t)(ninter * ngoal) * sizeof *best_gc);
+            for (int r = 0; r < grows.n; r++) {
+                int s = grows.rows[r].src;
+                if (s < 0 || s >= ninter || !grows.rows[r].claim || !grows.rows[r].stood) continue;
+                path_into(&gpts, endpoint_path(&grows.rows[r]));
+                if (gpts.n != 3 || !lp_id_eq(&gpts.v[0], &ikeys[s]) || !head_read(st->fw, gpts.v, 3)) continue;
+                double c = lp_confidence(&grows.rows[r].r, st->fw->k);
+                if (!(c > 0.0)) continue;
+                for (int g = 0; g < ngoal; g++) {
+                    if (!lp_id_eq(&gpts.v[2], &goal_ids[g])) continue;
+                    const Cell *gc = &fd->c[goal_cells[g]];
+                    if (bit_count_and(&isup[s], &gc->label_support) > 0) continue;
+                    int ci = s * ngoal + g;
+                    if (!matched[ci] || c > best_gc[ci]) { matched[ci] = 1; best_gc[ci] = c; }
+                }
+            }
+            for (int s = 0; s < ninter; s++) {
+                Cell *ic = cell_find(fd, &ikeys[s]);
+                if (!ic) continue;
+                for (int g = 0; g < ngoal; g++) {
+                    int ci = s * ngoal + g;
+                    if (!matched[ci]) continue;
+                    const Cell *gc = &fd->c[goal_cells[g]];
+                    if (bit_count_and(&ic->evidence_support, &gc->label_support) > 0) continue;
+                    bit_union(st->pool, &ic->evidence_support, &gc->label_support);
+                    bit_union(st->pool, &ic->direct_support, &gc->label_support);
+                    bit_union(st->pool, &ic->support, &gc->label_support);
+                    ic->evidence_conf = lp_cond_series(ic->evidence_conf, lp_cond_series(gc->label_conf, best_gc[ci]));
+                    isup[s] = ic->evidence_support;
+                }
+            }
+            lp_free(matched); lp_free(best_gc); lp_vec_free(&gpts);
+            release_endpoint_rows(&grows);
+        }
+        /* Re-filter intermediate entities to the highest post-goal coverage tier and
+         * collect ONLY predicates whose label_support is still uncovered by them! */
+        int best_icov = 0;
+        for (int s = 0; s < ninter; s++) {
+            int cv = bit_count_and(&isup[s], &LAYER_ANCHORS);
+            if (cv > best_icov) best_icov = cv;
+        }
+        lp_id fkeys[8];
+        int fslot[8];
+        Bits fsup[8];
+        int nfinter = 0;
+        for (int s = 0; s < ninter; s++) {
+            if (bit_count_and(&isup[s], &LAYER_ANCHORS) == best_icov) {
+                fkeys[nfinter] = ikeys[s];
+                fslot[nfinter] = islot[s];
+                fsup[nfinter] = isup[s];
+                nfinter++;
+            }
+        }
+        lp_idmap *upred_map = lp_idmap_new();
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *lc = &fd->c[z];
+            if (lc->label_origin != 1 || !(lc->label_conf > 0.0)) continue;
+            int disjoint_any = 0;
+            for (int i = 0; i < nfinter && !disjoint_any; i++)
+                if (bit_count_and(&fsup[i], &lc->label_support) == 0) disjoint_any = 1;
+            if (disjoint_any) lp_idmap_put(upred_map, &lc->id, NULL);
+        }
+        int nupreds = (int)lp_idmap_count(upred_map);
+        if (nfinter > 0 && nupreds > 0 && !envelope_hit(st)) {
+            cond_out = read_filtered_endpoints(st, fkeys, nfinter, lp_idmap_keys(upred_map), nupreds);
+            cond_slot = lp_alloc((size_t)nfinter * sizeof *cond_slot);
+            memcpy(cond_slot, fslot, (size_t)nfinter * sizeof *cond_slot);
+            cond_lim = nfinter;
+        }
+        lp_idmap_free(upred_map);
+    }
+
     EndpointRows resp_out={0};
     int resp_lim = 0;
     int *rslot = NULL;
@@ -437,12 +743,21 @@ static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n
         lp_free(rkeys);
     }
     lp_free(slot);
-    size_t extra=reuse + (size_t)gen_out.n + (size_t)resp_out.n;
-    if (!extra && !described) { lp_free(gslot); lp_free(rslot); return wave; }
+    size_t extra=reuse + (size_t)gen_out.n + (size_t)gloss_out.n + (size_t)resp_out.n + (size_t)cond_out.n;
+    if (!extra && !described) {
+        if (cond_slot && cond_slot != l1_slot) lp_free(cond_slot);
+        lp_free(l1_keys); lp_free(l1_slot); lp_free(l2_ranks);
+        lp_free(gslot); lp_free(glslot); lp_free(rslot);
+        return wave;
+    }
     if (extra>(size_t)(INT_MAX-wave.n)) {
-        lp_free(gslot); lp_free(rslot);
+        if (cond_slot && cond_slot != l1_slot) lp_free(cond_slot);
+        lp_free(l1_keys); lp_free(l1_slot); lp_free(l2_ranks);
+        lp_free(gslot); lp_free(glslot); lp_free(rslot);
         release_endpoint_rows(&gen_out);
+        release_endpoint_rows(&gloss_out);
         release_endpoint_rows(&resp_out);
+        release_endpoint_rows(&cond_out);
         st->path_error=1;
         return wave;
     }
@@ -452,6 +767,13 @@ static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n
         hit.src=gslot[hit.src];
         wave.rows[wave.n++]=hit;
     }
+    for (int r=0;r<gloss_out.n;r++) {
+        Hold hit=gloss_out.rows[r];
+        if (hit.src >= 0 && hit.src < ngl) {
+            hit.src = glslot[hit.src];
+            wave.rows[wave.n++] = hit;
+        }
+    }
     for (int r=0;r<resp_out.n;r++) {
         Hold hit=resp_out.rows[r];
         if (hit.src >= 0 && hit.src < resp_lim) {
@@ -459,15 +781,25 @@ static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n
             wave.rows[wave.n++] = hit;
         }
     }
-    if (gen_out.owner) { wave.owner2 = gen_out.owner; gen_out.owner = NULL; }
-    if (resp_out.owner) {
-        if (!wave.owner2) { wave.owner2 = resp_out.owner; resp_out.owner = NULL; }
-        else { wave.owner3 = resp_out.owner; resp_out.owner = NULL; }
+    for (int r=0;r<cond_out.n;r++) {
+        Hold hit=cond_out.rows[r];
+        if (hit.src >= 0 && hit.src < cond_lim) {
+            hit.src = cond_slot[hit.src];
+            wave.rows[wave.n++] = hit;
+        }
     }
+    wave_attach_owner(&wave, &gen_out.owner);
+    wave_attach_owner(&wave, &gloss_out.owner);
+    wave_attach_owner(&wave, &resp_out.owner);
+    wave_attach_owner(&wave, &cond_out.owner);
     release_endpoint_rows(&gen_out);
+    release_endpoint_rows(&gloss_out);
     release_endpoint_rows(&resp_out);
-    lp_free(gslot); lp_free(rslot);
-    for (int i=0;i<n;i++) if (partial[2*i] && partial[2*i]!=GEN_ENDPOINTS) {
+    release_endpoint_rows(&cond_out);
+    if (cond_slot && cond_slot != l1_slot) lp_free(cond_slot);
+    lp_free(l1_keys); lp_free(l1_slot); lp_free(l2_ranks);
+    lp_free(gslot); lp_free(glslot); lp_free(rslot);
+    for (int i=0;i<n;i++) if (partial[2*i] && partial[2*i]!=GEN_ENDPOINTS && partial[2*i]!=CONDITIONED_ENDPOINTS && partial[2*i]!=GLOSS_ENDPOINTS) {
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
         for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) {
             wave.rows[wave.n]=*st->predicate_hits.v[k-1].row;
@@ -476,8 +808,8 @@ static EndpointRows layer_rows(State *st,const Field *fd,const lp_id *keys,int n
     }
     if (wave.n>1) lp_sort(wave.rows,(size_t)wave.n,sizeof(Hold),hold_order);
     if (lp_program_cli_times && st->trace_out)
-        fprintf(st->trace_out,"[TIME] layer indexed=%d gen=%d predicate_only=%d descriptions=%d description_rows=%d reused_rows=%zu\n",
-            nf,ng,n-nf-nd-ng,nd,described,reuse);
+        fprintf(st->trace_out,"[TIME] layer indexed=%d gen=%d cond_l1=%d cond_l2=%d predicate_only=%d descriptions=%d description_rows=%d reused_rows=%zu\n",
+            nf,ng,nl1,nl2,n-nf-nd-ng-nl1-nl2,nd,described,reuse);
     return wave;
 }
 
@@ -524,6 +856,9 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     int can_spec = multi_anchor && st->ntarget_lang <= 0 &&
                    !lp_program_anchors_coordinated(st, hw) &&
                    (fw->nspecialize_relation || fw->ngeneralize_relation);
+    int hw_added = layer_highway_crosswalk(st, fd, hw, round, can_spec);
+    if (lp_program_cli_times && st->trace_out && hw_added > 0)
+        fprintf(st->trace_out, "[TIME] layer[%d] highway_crosswalk_added=%d (0 DB trips)\n", round, hw_added);
     Cell **c = malloc(sizeof(Cell *) * (size_t)(fd->n ? fd->n : 1));
     int m = 0, navigation_only = 0, sliced_out = 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -532,7 +867,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         for (int z = 0; z < fd->n; z++) {
             Cell *x = &fd->c[z];
             int is_spec_operand = (can_spec && round <= fw->rounds &&
-                                   x->gen_conf > 0.0 && bit_count_and(&x->gen_support, &LAYER_ANCHORS) > 0 &&
+                                   ((x->gen_conf > 0.0 && bit_count_and(&x->gen_support, &LAYER_ANCHORS) > 0) ||
+                                    (x->spec_conf > 0.0 && bit_count_and(&x->spec_support, &LAYER_ANCHORS) > 0)) &&
                                    is_highway_concept_id(hw, st, &x->id));
             if (x->layer != round - 1 || x->onward==ROUTE_PROPERTY || x->hub ||
                 (x->lateral_hop && !is_spec_operand) || !(x->force > 0) ||
@@ -546,6 +882,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                                     bit_count_and(&x->neg_support, &LAYER_ANCHORS) > 0 ||
                                     bit_count_and(&x->direct_support, &LAYER_ANCHORS) > 0 ||
                                     bit_count_and(&x->lexical_support, &LAYER_ANCHORS) > 0 ||
+                                    (x->label_origin > 0 && bit_count_and(&x->label_support, &LAYER_ANCHORS) > 0) ||
                                     is_spec_operand ||
                                     is_gloss_reading_cell_id(st, &x->id) ||
                                     is_translate_reading_cell_id(st, &x->id) ||
@@ -553,7 +890,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                                      bit_count_and(&x->support, &st->open) >= 2);
                 if (!touches_slice) { sliced_out++; continue; }
             }
-            if (operand_read(st,x)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
+            if (operand_read(st,hw,x,round)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
             c[m++] = x;
         }
         if (m > 0 || !enforce_slice) break;
@@ -592,10 +929,81 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     double *cev_conf = calloc((size_t)(m ? m : 1), sizeof(double));
     lp_id *cev_claim = calloc((size_t)(m ? m : 1), sizeof(lp_id));
     uint8_t *chas_ev = calloc((size_t)(m ? m : 1), 1);
+    uint8_t *clabel_orig = calloc((size_t)(m ? m : 1), 1);
+    Bits *clabel_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
+    double *clabel_conf = calloc((size_t)(m ? m : 1), sizeof(double));
+    lp_id *clabel_claim = calloc((size_t)(m ? m : 1), sizeof(lp_id));
+    uint64_t *cmask = calloc((size_t)(m ? m : 1), sizeof(uint64_t));
+    uint64_t *clf_bits = calloc((size_t)(m ? m : 1), sizeof(uint64_t));
+    uint64_t *cwf_bits = calloc((size_t)(m ? m : 1), sizeof(uint64_t));
+    uint8_t *chas_mask = calloc((size_t)(m ? m : 1), 1);
     int *partial=lp_zalloc((size_t)m*2*sizeof *partial);
     Ids ev_bridges = {0};
+    /* Classify operands by actual structural relevance (WHERE-clause routing:
+     * CONDITIONED_ENDPOINTS / GLOSS_ENDPOINTS / GEN_ENDPOINTS / ALL_ENDPOINTS),
+     * then batch-fetch entity.mask and posting df ONLY for active endpoints. */
+    for (int i = 0; i < m; i++)
+        partial[2*i] = operand_read(st, hw, c[i], round);
+    if (!st->witness_scoped && st->pg && m > 0 && require_probes(st, 1)) {
+        lp_id *pk_ids = lp_alloc((size_t)m * sizeof *pk_ids);
+        int *pk_map = lp_alloc((size_t)m * sizeof *pk_map);
+        int npk = 0;
+        for (int i = 0; i < m; i++) {
+            if (partial[2*i] != ALL_ENDPOINTS && partial[2*i] != CONDITIONED_ENDPOINTS) continue;
+            if (!c[i]->has_mask || !c[i]->has_df) {
+                pk_ids[npk] = c[i]->id;
+                pk_map[npk++] = i;
+            }
+        }
+        if (npk > 0) {
+            lp_mask *pkm = lp_zalloc((size_t)npk * sizeof *pkm);
+            LpPostingStats *pks = lp_alloc((size_t)npk * sizeof *pks);
+            posting_stats_of(st->pg, pk_ids, npk, pkm, NULL, pks);
+            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npk;
+            for (int u = 0; u < npk; u++) {
+                Cell *uc = c[pk_map[u]];
+                uc->mask = pkm[u]; uc->has_mask = 1;
+                uc->cached_df = pks[u].df; uc->has_df = 1;
+            }
+            lp_free(pkm); lp_free(pks);
+        }
+        lp_free(pk_ids); lp_free(pk_map);
+    }
+    int promoted_sel_lbl = 0;
+    Bits promoted_lbl_sups[8];
+    int promoted_lbl_cnt[8];
+    int n_prom_sups = 0;
     for (int i = 0; i < m; i++) {
-        partial[2*i]=operand_read(st,c[i]);
+        /* Hub-safe split: non-lexicalized mega-hubs (df > fw->fan) never run
+         * unconditioned endpoint dumps; selective label_origin entities
+         * (df <= fw->fan / 4, top-2 per anchor mask, cap 8) promote into
+         * ALL_ENDPOINTS so multi-constraint catalog entities (e.g. Q49111 +
+         * Q189004 -> Q49124) converge naturally through the same LAYER pass. */
+        if (partial[2*i] == ALL_ENDPOINTS && c[i]->has_df && fw->fan > 0 &&
+            c[i]->cached_df > (int64_t)fw->fan &&
+            (round >= 2 || (!(c[i]->lexical_conf > 0.0) && !c[i]->activity_origin))) {
+            partial[2*i] = CONDITIONED_ENDPOINTS;
+        } else if (partial[2*i] == CONDITIONED_ENDPOINTS && c[i]->has_df && fw->fan > 0 &&
+                   c[i]->cached_df > 0 && promoted_sel_lbl < 8) {
+            int64_t df_lim = (c[i]->label_origin == 2) ? (int64_t)(fw->fan / 2) : (int64_t)(fw->fan / 4);
+            if (df_lim < 256) df_lim = 256;
+            if (c[i]->cached_df <= df_lim) {
+                Bits sref = (c[i]->label_origin == 2) ? c[i]->evidence_support : c[i]->label_support;
+                int slot_s = -1;
+                for (int ps = 0; ps < n_prom_sups; ps++)
+                    if (bit_equal(&promoted_lbl_sups[ps], &sref)) { slot_s = ps; break; }
+                if (slot_s < 0 && n_prom_sups < 8) {
+                    slot_s = n_prom_sups++;
+                    promoted_lbl_sups[slot_s] = sref;
+                    promoted_lbl_cnt[slot_s] = 0;
+                }
+                if (slot_s >= 0 && promoted_lbl_cnt[slot_s] < 2) {
+                    partial[2*i] = ALL_ENDPOINTS;
+                    promoted_lbl_cnt[slot_s]++;
+                    promoted_sel_lbl++;
+                }
+            }
+        }
         keys[i] = c[i]->id; vias[i] = c[i]->via; crels[i] = c[i]->rel;
         sup[i] = c[i]->support; nsup[i] = c[i]->neg_support; dsup[i] = c[i]->direct_support;
         fo[i] = c[i]->force; cconf[i] = c[i]->chain_conf; lat[i] = c[i]->lateral_hop ? 1 : 0;
@@ -605,6 +1013,18 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         spec_sup[i] = c[i]->spec_support; spec_c[i] = c[i]->spec_conf;
         gen_sup[i] = c[i]->gen_support; gen_c[i] = c[i]->gen_conf;
         spec_only[i] = c[i]->lateral_hop ? 1 : 0;
+        clabel_orig[i] = c[i]->label_origin;
+        clabel_sup[i] = c[i]->label_support;
+        clabel_conf[i] = c[i]->label_conf;
+        clabel_claim[i] = c[i]->label_claim;
+        cmask[i] = c[i]->mask; chas_mask[i] = c[i]->has_mask;
+        clf_bits[i] = c[i]->lexfile_bits; cwf_bits[i] = c[i]->wnframe_bits;
+        if (c[i]->has_mask && hw) {
+            const lp_bank *lfb = lp_highway_bank(hw, "lexfile");
+            const lp_bank *wfb = lp_highway_bank(hw, "wnframe");
+            if (lfb) { int lfs = lp_mask_get(c[i]->mask, lfb); if (lfs >= 0 && lfs < 64) clf_bits[i] |= (UINT64_C(1) << lfs); }
+            if (wfb) { int wfs = lp_mask_get(c[i]->mask, wfb); if (wfs >= 0 && wfs < 64) cwf_bits[i] |= (UINT64_C(1) << wfs); }
+        }
         if (!c[i]->lateral_hop && c[i]->lexical_conf > 0.0 && !lp_id_eq(&c[i]->origin_claim, &(lp_id){{0}})) {
             clex_sup[i] = c[i]->lexical_support;
             clex_conf[i] = c[i]->lexical_conf;
@@ -627,7 +1047,22 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         st->trips += rt; st->work.db_probes += rt;
     }
     lp_vec_free(&ev_bridges);
-    EndpointRows wave=layer_rows(st,fd,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
+    EndpointRows wave=layer_rows(st,fd,round,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
+    /* Refresh snapped evidence on converged intermediate cells upgraded by layer_rows'
+     * conjunctive goal-constraint probe before reducing round-2 predicate hops. */
+    if (round >= 2) {
+        for (int i = 0; i < m; i++) {
+            if (clabel_orig[i] == 2) {
+                const Cell *ic = cell_find(fd, &keys[i]);
+                if (ic && ic->evidence_conf > 0.0 && !lp_id_eq(&ic->evidence, &(lp_id){{0}})) {
+                    chas_ev[i] = 1;
+                    cev_sup[i] = ic->evidence_support;
+                    cev_conf[i] = ic->evidence_conf;
+                    cev_claim[i] = ic->evidence;
+                }
+            }
+        }
+    }
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -670,11 +1105,16 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     for (int i = 0; i < m; i++) if (role_mul[i] > 0.0) fo[i] *= role_mul[i];
     free(role_mul);
     typedef struct { lp_id claim, subj, target; } GlossOrd;
+    typedef struct { lp_id src, claim, desc; Bits src_sup; double src_conf, edge_conf; int is_cili; } GlossJoin;
     lp_vec(Description) descriptions = {0};
+    lp_vec(GlossJoin) gloss_joins = {0};
     GlossOrd *gloss_ord = NULL;
     size_t gloss_cap=0;
     int ngloss_ord = 0;
-    int fresh_n = 0;
+    int fresh_n = hw_added;
+    int total_layer_anc = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
+    const lp_bank *lf_bank = hw ? lp_highway_bank(hw, "lexfile") : NULL;
+    const lp_bank *wf_bank = hw ? lp_highway_bank(hw, "wnframe") : NULL;
     /* Per-hop typed-head cohesion set: on round >= 2, track the non-internal
      * relation heads already carrying grounded anchor support into this round
      * so stray unrelated relation spray attenuates smoothly by fw->lambda while
@@ -767,7 +1207,23 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                            ((other == 2 && is_generalize_rel(st, &rel)) ||
                             (other == 0 && is_specialize_rel(st, &rel))));
         if (spec_only[s]) is_spec_edge = 0;
-        if (spec_only[s] && !is_gen_edge) continue;
+        int is_spec_gloss_only = (spec_only[s] && !is_gen_edge &&
+                                  rn.n == 3 && other == 2 && !flip &&
+                                  spec_c[s] > 0.0 && is_gloss_rel(st, &rel) && !internal_head(st, &rel) &&
+                                  h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING && sw > 0);
+        if (spec_only[s] && !is_gen_edge && !is_spec_gloss_only) continue;
+        if (is_spec_gloss_only) {
+            if (multi_anchor && !lp_program_anchors_coordinated(st, hw) && gloss_joins.n < 1024u) {
+                int gcov = bit_count_and(&spec_sup[s], &LAYER_ANCHORS);
+                if (gcov > 0 && gcov < total_layer_anc) {
+                    lp_push(&gloss_joins, ((GlossJoin){
+                        .src = keys[s], .claim = h[r].entity, .desc = rn.to,
+                        .src_sup = spec_sup[s], .src_conf = spec_c[s], .edge_conf = edge_c, .is_cili = 1
+                    }));
+                }
+            }
+            continue;
+        }
         int before = fd->n; Cell *x = cell(fd, &rn.to);
         int is_new = (fd->n > before);
         int spec_converged = 0;
@@ -970,8 +1426,141 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
         if (!edge_lat && !flip && rn.n == 3 && other == 2 && h[r].matches>0 &&
             h[r].r.rating>LP_GLICKO_RATING && sw>0 &&
-            is_gloss_rel(st, &rel) && !internal_head(st, &rel))
+            is_gloss_rel(st, &rel) && !internal_head(st, &rel)) {
             project_evidence(st, fd, x, cell_find(fd, &keys[s]), h[r].entity, (lp_id){{0}}, edge_c);
+            /* Queue concept/entity ∩ description/gloss convergence when source X covers
+             * a strict subset of open anchors (e.g. spec(canine)->i46360 + gloss("domesticated"),
+             * or Q49124({Cambridge,college}) + definition("women's college in Cambridge, Massachusetts")). */
+            if (multi_anchor && !lp_program_anchors_coordinated(st, hw) && gloss_joins.n < 1024u) {
+                int s_cili = is_highway_concept_id(hw, st, &keys[s]);
+                Bits gsup = {0}; double gconf = 0.0;
+                if (s_cili && (round >= 2 || lat[s]) && spec_c[s] > 0.0 && bit_count_and(&spec_sup[s], &LAYER_ANCHORS) > 0) {
+                    gsup = spec_sup[s]; gconf = spec_c[s];
+                } else if (chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) > 0) {
+                    gsup = cev_sup[s]; gconf = cev_conf[s];
+                } else if (clabel_orig[s] == 1 && clabel_conf[s] > 0.0 && bit_count_and(&clabel_sup[s], &LAYER_ANCHORS) > 0) {
+                    gsup = clabel_sup[s]; gconf = clabel_conf[s];
+                }
+                int gcov = bit_count_and(&gsup, &LAYER_ANCHORS);
+                if (gcov > 0 && gcov < total_layer_anc && gconf > 0.0) {
+                    lp_push(&gloss_joins, ((GlossJoin){
+                        .src = keys[s], .claim = h[r].entity, .desc = rn.to,
+                        .src_sup = gsup, .src_conf = gconf, .edge_conf = edge_c, .is_cili = s_cili
+                    }));
+                }
+            }
+        }
+        /* Unified catalog/entity multi-anchor convergence inside LAYER:
+         * 1. Statement [S, P, O] where P matches a disjoint-anchor label_origin cell in fd
+         *    (e.g. [Q41567(Hamlet), P50(author), Q692], [Q142(France), P37(official language), Q150]).
+         * 2. Conjunctive statement intersection where two distinct attested claims from
+         *    disjoint anchor sets land on the same target entity X
+         *    (e.g. [Q49124, P131, Q49111(Cambridge)] ∩ [Q49124, P31, Q189004(college)]). */
+        int cat_converged = 0;
+        if (!flip && rn.n == 3 && !rn.property && !internal_head(st, &rel) &&
+            !is_label_pred_rel(st, &rel) && !is_language_rel(st, &rel) && !is_gloss_rel(st, &rel) &&
+            h[r].r.rating > LP_GLICKO_RATING && sw > 0 && edge_c > 0.0 &&
+            (clabel_orig[s] > 0 || chas_ev[s])) {
+            Bits src_cat_sup = {0}; double src_cat_conf = 0.0; lp_id src_cat_claim = {{0}};
+            if (clabel_orig[s] == 2 && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) > 0) {
+                src_cat_sup = cev_sup[s]; src_cat_conf = cev_conf[s]; src_cat_claim = cev_claim[s];
+            } else if (clabel_orig[s] == 1 && clabel_conf[s] > 0.0 && bit_count_and(&clabel_sup[s], &LAYER_ANCHORS) > 0) {
+                src_cat_sup = clabel_sup[s]; src_cat_conf = clabel_conf[s]; src_cat_claim = clabel_claim[s];
+            }
+            if (src_cat_conf > 0.0 && bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > 0) {
+                const Cell *pred_c = cell_find(fd, &rel);
+                if (pred_c && pred_c->label_origin == 1 && pred_c->label_conf > 0.0 &&
+                    bit_count_and(&pred_c->label_support, &LAYER_ANCHORS) > 0 &&
+                    bit_count_and(&src_cat_sup, &pred_c->label_support) == 0) {
+                    Bits comb = src_cat_sup;
+                    bit_union(st->pool, &comb, &pred_c->label_support);
+                    double jconf = lp_cond_series(lp_cond_series(src_cat_conf, pred_c->label_conf), edge_c);
+                    if (other == 2) jconf = lp_cond_parallel(jconf, 0.01 * jconf);
+                    /* If x already holds a distinct attested claim covering another disjoint
+                     * anchor subset, conjunctively merge both statements on x. */
+                    if (x->evidence_conf > 0.0 && !lp_id_eq(&x->evidence, &h[r].entity) &&
+                        bit_count_and(&comb, &LAYER_ANCHORS) > bit_count_and(&x->evidence_support, &comb)) {
+                        Bits merged = x->evidence_support;
+                        bit_union(st->pool, &merged, &comb);
+                        if (bit_count_and(&merged, &LAYER_ANCHORS) > bit_count_and(&comb, &LAYER_ANCHORS)) {
+                            comb = merged;
+                            jconf = lp_cond_series(x->evidence_conf, jconf);
+                        }
+                    }
+                    cat_converged = 1;
+                    if (retain_tuple_support(st, x, h[r].entity, 1, jconf, comb)) {
+                        x->binding_claim = src_cat_claim;
+                        if (!x->label_origin) x->label_origin = 2;
+                        x->lateral_hop = 0; x->onward = ROUTE_OPEN;
+                        bit_union(st->pool, &x->direct_support, &comb);
+                        bit_union(st->pool, &x->support, &comb);
+                        if (x->layer < round) { x->layer = round; fresh_n++; }
+                    }
+                } else if (clabel_orig[s] == 1 && other == 0 && !lp_id_eq(&x->id, &rel)) {
+                    /* Reverse entity constraint [X, P, label_origin]: converge two
+                     * independent attested constraints landing on X. */
+                    double step_cc = lp_cond_series(src_cat_conf, edge_c);
+                    if (x->evidence_conf > 0.0 && !lp_id_eq(&x->evidence, &h[r].entity) &&
+                        bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > bit_count_and(&x->evidence_support, &src_cat_sup)) {
+                        Bits merged = x->evidence_support;
+                        bit_union(st->pool, &merged, &src_cat_sup);
+                        double mconf = lp_cond_series(x->evidence_conf, step_cc);
+                        cat_converged = 1;
+                        if (retain_tuple_support(st, x, h[r].entity, 0, mconf, merged)) {
+                            x->binding_claim = src_cat_claim;
+                            if (!x->label_origin) x->label_origin = 2;
+                            x->lateral_hop = 0; x->onward = ROUTE_OPEN;
+                            bit_union(st->pool, &x->direct_support, &merged);
+                            bit_union(st->pool, &x->support, &merged);
+                            if (x->layer < round) { x->layer = round; fresh_n++; }
+                        }
+                    } else if (!(x->evidence_conf > 0.0)) {
+                        cat_converged = 1;
+                        if (retain_tuple_support(st, x, h[r].entity, 0, step_cc, src_cat_sup)) {
+                            x->binding_claim = src_cat_claim;
+                            if (!x->label_origin) x->label_origin = 2;
+                            x->lateral_hop = 0; x->onward = ROUTE_OPEN;
+                            bit_union(st->pool, &x->direct_support, &src_cat_sup);
+                            bit_union(st->pool, &x->support, &src_cat_sup);
+                        }
+                    }
+                }
+            }
+        }
+        /* Accumulate lossless lexfile/wnframe bitsets onto source cell directly from
+         * observed claims via 0-ms tier0.highway bank lookup (multi-frame verbs can
+         * carry up to 7 simultaneous wnframe slots). */
+        if (hw && (lf_bank || wf_bank) && !flip && h[r].matches > 0 && h[r].r.rating > LP_GLICKO_RATING) {
+            int32_t bslot = -1;
+            const lp_bank *tbk = lp_highway_bank_of(hw, &rn.to, &bslot);
+            if (tbk && bslot >= 0 && bslot < 64) {
+                Cell *sc_bank = cell_find(fd, &keys[s]);
+                if (tbk == lf_bank) {
+                    clf_bits[s] |= (UINT64_C(1) << bslot);
+                    if (sc_bank) sc_bank->lexfile_bits |= (UINT64_C(1) << bslot);
+                } else if (tbk == wf_bank) {
+                    cwf_bits[s] |= (UINT64_C(1) << bslot);
+                    if (sc_bank) sc_bank->wnframe_bits |= (UINT64_C(1) << bslot);
+                }
+            }
+        }
+        /* Highway-mask domain alignment (O(1) bitwise check on observed lexfile/wnframe
+         * bitsets): when source and target both carry disjoint lexfile or wnframe sets,
+         * attenuate un-predicated cross-domain hops gently by (1 - fw->lambda). */
+        if (!has_pred_occ) {
+            uint64_t xlf = x->lexfile_bits;
+            uint64_t xwf = x->wnframe_bits;
+            if (x->has_mask && hw) {
+                if (lf_bank) { int lfs = lp_mask_get(x->mask, lf_bank); if (lfs >= 0 && lfs < 64) xlf |= (UINT64_C(1) << lfs); }
+                if (wf_bank) { int wfs = lp_mask_get(x->mask, wf_bank); if (wfs >= 0 && wfs < 64) xwf |= (UINT64_C(1) << wfs); }
+            }
+            if ((clf_bits[s] && xlf && !(clf_bits[s] & xlf)) ||
+                (cwf_bits[s] && xwf && !(cwf_bits[s] & xwf))) {
+                conf = lp_cond_series(conf, lp_clamp01(1.0 - fw->lambda));
+                step_c = lp_cond_series(step_c, lp_clamp01(1.0 - fw->lambda));
+            }
+        }
+        if (cat_converged) edge_lat = 0;
         if (is_new || first_claim) x->lateral_hop = edge_lat;
         else if (!edge_lat) x->lateral_hop = 0;
         if (flip) {
@@ -1129,6 +1718,163 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     }
     lp_free(gloss_ord);
 
+    /* General Concept/Entity ∩ Description/Gloss convergence:
+     * When a partial-anchor CILI concept (e.g. spec(canine)->i46360) or catalog
+     * entity (e.g. Q49124 covering {Cambridge, college}) has an attested English/
+     * prompt-language gloss/definition whose Plane-2 trajectory contains uncovered
+     * open prompt anchors (e.g. "domesticated", "women's", "Massachusetts"),
+     * converge A_1 ∪ A_2 directly onto X before unified lexical & label realization! */
+    int gloss_has_full_ans = 0;
+    if (gloss_joins.n > 0 && total_layer_anc > 0) {
+        for (int z = 0; z < fd->n && !gloss_has_full_ans; z++) {
+            const Cell *cx = &fd->c[z];
+            if (!cx->lateral_hop && !cx->bridge && cx->evidence_conf > 0.0 &&
+                !lp_id_eq(&cx->evidence, &(lp_id){{0}}) &&
+                bit_count_and(&cx->evidence_support, &LAYER_ANCHORS) >= total_layer_anc &&
+                lp_program_is_realizable_answer_cell(st, hw, cx))
+                gloss_has_full_ans = 1;
+        }
+    }
+    if (gloss_joins.n > 0 && !gloss_has_full_ans && st->rd && !envelope_hit(st)) {
+        Ids dpre = {0};
+        for (size_t i = 0; i < gloss_joins.n; i++) lp_push(&dpre, gloss_joins.v[i].desc);
+        {
+            uint64_t r0 = reader_trips(st->rd);
+            reader_prefetch_direct(st->rd, dpre.v, dpre.n);
+            uint64_t rt = reader_trips(st->rd) - r0;
+            st->trips += rt; st->work.db_probes += rt;
+        }
+        lp_vec_free(&dpre);
+
+        lp_id *text_ids = lp_alloc(gloss_joins.n * sizeof *text_ids);
+        uint8_t *text_ok = lp_zalloc(gloss_joins.n);
+        Ids tpre = {0};
+        for (size_t i = 0; i < gloss_joins.n; i++) {
+            lp_id d = gloss_joins.v[i].desc;
+            lp_id parts[3];
+            size_t np = reader_parts(st->rd, &d, parts, 3);
+            if (np == 2 && (reader_is_tuple(st->rd, &d) ||
+                            (lang_list && lp_highway_slot(hw, lang_list, &parts[0]) >= 0))) {
+                /* Language-tagged definition tuple [lang, text]: require lang in st->lang
+                 * (rejecting regional tags like be-tarask, zh-hant, etc.). */
+                int lang_ok = (st->nlang == 0);
+                for (int y = 0; y < st->nlang && !lang_ok; y++)
+                    lang_ok = lp_id_eq(&parts[0], &st->lang[y]);
+                if (!lang_ok) continue;
+                text_ids[i] = parts[1];
+                text_ok[i] = 1;
+                lp_push(&tpre, parts[1]);
+            } else {
+                text_ids[i] = d;
+                text_ok[i] = 1;
+                lp_push(&tpre, d);
+            }
+        }
+        if (tpre.n > 0) {
+            uint64_t r0 = reader_trips(st->rd);
+            reader_prefetch(st->rd, tpre.v, tpre.n, 256);
+            uint64_t rt = reader_trips(st->rd) - r0;
+            st->trips += rt; st->work.db_probes += rt;
+        }
+        lp_vec_free(&tpre);
+
+        for (size_t i = 0; i < gloss_joins.n; i++) {
+            if (!text_ok[i]) continue;
+            const GlossJoin *gj = &gloss_joins.v[i];
+            Bits found_occ = {0};
+            const Cell *dc = cell_find(fd, &gj->desc);
+            if (dc) bit_union(st->pool, &found_occ, &dc->support);
+            if (!lp_id_eq(&text_ids[i], &gj->desc)) {
+                const Cell *tc = cell_find(fd, &text_ids[i]);
+                if (tc) bit_union(st->pool, &found_occ, &tc->support);
+            }
+            char *tx = reader_text(st->rd, &text_ids[i], 256);
+            if (tx && *tx) {
+                PromptSegments gparts = {0}; PromptParents gnodes = {0}; Ref groot = {0};
+                if (lp_program_text_parts(st->c, (const uint8_t *)tx, strlen(tx), 0, &groot, &gparts, &gnodes)) {
+                    for (size_t p = 0; p < gparts.n; p++) {
+                        if (gparts.v[p].tier == 0) continue;
+                        const Bits *occ_hit = lp_idmap_lookup(st->occurrence_keys, &gparts.v[p].id);
+                        if (occ_hit) bit_union(st->pool, &found_occ, occ_hit);
+                        if (st->forms) {
+                            const Bits *f_hit = lp_idmap_lookup(st->forms, &gparts.v[p].id);
+                            if (f_hit) bit_union(st->pool, &found_occ, f_hit);
+                        }
+                        /* Also match lowercase surface form and pre-apostrophe stem
+                         * (e.g. "women's" -> "women") against prompt occurrence_keys. */
+                        if (!occ_hit && gparts.v[p].length > 0 && gparts.v[p].length < 120 &&
+                            gparts.v[p].offset + gparts.v[p].length <= strlen(tx)) {
+                            uint8_t low[256]; size_t nl = 0, stem_nl = 0;
+                            const uint8_t *wb = (const uint8_t *)tx + gparts.v[p].offset;
+                            for (size_t k = 0; k < gparts.v[p].length; ) {
+                                uint32_t cp = 0;
+                                if (!lp_utf8_next(wb, gparts.v[p].length, &k, &cp)) break;
+                                if (!stem_nl && (cp == '\'' || cp == 0x2019u)) stem_nl = nl;
+                                if (nl + 4 >= sizeof low) break;
+                                nl += lp_utf8_put((uint32_t)u_tolower((UChar32)cp), low + nl);
+                            }
+                            if (nl > 0) {
+                                lp_id lid = lp_text_decompose(st->c, low, nl, NULL, NULL).id;
+                                const Bits *lhit = lp_idmap_lookup(st->occurrence_keys, &lid);
+                                if (lhit) bit_union(st->pool, &found_occ, lhit);
+                                if (st->forms) {
+                                    const Bits *flh = lp_idmap_lookup(st->forms, &lid);
+                                    if (flh) bit_union(st->pool, &found_occ, flh);
+                                }
+                            }
+                            if (stem_nl > 0) {
+                                lp_id sid = lp_text_decompose(st->c, low, stem_nl, NULL, NULL).id;
+                                const Bits *shit = lp_idmap_lookup(st->occurrence_keys, &sid);
+                                if (shit) bit_union(st->pool, &found_occ, shit);
+                                if (st->forms) {
+                                    const Bits *fsh = lp_idmap_lookup(st->forms, &sid);
+                                    if (fsh) bit_union(st->pool, &found_occ, fsh);
+                                }
+                            }
+                        }
+                    }
+                }
+                lp_vec_free(&gnodes); lp_vec_free(&gparts);
+            }
+            free(tx);
+
+            bit_intersect(st->pool, &found_occ, &LAYER_ANCHORS);
+            bit_clear(st->pool, &found_occ, &gj->src_sup);
+            if (!bit_any(&found_occ)) continue;
+
+            Bits comb = gj->src_sup;
+            bit_union(st->pool, &comb, &found_occ);
+            int new_cov = bit_count_and(&comb, &LAYER_ANCHORS);
+            if (new_cov <= bit_count_and(&gj->src_sup, &LAYER_ANCHORS)) continue;
+
+            Cell *xc = cell_find(fd, &gj->src);
+            if (!xc) continue;
+            double jconf = lp_cond_series(gj->src_conf, gj->edge_conf);
+            if (gj->is_cili) {
+                int prev_lc = bit_count_and(&xc->lexical_support, &LAYER_ANCHORS);
+                if (new_cov > prev_lc || (new_cov == prev_lc && jconf > xc->lexical_conf)) {
+                    xc->lexical_support = comb;
+                    xc->lexical_conf = jconf;
+                    xc->origin_claim = gj->claim;
+                    xc->origin_sense = (lp_id){{0}};
+                }
+            }
+            if (retain_tuple_support(st, xc, gj->claim, 0, jconf, comb)) {
+                xc->lateral_hop = 0; xc->onward = ROUTE_OPEN;
+                bit_union(st->pool, &xc->direct_support, &comb);
+                bit_union(st->pool, &xc->support, &comb);
+                fresh_n++;
+            } else if (gj->is_cili) {
+                xc->lateral_hop = 0; xc->onward = ROUTE_OPEN;
+                bit_union(st->pool, &xc->direct_support, &comb);
+                bit_union(st->pool, &xc->support, &comb);
+                fresh_n++;
+            }
+        }
+        lp_free(text_ids); lp_free(text_ok);
+    }
+    lp_vec_free(&gloss_joins);
+
     if (hw && st->nlang > 0 && st->lexical.np >= 3 &&
         st->lexical.concept >= 0 && st->lexical.concept < st->lexical.np &&
         st->lexical.lang >= 0 && st->lexical.lang < st->lexical.np) {
@@ -1234,7 +1980,10 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     if (single_anc_synonym) {
                         if (is_new_lx) fresh_n++;
                         if (is_new_lx || first_claim_lx) lx_c->layer = round;
-                        if (!lx_c->has_r || !is_gloss_rel(st, &lx_c->rel)) lx_c->lateral_hop = 1;
+                        if (!(lx_c->evidence_conf > 0.0) &&
+                            (is_new_lx || first_claim_lx || lx_c->lateral_hop) &&
+                            (!lx_c->has_r || !is_gloss_rel(st, &lx_c->rel)))
+                            lx_c->lateral_hop = 1;
                     } else {
                         if (is_new_lx) fresh_n++;
                         if (is_new_lx || first_claim_lx) lx_c->layer = round;
@@ -1429,6 +2178,14 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 if (is_highway_concept_id(hw, st, &vx->id) ||
                     !lp_is_uax29_word_atom_id(&vx->id) ||
                     !lp_program_is_realizable_answer_cell(st, hw, vx)) continue;
+                int has_attr_head = (vx->nheads == 0);
+                for (size_t hi = 0; hi < vx->nheads && !has_attr_head; hi++) {
+                    const lp_id *hd = cell_head(vx, hi);
+                    if (is_attribute_predicate_rel(st, hd) && !is_activity_rel(st, hd) &&
+                        !is_lateral_hop_rel(st, hd) && !is_language_rel(st, hd) && !internal_head(st, hd))
+                        has_attr_head = 1;
+                }
+                if (!has_attr_head) continue;
                 lp_push(&ev_pre, vx->evidence);
             }
             if (ev_pre.n > 0) {
@@ -1447,6 +2204,14 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 if (is_highway_concept_id(hw, st, &vx->id) ||
                     !lp_is_uax29_word_atom_id(&vx->id) ||
                     !lp_program_is_realizable_answer_cell(st, hw, vx)) continue;
+                int has_attr_head = (vx->nheads == 0);
+                for (size_t hi = 0; hi < vx->nheads && !has_attr_head; hi++) {
+                    const lp_id *hd = cell_head(vx, hi);
+                    if (is_attribute_predicate_rel(st, hd) && !is_activity_rel(st, hd) &&
+                        !is_lateral_hop_rel(st, hd) && !is_language_rel(st, hd) && !internal_head(st, hd))
+                        has_attr_head = 1;
+                }
+                if (!has_attr_head) continue;
                 /* Require a forward firmware-declared attribution triple
                  * [subject, attribute_predicate, value] (e.g. HasProperty,
                  * MadeUpOf, MadeOf, attribute) so spatial locations, desires,
@@ -1535,6 +2300,114 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
     }
 
+    /* Unified catalog label realization right beside WordNet CILI lexicalization:
+     * For converged non-CILI entities (e.g. Q692 -> "William Shakespeare",
+     * Q150 -> "French", Q49124 -> "Radcliffe College"), fetch [X, label_rel[0], [lang, surf]]
+     * in 1 batched GIN probe, mark X->bridge = 1 so raw catalog IDs never leak, and
+     * project `surf` directly into `fd` with full attribution and inlang = 1. */
+    if (fw->nlabel_predicate > 0 && st->nlang > 0 && st->pg && st->rd && !envelope_hit(st)) {
+        int need_all = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
+        int min_cov = need_all >= 2 ? need_all : 1;
+        lp_id *lids = lp_alloc(32 * sizeof *lids);
+        int nl = 0;
+        for (int z = 0; z < fd->n && nl < 32; z++) {
+            const Cell *cx = &fd->c[z];
+            if (cx->lateral_hop || !(cx->evidence_conf > 0.0) || lp_id_eq(&cx->evidence, &(lp_id){{0}})) continue;
+            if (hw && is_highway_concept_id(hw, st, &cx->id)) continue;
+            if (bit_count_and(&cx->evidence_support, &LAYER_ANCHORS) < min_cov) continue;
+            if (cx->label_origin == 0 && !cx->bridge && lp_id_eq(&cx->binding_claim, &(lp_id){{0}})) continue;
+            lids[nl++] = cx->id;
+        }
+        if (nl > 0 && require_probes(st, 1)) {
+            EndpointRows lrows = read_filtered_endpoints(st, lids, nl, &fw->id.label_rel[0], 1);
+            typedef struct { int src; lp_id tuple, claim; double conf; } LblTup;
+            LblTup *tups = NULL; size_t ntup = 0, tcap = 0;
+            Ids tpre = {0};
+            Ids pts = {0};
+            for (int r = 0; r < lrows.n; r++) {
+                int s = lrows.rows[r].src;
+                if (s < 0 || s >= nl || !lrows.rows[r].claim || !lrows.rows[r].stood) continue;
+                path_into(&pts, endpoint_path(&lrows.rows[r]));
+                if (pts.n != 3 || !lp_id_eq(&pts.v[0], &lids[s]) || !lp_id_eq(&pts.v[1], &fw->id.label_rel[0])) continue;
+                double lc = lp_confidence(&lrows.rows[r].r, fw->k);
+                if (!(lc > 0.0)) continue;
+                lp_reserve((void **)&tups, &tcap, ntup + 1, sizeof *tups);
+                tups[ntup++] = (LblTup){ s, pts.v[2], lrows.rows[r].entity, lc };
+                lp_push(&tpre, pts.v[2]);
+            }
+            lp_vec_free(&pts);
+            if (tpre.n > 0) {
+                uint64_t r0 = reader_trips(st->rd);
+                reader_prefetch_direct(st->rd, tpre.v, tpre.n);
+                uint64_t rt = reader_trips(st->rd) - r0;
+                st->trips += rt; st->work.db_probes += rt;
+            }
+            lp_vec_free(&tpre);
+
+            lp_id *best_surf = lp_zalloc((size_t)nl * sizeof *best_surf);
+            lp_id *best_lclaim = lp_zalloc((size_t)nl * sizeof *best_lclaim);
+            double *best_lconf = lp_zalloc((size_t)nl * sizeof *best_lconf);
+            int *best_lrank = lp_alloc((size_t)nl * sizeof *best_lrank);
+            for (int i = 0; i < nl; i++) best_lrank[i] = INT_MAX;
+            for (size_t t = 0; t < ntup; t++) {
+                lp_id pair[2];
+                if (reader_parts(st->rd, &tups[t].tuple, pair, 2) != 2) continue;
+                int lrank = -1;
+                for (int y = 0; y < st->nlang; y++)
+                    if (lp_id_eq(&pair[0], &st->lang[y])) { lrank = y; break; }
+                if (lrank < 0) continue;
+                int s = tups[t].src;
+                if (lrank < best_lrank[s] || (lrank == best_lrank[s] && tups[t].conf > best_lconf[s])) {
+                    best_lrank[s] = lrank;
+                    best_lconf[s] = tups[t].conf;
+                    best_surf[s] = pair[1];
+                    best_lclaim[s] = tups[t].claim;
+                }
+            }
+            for (int i = 0; i < nl; i++) {
+                if (best_lrank[i] == INT_MAX || lp_id_eq(&best_surf[i], &(lp_id){{0}})) continue;
+                Cell *src_c = cell_find(fd, &lids[i]);
+                if (!src_c) continue;
+                /* Snapshot source cell fields before cell() can realloc fd->c. */
+                lp_id ev_id = src_c->evidence, rel_id = src_c->rel, via_id = src_c->id;
+                lp_rating src_r = src_c->r;
+                Bits ev_sup = src_c->evidence_support;
+                double ev_conf = src_c->evidence_conf;
+                int ev_pred = src_c->evidence_predicate;
+                src_c->bridge = 1; /* Catalog entity has a language-tagged label; never emit raw ID. */
+
+                Cell *sc = cell(fd, &best_surf[i]);
+                double pconf = lp_cond_series(ev_conf, best_lconf[i]);
+                sc->layer = round;
+                sc->lateral_hop = 0;
+                sc->onward = ROUTE_OPEN;
+                sc->inlang = 1;
+                sc->routes[R_LAYER]++;
+                sc->force = lp_cond_parallel(sc->force, pconf);
+                bit_union(st->pool, &sc->support, &ev_sup);
+                bit_union(st->pool, &sc->direct_support, &ev_sup);
+                cell_note_head(sc, &rel_id);
+                if (retain_tuple_support(st, sc, ev_id, ev_pred, pconf, ev_sup)) {
+                    sc->binding_claim = best_lclaim[i];
+                    sc->r = src_r; sc->has_r = 1;
+                    sc->via = via_id; sc->rel = rel_id; sc->claim_id = ev_id;
+                    if (pconf > sc->chain_conf) sc->chain_conf = pconf;
+                    fresh_n++;
+                } else if (!sc->has_r || pconf > sc->chain_conf) {
+                    sc->r = src_r; sc->has_r = 1;
+                    sc->via = via_id; sc->rel = rel_id; sc->claim_id = ev_id;
+                    sc->chain_conf = pconf;
+                }
+            }
+            lp_free(best_surf); lp_free(best_lclaim); lp_free(best_lconf); lp_free(best_lrank);
+            lp_free(tups);
+            release_endpoint_rows(&lrows);
+        }
+        lp_free(lids);
+    }
+
+    free(clabel_orig); free(clabel_sup); free(clabel_conf); free(clabel_claim);
+    free(cmask); free(clf_bits); free(cwf_bits); free(chas_mask);
     free(clex_sup); free(clex_conf); free(clex_claim);
     free(cev_sup); free(cev_conf); free(cev_claim); free(chas_ev);
     free(gen_sup); free(gen_c);

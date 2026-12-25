@@ -393,6 +393,8 @@ LP_SQL(ROLE_HOLDERS, 2,
     " WHERE NOT h.hub")
 LP_SQL(SHAPE_NEAREST_ENTITIES, 2,
     "SELECT id FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, false, 3::smallint)")
+LP_SQL(SHAPE_NEAREST_WORDS, 2,
+    "SELECT id FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, false, 1::smallint, 1::smallint)")
 LP_SQL(REPLAY_EXPORT, 1,
     "SELECT claim, trunk, games, tokens, score, \"position\""
     " FROM @extschema@.laplace_replay_export($1::boolean)")

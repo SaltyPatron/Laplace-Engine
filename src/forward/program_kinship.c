@@ -484,9 +484,12 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
             if (pass == 1 && !sent_start) continue;
             if (pass == 1) {
                 /* Sentence-initial word: accept if already known as a name, attested PROPN
-                 * (not VERB/ADJ), genitive-marked ("Belva's"), or unattested OOV capitalized
-                 * proper name (missing role and zero UPOS mask bits). */
-                int oov_name = (missing(e->words[i].role) && !(e->words[i].mask & lp_mask_field(e->upos)));
+                 * (not VERB/ADJ), genitive-marked ("Belva's"), or unattested exact-form OOV
+                 * capitalized proper name (missing role/mask, or exact_df == 0 even if its
+                 * lowercased spelling collides with a foreign common noun like Italian "belva"). */
+                int exact_oov = (e->st && e->st->df_ready && e->st->df_exact &&
+                                 i < e->st->nocc && e->st->df_exact[i] == 0);
+                int oov_name = exact_oov || (missing(e->words[i].role) && !(e->words[i].mask & lp_mask_field(e->upos)));
                 if (!known && !cg && !oov_name &&
                     !(possible(e, i, LP_UPOS_SLOT_PROPN) && !tag(e, i, LP_UPOS_SLOT_VERB) && !tag(e, i, LP_UPOS_SLOT_ADJ)))
                     continue;
