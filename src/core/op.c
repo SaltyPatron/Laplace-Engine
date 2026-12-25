@@ -119,7 +119,10 @@ static const Param
     MODEL_JSON = { "json", "--json", ARG_FLAG, NULL, "emit JSON report" },
     MOLD_OUT = { "output", "-o", ARG_PATH, NULL, "output GGUF or SafeTensors checkpoint path" },
     MOLD_FORMAT = { "format", "--format", ARG_TEXT, "from extension", "gguf or safetensors" },
+    MOLD_MODE = { "mode", "--mode", ARG_TEXT, "auto", "auto, causal, reranker, or handle (pure BLAKE3-128 tokens)" },
     MOLD_NAME = { "name", "--name", ARG_TEXT, "laplace-mold", "model name" },
+    REALIZE_PROV = { "provenance", "--provenance", ARG_FLAG, NULL, "include tier, Glicko-2 standing, and witness provenance" },
+    REALIZE_HANDLE = { "handle", NULL, ARG_TEXT, "stdin", "BLAKE3-128 handle(s) (<lp:32-hex> or 32-hex)" },
     MOLD_RECIPE = { "recipe", "--recipe", ARG_TEXT, NULL, "recipe file, inline JSON, or 32-hex entity ID" },
     MOLD_VOCAB = { "vocab", "--vocab", ARG_INT, NULL, "maximum vocabulary size" },
     MOLD_HEADS = { "heads", "--heads", ARG_INT, NULL, "attention head count" },
@@ -178,7 +181,8 @@ static const Arg A_DEGREES[] = { O(CONNINFO), O(FIRMWARE), { &LIMIT, 0, NULL, "2
                                  { &FROM, ARG_REQUIRED, NULL, NULL }, { &TO, 0, NULL, NULL }, END };
 static const Arg A_FILLS[] = { O(CONNINFO), { &LIMIT, 0, NULL, "12" }, O(TIER0), { &PHRASE, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_MODEL[] = { O(CONNINFO), O(MODEL_INGEST), O(LAYERS), O(ZMIN), O(CAP), O(EXPORT_GGUF), O(MODEL_WITNESS), O(MODEL_DIM), O(MODEL_TOP), O(MODEL_JSON), { &MODEL, ARG_REQUIRED | ARG_MANY, NULL, NULL }, { &SAMPLE, ARG_MANY, NULL, NULL }, END };
-static const Arg A_MOLD[] = { O(CONNINFO), O(MOLD_OUT), O(MOLD_FORMAT), O(MOLD_NAME), O(MOLD_RECIPE), O(MOLD_VOCAB), O(MODEL_DIM), O(LAYERS), O(MOLD_HEADS), O(MOLD_KV_HEADS), O(MOLD_FFN), O(MOLD_F16), O(MOLD_TIED), { &MODEL_WITNESS, ARG_MANY, NULL, NULL }, { &MOLD_OUT, 0, NULL, NULL }, END };
+static const Arg A_MOLD[] = { O(CONNINFO), O(MOLD_OUT), O(MOLD_FORMAT), O(MOLD_MODE), O(MOLD_NAME), O(MOLD_RECIPE), O(MOLD_VOCAB), O(MODEL_DIM), O(LAYERS), O(MOLD_HEADS), O(MOLD_KV_HEADS), O(MOLD_FFN), O(MOLD_F16), O(MOLD_TIED), { &MODEL_WITNESS, ARG_MANY, NULL, NULL }, { &MOLD_OUT, 0, NULL, NULL }, END };
+static const Arg A_REALIZE[] = { O(CONNINFO), O(CODE_LANG), O(REALIZE_PROV), O(MODEL_JSON), { &MODEL_WITNESS, ARG_MANY, NULL, NULL }, { &REALIZE_HANDLE, ARG_MANY, NULL, NULL }, END };
 static const Arg A_PGN[] = { O(CONNINFO), O(TIER0), O(OUT_PGN), O(VERIFY), { &ROOT, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_TABLEBASE[] = { O(TABLES), O(TB_OPEN), O(TB_LINE), O(TB_PGN), { &FEN, ARG_MANY, NULL, NULL }, END };
 static const Arg A_UCI[] = { O(CONNINFO), O(FIRMWARE), O(TABLES), END };
@@ -222,6 +226,7 @@ const Op OPS[] = {
     { "bench",     cmd_bench,     "every native operation, measured; --joins reports corpus convergence", A_JOINS, R_DB | R_F, "text" },
     { "model",     cmd_model,     "a transformer checkpoint read as testimony, or Procrustes diff across two models/states", A_MODEL, W_DB | R_F | W_F, "text" },
     { "mold",      cmd_mold,      "compile a GGUF or SafeTensors checkpoint from substrate consensus and eigenmaps with zero gradient descent", A_MOLD, R_DB | R_F | W_F, "checkpoint" },
+    { "realize",   cmd_realize,   "render a stream of BLAKE3-128 handles into physical form, optional target language, and witness provenance", A_REALIZE, R_DB | R_F, "text" },
     { "pgn",       cmd_pgn,       "a PGN file's games written again from the database alone: the read edge of chess", A_PGN, R_DB | R_F, "PGN" },
     { "tablebase", cmd_tablebase, "a position's endgame tablebase verdict, its legal moves ranked and its best-play line, read from the Syzygy tables alone", A_TABLEBASE, R_F, "text" },
     { "uci",       cmd_uci,       "Universal Chess Interface (UCI) protocol over stdio backed by pure substrate trajectories, 4D Frechet and Syzygy", A_UCI, R_DB | R_F, "UCI" },

@@ -128,6 +128,9 @@ int lp_mold_export(const LpMoldSpec *spec){
     const char *mname = (spec->name && *spec->name) ? spec->name : "laplace-molded";
     int rc = 0;
 
+    const int is_handle_mode = (spec->mode && !strcmp(spec->mode, "handle"));
+    const char *tok_scheme = is_handle_mode ? "laplace-blake3-handle-v1" : "laplace-blake3-v1";
+
     if (gw) {
         const char **ggml_tokens = malloc(sizeof(char *) * n);
         char **owned_tokens = calloc(n, sizeof(char *));
@@ -139,21 +142,34 @@ int lp_mold_export(const LpMoldSpec *spec){
         for (size_t i = 0; i < n; i++) {
             const char *raw = (spec->tokens && spec->tokens[i] && *spec->tokens[i]) ? spec->tokens[i] : NULL;
             const char *chosen = raw;
-            if (!chosen) {
-                char tmp[48];
-                uint64_t hi = 0;
-                memcpy(&hi, ids16 + i * 16u, sizeof hi);
-                snprintf(tmp, sizeof tmp, "<lp:%016llx>", (unsigned long long)hi);
-                owned_tokens[i] = strdup(tmp);
+            int is_ctrl_slot = (i == (size_t)spec->bos_id || i == (size_t)spec->eos_id
+                                || (raw && (!strcmp(raw, "<s>") || !strcmp(raw, "</s>")
+                                            || !strcmp(raw, "<bos>") || !strcmp(raw, "<eos>"))));
+            int is_unk_slot = ((raw && !strcmp(raw, "<unk>"))
+                               || (spec->bos_id != 0 && i == 0u && !is_ctrl_slot));
+            if (is_handle_mode && !is_ctrl_slot && !is_unk_slot) {
+                /* Pure BLAKE3-128 handle token: zero raw surface text inside checkpoint. */
+                lp_id hid;
+                memcpy(hid.b, ids16 + i * 16u, 16u);
+                char hex[33], hbuf[40];
+                lp_id_hex(&hid, hex);
+                snprintf(hbuf, sizeof hbuf, "<lp:%s>", hex);
+                owned_tokens[i] = strdup(hbuf);
+                chosen = owned_tokens[i];
+            } else if (!chosen) {
+                lp_id hid;
+                memcpy(hid.b, ids16 + i * 16u, 16u);
+                char hex[33], hbuf[40];
+                lp_id_hex(&hid, hex);
+                snprintf(hbuf, sizeof hbuf, "<lp:%s>", hex);
+                owned_tokens[i] = strdup(hbuf);
                 chosen = owned_tokens[i];
             }
             size_t clen = strlen(chosen);
-            int is_byte = (clen == 6 && chosen[0] == '<' && chosen[1] == '0' && chosen[2] == 'x' && chosen[5] == '>');
-            int is_ctrl = (!strcmp(chosen, "<s>") || !strcmp(chosen, "</s>")
-                           || !strcmp(chosen, "<bos>") || !strcmp(chosen, "<eos>")
-                           || i == (size_t)spec->bos_id || i == (size_t)spec->eos_id);
-            int is_unk = (!strcmp(chosen, "<unk>") || (spec->bos_id != 0 && i == 0u && !is_ctrl));
-            if (!is_unk && !is_ctrl && !is_byte && chosen[0] != '<') {
+            int is_byte = (!is_handle_mode && clen == 6 && chosen[0] == '<' && chosen[1] == '0' && chosen[2] == 'x' && chosen[5] == '>');
+            int is_ctrl = is_ctrl_slot;
+            int is_unk = is_unk_slot;
+            if (!is_handle_mode && !is_unk && !is_ctrl && !is_byte && chosen[0] != '<') {
                 int has_lead = (clen >= 3 && (uint8_t)chosen[0] == 0xE2 && (uint8_t)chosen[1] == 0x96 && (uint8_t)chosen[2] == 0x81);
                 size_t nspaces = 0;
                 for (size_t k = 0; k < clen; k++) if (chosen[k] == ' ') nspaces++;
@@ -193,6 +209,7 @@ int lp_mold_export(const LpMoldSpec *spec){
             }
             if (is_unk) { tok_types[i] = 2; scores[i] = -1000.0f; }
             else if (is_ctrl) { tok_types[i] = 3; scores[i] = 0.0f; }
+            else if (is_handle_mode) { tok_types[i] = 4; scores[i] = 0.0f; } /* LLAMA_TOKEN_TYPE_USER_DEFINED: atomic handle */
             else if (is_byte) { tok_types[i] = 6; scores[i] = -100.0f; }
             else { tok_types[i] = 1; scores[i] = -1.0f - (float)i / (float)(n + 1u); }
         }
@@ -214,8 +231,8 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_gguf_writer_add_u32(gw, "tokenizer.ggml.padding_token_id", (uint32_t)spec->eos_id);
         rc |= lp_gguf_writer_add_bool(gw, "tokenizer.ggml.add_bos_token", 1);
         rc |= lp_gguf_writer_add_bool(gw, "tokenizer.ggml.add_eos_token", 0);
-        rc |= lp_gguf_writer_add_bool(gw, "tokenizer.ggml.add_space_prefix", 1);
-        rc |= lp_gguf_writer_add_str(gw, "laplace.tokenizer.scheme", "laplace-blake3-v1");
+        rc |= lp_gguf_writer_add_bool(gw, "tokenizer.ggml.add_space_prefix", is_handle_mode ? 0 : 1);
+        rc |= lp_gguf_writer_add_str(gw, "laplace.tokenizer.scheme", tok_scheme);
         rc |= lp_gguf_writer_add_u32(gw, "laplace.vocab.size", (uint32_t)n);
         rc |= lp_gguf_writer_add_u8_array(gw, "laplace.vocab.blake3_ids", ids16, 16u * n);
         rc |= lp_gguf_writer_add_str(gw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "auto");
@@ -245,7 +262,7 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_st_writer_add_meta(sw, "format", "pt");
         rc |= lp_st_writer_add_meta(sw, "general.architecture", "llama");
         rc |= lp_st_writer_add_meta(sw, "general.name", mname);
-        rc |= lp_st_writer_add_meta(sw, "laplace.tokenizer.scheme", "laplace-blake3-v1");
+        rc |= lp_st_writer_add_meta(sw, "laplace.tokenizer.scheme", tok_scheme);
         snprintf(numbuf, sizeof numbuf, "%zu", n);
         rc |= lp_st_writer_add_meta(sw, "laplace.vocab.size", numbuf);
         snprintf(numbuf, sizeof numbuf, "%zu", rank);

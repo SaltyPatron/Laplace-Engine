@@ -44,6 +44,7 @@ int cmd_highway(int argc, char **argv);
 int cmd_bench(int argc, char **argv);
 int cmd_model(int argc, char **argv);
 int cmd_mold(int argc, char **argv);
+int cmd_realize(int argc, char **argv);
 int cmd_render_source(int argc, char **argv);
 int cmd_math(int argc, char **argv);
 int cmd_math_cache(int argc, char **argv);

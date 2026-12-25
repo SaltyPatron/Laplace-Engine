@@ -102,7 +102,8 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     int tied_emb = req->tied_embeddings ? 1 : rs.tied_embeddings;
     int mold_mode = req->mode ? req->mode : rs.mode;
     const char *mode_name = mold_mode == LP_MOLD_MODE_CAUSAL ? "causal"
-                          : (mold_mode == LP_MOLD_MODE_RERANKER ? "reranker" : "auto");
+                          : (mold_mode == LP_MOLD_MODE_RERANKER ? "reranker"
+                          : (mold_mode == LP_MOLD_MODE_HANDLE ? "handle" : "auto"));
 
     if (!rs.has_explicit_layers) {
         size_t p_traj = lp_mold_schedule_add_plane(&rs, LP_MOLD_PLANE_TRAJECTORY, "trajectory");
@@ -139,7 +140,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
             }
             rs.layer_ffn[L] = (L + 1u == n_layers) ? p_traj : p_uni;
         }
-        if (mold_mode == LP_MOLD_MODE_RERANKER) {
+        if (mold_mode == LP_MOLD_MODE_RERANKER || mold_mode == LP_MOLD_MODE_HANDLE) {
             rs.lm_head_plane = p_sem;
             rs.lm_head_set_mode = 0;
         } else {
@@ -160,7 +161,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     int scoped = (req->authority && req->authority->scoped) ? 1 : 0;
 
     lp_idmap *vmap = lp_idmap_new();
-    size_t seeded_count = (max_vocab >= 320u) ? 259u : 3u;
+    size_t seeded_count = (mold_mode == LP_MOLD_MODE_HANDLE) ? 3u : ((max_vocab >= 320u) ? 259u : 3u);
     char **seeded_strs = calloc(seeded_count, sizeof(char *));
     for (size_t si = 0; si < seeded_count; si++) {
         char buf[16];
@@ -182,8 +183,16 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     size_t n_seed_in = rs.n_seeds > 0 ? rs.n_seeds : (sizeof DEFAULT_SEEDS / sizeof DEFAULT_SEEDS[0]);
     for (size_t i = 0; i < n_seed_in && lp_idmap_count(vmap) < max_vocab; i++) {
         const char *sw = rs.n_seeds > 0 ? rs.seeds[i] : DEFAULT_SEEDS[i];
-        lp_ref r = lp_text_decompose(tx, (const uint8_t *)sw, strlen(sw), NULL, NULL);
-        lp_idmap_put(vmap, &r.id, NULL);
+        lp_id sid;
+        size_t slen = strlen(sw);
+        if (slen == 37u && !strncmp(sw, "<lp:", 4) && sw[36] == '>' && lp_id_unhex(sw + 4, &sid)) {
+            lp_idmap_put(vmap, &sid, NULL);
+        } else if (slen == 32u && lp_id_unhex(sw, &sid)) {
+            lp_idmap_put(vmap, &sid, NULL);
+        } else {
+            lp_ref r = lp_text_decompose(tx, (const uint8_t *)sw, slen, NULL, NULL);
+            lp_idmap_put(vmap, &r.id, NULL);
+        }
     }
 
     EdgeBuf *ebufs = calloc(rs.n_planes ? rs.n_planes : 1u, sizeof(EdgeBuf));
@@ -1252,7 +1261,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         return 1;
     }
 
-    if (!rs.has_explicit_layers && mold_mode == LP_MOLD_MODE_RERANKER && ebufs[rs.lm_head_plane].n == 0) {
+    if (!rs.has_explicit_layers && (mold_mode == LP_MOLD_MODE_RERANKER || mold_mode == LP_MOLD_MODE_HANDLE) && ebufs[rs.lm_head_plane].n == 0) {
         size_t best_p = traj_plane_idx, best_n = 0;
         for (size_t p = 0; p < rs.n_planes; p++) {
             if (rs.planes[p].kind == LP_MOLD_PLANE_RELATION &&

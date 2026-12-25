@@ -160,7 +160,7 @@ typedef struct {
     uint32_t                      n_kv_heads;       /* 0 = default n_heads */
     uint32_t                      ffn_dim;          /* 0 = default 4 * hidden_dim */
     int32_t                       tied_embeddings;  /* 0 = untied output/lm_head, 1 = tied */
-    int32_t                       mode;             /* 0 = auto, 1 = causal, 2 = reranker */
+    int32_t                       mode;             /* 0 = auto, 1 = causal, 2 = reranker, 3 = handle (pure BLAKE3-128 tokens) */
     const char                   *recipe_json;      /* optional full laplace.recipe JSON */
     const char                   *recipe_id_prefix; /* optional stored Model_Recipe entity ID prefix */
 } LpEngineMoldRequest;

@@ -917,6 +917,91 @@ static void test_mold_v_gt_d_non_collapse(void){
            mean_wcos, mean_hcos, unique_top1, hub_wins, exact_hits);
 }
 
+static void test_mold_handle_mode(void){
+    const size_t V = 12;
+    static const char *WORDS[12] = {
+        "<unk>", "<s>", "</s>",
+        "dog", "a domesticated carnivorous mammal",
+        "France", "Paris is the capital of France",
+        "water", "binary compound that occurs at room temperature as a clear colorless liquid",
+        "light", "electromagnetic radiation visible to the human eye",
+        "kung fu"
+    };
+    static const int ROWS[8] = { 3, 5, 7, 9, 4, 6, 8, 10 };
+    static const int COLS[8] = { 4, 6, 8, 10, 2, 2, 2, 2 };
+    static const double W[8] = { 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0 };
+    static const char *EW[8] = { "W0","W1","W0","W1","W0","W1","W0","W1" };
+    static const char *EL[8] = { "L0","L1","L0","L1","L0","L1","L0","L1" };
+
+    const char *gguf_path = "laplace_mold_handle_test.gguf";
+    LpMoldSpec sp = {
+        .name = "mold-handle-test",
+        .out_path = gguf_path,
+        .n_vocab = V,
+        .tokens = WORDS,
+        .bos_id = 1,
+        .eos_id = 2,
+        .n_edges = 8,
+        .rows = ROWS,
+        .cols = COLS,
+        .weights = W,
+        .edge_witnesses = EW,
+        .edge_lineages = EL,
+        .hidden_dim = 16,
+        .n_layers = 2,
+        .n_heads = 4,
+        .n_kv_heads = 2,
+        .ffn_dim = 32,
+        .rms_eps = 1e-5,
+        .rope_base = 10000.0,
+        .f16_weights = 0,
+        .format = 0,
+        .tied_embeddings = 0,
+        .mode = "handle"
+    };
+    assert(lp_mold_export(&sp) == 0);
+
+    size_t gsz = 0;
+    const uint8_t *gb = lp_map_file(gguf_path, 0, &gsz);
+    assert(gb && gsz > 256);
+    lp_gguf *g = lp_gguf_open(gb, gsz);
+    assert(g != NULL);
+
+    int64_t lsi = lp_gguf_find_kv(g, "laplace.tokenizer.scheme");
+    size_t lsl = 0; const char *lsm = lp_gguf_kv_str(g, (size_t)lsi, &lsl);
+    assert(lsi >= 0 && lsm && lsl == 24 && !memcmp(lsm, "laplace-blake3-handle-v1", 24));
+
+    int64_t mi = lp_gguf_find_kv(g, "laplace.mold.mode");
+    size_t ml = 0; const char *mm = lp_gguf_kv_str(g, (size_t)mi, &ml);
+    assert(mi >= 0 && mm && ml == 6 && !memcmp(mm, "handle", 6));
+
+    int64_t tki = lp_gguf_find_kv(g, "tokenizer.ggml.tokens");
+    int64_t tti = lp_gguf_find_kv(g, "tokenizer.ggml.token_type");
+    int64_t bi = lp_gguf_find_kv(g, "laplace.vocab.blake3_ids");
+    assert(tki >= 0 && tti >= 0 && bi >= 0);
+    assert(lp_gguf_kv_array_len(g, (size_t)tki) == V);
+
+    for (size_t i = 3; i < V; i++) {
+        size_t slen = 0;
+        const char *tok = lp_gguf_kv_array_str(g, (size_t)tki, i, &slen);
+        int32_t ttype = 0;
+        assert(lp_gguf_kv_array_i32(g, (size_t)tti, i, &ttype) && ttype == 4);
+        assert(tok && slen == 37u && !memcmp(tok, "<lp:", 4) && tok[36] == '>');
+        /* Must match exact BLAKE3-128 of WORDS[i] and contain zero human surface text. */
+        Ref expected = text_ref(CTX[0], (const uint8_t *)WORDS[i], strlen(WORDS[i]));
+        char hex[33], want[40];
+        lp_id_hex(&expected.id, hex);
+        snprintf(want, sizeof want, "<lp:%s>", hex);
+        assert(!memcmp(tok, want, 37u));
+        assert(strstr(tok, "dog") == NULL && strstr(tok, "France") == NULL && strstr(tok, "kung") == NULL);
+    }
+
+    lp_gguf_close(g);
+    lp_unmap_file(gb, gsz);
+    remove(gguf_path);
+    printf("[PASS] Mold-a-Model --mode handle pure BLAKE3-128 GGUF (zero raw text, atomic USER_DEFINED tokens)\n");
+}
+
 int main(void){
     tier0_open(NULL);
     table_init();
@@ -929,5 +1014,6 @@ int main(void){
     test_mold_safetensors_export();
     test_gpt2_bpe_and_procrustes_diff();
     test_mold_v_gt_d_non_collapse();
+    test_mold_handle_mode();
     return 0;
 }

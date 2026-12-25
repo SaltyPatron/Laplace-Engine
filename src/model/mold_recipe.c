@@ -117,6 +117,7 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     j_copy_str(j, LP_JSON_ROOT, "mode", mode_str, sizeof mode_str);
     if (!strcasecmp(mode_str, "causal")) rs->mode = LP_MOLD_MODE_CAUSAL;
     else if (!strcasecmp(mode_str, "reranker") || !strcasecmp(mode_str, "embedding")) rs->mode = LP_MOLD_MODE_RERANKER;
+    else if (!strcasecmp(mode_str, "handle") || !strcasecmp(mode_str, "handles") || !strcasecmp(mode_str, "blake3")) rs->mode = LP_MOLD_MODE_HANDLE;
     else rs->mode = LP_MOLD_MODE_AUTO;
     double v = 0.0;
     if (j_get_num(j, LP_JSON_ROOT, "hidden_size", &v) && v > 0) rs->hidden_dim = (uint32_t)v;
@@ -527,7 +528,7 @@ int cmd_mold(int argc, char **argv){
     }
 
     if (!out_path || !*out_path) {
-        fprintf(stderr, "usage: laplace mold [-d conninfo] [-o out.gguf] [--format gguf|safetensors] [--mode auto|causal|reranker] [--name model] [--recipe file_or_id] [--vocab N] [--dim D] [--layers L] [--heads H] [--kv-heads KV] [--ffn FF] [--f16] [--tie-embeddings] [--witness W ...] [out_path]\n");
+        fprintf(stderr, "usage: laplace mold [-d conninfo] [-o out.gguf] [--format gguf|safetensors] [--mode auto|causal|reranker|handle] [--name model] [--recipe file_or_id] [--vocab N] [--dim D] [--layers L] [--heads H] [--kv-heads KV] [--ffn FF] [--f16] [--tie-embeddings] [--witness W ...] [out_path]\n");
         return 2;
     }
 
@@ -535,8 +536,9 @@ int cmd_mold(int argc, char **argv){
         if (!strcasecmp(mode_str, "auto")) mode = LP_MOLD_MODE_AUTO;
         else if (!strcasecmp(mode_str, "causal")) mode = LP_MOLD_MODE_CAUSAL;
         else if (!strcasecmp(mode_str, "reranker") || !strcasecmp(mode_str, "embedding")) mode = LP_MOLD_MODE_RERANKER;
+        else if (!strcasecmp(mode_str, "handle") || !strcasecmp(mode_str, "handles") || !strcasecmp(mode_str, "blake3")) mode = LP_MOLD_MODE_HANDLE;
         else {
-            fprintf(stderr, "laplace mold: unsupported --mode '%s' (expected auto, causal, or reranker)\n", mode_str);
+            fprintf(stderr, "laplace mold: unsupported --mode '%s' (expected auto, causal, reranker, or handle)\n", mode_str);
             return 2;
         }
     }

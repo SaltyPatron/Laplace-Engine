@@ -143,9 +143,9 @@ set(ENGINE_SOURCES
 )
 list(REMOVE_ITEM ENGINE_SOURCES src/core/main.c)
 if(TARGET Laplace::model)
-  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_calibrate.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_ckpt.c src/model/model_calibrate.c src/model/model_diff.c src/model/model.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c src/model/mold_realize.c)
 else()
-  list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c)
+  list(APPEND ENGINE_SOURCES src/model/model_none.c src/model/gguf_writer.c src/model/safetensors_writer.c src/model/mold_spectral.c src/model/mold_weights.c src/model/mold.c src/model/mold_recipe.c src/model/mold_query_attr.c src/model/mold_query.c src/model/mold_realize.c)
 endif()
 
 # Read-only MiniZip, from the pinned zlib 1.3.2 sources. Build it into both
