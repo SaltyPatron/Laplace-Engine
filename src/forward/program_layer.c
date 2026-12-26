@@ -682,7 +682,9 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
             release_endpoint_rows(&grows);
         }
         /* Re-filter intermediate entities to the highest post-goal coverage tier and
-         * collect ONLY predicates whose label_support is still uncovered by them! */
+         * collect ONLY predicates whose label_support is still uncovered by them.
+         * Require best_icov >= 2 so an unprompted 1-anchor lateral hop (e.g. a
+         * single-anchor qualifier node) never projects unrelated predicates. */
         int best_icov = 0;
         for (int s = 0; s < ninter; s++) {
             int cv = bit_count_and(&isup[s], &LAYER_ANCHORS);
@@ -692,7 +694,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         int fslot[8];
         Bits fsup[8];
         int nfinter = 0;
-        for (int s = 0; s < ninter; s++) {
+        for (int s = 0; best_icov >= 2 && s < ninter; s++) {
             if (bit_count_and(&isup[s], &LAYER_ANCHORS) == best_icov) {
                 fkeys[nfinter] = ikeys[s];
                 fslot[nfinter] = islot[s];
@@ -984,7 +986,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             (round >= 2 || (!(c[i]->lexical_conf > 0.0) && !c[i]->activity_origin))) {
             partial[2*i] = CONDITIONED_ENDPOINTS;
         } else if (partial[2*i] == CONDITIONED_ENDPOINTS && c[i]->has_df && fw->fan > 0 &&
-                   c[i]->cached_df > 0 && promoted_sel_lbl < 8) {
+                   c[i]->cached_df > 0 && promoted_sel_lbl < 8 &&
+                   (c[i]->label_origin != 2 || bit_count_and(&c[i]->evidence_support, &LAYER_ANCHORS) >= 2)) {
             int64_t df_lim = (c[i]->label_origin == 2) ? (int64_t)(fw->fan / 2) : (int64_t)(fw->fan / 4);
             if (df_lim < 256) df_lim = 256;
             if (c[i]->cached_df <= df_lim) {
@@ -1462,7 +1465,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             h[r].r.rating > LP_GLICKO_RATING && sw > 0 && edge_c > 0.0 &&
             (clabel_orig[s] > 0 || chas_ev[s])) {
             Bits src_cat_sup = {0}; double src_cat_conf = 0.0; lp_id src_cat_claim = {{0}};
-            if (clabel_orig[s] == 2 && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) > 0) {
+            if (clabel_orig[s] == 2 && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) >= 2) {
                 src_cat_sup = cev_sup[s]; src_cat_conf = cev_conf[s]; src_cat_claim = cev_claim[s];
             } else if (clabel_orig[s] == 1 && clabel_conf[s] > 0.0 && bit_count_and(&clabel_sup[s], &LAYER_ANCHORS) > 0) {
                 src_cat_sup = clabel_sup[s]; src_cat_conf = clabel_conf[s]; src_cat_claim = clabel_claim[s];

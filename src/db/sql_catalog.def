@@ -779,3 +779,7 @@ LP_SQL(CHESS_NEIGHBORS4D_GEODESIC, 4,
     " WHERE n.tier = 4 ORDER BY n.geodesic ASC LIMIT 24")
 LP_SQL(CHESS_COMPARE_CURVES4D, 2,
     "SELECT frechet, dtw, hausdorff FROM @extschema@.laplace_compare_curves4d($1::bytea, $2::bytea) LIMIT 1")
+LP_SQL(SHAPE_NEAREST_MASKED, 6,
+    "SELECT id FROM @extschema@.laplace_knn4d_masked(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, false, $3::smallint, $4::smallint, $5::smallint[], $6::smallint[])")
+LP_SQL(SHAPE_HILBERT_NEIGHBORS, 4,
+    "SELECT id FROM @extschema@.laplace_hilbert_neighbors(@postgis@.ST_GeomFromEWKB($1::bytea), $2::@extschema@.blake3, $3::integer, $4::smallint)")

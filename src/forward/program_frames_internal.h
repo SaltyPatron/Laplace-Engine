@@ -43,6 +43,39 @@ typedef struct {
     int clause, start, end;
 } Stem;
 
+typedef struct {
+    int answer, focus, ambiguous;
+    lp_id answer_id;
+    Frame premise, query;
+    Strands evidence;
+    lp_id support[FW_CHAIN*8];
+    int nsupport;
+    double strength, weakest;
+} Solution;
+
+static inline void lp_pf_rely(Solution *m, const Strand *x){
+    if (!x) return;
+    for (size_t i = 0; i < m->evidence.n; i++) if (eq(m->evidence.v[i].id, x->id)) return;
+    lp_push(&m->evidence, *x);
+    m->weakest = fmin(m->weakest, x->confidence);
+    m->strength = lp_cond_series(m->strength, lp_cond_series(x->confidence, x->policy_weight));
+}
+static inline void lp_pf_rely_annotation(const Evidence *e, Solution *m, lp_id id){
+    if (missing(id)) return;
+    for (size_t i = 0; i < e->annotations.n; i++) if (eq(e->annotations.v[i].id, id)) {
+        lp_pf_rely(m, &e->annotations.v[i]);
+        return;
+    }
+}
+static inline void lp_pf_use_analysis(const Evidence *e, Solution *m, const Clause *c){
+    lp_pf_rely_annotation(e, m, c->aux_claim);
+    lp_pf_rely_annotation(e, m, c->voice_claim);
+    lp_pf_rely_annotation(e, m, c->agent_claim);
+    lp_pf_rely_annotation(e, m, c->case_claim);
+    lp_pf_rely_annotation(e, m, missing(c->stem_claim) ? e->words[c->predicate].role_claim : c->stem_claim);
+    for (int i = 0; i < c->ndet; i++) lp_pf_rely_annotation(e, m, c->det_claims[i]);
+}
+
 void lp_pf_resolve_predicates(Evidence *e, Clause *cs, int nc);
 void lp_pf_index_examples(Evidence *e, Clause *clauses, int nc);
 void lp_pf_crosswalks(Evidence *e);
@@ -56,5 +89,7 @@ void lp_pf_bind_passives(Evidence *e, Clause *cs, int nc);
 int lp_pf_bind_frame(Evidence *e, const Clause *c, const Frame *pattern, Frame *bound);
 const Strand *lp_pf_slot_of(const Evidence *e, lp_id sense, lp_id slot);
 int lp_pf_try_kinship_graph(Evidence *e, int total, int focus, lp_id *out_word_id, double *out_conf, int *out_ambig);
+int lp_pf_try_structural_analogy(Evidence *e, const Clause *cs, int nc, int focus,
+                                 const Frames *patterns, const Frames *questions, Solution *out);
 
 #endif

@@ -330,7 +330,15 @@ int test_live_regressions(const AbiVtable *abi){
                 { "What is the name F.R.I.D.A. an acronym for in Critical Role Campaign 3?", NULL, 1 },
                 { "What were the date, month, and year of death of the former PM of J&K, Mehr Chand Mahajan?", NULL, 1 },
                 { "What was Nixon referring to when he said, \"I am not a crook\"?", NULL, 1 },
-                { "Jill gets paid $20 per hour to teach and $30 to be a cheerleading coach. If she works 50 weeks a year, 35 hours a week as a teacher and 15 hours a week as a coach, what's her annual salary?", NULL, 1 }
+                { "Jill gets paid $20 per hour to teach and $30 to be a cheerleading coach. If she works 50 weeks a year, 35 hours a week as a teacher and 15 hours a week as a coach, what's her annual salary?", NULL, 1 },
+                { "Why shouldn't you sit close to the television?", NULL, 1 },
+                { "Tony specified an instruction to Gemini. Who received the instruction?", "Gemini", 0 },
+                { "Tony specified an instruction to Gemini. Who gave the instruction?", "Tony", 0 },
+                { "Tony specified an instruction to Gemini. Who sent the instruction?", "Tony", 0 },
+                { "Tony took an instruction from Gemini. Who received the instruction?", "Tony", 0 },
+                { "Tony watched a movie with Gemini. Who received the movie?", NULL, 1 },
+                { "Tony blorped a crystal to Gemini. Who received the crystal?", "Gemini", 0 },
+                { "Tony blorped a crystal with Gemini. Who received the crystal?", NULL, 1 }
             };
             for (size_t mi = 0; mi < sizeof MH_CASES / sizeof MH_CASES[0]; mi++) {
                 const LpEngineChatMessage mmsgs[1] = { { .role = "user", .content = MH_CASES[mi].prompt } };

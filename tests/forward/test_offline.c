@@ -572,7 +572,44 @@ void test_standardization_offline(void){
         assert(source_group_trunks(&s, bad, 2, &groups, &ng, &parent) < 0);
         table_reset();
     }
-    puts("[PASS] Standardization offline suite (LpTrajField, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups)");
+    /* 6. 4D geometry operators (shape sub/hausdorff firmware, Karcher mean, sub-trajectory Frechet vs Hausdorff) */
+    {
+        const char *shape_f = "lp_test_shape_geom.firmware";
+        FILE *sf = fopen(shape_f, "wb"); assert(sf);
+        fputs("for pull\nshape sub\n", sf); fclose(sf);
+        Firmware sfw = {0}; char serr[256] = "";
+        assert(firmware_load_checked(shape_f, FW_PULL, &sfw, serr, sizeof serr) == 0 && sfw.shape == FW_FRECHET_SUB);
+        sf = fopen(shape_f, "wb"); assert(sf);
+        fputs("for pull\nshape hausdorff\n", sf); fclose(sf);
+        memset(&sfw, 0, sizeof sfw);
+        assert(firmware_load_checked(shape_f, FW_PULL, &sfw, serr, sizeof serr) == 0 && sfw.shape == FW_HAUSDORFF);
+        remove(shape_f);
+
+        const double pts[12] = {
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0
+        };
+        const double rev[12] = {
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0
+        };
+        const double longer[20] = {
+            0.0, 0.0, 0.0, 1.0,
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, -1.0
+        };
+        double kmean[4] = {0};
+        assert(lp_karcher_mean4(pts, 3, kmean));
+        assert(fabs(kmean[0] - kmean[1]) < 1e-9 && fabs(kmean[1] - kmean[2]) < 1e-9 && fabs(kmean[3]) < 1e-9);
+        size_t ms = 0, me = 0;
+        assert(lp_frechet4_sub(pts, 3, longer, 5, &ms, &me) < 1e-12 && ms == 1 && me == 3);
+        assert(lp_hausdorff4(pts, 3, rev, 3) < 1e-12 && lp_frechet4(pts, 3, rev, 3) > 1.0);
+    }
+    puts("[PASS] Standardization offline suite (LpTrajField, 4D Karcher/Frechet-sub/Hausdorff, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups)");
 }
 
 /* Caller supplies a multilingual word, two independently verified

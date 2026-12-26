@@ -9,6 +9,8 @@ static int curve_order(const void *a, const void *b){
 }
 static double shape_measure(int shape, double shape_n, const double *a, size_t na, const double *b, size_t nb){
     switch (shape) {
+    case FW_FRECHET_SUB: return lp_frechet4_sub(a, na, b, nb, NULL, NULL);
+    case FW_HAUSDORFF: return lp_hausdorff4(a, na, b, nb);
     case FW_OUTLIERS: return lp_frechet4_outliers(a, na, b, nb, (unsigned)shape_n);
     case FW_DTW: { size_t s; double d = lp_dtw4(a, na, b, nb, &s); return s ? d / (double)s : d; }
     case FW_EDR: return (double)lp_edr4(a, na, b, nb, shape_n);
@@ -16,7 +18,88 @@ static double shape_measure(int shape, double shape_n, const double *a, size_t n
     }
 }
 
-int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result){
+/* Intrinsic S^3 geodesic centroid (lp_slerp4 for 2 points, lp_karcher_mean4 for >= 3)
+ * scaled by weighted radial depth in B^4 so compositional altitude is preserved. */
+static int shape_karcher_centroid4(const double *pc, const uint8_t *hc, const double *weights, int n, double out[4]){
+    double *unit = lp_alloc((size_t)(n ? n : 1) * 4 * sizeof *unit);
+    double *uw = lp_alloc((size_t)(n ? n : 1) * sizeof *uw);
+    double r_sum = 0.0, w_sum = 0.0, raw_r = 0.0;
+    double euc[4] = {0}, raw_euc[4] = {0};
+    int nu = 0, raw_m = 0;
+    for (int k = 0; k < n; k++) {
+        if (!hc[k]) continue;
+        const double *p = pc + 4 * k;
+        double norm2 = ((p[0] * p[0] + p[1] * p[1]) + p[2] * p[2]) + p[3] * p[3];
+        double r = sqrt(norm2);
+        raw_m++;
+        raw_r += r;
+        for (int d = 0; d < 4; d++) raw_euc[d] += p[d];
+        double w = weights ? weights[k] : 1.0;
+        if (w > 0.0) {
+            for (int d = 0; d < 4; d++) euc[d] += w * p[d];
+            r_sum += w * r;
+            w_sum += w;
+            if (r > 1e-12) {
+                for (int d = 0; d < 4; d++) unit[4 * nu + d] = p[d] / r;
+                uw[nu++] = w;
+            }
+        }
+    }
+    if (raw_m <= 0) { lp_free(unit); lp_free(uw); return 0; }
+    if (nu == 0) {
+        /* Fallback when all weights were zero: use all valid points uniformly. */
+        for (int k = 0; k < n; k++) {
+            if (!hc[k]) continue;
+            const double *p = pc + 4 * k;
+            double r = sqrt(((p[0] * p[0] + p[1] * p[1]) + p[2] * p[2]) + p[3] * p[3]);
+            if (r > 1e-12) {
+                for (int d = 0; d < 4; d++) unit[4 * nu + d] = p[d] / r;
+                uw[nu++] = 1.0;
+            }
+        }
+        w_sum = (double)raw_m;
+        r_sum = raw_r;
+        memcpy(euc, raw_euc, sizeof euc);
+    }
+    double mean_r = w_sum > 0.0 ? (r_sum / w_sum) : (raw_r / (double)raw_m);
+    if (mean_r > 1.0) mean_r = 1.0;
+    double dir[4] = {0};
+    int ok = 0;
+    if (nu == 1) {
+        memcpy(dir, unit, sizeof dir);
+        ok = 1;
+    } else if (nu == 2) {
+        double t = (uw[0] + uw[1] > 0.0) ? (uw[1] / (uw[0] + uw[1])) : 0.5;
+        lp_slerp4(unit, unit + 4, t, dir);
+        double dn = sqrt(((dir[0] * dir[0] + dir[1] * dir[1]) + dir[2] * dir[2]) + dir[3] * dir[3]);
+        ok = (dn > 1e-12 && isfinite(dn));
+    } else if (nu >= 3) {
+        if (lp_karcher_mean4(unit, (size_t)nu, dir)) {
+            double dn = sqrt(((dir[0] * dir[0] + dir[1] * dir[1]) + dir[2] * dir[2]) + dir[3] * dir[3]);
+            ok = (dn > 1e-12 && isfinite(dn));
+        }
+    }
+    if (ok) {
+        for (int d = 0; d < 4; d++) out[d] = dir[d] * mean_r;
+    } else if (w_sum > 0.0) {
+        for (int d = 0; d < 4; d++) out[d] = euc[d] / w_sum;
+    } else {
+        for (int d = 0; d < 4; d++) out[d] = raw_euc[d] / (double)raw_m;
+    }
+    lp_free(unit); lp_free(uw);
+    return raw_m;
+}
+
+static size_t mask256_to_bits(const lp_mask256 *m, int16_t *bits, size_t cap){
+    size_t n = 0;
+    for (uint32_t b = 0; b < LP_MASK256_BITS && n < cap; b++) {
+        if (lp_mask256_has_bit(m, b)) bits[n++] = (int16_t)b;
+    }
+    return n;
+}
+
+static int shape_measured_mode(State *st, const lp_id *ids, int n, const int *occ_of,
+                               const Hold *h0, int nh0, int sub_align, Curve **result){
     *result = NULL;
     if (n < 2) return 0;
     const Firmware *fw = st->fw;
@@ -30,28 +113,23 @@ int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ
         int knn_k = fw->nearest;
         double *pc = malloc(sizeof(double) * 4 * (size_t)n);
         uint8_t *hc = malloc((size_t)n);
+        double *ws = calloc((size_t)n, sizeof(double));
         program_coords(st, ids, n, pc, hc);
-        double cen[4] = { 0 }, raw_cen[4] = { 0 }, wsum = 0.0;
-        int m = 0;
         for (int k = 0; k < n; k++) {
             if (!hc[k]) continue;
-            m++;
-            for (int d = 0; d < 4; d++) raw_cen[d] += pc[4 * k + d];
-            double w = 0.0;
             int occ = occ_of ? occ_of[k] : -1;
-            if (occ < 0) occ=lp_prompt_first(st,&ids[k]);
+            if (occ < 0) occ = lp_prompt_first(st, &ids[k]);
             if (occ >= 0 && occ < st->nocc) {
-                if (!st->composed[occ]) w = 0.0;
-                else if (st->nsalience > 0 && st->salience[occ] > 0.0) w = st->salience[occ];
-                else w = st->role[occ] > 0.0 ? st->role[occ] : fw->lambda;
+                if (!st->composed[occ]) ws[k] = 0.0;
+                else if (st->nsalience > 0 && st->salience[occ] > 0.0) ws[k] = st->salience[occ];
+                else ws[k] = st->role[occ] > 0.0 ? st->role[occ] : fw->lambda;
             } else if (lp_program_content_id(&ids[k])) {
-                w = 1.0;
+                ws[k] = 1.0;
             }
-            if (w > 0.0) { for (int d = 0; d < 4; d++) cen[d] += w * pc[4 * k + d]; wsum += w; }
         }
-        if (m >= 2 && require_probes(st,1)) {
-            if (wsum > 0.0) { for (int d = 0; d < 4; d++) cen[d] /= wsum; }
-            else { for (int d = 0; d < 4; d++) cen[d] = raw_cen[d] / m; }
+        double cen[4] = { 0 };
+        int m = shape_karcher_centroid4(pc, hc, ws, n, cen);
+        if (m >= 2 && require_probes(st, 1)) {
             uint8_t pt[64]; size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
             Args a = { 0 }; arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
             PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
@@ -60,7 +138,7 @@ int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ
             for (int r = 0; r < nq; r++) memcpy(gid[r].b, PQgetvalue(q, r, 0), 16);
             PQclear(q); args_free(&a);
             int ng = 0;
-            bool read_paths=nq && require_probes(st,1);
+            bool read_paths = nq && require_probes(st, 1);
             Hold *g = read_paths ? paths_of(st->pg, gid, nq, &ng) : NULL;
             if (read_paths) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ng; }
             if (ng > 0) {
@@ -70,7 +148,7 @@ int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ
             }
             free(g); free(gid);
         }
-        free(pc); free(hc);
+        free(ws); free(pc); free(hc);
     }
 
     lp_idmap *seen = lp_idmap_new();
@@ -123,38 +201,40 @@ int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ
     /* Only immutable coordinate buffers and the ID lookup are shared.
      * Workers publish to disjoint candidate slots. Preserve input order
      * for compaction and the same stable distance/identity ordering. */
-    int workers=0;
+    int workers = 0;
     /* Missing coordinates invalidate a trajectory. Closing a gap would
      * compare a different sequence under the original identity. */
-    if (npa>=2 && npa==(size_t)n) {
-        int requested=omp_get_max_threads();
-        if (requested>np_) requested=np_;
+    if (npa >= 2 && npa == (size_t)n) {
+        int requested = omp_get_max_threads();
+        if (requested > np_) requested = np_;
         #pragma omp parallel num_threads(requested) reduction(+:workers)
         {
-            double *b=NULL;
-            size_t capacity=0;
-            int active=0;
+            double *b = NULL;
+            size_t capacity = 0;
+            int active = 0;
             #pragma omp for schedule(static)
-            for (int c=0;c<np_;c++) {
-                active=1;
-                all[c].v=NULL;
-                lp_reserve((void **)&b,&capacity,(size_t)cn[c],4*sizeof *b);
-                size_t m=0;
-                for (int i=0;i<cn[c];i++) {
-                    int64_t q=lp_idmap_find(verts,&cv[c][i]);
-                    if (q>=0 && has[q]) { memcpy(b+4*m,xyz+4*q,32); m++; }
+            for (int c = 0; c < np_; c++) {
+                active = 1;
+                all[c].v = NULL;
+                lp_reserve((void **)&b, &capacity, (size_t)cn[c], 4 * sizeof *b);
+                size_t m = 0;
+                for (int i = 0; i < cn[c]; i++) {
+                    int64_t q = lp_idmap_find(verts, &cv[c][i]);
+                    if (q >= 0 && has[q]) { memcpy(b + 4 * m, xyz + 4 * q, 32); m++; }
                 }
-                if (m<2 || m!=(size_t)cn[c]) continue;
-                all[c].id=h[pick[c]].entity;
-                all[c].d=shape_measure(fw->shape,fw->shape_n,pa,npa,b,m);
-                all[c].v=cv[c]; all[c].nv=cn[c]; cv[c]=NULL;
+                if (m < 2 || m != (size_t)cn[c]) continue;
+                all[c].id = h[pick[c]].entity;
+                int mode = (sub_align && fw->shape == FW_FRECHET && m > npa) ? FW_FRECHET_SUB : fw->shape;
+                all[c].d = shape_measure(mode, fw->shape_n, pa, npa, b, m);
+                all[c].v = cv[c]; all[c].nv = cn[c]; cv[c] = NULL;
             }
-            workers+=active;
+            workers += active;
             lp_free(b);
         }
-        for (int c=0;c<np_;c++) if (all[c].v) all[na++]=all[c];
+        for (int c = 0; c < np_; c++) if (all[c].v) all[na++] = all[c];
     }
-    if (st->trace_out) fprintf(st->trace_out,"CURVES     %d candidates, %d measured, %d workers\n",np_,na,workers);
+    if (st->trace_out) fprintf(st->trace_out, "CURVES     %d candidates, %d measured, %d workers%s\n",
+                               np_, na, workers, sub_align ? " (sub-trajectory)" : "");
     lp_sort(all, (size_t)na, sizeof(Curve), curve_order);
     int k = 0;
     for (int i = 0; i < na; i++) {
@@ -168,6 +248,10 @@ int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ
     free(h); free(cv); free(cn); free(pa); free(xyz); free(has); free(pick);
     lp_idmap_free(seen); lp_idmap_free(verts);
     return k;
+}
+
+int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result){
+    return shape_measured_mode(st, ids, n, occ_of, h0, nh0, 0, result);
 }
 
 
@@ -278,9 +362,10 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
     return nn;
 }
 
-/* Spatial 4D relaxation (planner RELAX operator): query 4D GiST kNN around the
- * active deficit slice (uncovered/low-mass anchors), record exact Fréchet/DTW/EDR
- * distances, and ingest grounded neighbor trajectories into the working field. */
+/* Spatial 4D relaxation (planner RELAX operator): query 4D Hilbert B-tree /
+ * masked GiST kNN around the intrinsic S^3 Karcher centroid of the active
+ * deficit slice, measure exact Fréchet / sub-trajectory Fréchet / DTW / EDR /
+ * Hausdorff distances, and ingest grounded neighbor trajectories into the field. */
 int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ){
     if (!st || !fd || envelope_hit(st) || (st->witness_scoped && !st->nwitness_scope)) return 0;
     const Firmware *fw = st->fw;
@@ -303,49 +388,101 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
 
     double *pc = lp_alloc((size_t)nanc * 4 * sizeof *pc);
     uint8_t *hc = lp_alloc((size_t)nanc);
+    double *ws = lp_zalloc((size_t)nanc * sizeof *ws);
     program_coords(st, anc, nanc, pc, hc);
-    double cen[4] = {0}, raw_cen[4] = {0}, wsum = 0.0;
-    int m = 0;
     for (int k = 0; k < nanc; k++) {
         if (!hc[k]) continue;
-        m++;
-        for (int d = 0; d < 4; d++) raw_cen[d] += pc[4 * k + d];
         int occ = occ_of[k];
-        double w = (st->nsalience > 0 && st->salience[occ] > 0.0) ? st->salience[occ] : st->role[occ];
-        if (w > 0.0) { for (int d = 0; d < 4; d++) cen[d] += w * pc[4 * k + d]; wsum += w; }
+        ws[k] = (st->nsalience > 0 && st->salience[occ] > 0.0) ? st->salience[occ] : st->role[occ];
     }
-    lp_free(pc); lp_free(hc);
+    double cen[4] = {0};
+    int m = shape_karcher_centroid4(pc, hc, ws, nanc, cen);
+    lp_free(ws); lp_free(pc); lp_free(hc);
     if (m <= 0 || !require_probes(st, 1)) { lp_free(anc); lp_free(occ_of); return 0; }
-    if (wsum > 0.0) { for (int d = 0; d < 4; d++) cen[d] /= wsum; }
-    else { for (int d = 0; d < 4; d++) cen[d] = raw_cen[d] / m; }
 
     int knn_k = (fw->nearest > 0) ? fw->nearest : (fw->breadth > 0 ? fw->breadth / 2 : 16);
     if (knn_k < 4) knn_k = 4;
     if (knn_k > 32) knn_k = 32;
     uint8_t pt[64];
     size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
-    Args a = {0}; arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
-    /* Single-anchor relaxation nominates form-nearest tier-1 words (case/accent/
-     * spelling variants on S^3/B^4); multi-anchor relaxation nominates tier-3+
-     * trajectories for ordered 4D Fréchet/DTW/EDR comparison. Plane 3 nominates
-     * only — Plane 4 attestations/consensus still govern every commitment. */
-    PGresult *q = call_st(st, nanc == 1 ? LP_SQL_SHAPE_NEAREST_WORDS : LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
-    int nq = PQntuples(q);
-    lp_id *gid = lp_alloc((size_t)(nq ? nq : 1) * sizeof *gid);
-    int nk = 0;
-    for (int r = 0; r < nq; r++) {
-        lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
-        if (lp_id_eq(&id, &st->prompt) || lp_tier0_codepoint(T0, &id) >= 0) continue;
-        if (nanc == 1 && lp_id_eq(&id, &anc[0])) continue;
-        gid[nk++] = id;
+
+    lp_idmap *cand_map = lp_idmap_new();
+    int16_t req_bits[32], forbid_bits[32];
+    size_t nreq = fw->nrequire_mask ? mask256_to_bits(&fw->id.require_mask_bits, req_bits, 32) : 0;
+    size_t nforbid = fw->nforbid_mask ? mask256_to_bits(&fw->id.forbid_mask_bits, forbid_bits, 32) : 0;
+
+    if (nanc == 1) {
+        /* 1. Fast index-only B-tree Hilbert neighborhood on tier-1 word forms. */
+        Args ha = {0};
+        arg_raw(&ha, pt, pl);
+        arg_raw(&ha, anc[0].b, sizeof(lp_id));
+        arg_i32(&ha, (int32_t)(knn_k < 16 ? knn_k : 16));
+        arg_i16(&ha, 1);
+        PGresult *hq = call_st(st, LP_SQL_SHAPE_HILBERT_NEIGHBORS, &ha);
+        int nhq = PQntuples(hq);
+        for (int r = 0; r < nhq; r++) {
+            lp_id id; memcpy(id.b, PQgetvalue(hq, r, 0), 16);
+            if (!lp_id_eq(&id, &st->prompt) && !lp_id_eq(&id, &anc[0]) && lp_tier0_codepoint(T0, &id) < 0)
+                lp_idmap_put(cand_map, &id, NULL);
+        }
+        PQclear(hq); args_free(&ha);
+
+        /* 2. Exact 4D kNN (masked when firmware declares mask constraints). */
+        if (require_probes(st, 1)) {
+            Args a = {0};
+            arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
+            PGresult *q = NULL;
+            if (nreq > 0 || nforbid > 0) {
+                arg_i16(&a, 1); arg_i16(&a, 1);
+                if (nreq > 0) arg_i16_array(&a, req_bits, nreq); else arg_null(&a);
+                if (nforbid > 0) arg_i16_array(&a, forbid_bits, nforbid); else arg_null(&a);
+                q = call_st(st, LP_SQL_SHAPE_NEAREST_MASKED, &a);
+            } else {
+                q = call_st(st, LP_SQL_SHAPE_NEAREST_WORDS, &a);
+            }
+            int nq = PQntuples(q);
+            for (int r = 0; r < nq; r++) {
+                lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
+                if (!lp_id_eq(&id, &st->prompt) && !lp_id_eq(&id, &anc[0]) && lp_tier0_codepoint(T0, &id) < 0)
+                    lp_idmap_put(cand_map, &id, NULL);
+            }
+            PQclear(q); args_free(&a);
+        }
+    } else {
+        /* Multi-anchor relaxation nominates tier-3..8 trajectories via masked 4D kNN
+         * (filtering directly on physicality.mask256 in PG18 — requiring LP_KIND_CLAIM
+         * when no firmware kind filter overrides it). */
+        int has_kind = 0;
+        for (size_t i = 0; i < nreq; i++) if (req_bits[i] < 8) has_kind = 1;
+        if (!has_kind && nreq < 32) req_bits[nreq++] = LP_KIND_CLAIM;
+        Args a = {0};
+        arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
+        arg_i16(&a, 3); arg_i16(&a, 8);
+        if (nreq > 0) arg_i16_array(&a, req_bits, nreq); else arg_null(&a);
+        if (nforbid > 0) arg_i16_array(&a, forbid_bits, nforbid); else arg_null(&a);
+        PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_MASKED, &a);
+        int nq = PQntuples(q);
+        for (int r = 0; r < nq; r++) {
+            lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
+            if (!lp_id_eq(&id, &st->prompt) && lp_tier0_codepoint(T0, &id) < 0)
+                lp_idmap_put(cand_map, &id, NULL);
+        }
+        PQclear(q); args_free(&a);
     }
-    PQclear(q); args_free(&a);
-    if (nk <= 0 || !require_probes(st, 1)) { lp_free(gid); lp_free(anc); lp_free(occ_of); return 0; }
+
+    int nk = (int)lp_idmap_count(cand_map);
+    if (nk <= 0 || !require_probes(st, 1)) {
+        lp_idmap_free(cand_map); lp_free(anc); lp_free(occ_of);
+        return 0;
+    }
+    lp_id *gid = lp_alloc((size_t)nk * sizeof *gid);
+    memcpy(gid, lp_idmap_keys(cand_map), (size_t)nk * sizeof *gid);
+    lp_idmap_free(cand_map);
 
     /* When relaxing a single uncovered word form (tier-1), rank nominated words
-     * by exact ordered 4D curve distance (Fréchet/DTW/EDR) over their character
-     * trajectories so anagrams ("dog" vs "god") separate geometrically before
-     * probing their Plane-4 attestations. */
+     * by exact ordered 4D curve distance (Fréchet/DTW/EDR/Hausdorff) over their
+     * character trajectories so anagrams ("dog" vs "god") separate geometrically
+     * before probing their Plane-4 attestations. */
     if (nanc == 1 && nk > 1) {
         int np_w = 0;
         Hold *wp = paths_of(st->pg, gid, nk, &np_w);
@@ -397,7 +534,7 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
         added = fd->n - before;
         if (distances && nanc >= 2) {
             Curve *curves = NULL;
-            int ncv = lp_program_shape_measured(st, anc, nanc, occ_of, h, nh, &curves);
+            int ncv = shape_measured_mode(st, anc, nanc, occ_of, h, nh, 1, &curves);
             for (int i = 0; i < ncv; i++) {
                 bool fresh;
                 double *d = lp_idmap_get(distances, &curves[i].id, &fresh);

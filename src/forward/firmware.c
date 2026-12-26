@@ -361,10 +361,12 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         } else if (!strcmp(tok, "shape")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "frechet")) fw.shape = FW_FRECHET;
+            else if (v && (!strcmp(v, "sub") || !strcmp(v, "frechet_sub"))) fw.shape = FW_FRECHET_SUB;
+            else if (v && !strcmp(v, "hausdorff")) fw.shape = FW_HAUSDORFF;
             else if (v && !strcmp(v, "dtw")) fw.shape = FW_DTW;
             else if (v && !strcmp(v, "outliers")) { fw.shape = FW_OUTLIERS; NUM(fw.shape_n); }
             else if (v && !strcmp(v, "edr")) { fw.shape = FW_EDR; NUM(fw.shape_n); }
-            else rc = fw_fail(err, err_cap, 2, "%s:%d: shape frechet | outliers N | dtw | edr N\n", file_path, line);
+            else rc = fw_fail(err, err_cap, 2, "%s:%d: shape frechet | sub | outliers N | dtw | edr N | hausdorff\n", file_path, line);
         } else if (!strcmp(tok, "take") && in == FW_PULL) {
             v = strtok(NULL, " \t\r\n");
             if (fw.ntake >= FW_TAKES) { rc = fw_fail(err, err_cap, 2, "%s:%d: more steps than a pull takes (%d)\n", file_path, line, FW_TAKES); goto done; }

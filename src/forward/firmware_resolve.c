@@ -251,7 +251,7 @@ int cmd_firmware(int argc, char **argv){
     if (a != argc || op == FW_OPS || (routes && op != FW_PULL)) { fprintf(stderr, "usage: laplace firmware [--firmware FILE] [--operation hop|search|translate|follows|pull] [--routes FILE (pull only)] [--json]\n"); return 2; }
     Firmware fw = firmware_for(path, op); tier0_open(NULL); firmware_ids(&fw);
     if (routes && firmware_routes(&fw,routes)) return 1;
-    static const char *const SHAPES[] = { "frechet", "outliers", "dtw", "edr" };
+    static const char *const SHAPES[] = { "frechet", "outliers", "dtw", "edr", "sub", "hausdorff" };
     static const char *const TIES[] = { "first", "draw", "ask" };
     char fid[33]; lp_id_hex(&fw.id.image_id, fid);
     printf("{\"firmware_id\":\"%s\"", fid);
@@ -263,7 +263,7 @@ int cmd_firmware(int argc, char **argv){
     printf(",\"hops\":%d,\"fact\":%.17g,\"emit\":%d,\"enough\":%.17g",fw.hops,fw.fact,fw.emit,fw.enough);
     printf(",\"top_within\":%.17g,\"order\":\"%s\",\"shape\":\"%s\",\"shape_n\":%.17g",
            fw.top_within, fw.order_witness ? "witness" : "standing",
-           (fw.shape >= 0 && fw.shape < 4) ? SHAPES[fw.shape] : "frechet", fw.shape_n);
+           (fw.shape >= 0 && fw.shape < 6) ? SHAPES[fw.shape] : "frechet", fw.shape_n);
     printf(",\"walks\":%d,\"steps\":%d,\"walk_fan\":",fw.walks,fw.steps);
     if (fw.walk_fan) printf("%d",fw.walk_fan); else fputs("null",stdout);
     fputs(",\"nearest\":",stdout);

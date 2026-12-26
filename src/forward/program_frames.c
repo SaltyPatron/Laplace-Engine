@@ -3,29 +3,9 @@
 
 /* Keep mandatory claims in series, once per distinct ID. Re-entering a
  * mapping through another example is not independent corroboration. */
-typedef struct {
-    int answer, focus, ambiguous;
-    lp_id answer_id;
-    Frame premise, query;
-    Strands evidence;
-    lp_id support[FW_CHAIN*8];
-    int nsupport;
-    double strength, weakest;
-} Solution;
-static void rely(Solution *m,const Strand *x){
-    if (!x) return;
-    for (size_t i=0;i<m->evidence.n;i++) if(eq(m->evidence.v[i].id,x->id)) return;
-    lp_push(&m->evidence,*x);
-    m->weakest=fmin(m->weakest,x->confidence);
-    m->strength=lp_cond_series(m->strength,lp_cond_series(x->confidence,x->policy_weight));
-}
-static void rely_annotation(const Evidence *e,Solution *m,lp_id id){
-    if (missing(id)) return;
-    for(size_t i=0;i<e->annotations.n;i++) if(eq(e->annotations.v[i].id,id)){
-        rely(m,&e->annotations.v[i]);
-        return;
-    }
-}
+#define rely lp_pf_rely
+#define rely_annotation lp_pf_rely_annotation
+#define use_analysis lp_pf_use_analysis
 static void use_frame(Evidence *e,Solution *m,const Frame *f){
     rely(m,f->predicate); rely(m,f->lemma); rely(m,f->sense_link);
     if (f->sense_link->bridge) {
@@ -76,14 +56,6 @@ static int bridge(const Evidence *e,lp_id a,lp_id b,const RolePath **left,const 
         }
     }
     return *left!=NULL;
-}
-static void use_analysis(const Evidence *e,Solution *m,const Clause *c){
-    rely_annotation(e,m,c->aux_claim);
-    rely_annotation(e,m,c->voice_claim);
-    rely_annotation(e,m,c->agent_claim);
-    rely_annotation(e,m,c->case_claim);
-    rely_annotation(e,m,missing(c->stem_claim) ? e->words[c->predicate].role_claim : c->stem_claim);
-    for (int i=0;i<c->ndet;i++) rely_annotation(e,m,c->det_claims[i]);
 }
 static void unify(Evidence *e, const Frame *p, const Frame *q, int focus, const Clause *cs,int nc,Solution *out){
     int cross=!eq(p->sense,q->sense), linked=0;
@@ -480,7 +452,11 @@ static void strip_np_modifiers(const Evidence *e, const int *span, int n, const 
     while (lo < hi - 1 && (tag(e, span[lo], LP_UPOS_SLOT_PART) || tag(e, span[lo], LP_UPOS_SLOT_ADV) ||
                            (tag(e, span[lo], LP_UPOS_SLOT_ADP) && !tag(e, span[lo], LP_UPOS_SLOT_NOUN) && !tag(e, span[lo], LP_UPOS_SLOT_PROPN)) ||
                            (tag(e, span[lo], LP_UPOS_SLOT_DET) && !tag(e, span[lo], LP_UPOS_SLOT_PRON)))) lo++;
-    while (hi > lo + 1 && (tag(e, span[hi - 1], LP_UPOS_SLOT_ADV) || tag(e, span[hi - 1], LP_UPOS_SLOT_PART))) hi--;
+    while (hi > lo + 1 && (tag(e, span[hi - 1], LP_UPOS_SLOT_ADV) || tag(e, span[hi - 1], LP_UPOS_SLOT_PART) ||
+                           (possible(e, span[hi - 1], LP_UPOS_SLOT_ADV) &&
+                            !tag(e, span[hi - 1], LP_UPOS_SLOT_NOUN) &&
+                            !tag(e, span[hi - 1], LP_UPOS_SLOT_PROPN) &&
+                            !tag(e, span[hi - 1], LP_UPOS_SLOT_ADJ)))) hi--;
     *out_span = span + lo;
     *out_n = hi - lo;
 }
@@ -1350,6 +1326,13 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         for (int i=offsets[k];i<end;i++) if (e.words[i].composed && !is_boundary[i]) c->word[c->n++]=i;
     }
     lp_pf_resolve_predicates(&e,cs,n);
+    if (cs[n-1].predicate>=0) {
+        for (int k=0;k<n-1;k++) {
+            if (cs[k].predicate>=0) continue;
+            int up = clause_untagged_pred(&e, &cs[k], offsets[k], offsets[k+1], is_boundary);
+            if (up>=0) { cs[k].predicate=up; cs[k].predicate_id=e.words[up].id; }
+        }
+    }
     for (int k=0;k<n;k++) {
         at[k]=count;
         count+=lp_pf_clause_tests(&e,&cs[k],tests+count);
@@ -1551,6 +1534,8 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     }
     for (size_t p=0;p<premises.n;p++)
         for (size_t q=0;q<questions.n;q++) unify(&e,&premises.v[p],&questions.v[q],focus,cs,n,&ans);
+    if (ans.answer < 0 && !ans.ambiguous)
+        lp_pf_try_structural_analogy(&e, cs, n, focus, &patterns, &questions, &ans);
     if (ans.answer < 0 && !ans.ambiguous)
         try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
     if (ans.answer < 0 && !ans.ambiguous && e.st->fw->nkinship > 0) {
