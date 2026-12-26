@@ -361,21 +361,42 @@ static void room_keep(const char *path, const char *source, double times){
  * The trunk's ID is its files' content and cannot be known without reading them; its first vertex can. One query for
  * them all, through the extension's witness skip scan and path reader; no file of any of them is opened. A source
  * that names no record (witness or called) has no trunk and so is never known recorded here: it is ingested. */
-static void after_recorded(PGconn **pg_slot, const char *conninfo, const char *t0p, const Source *src, int nsrc, const int *check, int *recorded){
+static int after_recorded(PGconn **pg_slot, const char *conninfo, const char *t0p, const Source *src, int nsrc, const int *check, int *recorded){
     int n = 0; for (int i = 0; i < nsrc; i++) n += check[i] && source_called(&src[i]) != NULL;
-    if (!n) return;
+    if (!n) return 0;
     tier0_open(t0p); Ctx *ctx = lp_text_new(T0); lp_id *names = calloc((size_t)n, sizeof *names); int *of = calloc((size_t)n, sizeof *of); n = 0;
     for (int i = 0; i < nsrc; i++) if (check[i] && source_called(&src[i])) { const char *c = source_called(&src[i]); of[n] = i; names[n++] = lp_text_decompose(ctx, (const uint8_t *)c, strlen(c), NULL, NULL).id; }
     lp_text_free(ctx);
+    int ok = -1;
     PGconn *pg = ingest_pg_try(pg_slot, conninfo);
-    if (pg) {
+    if (!pg) {
+        fprintf(stderr, "ingest: cannot connect to substrate database to query recorded prerequisites\n");
+    } else {
         Args q = { 0 }; arg_ids(&q, names, (size_t)n); char err[512];
         PGresult *r = db_call_try(pg, LP_SQL_AFTER_RECORDED, &q, err, sizeof err);
-        if (r) { for (int k = 0; k < PQntuples(r); k++) for (int j = 0; j < n; j++) if (lp_id_eq(col_id(r, k, 0), &names[j])) recorded[of[j]] = 1; PQclear(r); }
-        else fprintf(stderr, "whether recorded sources are in already could not be read: %s; they are ingested\n", err);
+        if (r) {
+            for (int k = 0; k < PQntuples(r); k++)
+                for (int j = 0; j < n; j++)
+                    if (lp_id_eq(col_id(r, k, 0), &names[j])) recorded[of[j]] = 1;
+            PQclear(r);
+            ok = 0;
+        } else {
+            fprintf(stderr, "ingest: cannot query recorded prerequisites on substrate database: %s\n", err);
+        }
         args_free(&q);
     }
     free(names); free(of);
+    return ok;
+}
+static void camp_fail_children(PGconn *pg, const char *run_id, const char *msg) {
+    if (!pg || !run_id || !*run_id) return;
+    char err[256] = "";
+    Args a = {0};
+    arg_text(&a, run_id);
+    arg_text(&a, (msg && *msg) ? msg : "child ingest process failed");
+    PGresult *r = db_call_try(pg, LP_SQL_INGEST_CAMPAIGN_FAIL_CHILDREN, &a, err, sizeof err);
+    args_free(&a);
+    PQclear(r);
 }
 static void camp_upsert(PGconn *pg, const char *run_id, const char *label, const char *trace_id,
                         const char *host, long pid, const char *status, const char *phase,
@@ -432,6 +453,24 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
 #endif
     if (foundation) snprintf(camp_label, sizeof camp_label, "foundation");
     else if (cat_label && *cat_label) snprintf(camp_label, sizeof camp_label, "category:%s", cat_label);
+    else if (want) {
+        int shown = 0, extra = 0;
+        size_t pos = 0;
+        camp_label[0] = '\0';
+        for (int i = 0; i < nsrc; i++) {
+            if (want[i] != 1) continue;
+            if (shown < 3) {
+                int w = snprintf(camp_label + pos, sizeof camp_label - pos, "%s%s", shown ? ", " : "", src[i].name);
+                if (w > 0 && (size_t)w < sizeof camp_label - pos) pos += (size_t)w;
+                shown++;
+            } else {
+                extra++;
+            }
+        }
+        if (extra > 0 && pos < sizeof camp_label - 1)
+            snprintf(camp_label + pos, sizeof camp_label - pos, " (+%d)", extra);
+        if (!camp_label[0]) snprintf(camp_label, sizeof camp_label, "ingest-batch");
+    }
     if (loads && !no_journal) {
         char jerr[512] = "";
         int jconf = 0;
@@ -477,17 +516,34 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     for (int i = 0; i < nsrc; i++) need[i] = want ? (want[i] == 1) : (!src[i].opt_in || allow_opt_in);
     if (loads) {
         int *check = calloc((size_t)(nsrc ? nsrc : 1), sizeof(int));
+        int probe_rc = 0;
         if (want) {
             for (int i = 0; i < nsrc; i++) check[i] = (want[i] == 2);
-            after_recorded(&probe_pg, conninfo, t0p, src, nsrc, check, recorded);
-            for (int k = nsrc - 1; k >= 0; k--) if (need[k]) for (int x = 0; x < src[k].nafter; x++) for (int j = 0; j < k; j++)
-                if (!strcmp(src[j].name, src[k].after[x]) && !recorded[j]) need[j] = 1;
+            probe_rc = after_recorded(&probe_pg, conninfo, t0p, src, nsrc, check, recorded);
+            if (probe_rc == 0) {
+                for (int k = nsrc - 1; k >= 0; k--) if (need[k]) for (int x = 0; x < src[k].nafter; x++) for (int j = 0; j < k; j++)
+                    if (!strcmp(src[j].name, src[k].after[x]) && !recorded[j]) need[j] = 1;
+            }
         } else {
             for (int i = 0; i < nsrc; i++) check[i] = need[i] && !src[i].supersede;
-            after_recorded(&probe_pg, conninfo, t0p, src, nsrc, check, recorded);
-            for (int i = 0; i < nsrc; i++) if (recorded[i]) need[i] = 0;
+            probe_rc = after_recorded(&probe_pg, conninfo, t0p, src, nsrc, check, recorded);
+            if (probe_rc == 0) {
+                for (int i = 0; i < nsrc; i++) if (recorded[i]) need[i] = 0;
+            }
         }
         free(check);
+        if (probe_rc != 0) {
+            const char *probe_err = "cannot query recorded prerequisites on substrate database";
+            if (camp_pg) {
+                camp_upsert(camp_pg, camp_id, camp_label, camp_trace, camp_host, camp_pid,
+                            "failed", "failed", 0, 0, 0, probe_err);
+                camp_event(camp_pg, camp_id, "error", "orchestrating", "failed", NULL, probe_err);
+                PQfinish(camp_pg);
+            }
+            if (probe_pg) PQfinish(probe_pg);
+            free(recorded); free(need);
+            return 1;
+        }
     } else if (want) for (int i = 0; i < nsrc; i++) need[i] = want[i] != 0;
     { int unset = 0;                                                        /* where a source is kept is the environment's to say: nothing begins until it says it */
       for (int i = 0; i < nsrc; i++) if (need[i] && src[i].unset[0]) { fprintf(stderr, "source %s: its root names $%s, which the environment does not set (Laplace-Operations laplace.env)\n", src[i].name, src[i].unset); unset++; }
@@ -586,7 +642,10 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
         fflush(stdout);
         if (code) {
             failed = 1; fprintf(stderr, "%s: %s failed (exit %d)\n", src[i].name, mode, code);
-            camp_event(camp_pg, camp_id, "error", "orchestrating", "failed", src[i].name, "source ingest failed");
+            char fail_msg[256];
+            snprintf(fail_msg, sizeof fail_msg, "%s: %s failed (exit %d)", src[i].name, mode, code);
+            camp_fail_children(camp_pg, camp_id, fail_msg);
+            camp_event(camp_pg, camp_id, "error", "orchestrating", "failed", src[i].name, fail_msg);
         } else {
             went++; camp_done++; wentin[i] = 1;
             camp_event(camp_pg, camp_id, "info", "orchestrating", "complete", src[i].name, "source ingest completed");

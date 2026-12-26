@@ -678,6 +678,13 @@ LP_SQL(INGEST_CAMPAIGN_GEN, 1,
 LP_SQL(INGEST_EVENT_INSERT, 7,
     "INSERT INTO app.ingest_run_events(run_id,level,phase,event_kind,source_name,message,details)"
     " VALUES ($1::uuid,$2::text,$3::text,$4::text,nullif($5::text,''),$6::text,nullif($7::text,'')::jsonb)")
+LP_SQL(INGEST_CAMPAIGN_FAIL_CHILDREN, 2,
+    "UPDATE app.ingest_runs"
+    " SET status = 'failed', phase = 'failed', updated_at = now(),"
+    "     ended_at = COALESCE(ended_at, now()),"
+    "     elapsed_ms = GREATEST(elapsed_ms, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint),"
+    "     error = COALESCE(NULLIF(error, ''), $2::text)"
+    " WHERE parent_run_id = $1::uuid AND status = 'running'")
 LP_SQL(MCP_WITNESS_INVENTORY, 1,
     "SELECT witness, trust, lineage, record_id, parent_witness, name, content_parts, readings, testimony_approx"
     " FROM @extschema@.laplace_witness_inventory($1::text)"
