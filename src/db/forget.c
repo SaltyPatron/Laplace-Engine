@@ -14,11 +14,22 @@ int cmd_sweep(int argc,char **argv){
     if(a<argc||limit<0){fputs("usage: laplace sweep [-d conninfo] [-j connection-cap] [--dry]\n",stderr);return 2;}
     PGconn *pg=db_connect(conninfo);
     if(db_ddl_begin_maintenance(pg)!=0){PQfinish(pg);return 1;}
+    if(limit>0){
+        char nbuf[32];snprintf(nbuf,sizeof nbuf,"%d",limit);
+        Args ca={0};arg_text(&ca,"laplace.sweep_workers");arg_text(&ca,nbuf);
+        PGresult *cq=db_call(pg,LP_SQL_SET_CONFIG_LOCAL,&ca);args_free(&ca);PQclear(cq);
+    }
+    if(dry){
+        Args ca={0};arg_text(&ca,"laplace.sweep_dry");arg_text(&ca,"on");
+        PGresult *cq=db_call(pg,LP_SQL_SET_CONFIG_LOCAL,&ca);args_free(&ca);PQclear(cq);
+    }
+    double t0=now();
     Args args={0};arg_null(&args);
     PGresult *q=db_call(pg,LP_SQL_SWEEP_ORPHANS,&args);args_free(&args);
     uint64_t n=(uint64_t)col_i64(q,0,0);PQclear(q);
     db_tx(pg,dry?LP_SQL_TX_ROLLBACK:LP_SQL_TX_COMMIT);
-    printf("laplace sweep   %s   %llu unreferenced entities %s\n",PQdb(pg),(unsigned long long)n,dry?"would be removed":"removed");
+    printf("laplace sweep   %s   %llu unreferenced entities %s (%.2f s)\n",
+        PQdb(pg),(unsigned long long)n,dry?"would be removed":"removed",now()-t0);
     PQfinish(pg);return 0;
 }
 int cmd_forget(int argc,char **argv){

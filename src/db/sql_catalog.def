@@ -205,6 +205,8 @@ LP_SQL(FORGET_WITNESSES, 4,
     " FROM @extschema@.laplace_forget_witnesses($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::boolean, $4::@extschema@.blake3)")
 LP_SQL(SWEEP_ORPHANS, 1,
     "SELECT @extschema@.laplace_sweep_orphans($1::@extschema@.blake3[])")
+LP_SQL(SET_CONFIG_LOCAL, 2,
+    "SELECT pg_catalog.set_config($1::text, $2::text, true)")
 LP_SQL(REPLAY_VERIFY, 1,
     "SELECT identical, different, applied FROM @extschema@.laplace_replay_verify($1::boolean)")
 LP_SQL(HIGHWAY_FINGERPRINT, 0,
