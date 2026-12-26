@@ -68,14 +68,14 @@ int db_stage_drop(PGconn *pg, const char *const *tables, size_t n) {
 }
 
 int db_stage_create_pair(PGconn *pg, const char *entity_tbl, const char *path_tbl) {
-    char qe[200], qp[200], sql[1152];
+    char qe[200], qp[200], sql[1280];
     if (format_escaped_rel(pg, entity_tbl, qe, sizeof qe) != 0 ||
         format_escaped_rel(pg, path_tbl, qp, sizeof qp) != 0)
         return -1;
     int n = snprintf(sql, sizeof sql,
-        "CREATE UNLOGGED TABLE %s (LIKE stage.entity INCLUDING DEFAULTS, present boolean NOT NULL) WITH (autovacuum_enabled = false);"
+        "CREATE UNLOGGED TABLE %s (LIKE stage.entity INCLUDING DEFAULTS, present boolean NOT NULL) WITH (autovacuum_enabled = false, toast.autovacuum_enabled = false);"
         "ALTER TABLE %s ALTER coord DROP NOT NULL, ALTER hilbert DROP NOT NULL;"
-        "CREATE UNLOGGED TABLE %s (LIKE stage.physicality INCLUDING DEFAULTS, present boolean NOT NULL) WITH (autovacuum_enabled = false);"
+        "CREATE UNLOGGED TABLE %s (LIKE stage.physicality INCLUDING DEFAULTS, present boolean NOT NULL) WITH (autovacuum_enabled = false, toast.autovacuum_enabled = false);"
         "ALTER TABLE %s ALTER path DROP NOT NULL",
         qe, qe, qp, qp);
     if (n <= 0 || (size_t)n >= sizeof sql) return -1;
