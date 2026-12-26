@@ -471,7 +471,7 @@ int lp_program_suffix_first(const State *st, Bits anchors){
     return required_suffix(st,anchors,NULL,NULL,NULL);
 }
 
-int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
+int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_highway *hw, Prop *pp, int np, Bits anchors){
     Bits negated;
     int multiple;
     int first=required_suffix(st,anchors,&anchors,&negated,&multiple);
@@ -532,7 +532,50 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         } else continue;
         pp[kept++] = p;
     }
+    if (kept == 0 && need >= 4 && !multiple && required == 0 && hw && st->fw && st->fw->enough > 0.0) {
+        /* Continuous firmware-governed obligation-mass admission for 4+ anchor
+         * single-sentence descriptive queries when zero 100%-coverage candidates
+         * exist: require 100% of dominant PROPN anchors + at least one non-PROPN
+         * descriptive anchor + total covered anchor count >= 3 + covered anchor
+         * obligation mass >= (1 - fw->enough) of total anchor mass. */
+        const lp_bank *upos = lp_highway_bank(hw, "upos");
+        const lp_tier0_record *propn_rec = (upos && upos->list)
+            ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_PROPN) : NULL;
+        Bits propn_anc = {0};
+        for (int i = 0; i < st->nocc; i++) {
+            if (!bit_test(&anchors, i)) continue;
+            int is_p = (propn_rec && lp_id_eq(&st->role_read[i], &propn_rec->id)) ||
+                       (st->has_occ_mask[i] && (((st->occ_mask[i] >> (8u + LP_UPOS_SLOT_PROPN)) & 1ull) != 0));
+            if (is_p) bit_set(st->pool, &propn_anc, i);
+        }
+        int n_propn = bit_count_and(&propn_anc, &propn_anc);
+        double req_frac = 1.0 - st->fw->enough;
+        if (req_frac < 0.5) req_frac = 0.5;
+        double anc_mass = lp_obligation_mass(st, &anchors, &anchors);
+        if (n_propn >= 1 && anc_mass > 0.0) {
+            for (int z = 0; z < np; z++) {
+                Prop p = pp[z];
+                if (p.grounds <= 0 || p.kind != P_CHAIN || p.occ >= 0) continue;
+                const Cell *x = cell_find(fd, &p.id);
+                if (!x || x->lateral_hop || !(x->evidence_conf > 0.0)) continue;
+                Bits eff_sup = x->evidence_support;
+                bit_intersect(st->pool, &eff_sup, &x->direct_support);
+                if (bit_count_and(&eff_sup, &propn_anc) != n_propn) continue;
+                int cov = bit_count_and(&eff_sup, &anchors);
+                if (cov < 3 || cov < n_propn + 1) continue;
+                double cov_mass = lp_obligation_mass(st, &eff_sup, &anchors);
+                if (cov_mass + 1e-9 < req_frac * anc_mass) continue;
+                p.conf = x->evidence_conf;
+                p.lexical = prop_lexical_tier(x);
+                pp[kept++] = p;
+            }
+        }
+    }
     return kept;
+}
+
+int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
+    return lp_program_joint_proposals_hw(st, fd, NULL, pp, np, anchors);
 }
 
 /* A sentence boundary can separate a premise from its question. Only

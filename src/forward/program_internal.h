@@ -1079,6 +1079,7 @@ int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, double
 int lp_program_continue_proposals(const State *, const Field *, Prop *, int, Bits, int);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors);
+int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_highway *hw, Prop *pp, int np, Bits anchors);
 int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc);
 int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
 int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id);
