@@ -1,5 +1,6 @@
 /* Forward ordered suffix continuations (follows) and structural context windows. */
 #include "program_internal.h"
+#include <unicode/uchar.h>
 
 static int next_order(const void *left,const void *right){
     const Next *a=left,*b=right;
@@ -104,7 +105,16 @@ static int joint_follows(State *st,Next **result,int first){
     }
     size_t m=lp_idmap_count(counts);
     Next *out=m ? lp_alloc(sizeof *out*m) : NULL;
-    for (size_t i=0;i<m;i++) out[i]=*(Next *)lp_idmap_at(counts,i);
+    size_t nout=0;
+    for (size_t i=0;i<m;i++) {
+        Next cand=*(Next *)lp_idmap_at(counts,i);
+        if (st->emitted.n == 0) {
+            int cp = lp_tier0_codepoint(T0, &cand.id);
+            if (cp >= 0 && u_ispunct((UChar32)cp)) continue;
+        }
+        out[nout++]=cand;
+    }
+    m=nout;
     if (m>1) lp_sort(out,m,sizeof *out,next_order);
     if (st->trace_out)
         fprintf(st->trace_out,"FOLLOWS    %d required positions, %d intersecting paths, %zu successors\n",

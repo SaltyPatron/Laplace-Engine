@@ -798,6 +798,7 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
         }
         int n_ledger = has_tail_price ? n_qty - 1 : n_qty;
         int ledger_ok = (n_ledger >= 2);
+        if (qtys[0].verb_kind == AR_SUB) ledger_ok = 0;
         if (!has_tail_price && q_asks_currency && !qtys[0].is_currency) ledger_ok = 0;
         for (int j = 1; j < n_ledger && ledger_ok; j++) {
             if (qtys[j].is_currency != qtys[0].is_currency) { ledger_ok = 0; break; }

@@ -645,7 +645,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         int ngoal = 0;
         for (int z = 0; z < fd->n && ngoal < 12; z++) {
             const Cell *lc = &fd->c[z];
-            if (lc->label_origin != 1 || !(lc->label_conf > 0.0)) continue;
+            if (lc->label_origin != 1 || lc->label_indirect || !(lc->label_conf > 0.0)) continue;
             int disjoint_any = 0;
             for (int i = 0; i < ninter && !disjoint_any; i++)
                 if (bit_count_and(&isup[i], &lc->label_support) == 0) disjoint_any = 1;

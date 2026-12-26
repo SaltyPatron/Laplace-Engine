@@ -1100,9 +1100,13 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     const lp_bank *upos_bank = hw ? lp_highway_bank(hw, "upos") : NULL;
     const lp_tier0_record *verb_rec = (upos_bank && upos_bank->list)
         ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB) : NULL;
+    const lp_tier0_record *propn_rec = (upos_bank && upos_bank->list)
+        ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN) : NULL;
     const lp_list *fnfe_list = hw ? lp_highway_list(hw, "fnfe") : NULL;
     typedef struct { lp_id id, rel; Bits sup; double conf; } LabelBase;
+    typedef struct { int cell_idx; lp_id id; Bits sup; double qual; } PropnLatCand;
     LabelBase *bases = NULL; size_t nbase = 0, base_cap = 0;
+    PropnLatCand *propn_lat = NULL; size_t npropn_lat = 0, propn_lat_cap = 0;
     lp_idmap *base_seen = lp_idmap_new();
 
     for (int z = 0; z < fd->n; z++) {
@@ -1141,6 +1145,19 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
         if (bit_count_and(&xs, &xs) != 1) continue;
         double c = lp_confidence(&x->r, fw->k);
         if (!(c > 0.0) || !is_lateral_hop_rel(st, &x->rel)) continue;
+        int is_propn_anc = 0;
+        for (int i = 0; i < st->nocc && !is_propn_anc; i++)
+            if (bit_test(&xs, i) && propn_rec && lp_id_eq(&st->role_read[i], &propn_rec->id)) is_propn_anc = 1;
+        if (is_propn_anc) {
+            if (x->has_mask) {
+                if (!((x->mask >> (8u + LP_UPOS_SLOT_PROPN)) & 1ull)) continue;
+                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c, 0);
+            } else if (npropn_lat < 32u) {
+                lp_reserve((void **)&propn_lat, &propn_lat_cap, npropn_lat + 1, sizeof *propn_lat);
+                propn_lat[npropn_lat++] = (PropnLatCand){ .cell_idx = z, .id = x->id, .sup = xs, .qual = 0.80 * c };
+            }
+            continue;
+        }
         push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c, 0);
         int is_verb_anc = 0;
         for (int i = 0; i < st->nocc && !is_verb_anc; i++)
@@ -1155,6 +1172,22 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
         }
     }
     lp_idmap_free(base_seen);
+
+    if (npropn_lat > 0 && !st->witness_scoped && require_probes(st, 1)) {
+        lp_id *pids = lp_alloc(npropn_lat * sizeof *pids);
+        lp_mask *pmasks = lp_zalloc(npropn_lat * sizeof *pmasks);
+        for (size_t i = 0; i < npropn_lat; i++) pids[i] = propn_lat[i].id;
+        posting_stats_of(st->pg, pids, (int)npropn_lat, pmasks, NULL, NULL);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npropn_lat;
+        for (size_t i = 0; i < npropn_lat; i++) {
+            fd->c[propn_lat[i].cell_idx].mask = pmasks[i];
+            fd->c[propn_lat[i].cell_idx].has_mask = 1;
+            if ((pmasks[i] >> (8u + LP_UPOS_SLOT_PROPN)) & 1ull)
+                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &propn_lat[i].id, propn_lat[i].sup, propn_lat[i].qual, 0);
+        }
+        lp_free(pmasks); lp_free(pids);
+    }
+    lp_free(propn_lat);
 
     if (nbase > 0 && n_anc >= 2 && require_probes(st, 1)) {
         lp_id *bkeys = lp_alloc(nbase * sizeof *bkeys);

@@ -641,9 +641,38 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         .internal = &internal,
     };
     Bits open_before_emit = st->open;
+    int traj_before_emit = st->ntraj;
+    size_t pass_before_emit = st->pass.n;
     for (; ss.step < ss.budget; ss.step++) {
         if (envelope_hit(st)) break;
         if (!lp_internal_step(&internal, &ss, req->receipt_out)) break;
+    }
+    /* If FOLLOWS only emitted non-content punctuation/whitespace and stalled without
+     * grounding any content answer, skip those dead-end tokens and retry the already-
+     * populated Plane-4 Field before falling back to Plane-2 DAG climbing. */
+    if (ss.nemit > 0 && !ss.emitted_content && !ss.answer_ready &&
+        !projection.active && !ungrounded_oov && !envelope_hit(st)) {
+        for (size_t ek = 0; ek < st->emitted.n; ek++)
+            lp_idmap_put(ss.skipped, &st->emitted.v[ek], NULL);
+        st->open = open_before_emit;
+        ss.nemit = 0;
+        ss.outn = 0;
+        if (ss.out_buf) ss.out_buf[0] = 0;
+        st->emitted.n = 0;
+        st->emitted_claims.n = 0;
+        st->emitted_parts.n = 0;
+        st->binding_claims.n = 0;
+        st->traj.n = (size_t)traj_before_emit;
+        st->ntraj = traj_before_emit;
+        st->pass.n = pass_before_emit;
+        ss.ordered_first = -1;
+        ss.n_basis = 0;
+        ss.step = 0;
+        ss.disposition = "unresolved";
+        for (; ss.step < ss.budget; ss.step++) {
+            if (envelope_hit(st)) break;
+            if (!lp_internal_step(&internal, &ss, req->receipt_out)) break;
+        }
     }
     /* Plane-2 narrative fallback: ONLY when the Plane-4 attested forward pass emitted zero
      * grounded content answers (including when FOLLOWS emitted only discarded punctuation),
