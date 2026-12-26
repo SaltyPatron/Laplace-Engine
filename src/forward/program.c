@@ -623,6 +623,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         .planner = &ps,
         .internal = &internal,
     };
+    Bits open_before_emit = st->open;
     for (; ss.step < ss.budget; ss.step++) {
         if (envelope_hit(st)) break;
         if (!lp_internal_step(&internal, &ss, req->receipt_out)) break;
@@ -633,6 +634,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
      * to resolve multi-sentence narrative concordance. */
     if ((ss.nemit == 0 || (!ss.emitted_content && !ss.answer_ready)) && !projection.active && !ungrounded_oov && !envelope_hit(st) &&
         !st->witness_scoped && uniq && initial.rows && initial.n > 0) {
+        Bits open_after_emit = st->open;
+        st->open = open_before_emit;
         if (lp_program_couple_dag_context(st, &fd, uniq, hub, initial.rows, initial.n, req->receipt_out) > 0) {
             ss.nemit = 0;
             ss.outn = 0;
@@ -644,6 +647,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             ss.budget = 1;
             ss.disposition = "unresolved";
             (void)lp_internal_step(&internal, &ss, req->receipt_out);
+        } else {
+            st->open = open_after_emit;
         }
     }
     if (st->predicate_ends) { lp_idmap_free(st->predicate_ends); st->predicate_ends = NULL; }
