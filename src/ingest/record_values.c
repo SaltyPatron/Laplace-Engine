@@ -206,8 +206,9 @@ int record_admit_references(RecordWorker *k, const SemanticRecord *t, int32_t ro
         if (!value->vlen || value->kind==S_GROUP || record_value_empty(s,value)) { record_unknown_key(k,t,at,value);broken=1;continue; }
         int present=0, blocked=0;
         for (int j=0;j<reference->ntargets;j++) {
-            lp_id domain=lp_pair_effective_domain(reference->targets[j].domain,&k->pair,reference->pair_scoped||reference->targets[j].pair_scoped||s->has_pair);
-            const KeyField *key=keys_field_get(&domain,value->val,value->vlen);
+            int ps = reference->pair_scoped || reference->targets[j].pair_scoped || s->has_pair;
+            lp_id domain=lp_pair_effective_domain(reference->targets[j].domain,&k->pair,ps);
+            const KeyField *key=keys_field_get_scoped(&domain,value->val,value->vlen,ps);
             if (key && key->has_value) { present=1;break; }
             if (key && key->blocked) { blocked=1;break; }
         }
@@ -467,8 +468,9 @@ invalid_index:
             /* Published keys obey source-order rank, including duplicate
              * declarations outside this record. Local bindings also bootstrap
              * products while their declarations are still being evaluated. */
-            lp_id domain = lp_pair_effective_domain(target->domain, &k->pair, d->pair_scoped || target->pair_scoped || k->s->has_pair);
-            const KeyField *declaration = target->scope_key ? NULL : keys_field_get(&domain, key, key_length);
+            int ps = d->pair_scoped || target->pair_scoped || k->s->has_pair;
+            lp_id domain = lp_pair_effective_domain(target->domain, &k->pair, ps);
+            const KeyField *declaration = target->scope_key ? NULL : keys_field_get_scoped(&domain, key, key_length, ps);
             if (declaration && declaration->has_value) { *out = declaration->value; return 1; }
             if (declaration && declaration->blocked) {
                 k->blocked++; if (!k->binding_phase) record_unknown_key(k, t, c, x); return 0;

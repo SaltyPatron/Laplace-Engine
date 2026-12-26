@@ -45,16 +45,18 @@ static void input_error_prefix(void){
 static uint64_t *slot, smask, node_top, vtx_top, node_cap, vtx_cap, grow_at;
 static uint64_t *area[2]; static int side, resizing;          /* the slots alternate between two reserved areas as the table doubles */
 
-/* Source-lifetime key lookup, independent of the batch's NODE/VTX storage.
- * Published entries are immutable. Replacing a duplicate key appends an earlier
- * ranked version with a head CAS; readers never lock or observe a partial Ref.
- * No entry is reclaimed while a source worker can retain it. */
-#define KEY_BUCKETS (UINT64_C(1) << 20)
+/* Source-lifetime and pair-scoped key lookup, independent of the batch's
+ * NODE/VTX storage. Same-rank waiting->declaration upgrades update in place
+ * (no dead waiting nodes left in bucket chains); pair-scoped keys live in a
+ * dedicated arena discarded in O(1) via keys_reset_pair() as each pair ends. */
+#define KEY_BUCKETS (UINT64_C(1) << 24)
 #define KEY_CAPACITY (UINT64_C(1) << 29)
 #define KEY_TEXT_CAPACITY (UINT64_C(8) << 30)
+#define PAIR_KEY_CAPACITY (UINT64_C(1) << 28)
+#define PAIR_KEY_TEXT_CAPACITY (UINT64_C(2) << 30)
 typedef struct { lp_id hash; KeyField field; KeyRank rank; uint64_t next; } KeyEntry;
 typedef struct { uint64_t *head, top, count, revision, text_top; KeyEntry *entry; uint8_t *text; } KeyTable;
-static KeyTable keys;
+static KeyTable keys, pair_keys;
 static uint8_t *key_readers;
 static __thread uint64_t key_reader = UINT64_MAX;
 void keys_reader_file(uint64_t file){ key_reader = file; }
@@ -101,6 +103,9 @@ void table_init(void){
     keys.head = reserve(KEY_BUCKETS * sizeof *keys.head);
     keys.entry = reserve(KEY_CAPACITY * sizeof *keys.entry);
     keys.text = reserve(KEY_TEXT_CAPACITY);
+    pair_keys.head = reserve(KEY_BUCKETS * sizeof *pair_keys.head);
+    pair_keys.entry = reserve(PAIR_KEY_CAPACITY * sizeof *pair_keys.entry);
+    pair_keys.text = reserve(PAIR_KEY_TEXT_CAPACITY);
     key_readers = reserve(UINT64_C(1)<<32);
     table_size_slots(1ull << 26);
 }
@@ -132,54 +137,101 @@ static int key_rank_before(const KeyRank *a, const KeyRank *b){
     return a->file != b->file ? a->file < b->file : a->at != b->at ? a->at < b->at :
         a->unit != b->unit ? a->unit < b->unit : a->member < b->member;
 }
-static void key_publish(const lp_id *hash, const KeyField *field, const KeyRank *rank){
+static void key_publish_into(KeyTable *kt, uint64_t cap, uint64_t text_cap,
+                             const lp_id *hash, const KeyField *field, const KeyRank *rank){
     uint64_t bucket; memcpy(&bucket, hash->b, sizeof bucket);
-    uint64_t *head = &keys.head[bucket & (KEY_BUCKETS - 1)], index = 0;
+    uint64_t *head = &kt->head[bucket & (KEY_BUCKETS - 1)], index = 0;
     uint64_t observed = __atomic_load_n(head, __ATOMIC_ACQUIRE);
     for (;;) {
-        const KeyEntry *previous = NULL;
-        for (uint64_t at = observed; at; at = keys.entry[at - 1].next)
-            if (lp_id_eq(&keys.entry[at - 1].hash, hash)) { previous = &keys.entry[at - 1]; break; }
+        KeyEntry *previous = NULL;
+        for (uint64_t at = observed; at; at = kt->entry[at - 1].next)
+            if (lp_id_eq(&kt->entry[at - 1].hash, hash)) { previous = &kt->entry[at - 1]; break; }
         if (previous && !key_rank_before(rank, &previous->rank)) {
             /* A declaration may acquire its native product after the key
              * barrier. A later duplicate must never supply a missing field. */
             int same = !key_rank_before(&previous->rank, rank);
-            int improves = (!previous->field.has_value && field->has_value) || (previous->field.blocked && !field->blocked);
+            uint8_t prev_has = __atomic_load_n(&previous->field.has_value, __ATOMIC_ACQUIRE);
+            uint8_t prev_blk = __atomic_load_n(&previous->field.blocked, __ATOMIC_ACQUIRE);
+            int improves = (!prev_has && field->has_value) || (prev_blk && !field->blocked);
             if (!same || !improves) return;
-        }
-        if (!index) {
-            index = __atomic_fetch_add(&keys.top, 1, __ATOMIC_RELAXED) + 1;
-            if (index > KEY_CAPACITY) { fputs("source key table capacity exhausted\n", stderr); exit(1); }
-            KeyField owned = *field;
-            if (field->has_text && field->length) {
-                uint64_t at = __atomic_fetch_add(&keys.text_top, field->length, __ATOMIC_RELAXED);
-                if (at > KEY_TEXT_CAPACITY || field->length > KEY_TEXT_CAPACITY - at) {
+            /* Same (hash, rank) monotonic upgrade: update in place instead of
+             * allocating a second KeyEntry and leaving a dead waiting node in
+             * the hash chain. Each record rank is owned by one worker lane. */
+            if (field->has_value) previous->field.value = field->value;
+            if (field->has_text && field->length && !previous->field.has_text) {
+                uint64_t at = __atomic_fetch_add(&kt->text_top, field->length, __ATOMIC_RELAXED);
+                if (at > text_cap || field->length > text_cap - at) {
                     fputs("source key field text capacity exhausted\n", stderr); exit(1);
                 }
-                memcpy(keys.text + at, field->text, field->length); owned.text = keys.text + at;
-            } else owned.text = NULL;
-            keys.entry[index - 1] = (KeyEntry){.hash=*hash, .field=owned, .rank=*rank};
+                memcpy(kt->text + at, field->text, field->length);
+                previous->field.text = kt->text + at;
+                previous->field.length = field->length;
+                __atomic_store_n(&previous->field.has_text, 1, __ATOMIC_RELEASE);
+            }
+            if (field->has_value) __atomic_store_n(&previous->field.has_value, 1, __ATOMIC_RELEASE);
+            if (!field->blocked) __atomic_store_n(&previous->field.blocked, 0, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&keys.revision, 1, __ATOMIC_RELEASE);
+            return;
         }
-        keys.entry[index - 1].next = observed;
+        if (!index) {
+            index = __atomic_fetch_add(&kt->top, 1, __ATOMIC_RELAXED) + 1;
+            if (index > cap) { fputs("source key table capacity exhausted\n", stderr); exit(1); }
+            KeyField owned = *field;
+            if (field->has_text && field->length) {
+                uint64_t at = __atomic_fetch_add(&kt->text_top, field->length, __ATOMIC_RELAXED);
+                if (at > text_cap || field->length > text_cap - at) {
+                    fputs("source key field text capacity exhausted\n", stderr); exit(1);
+                }
+                memcpy(kt->text + at, field->text, field->length); owned.text = kt->text + at;
+            } else owned.text = NULL;
+            kt->entry[index - 1] = (KeyEntry){.hash=*hash, .field=owned, .rank=*rank};
+        }
+        kt->entry[index - 1].next = observed;
         if (__atomic_compare_exchange_n(head, &observed, index, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (!previous) __atomic_fetch_add(&keys.count, 1, __ATOMIC_RELAXED);
+            if (!previous) __atomic_fetch_add(&kt->count, 1, __ATOMIC_RELAXED);
             __atomic_fetch_add(&keys.revision, 1, __ATOMIC_RELEASE);
             return;
         }
     }
 }
-void keys_field_put(const lp_id *domain, const uint8_t *text, size_t length, const KeyField *field, const KeyRank *rank){
+void keys_field_put_scoped(const lp_id *domain, const uint8_t *text, size_t length,
+                           const KeyField *field, const KeyRank *rank, int pair_scoped){
     if (field->has_value) table_pin(&field->value.id);
     lp_id hash = key_hash(domain, text, length);
-    key_publish(&hash, field, rank);
+    if (pair_scoped)
+        key_publish_into(&pair_keys, PAIR_KEY_CAPACITY, PAIR_KEY_TEXT_CAPACITY, &hash, field, rank);
+    else
+        key_publish_into(&keys, KEY_CAPACITY, KEY_TEXT_CAPACITY, &hash, field, rank);
+}
+void keys_field_put(const lp_id *domain, const uint8_t *text, size_t length, const KeyField *field, const KeyRank *rank){
+    keys_field_put_scoped(domain, text, length, field, rank, 0);
+}
+static const KeyField *key_lookup_in(const KeyTable *kt, const lp_id *hash){
+    uint64_t bucket; memcpy(&bucket, hash->b, sizeof bucket);
+    for (uint64_t at = __atomic_load_n(&kt->head[bucket & (KEY_BUCKETS - 1)], __ATOMIC_ACQUIRE);
+         at; at = kt->entry[at - 1].next)
+        if (lp_id_eq(&kt->entry[at - 1].hash, hash)) return &kt->entry[at - 1].field;
+    return NULL;
+}
+const KeyField *keys_field_get_scoped(const lp_id *domain, const uint8_t *text, size_t length, int pair_scoped){
+    if (key_reader<=UINT32_MAX) __atomic_store_n(&key_readers[key_reader],1,__ATOMIC_RELEASE);
+    lp_id hash = key_hash(domain, text, length);
+    const KeyField *found = key_lookup_in(pair_scoped ? &pair_keys : &keys, &hash);
+    if (!found && pair_scoped) found = key_lookup_in(&keys, &hash);
+    return found;
 }
 const KeyField *keys_field_get(const lp_id *domain, const uint8_t *text, size_t length){
-    if (key_reader<=UINT32_MAX) __atomic_store_n(&key_readers[key_reader],1,__ATOMIC_RELEASE);
-    lp_id hash = key_hash(domain, text, length); uint64_t bucket; memcpy(&bucket, hash.b, sizeof bucket);
-    for (uint64_t at = __atomic_load_n(&keys.head[bucket & (KEY_BUCKETS - 1)], __ATOMIC_ACQUIRE);
-         at; at = keys.entry[at - 1].next)
-        if (lp_id_eq(&keys.entry[at - 1].hash, &hash)) return &keys.entry[at - 1].field;
-    return NULL;
+    return keys_field_get_scoped(domain, text, length, 0);
+}
+void keys_reset_pair(void){
+    if (!pair_keys.head) return;
+    uint64_t top = __atomic_load_n(&pair_keys.top, __ATOMIC_ACQUIRE);
+    uint64_t ttop = __atomic_load_n(&pair_keys.text_top, __ATOMIC_ACQUIRE);
+    if (!top && !ttop) return;
+    os_discard(pair_keys.head, KEY_BUCKETS * sizeof *pair_keys.head);
+    if (top) os_discard(pair_keys.entry, top * sizeof *pair_keys.entry);
+    if (ttop) os_discard(pair_keys.text, ttop);
+    pair_keys.top = pair_keys.count = pair_keys.text_top = 0;
 }
 void keys_put(const lp_id *domain, const uint8_t *text, size_t length, Ref value, const KeyRank *rank){
     KeyField field = {.value=value, .has_value=1}; keys_field_put(domain, text, length, &field, rank);
@@ -189,7 +241,9 @@ int keys_get(const lp_id *domain, const uint8_t *text, size_t length, Ref *out){
     if (!field || !field->has_value) return 0;
     *out = field->value; return 1;
 }
-uint64_t keys_held(void){ return __atomic_load_n(&keys.count, __ATOMIC_ACQUIRE); }
+uint64_t keys_held(void){
+    return __atomic_load_n(&keys.count, __ATOMIC_ACQUIRE) + __atomic_load_n(&pair_keys.count, __ATOMIC_ACQUIRE);
+}
 uint64_t keys_revision(void){ return __atomic_load_n(&keys.revision, __ATOMIC_ACQUIRE); }
 
 void tier0_open(const char *path){

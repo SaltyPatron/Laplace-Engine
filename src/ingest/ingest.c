@@ -6,6 +6,7 @@
  * trunk in the DAG, over its metadata and its content (file.c); a file whose trunk is recorded already is recorded,
  * and nothing of it is written again. Then new nodes are written, and what was attested is played and recorded. Live counters go to stderr, phase times to stdout. */
 #include "ingest_internal.h"
+#include "recipe_pair.h"
 #include "zip_input.h"
 #include "chess_cache.h"
 #include "math_cache.h"
@@ -170,8 +171,22 @@ static const uint64_t *by_size_of;                                    /* the bat
 static int by_size(const void *a, const void *b){ int i = *(const int *)a, j = *(const int *)b; uint64_t x = by_size_of[i], y = by_size_of[j]; return x < y ? 1 : x > y ? -1 : i - j; }
 static size_t file_dependency(const File *file){return lp_say_file_dependency(file->recipe,file->path);}
 static int file_reading_order(const void *a,const void *b){
-    const File *x=a,*y=b;size_t xd=file_dependency(x),yd=file_dependency(y);
-    if(xd!=yd)return xd<yd?-1:1;
+    const File *x=a,*y=b;
+    size_t xl=x->recipe?x->recipe->dependency_level:0, yl=y->recipe?y->recipe->dependency_level:0;
+    if(xl!=yl)return xl<yl?-1:1;
+    PairBinding px={0}, py={0};
+    int hx=lp_say_pair_binding(x->recipe,x->path,&px), hy=lp_say_pair_binding(y->recipe,y->path,&py);
+    if(hx && hy){
+        /* Keep each pair's lead immediately followed by its own partner so
+         * pair-scoped keys can be evicted via keys_reset_pair() once the pair
+         * closes instead of retaining all pairs simultaneously in RAM. */
+        int pc=strcmp(px.pair,py.pair);
+        if(pc)return pc<0?-1:1;
+        if(px.role!=py.role)return px.role<py.role?-1:1;
+    } else {
+        size_t xd=file_dependency(x), yd=file_dependency(y);
+        if(xd!=yd)return xd<yd?-1:1;
+    }
     if(x->trust!=y->trust)return x->trust>y->trust?-1:1;
     return x->order<y->order?-1:x->order>y->order;
 }
@@ -726,6 +741,22 @@ int cmd_ingest(int argc, char **argv){
         int poll_rc = say_source_poll(source_file_ready, &completion);
         window.defer_flush = 0;
         if (poll_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source dependency completion failed"); return 1; }
+        /* Evict pair-scoped keys once a pair finishes and no upcoming file
+         * or pending pipeline references that pair. */
+        if (!say_source_has_pending()) {
+            PairBinding cur_pair = {0};
+            if (lp_say_pair_binding(files[b0 - 1].recipe, files[b0 - 1].path, &cur_pair) &&
+                cur_pair.role == PAIR_ROLE_PARTNER) {
+                int still_needed = 0;
+                for (int ni = b0; ni < nfiles && !still_needed; ni++) {
+                    PairBinding np = {0};
+                    if (lp_say_pair_binding(files[ni].recipe, files[ni].path, &np) &&
+                        !strcmp(np.pair, cur_pair.pair))
+                        still_needed = 1;
+                }
+                if (!still_needed) keys_reset_pair();
+            }
+        }
         if (do_load && stream_window_over_budget(&window) && stream_window_flush(&window)) {
             CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1;
         }

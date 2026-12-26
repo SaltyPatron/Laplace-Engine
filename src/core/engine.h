@@ -255,6 +255,9 @@ void keys_put(const lp_id *domain, const uint8_t *k, size_t n, Ref x, const KeyR
 int  keys_get(const lp_id *domain, const uint8_t *k, size_t n, Ref *out);
 void keys_field_put(const lp_id *domain, const uint8_t *k, size_t n, const KeyField *field, const KeyRank *rank);
 const KeyField *keys_field_get(const lp_id *domain, const uint8_t *k, size_t n);
+void keys_field_put_scoped(const lp_id *domain, const uint8_t *k, size_t n, const KeyField *field, const KeyRank *rank, int pair_scoped);
+const KeyField *keys_field_get_scoped(const lp_id *domain, const uint8_t *k, size_t n, int pair_scoped);
+void keys_reset_pair(void);
 uint64_t keys_revision(void);
 void keys_reader_file(uint64_t file);
 void attest_layout(const Recipe *, File *, const uint8_t *src, size_t n);             /* records read so far: a stretch's positions go on from the last */
@@ -268,6 +271,7 @@ void say_source_begin(void);
 void say_source_defer_reads(int on);
 int say_source_poll(source_file_ready_fn, void *);
 int say_source_end(source_file_ready_fn, void *);
+int say_source_has_pending(void);
 int say_has_keys(const Recipe *);
 int say_reads_keys(const Recipe *);                                       /* any keyed reference, including this recipe's own declarations */
 int say_reads_source_keys(const Recipe *);                                /* any non-local cross-file keyed reference */

@@ -63,7 +63,9 @@ static int referred_field(RecordWorker *k, const SemanticRecord *t, int32_t g, c
         const TargetCode *target = &d->targets[i];
         if (target->within || !target->local) continue;
         for (const KeyProjection *p = projection->targets; p; p = p->next) if (p->tier == target->tier_id) {
-            const KeyField *field = target->scope_key ? NULL : keys_field_get(&p->domain, key, key_length);
+            int ps = d->pair_scoped || target->pair_scoped || k->s->has_pair;
+            lp_id pdom = lp_pair_effective_domain(p->domain, &k->pair, ps);
+            const KeyField *field = target->scope_key ? NULL : keys_field_get_scoped(&pdom, key, key_length, ps);
             if (field) { *out = *field; if (field->blocked) k->blocked++; return 1; }
             int32_t r = d->under[0] ? -1 : keyed(k, t, target, c, key, key_length); if (r < 0) break;
             *out = projected_field(k, t, record_path_first(t, r, p->field, NULL), depth); return 1;
@@ -302,11 +304,22 @@ static void keys_at(const Say *s, const SemanticRecord *t, int32_t g, const KSpe
 
 void record_publish_keys(RecordWorker *k, const SemanticRecord *t, int32_t root, int reserve){
     const Say *s = k->s; if (!s->nkey) return; int32_t end = record_scope_end(t, root);
-    /* Establish declaration rank before evaluating any identity. An earlier
-     * unresolved declaration reserves its key instead of allowing a later
-     * duplicate's already available product to impersonate it. */
+    /* Establish declaration rank before evaluating any identity. Skip the
+     * waiting pre-pass on non-reserved single-key records without projections,
+     * and skip empty parent_domain entries on root groups (x->parent < 0). */
+    int need_waiting = reserve || (s->projections != NULL);
+    if (!need_waiting) {
+        int nkeyed = 0;
+        for (int32_t g = root; g <= end && nkeyed < 2; g++) {
+            const SemanticValue *x = &t->n[g]; if (x->context || x->kind != S_GROUP || !x->nlen) continue;
+            for (int i = 0; i < s->nkey && nkeyed < 2; i++)
+                if (!s->key[i].scope[0] && record_conditions_match(s, t, g, s->key[i].when) && record_field_named(x, s->key[i].tier, s->key[i].tier_length))
+                    nkeyed++;
+        }
+        need_waiting = (nkeyed >= 2);
+    }
     KeyField waiting = {.blocked=1};
-    for (int32_t g = root; g <= end; g++) {
+    if (need_waiting) for (int32_t g = root; g <= end; g++) {
         const SemanticValue *x = &t->n[g]; if (x->context || x->kind != S_GROUP || !x->nlen) continue;
         for (int i = 0; i < s->nkey; i++) if (!s->key[i].scope[0] && record_conditions_match(s, t, g, s->key[i].when) && record_field_named(x, s->key[i].tier, s->key[i].tier_length)) {
             int32_t field = record_field_child(t, g, s->key[i].name, -1); if (field < 0 || !t->n[field].vlen) continue;
@@ -316,14 +329,16 @@ void record_publish_keys(RecordWorker *k, const SemanticRecord *t, int32_t root,
             int pair_scoped = key->pair_scoped || s->has_pair;
             lp_id source_domain = lp_pair_effective_domain(key->source_domain, &k->pair, pair_scoped);
             lp_id domain = lp_pair_effective_domain(key->domain, &k->pair, pair_scoped);
-            lp_id parent_domain = lp_pair_effective_domain(key->parent_domain, &k->pair, pair_scoped);
-            keys_field_put(&source_domain, bytes, length, &waiting, &rank);
-            keys_field_put(&domain, bytes, length, &waiting, &rank);
-            keys_field_put(&parent_domain, bytes, length, &waiting, &rank);
+            keys_field_put_scoped(&source_domain, bytes, length, &waiting, &rank, pair_scoped);
+            keys_field_put_scoped(&domain, bytes, length, &waiting, &rank, pair_scoped);
+            if (x->parent >= 0) {
+                lp_id parent_domain = lp_pair_effective_domain(key->parent_domain, &k->pair, pair_scoped);
+                keys_field_put_scoped(&parent_domain, bytes, length, &waiting, &rank, pair_scoped);
+            }
             if (reserve) for (const KeyProjection *projection = s->projections; projection; projection = projection->all_next)
                 if (projection->tier == key->tier_id) {
                     lp_id pdom = lp_pair_effective_domain(projection->domain, &k->pair, pair_scoped);
-                    keys_field_put(&pdom, bytes, length, &waiting, &rank);
+                    keys_field_put_scoped(&pdom, bytes, length, &waiting, &rank, pair_scoped);
                 }
         }
     }
@@ -337,24 +352,27 @@ void record_publish_keys(RecordWorker *k, const SemanticRecord *t, int32_t root,
                 int pair_scoped = key->pair_scoped || s->has_pair;
                 lp_id source_domain = lp_pair_effective_domain(key->source_domain, &k->pair, pair_scoped);
                 lp_id domain = lp_pair_effective_domain(key->domain, &k->pair, pair_scoped);
-                lp_id parent_domain = lp_pair_effective_domain(key->parent_domain, &k->pair, pair_scoped);
                 KeyRank rank = k->kr; rank.member = (uint64_t)g;
                 for (const KeyProjection *projection = s->projections; projection; projection = projection->all_next) if (projection->tier == key->tier_id) {
                     KeyField field = projected_field(k, t, record_path_first(t, g, projection->field, NULL), 0);
                     lp_id pdom = lp_pair_effective_domain(projection->domain, &k->pair, pair_scoped);
-                    keys_field_put(&pdom, bytes, length, &field, &rank);
+                    keys_field_put_scoped(&pdom, bytes, length, &field, &rank, pair_scoped);
                 }
                 uint64_t blocked = k->blocked; KeyField declaration = {0};
                 if (record_thing(k, t, g, &S, 0)) { declaration.value = S; declaration.has_value = 1; }
                 declaration.blocked = (uint8_t)(blocked != k->blocked);
-                keys_field_put(&source_domain, bytes, length, &declaration, &rank);
-                keys_field_put(&domain, bytes, length, &declaration, &rank);
-                blocked = k->blocked; declaration = (KeyField){0};
-                for (int32_t up = x->parent; up >= 0; up = t->n[up].parent) if (record_thing(k, t, up, &S, 0)) {
-                    declaration.value = S; declaration.has_value = 1; break;
+                keys_field_put_scoped(&source_domain, bytes, length, &declaration, &rank, pair_scoped);
+                keys_field_put_scoped(&domain, bytes, length, &declaration, &rank, pair_scoped);
+                if (x->parent >= 0) {
+                    lp_id parent_domain = lp_pair_effective_domain(key->parent_domain, &k->pair, pair_scoped);
+                    blocked = k->blocked; declaration = (KeyField){0};
+                    for (int32_t up = x->parent; up >= 0; up = t->n[up].parent) if (record_thing(k, t, up, &S, 0)) {
+                        declaration.value = S; declaration.has_value = 1; break;
+                    }
+                    declaration.blocked = (uint8_t)(blocked != k->blocked);
+                    if (declaration.has_value || declaration.blocked)
+                        keys_field_put_scoped(&parent_domain, bytes, length, &declaration, &rank, pair_scoped);
                 }
-                declaration.blocked = (uint8_t)(blocked != k->blocked);
-                keys_field_put(&parent_domain, bytes, length, &declaration, &rank);
             } } }
 }
 

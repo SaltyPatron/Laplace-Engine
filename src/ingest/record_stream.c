@@ -673,6 +673,7 @@ static int source_drain(source_file_ready_fn ready, void *context, int final){
     if (evaluation) record_workers_free(evaluation, max_eval);
     free(files); return failed;
 }
+int say_source_has_pending(void){ return __atomic_load_n(&source_pending, __ATOMIC_ACQUIRE) != NULL; }
 int say_source_poll(source_file_ready_fn ready, void *context){ return source_drain(ready, context, 0); }
 int say_source_end(source_file_ready_fn ready, void *context){
     int failed = source_drain(ready, context, 1); source_active = 0; return failed;
