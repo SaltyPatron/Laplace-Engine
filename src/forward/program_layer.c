@@ -525,6 +525,22 @@ static int cmp_inter_rank(const void *a, const void *b){
 /* Scatter fresh reads back to their original force order. A predicate
  * posting may be owned by multiple occurrences, but each endpoint gets
  * the claim once. Recheck the same path filters in project_endpoints. */
+static int segment_matches_prompt_half(const State *st, const lp_id *id){
+    if (!st || !st->rd || !id) return 0;
+    size_t np_u = reader_parts(st->rd, id, NULL, 0);
+    if (np_u == 0 || np_u > 256u) return 0;
+    lp_id *uparts = lp_alloc(np_u * sizeof *uparts);
+    size_t got_u = reader_parts(st->rd, id, uparts, np_u);
+    int total_w = 0, matched_w = 0;
+    for (size_t k = 0; k < got_u; k++) {
+        if (!lp_is_uax29_word_atom_id(&uparts[k])) continue;
+        total_w++;
+        if (lp_idmap_find(st->occurrence_keys, &uparts[k]) >= 0) matched_w++;
+    }
+    lp_free(uparts);
+    return total_w > 0 && matched_w * 2 >= total_w;
+}
+
 static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *keys, int n, const int *partial, int matches){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
     int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
@@ -726,20 +742,40 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
     int *rslot = NULL;
     if (nd>0 && st->fw->nresponse_predicate>0 && !envelope_hit(st)) {
         /* Only probe response_predicate on text segments covering all open LAYER_ANCHORS
-         * (capped at top-16), avoiding wasted probes on partial 2-word snippets. */
+         * AND exhibiting reciprocal token overlap (>= 50% of the recorded utterance's
+         * UAX #29 words appear in the prompt), preventing 2-word incidental matches
+         * inside long unrelated dialogue turns from hijacking factual questions. */
         int need_all = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
-        lp_id *rkeys = lp_alloc((size_t)(nd < 16 ? nd : 16) * sizeof *rkeys);
-        rslot = lp_alloc((size_t)(nd < 16 ? nd : 16) * sizeof *rslot);
-        for (int i = 0; i < nd && resp_lim < 16; i++) {
+        lp_id *cand_keys = lp_alloc((size_t)(nd < 16 ? nd : 16) * sizeof *cand_keys);
+        int *cand_slot = lp_alloc((size_t)(nd < 16 ? nd : 16) * sizeof *cand_slot);
+        int ncand_r = 0;
+        for (int i = 0; i < nd && ncand_r < 16; i++) {
             int pos = n - nd + i;
             int si = slot[pos];
             const Cell *cx = cell_find(fd, &keys[si]);
             if (cx && bit_count_and(&cx->direct_support, &LAYER_ANCHORS) >= need_all) {
-                rkeys[resp_lim] = keys[si];
-                rslot[resp_lim] = si;
-                resp_lim++;
+                cand_keys[ncand_r] = keys[si];
+                cand_slot[ncand_r] = si;
+                ncand_r++;
             }
         }
+        lp_id *rkeys = lp_alloc((size_t)(ncand_r ? ncand_r : 1) * sizeof *rkeys);
+        rslot = lp_alloc((size_t)(ncand_r ? ncand_r : 1) * sizeof *rslot);
+        if (ncand_r > 0 && st->rd) {
+            uint64_t r0 = reader_trips(st->rd);
+            reader_prefetch_direct(st->rd, cand_keys, (size_t)ncand_r);
+            uint64_t rt = reader_trips(st->rd) - r0;
+            st->trips += rt; st->work.db_probes += rt;
+            for (int i = 0; i < ncand_r; i++) {
+                if (segment_matches_prompt_half(st, &cand_keys[i])) {
+                    rkeys[resp_lim] = cand_keys[i];
+                    rslot[resp_lim] = cand_slot[i];
+                    resp_lim++;
+                }
+            }
+        }
+        lp_free(cand_slot);
+        lp_free(cand_keys);
         if (resp_lim > 0)
             resp_out = read_filtered_endpoints(st, rkeys, resp_lim, st->fw->id.response_rel, st->fw->nresponse_predicate);
         lp_free(rkeys);
@@ -1342,6 +1378,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             if (n_anc_all >= 2 && bit_count_and(&dsup[s], &LAYER_ANCHORS) >= n_anc_all) {
                 for (int ri = 0; ri < fw->nresponse_predicate && !is_resp_obj; ri++)
                     is_resp_obj = lp_id_eq(&rel, &fw->id.response_rel[ri]);
+                if (is_resp_obj && !segment_matches_prompt_half(st, &keys[s]))
+                    is_resp_obj = 0;
             }
         }
         if ((is_sense_edge && other == rn.n - 1) || is_gloss_subj) x->bridge = 1;

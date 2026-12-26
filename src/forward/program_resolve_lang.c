@@ -600,7 +600,11 @@ void resolve_prompt_langs(State *st, Field *fd){
             best_score = sc; best_uses = lv->uses; best_cc = lv->max_cc; best_force = lv->force;
         }
     }
-    if (best_score > 0.0) {
+    /* Require meaningful content-word support (>= 0.01 after Hill saturation)
+     * before locking prompt language from OMW so a single sub-floor function
+     * word homograph (e.g. English "is" = Norwegian/Swedish "ice" at ~1e-8)
+     * never locks a foreign language on code/identifier prompts like "What is A000045?". */
+    if (best_score >= 0.01) {
         for (size_t i = 0; i < nv; i++) {
             const LangVote *lv = lp_idmap_at(votes, i);
             if (lv->score >= best_score - 1e-9 && lv->uses == best_uses &&

@@ -1,5 +1,7 @@
 #include "program_stages.h"
 #include "program_evidence.h"
+#include "program_endpoints.h"
+#include <limits.h>
 
 #define turn_witness lp_program_turn_witness
 #define receipt_step lp_program_receipt_step
@@ -35,6 +37,69 @@ int lp_stage_realize(StepState *ss){
             if (mid_is_lang && tail_is_bank) realize_id = rparts[0];
         }
     }
+    int unlocalized_catalog_id = 0;
+    if (!local_value && !sel.inlang && fw->nlabel_predicate > 0 &&
+        st->pg && st->rd && !envelope_hit(st) && require_probes(st, 1)) {
+        /* REALIZE catalog handles into human language: if the selected entity is
+         * a catalog identifier carrying attested [X, label, [lang, surf]] claims
+         * (e.g. Wikidata Q-IDs arriving directly at layer 0), render its surface
+         * in the prompt's language (so prompt echoes like Q981528 -> "Alice" are
+         * caught cleanly and raw opaque IDs never leak to output). */
+        EndpointRows lrows = read_filtered_endpoints(st, &realize_id, 1, &fw->id.label_rel[0], 1);
+        Ids tpre = {0}, pts = {0};
+        lp_id *tups = NULL; double *tconf = NULL; size_t ntup = 0, tcap = 0;
+        for (int r = 0; r < lrows.n; r++) {
+            if (!lrows.rows[r].claim || !lrows.rows[r].stood) continue;
+            path_into(&pts, endpoint_path(&lrows.rows[r]));
+            if (pts.n != 3 || !lp_id_eq(&pts.v[0], &realize_id) || !lp_id_eq(&pts.v[1], &fw->id.label_rel[0])) continue;
+            double lc = lp_confidence(&lrows.rows[r].r, fw->k);
+            if (!(lc > 0.0)) continue;
+            if (ntup + 1 > tcap) {
+                size_t nc = tcap ? tcap * 2 : 16;
+                tups = lp_realloc(tups, nc * sizeof *tups);
+                tconf = lp_realloc(tconf, nc * sizeof *tconf);
+                tcap = nc;
+            }
+            tups[ntup] = pts.v[2];
+            tconf[ntup] = lc;
+            ntup++;
+            lp_push(&tpre, pts.v[2]);
+        }
+        lp_vec_free(&pts);
+        if (tpre.n > 0) {
+            uint64_t r0 = reader_trips(st->rd);
+            reader_prefetch_direct(st->rd, tpre.v, tpre.n);
+            uint64_t rt = reader_trips(st->rd) - r0;
+            st->trips += rt; st->work.db_probes += rt;
+        }
+        lp_vec_free(&tpre);
+        const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
+        int has_lang_label = 0, any_label_echo = 0, best_lrank = INT_MAX;
+        double best_lc = -1.0;
+        lp_id best_surf = {{0}};
+        for (size_t t = 0; t < ntup; t++) {
+            lp_id pair[2];
+            if (reader_parts(st->rd, &tups[t], pair, 2) != 2) continue;
+            if (lang_list && lp_highway_slot(hw, lang_list, &pair[0]) < 0) continue;
+            has_lang_label = 1;
+            if (lp_idmap_find(st->occurrence_keys, &pair[1]) >= 0) any_label_echo = 1;
+            int lrank = -1;
+            for (int y = 0; y < st->nlang; y++)
+                if (lp_id_eq(&pair[0], &st->lang[y])) { lrank = y; break; }
+            if (lrank >= 0 && (lrank < best_lrank || (lrank == best_lrank && tconf[t] > best_lc))) {
+                best_lrank = lrank;
+                best_lc = tconf[t];
+                best_surf = pair[1];
+            }
+        }
+        if (best_lrank < INT_MAX && !lp_id_eq(&best_surf, &(lp_id){{0}})) {
+            realize_id = best_surf;
+        } else if (has_lang_label && (st->nlang > 0 || any_label_echo)) {
+            unlocalized_catalog_id = 1;
+        }
+        lp_free(tups); lp_free(tconf);
+        release_endpoint_rows(&lrows);
+    }
     char *tx = NULL;
     size_t tl = 0;
     if (local_value) {
@@ -68,12 +133,12 @@ int lp_stage_realize(StepState *ss){
             ss->disposition = "abstained: bound occurrence failed identity verification";
             return 0;
         }
-    } else {
+    } else if (!unlocalized_catalog_id) {
         reader_want(st->rd, &realize_id);
         tx = reader_text(st->rd, &realize_id, 0);
         tl = tx ? strlen(tx) : 0;
     }
-    int echo_skip = !local_value && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW);
+    int echo_skip = unlocalized_catalog_id || (!local_value && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW));
     if (!echo_skip && sel.kind != P_COMPUTED && !(local_value && ss->projection->attested_surface) &&
         lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
     if (!echo_skip && lp_program_is_raw_uri_artifact(tx, tl, req->prompt_text, req->prompt_len)) echo_skip = 1;

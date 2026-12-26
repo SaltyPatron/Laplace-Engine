@@ -576,14 +576,24 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     }
     verify_propn_standings(st, hw, anc_ids, anc_masks, (size_t)n_anc, anc_is_propn);
 
+    /* Select the lowest-df selective named individual (PROPN) by continuous
+     * self-information fraction rather than a hard df <= fw->fan binary cliff,
+     * so narrative pivots (e.g. "Holmes" at df=6374 on a 500M-entity DB) stay
+     * smoothly reachable as the substrate grows while mega-hubs remain excluded. */
+    double max_piv_bits = st->substrate_total > 1 ? log2((double)st->substrate_total + 1.0) : 28.0;
     int piv_idx = -1;
     int64_t best_df = INT64_MAX;
     int64_t fan_lim = fw->fan > 0 ? (int64_t)fw->fan : 4096LL;
+    int64_t max_piv_df = fan_lim * 4LL;
     for (int k = 0; k < n_anc; k++) {
         if (!anc_is_propn[k]) continue;
         int o = ancs[k];
         int64_t d = st->df_exact[o] > 0 ? st->df_exact[o] : st->df[o];
-        if (d > 0 && d <= fan_lim && d < best_df) {
+        if (d <= 0 || d > max_piv_df) continue;
+        double ib = st->info_bits[o] > 0.0 ? st->info_bits[o]
+                  : (max_piv_bits > 0.0 ? max_piv_bits - log2((double)d + 1.0) : 0.0);
+        double ifrac = max_piv_bits > 0.0 ? lp_clamp01(ib / max_piv_bits) : 0.5;
+        if (ifrac >= 0.48 && d < best_df) {
             best_df = d;
             piv_idx = k;
         }
@@ -657,29 +667,56 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     if (piv_src < 0 && st->has_occ_lower[piv_occ]) piv_src = lp_idmap_find(probed, &st->occ_lower[piv_occ]);
     if (piv_src < 0) return 0;
 
-    /* Collect pivot's Tier-2 narrative observation rows already in RAM + conditional compound-name
-     * co-occurrence & adjacency counts (P(adjacent | co-occurs with pivot)). */
+    /* Collect pivot's Tier-2 narrative observation rows already in RAM; if the
+     * selective pivot exceeded initial_holders' per-key observation fan cap,
+     * fetch a single bounded observation slice for this one pivot (1 DB probe). */
+    const Hold *piv_src_rows = rows;
+    int piv_src_nrows = nrows;
+    int piv_match_src = (int)piv_src;
+    Hold *piv_extra = NULL;
+    int n_piv_extra = 0;
+    int have_ram_t2 = 0;
+    for (int r = 0; r < nrows && !have_ram_t2; r++) {
+        if (!rows[r].claim && rows[r].src == (int)piv_src && rows[r].tier == 2 &&
+            rows[r].path && rows[r].path_len > 0)
+            have_ram_t2 = 1;
+    }
+    if (!have_ram_t2 && best_df > fan_lim && dag_can_spend(st, 6)) {
+        int obs_cap = (int)(best_df + 256LL);
+        if (obs_cap > (int)max_piv_df) obs_cap = (int)max_piv_df;
+        int piv_hub[2] = { 0, 0 };
+        piv_extra = holds_capped_scoped(st->pg, &st->occ[piv_occ], 1, obs_cap, 0, 2,
+                                        st->witness_scope, st->nwitness_scope, st->witness_scoped,
+                                        piv_hub, &n_piv_extra);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)n_piv_extra;
+        if (piv_extra && n_piv_extra > 0) {
+            piv_src_rows = piv_extra;
+            piv_src_nrows = n_piv_extra;
+            piv_match_src = 0;
+        }
+    }
+
     lp_idmap *piv_t2_set = lp_idmap_new();
     lp_idmap *adj_counts = lp_idmap_new();
     lp_idmap *co_counts  = lp_idmap_new();
     lp_idmap *word_atom_cache = lp_idmap_new();
-    int *piv_row_idx = lp_alloc((size_t)nrows * sizeof *piv_row_idx);
+    int *piv_row_idx = lp_alloc((size_t)(piv_src_nrows > 0 ? piv_src_nrows : 1) * sizeof *piv_row_idx);
     int n_piv_rows = 0;
     Ids wbuf = {0};
 
-    for (int r = 0; r < nrows; r++) {
-        if (rows[r].claim || rows[r].src != (int)piv_src || rows[r].tier != 2 ||
-            !rows[r].path || rows[r].path_len <= 0)
+    for (int r = 0; r < piv_src_nrows; r++) {
+        if (piv_src_rows[r].claim || piv_src_rows[r].src != piv_match_src || piv_src_rows[r].tier != 2 ||
+            !piv_src_rows[r].path || piv_src_rows[r].path_len <= 0)
             continue;
-        if (lp_id_eq(&rows[r].entity, &st->prompt) ||
-            lp_is_internal_metadata_path(st->c, rows[r].path, (size_t)rows[r].path_len))
+        if (lp_id_eq(&piv_src_rows[r].entity, &st->prompt) ||
+            lp_is_internal_metadata_path(st->c, piv_src_rows[r].path, (size_t)piv_src_rows[r].path_len))
             continue;
         bool fresh = false;
-        lp_idmap_put(piv_t2_set, &rows[r].entity, &fresh);
+        lp_idmap_put(piv_t2_set, &piv_src_rows[r].entity, &fresh);
         if (!fresh) continue;
         piv_row_idx[n_piv_rows++] = r;
 
-        lp_path p = lp_path_of(rows[r].path, (size_t)rows[r].path_len);
+        lp_path p = lp_path_of(piv_src_rows[r].path, (size_t)piv_src_rows[r].path_len);
         wbuf.n = 0;
         for (size_t k = 0; k < p.n; k++) {
             lp_id vid = lp_path_id(p, k);
@@ -712,6 +749,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     }
 
     if (n_piv_rows == 0) {
+        if (piv_extra) holds_free(piv_extra, n_piv_extra);
         lp_vec_free(&wbuf); lp_free(piv_row_idx);
         lp_idmap_free(word_atom_cache); lp_idmap_free(co_counts);
         lp_idmap_free(adj_counts); lp_idmap_free(piv_t2_set);
@@ -735,6 +773,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         n_rel_nbr_total += lp_idmap_count(rel_nbrs[a]);
     }
     if (n_rel_nbr_total == 0 || envelope_hit(st)) {
+        if (piv_extra) holds_free(piv_extra, n_piv_extra);
         for (int a = 0; a < n_other; a++) lp_idmap_free(rel_nbrs[a]);
         lp_vec_free(&wbuf); lp_free(piv_row_idx);
         lp_idmap_free(word_atom_cache); lp_idmap_free(co_counts);
@@ -746,7 +785,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
 
     /* Stage A: Scan all pivot Tier-2 sentences already in RAM (0 DB trips, sent_dist = 0). */
     for (int pi = 0; pi < n_piv_rows; pi++) {
-        const Hold *row = &rows[piv_row_idx[pi]];
+        const Hold *row = &piv_src_rows[piv_row_idx[pi]];
         lp_path p = lp_path_of(row->path, (size_t)row->path_len);
         score_sentence_window(st, p, &row->entity, 0, piv_occ, rel_nbrs, n_other, cands, &wbuf, word_atom_cache);
     }
@@ -975,6 +1014,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                 phex, n_piv_rows, n_above_parents, n_sibs, n_rel_nbr_total, added, thex, top_hits, top_score);
     }
 
+    if (piv_extra) holds_free(piv_extra, n_piv_extra);
     lp_idmap_free(cands);
     for (int a = 0; a < n_other; a++) lp_idmap_free(rel_nbrs[a]);
     lp_vec_free(&wbuf);

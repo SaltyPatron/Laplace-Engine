@@ -425,6 +425,14 @@ static void resolve_span_lemmas(Evidence *e, lp_id *out_lemmas, int nwords){
     lp_idmap *wmap = lp_idmap_new();
     for (int i = 0; i < nwords; i++) {
         if (!e->words[i].composed) continue;
+        /* Skip pure closed-class function words (DET/AUX/ADP/PRON/CCONJ/SCONJ/PART)
+         * so class-deduction lemma resolution never scans mega-hub postings for "a",
+         * "is", "are", "of", "the", or interrogatives. */
+        int is_content = tag(e, i, LP_UPOS_SLOT_NOUN) || tag(e, i, LP_UPOS_SLOT_PROPN) ||
+                         tag(e, i, LP_UPOS_SLOT_VERB) || tag(e, i, LP_UPOS_SLOT_ADJ) ||
+                         tag(e, i, LP_UPOS_SLOT_ADV) || tag(e, i, LP_UPOS_SLOT_NUM) ||
+                         missing(e->words[i].role);
+        if (!is_content) continue;
         lp_idmap_put(wmap, &e->words[i].id, NULL);
         if (e->words[i].bytes && e->words[i].len > 0 && e->words[i].len < 128) {
             uint8_t low[256]; size_t nl = 0;
@@ -439,6 +447,7 @@ static void resolve_span_lemmas(Evidence *e, lp_id *out_lemmas, int nwords){
             }
         }
     }
+    if (!lp_idmap_count(wmap)) { lp_idmap_free(wmap); return; }
     Strands lms = {0};
     collect(e, wmap, &e->schema[FB_LEMMA], &lms);
     lp_idmap_free(wmap);
