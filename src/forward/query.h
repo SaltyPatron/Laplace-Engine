@@ -159,7 +159,22 @@ int cmd_firmware(int argc, char **argv);
 int cmd_uci(int argc, char **argv);
 void   refuse_named(const Firmware *fw);                                 /* the predicates this pass's firmware refuses */
 
-typedef struct { const char *text; int assistant; } LpPriorMessage;
+/* Structural privilege rings separating control, first-party user turns, and
+ * untrusted observed data (documents, emails, tool outputs) through RESOLVE,
+ * BIND, HistoryIndex, and WITNESS. */
+enum {
+    LP_RING_CONTROL  = 0,
+    LP_RING_USER     = 1,
+    LP_RING_OBSERVED = 2
+};
+
+typedef struct {
+    const char *text;
+    int assistant;
+    uint8_t ring;       /* 0 defaults to LP_RING_USER */
+    lp_id source_id;    /* optional content/witness handle (doc_id) for Ring-2 data */
+    const char *label;  /* optional Ring-2 source label (e.g. "email", "document", "tool") */
+} LpPriorMessage;
 
 typedef struct LpForwardRequest {
     PGconn            *pg;
@@ -233,6 +248,8 @@ typedef struct LpForwardResult {
     char            *patched_code;
     size_t           patched_len;
     int              exit_code;
+    int              ring2_tainted;
+    lp_id            ring2_source_id;
     char             error[512];
 } LpForwardResult;
 

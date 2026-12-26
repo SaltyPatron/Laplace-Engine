@@ -97,7 +97,7 @@ void test_session_projection(lp_text *text){
     lp_program_frame_input_free(&projected);
     /* Both transports describe this exact dialogue. Compare the ordered
      * operands sent to COUPLE as well as the dialogue identity. */
-    const LpPriorMessage prior[]={{question,0},{answer,1},{question,0}};
+    const LpPriorMessage prior[]={{.text=question,.assistant=0},{.text=answer,.assistant=1},{.text=question,.assistant=0}};
     req.discourse=&control;
     req.ndiscourse=1;
     Firmware *policy=calloc(1,sizeof *policy);

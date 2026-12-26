@@ -680,6 +680,7 @@ int lp_pf_try_structural_analogy(Evidence *e, const Clause *cs, int nc, int focu
     for (int k = 0; k < nc - 1; k++) {
         const Clause *c = &cs[k];
         if (c->predicate < 0 || e->words[c->predicate].polarity != qpol) continue;
+        if (!lp_pf_premise_word_allowed(e, c->predicate)) continue;
 
         /* O(1) bit-packed vnrole bank + SemLink role gate: if the premise verb ALREADY
          * carries attested VerbNet thematic roles (e.g. watch.01 = {Experiencer, Stimulus}),

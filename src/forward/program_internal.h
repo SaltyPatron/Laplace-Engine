@@ -928,6 +928,8 @@ typedef struct {
     Prop proposal;
     const char *reason;
     int prior_stored, attested_surface;
+    int ring2_tainted;
+    lp_id ring2_source_id;
     Ids operation_claims;
     char *prior_answer;
     size_t prior_length;

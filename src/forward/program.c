@@ -149,12 +149,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         memcpy(st->disc.v, req->discourse, sizeof(lp_id) * req->ndiscourse);
         st->disc.n = req->ndiscourse;
     }
+    size_t nprior_ring1 = 0;
+    for (size_t i = 0; i < req->nprior_messages; i++) {
+        uint8_t r = req->prior_messages[i].ring ? req->prior_messages[i].ring : LP_RING_USER;
+        if (r != LP_RING_OBSERVED) nprior_ring1++;
+    }
     if (st->pg && (!req->read_only || (req->session && *req->session && strcmp(req->session, "stateless")))) {
         Claim *tc = session_turns(st->pg, &fw, &handle.id, &nturn, &ordinal);
         st->trips++; st->work.db_probes++;
-        /* Framing (including a system prompt) is not supplied dialogue.
-         * Append stored roots after the caller's separate discourse keys. */
-        if (!req->nprior_messages && nturn > 0) {
+        /* Framing (including a system prompt) and Ring-2 attachments are not
+         * Ring-1 dialogue history. Append stored Ring-1 turns whenever the
+         * caller did not supply inline Ring-1 history. */
+        if (!nprior_ring1 && nturn > 0) {
             st->stored_start=st->disc.n;
             size_t assistant_cap = 0;
             uint64_t before = reader_trips(st->rd);
@@ -192,9 +198,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         free(tc);
     }
-    if (nturn==0 && req->nprior_messages>0) {
+    if (nturn==0 && nprior_ring1>0) {
         size_t turns=0;
-        for (size_t i=0;i<req->nprior_messages;i++) turns+=!req->prior_messages[i].assistant;
+        for (size_t i=0;i<req->nprior_messages;i++) {
+            uint8_t r = req->prior_messages[i].ring ? req->prior_messages[i].ring : LP_RING_USER;
+            if (r != LP_RING_OBSERVED && !req->prior_messages[i].assistant) turns++;
+        }
         if (turns>=INT_MAX) {
             snprintf(out->error,sizeof out->error,"turn: too many prior observations");
             reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
@@ -519,8 +528,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             for (int k = 0; k < R_KINDS; k++) if (routes[k]) fprintf(st->trace_out, " %d by %s", routes[k], RK[k]);
             fprintf(st->trace_out, "   (%.1f ms)\n", couple_ms);
         }
-        if (projection.active && !projection.reason)
+        if (projection.active && !projection.reason) {
             projection.proposal.grounds=lp_owed(st,&projection.proposal.by[CH_STRAND],&st->open);
+            out->ring2_tainted = projection.ring2_tainted;
+            out->ring2_source_id = projection.ring2_source_id;
+        }
         Bits unknown=lp_open_unknowns(st);
         /* A scoped construction can identify a participant supplied by
          * the conversation itself. Otherwise subtract actual support from
@@ -719,7 +731,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         .decision_id = decision_id,
         .ordinal = ordinal, .out_buf = out_buf, .outn = outn,
     };
-    if (lp_internal_witness(&internal, &ws, !st->work.truncated, !req->read_only, req->receipt_out)) {
+    /* Taint gate: Ring-2-derived outputs are read-only realizations and never
+     * auto-witness untrusted claims onto the Ring-1 session trajectory. */
+    if (lp_internal_witness(&internal, &ws, !st->work.truncated, !req->read_only && !out->ring2_tainted, req->receipt_out)) {
         free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
         if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
         out->exit_code = 1; return 1;

@@ -285,6 +285,12 @@ int lp_stage_witness(WitnessState *ws){
         receipt_unwitnessed(req->receipt_out, NULL, 0, ws->disposition);
         return 0;
     }
+    if (out->ring2_tainted) {
+        const char *why = "ring-2 tainted derivation: read-only realization, nothing witnessed";
+        if (st->trace_out) fprintf(st->trace_out, "WITNESS    %s\n", why);
+        receipt_unwitnessed(req->receipt_out, NULL, 0, why);
+        return 0;
+    }
     if (!req->read_only && ws->outn && (st->pg || ws->conninfo)) {
         Ref lap = text_ref(CTX[0], (const uint8_t *)ws->responder, strlen(ws->responder));
         LoadStats ls = { 0 }; lp_id turn = { 0 };

@@ -337,7 +337,7 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     lp_id *tok_low = lp_zalloc((size_t)qstart * sizeof *tok_low);
     lp_idmap *unmatched_nouns = lp_idmap_new();
     for (int i = 0; i < qstart; i++) {
-        if (!e->words[i].composed || is_function_word_tag(e, i)) continue;
+        if (!e->words[i].composed || is_function_word_tag(e, i) || !lp_pf_premise_word_allowed(e, i)) continue;
         const uint8_t *cb; size_t cn; int cg, ce;
         clean_genitive(e, i, qstart, &cb, &cn, &cg, &ce);
         if (!cn || cn >= 64) continue;

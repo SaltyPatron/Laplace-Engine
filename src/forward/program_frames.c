@@ -58,6 +58,7 @@ static int bridge(const Evidence *e,lp_id a,lp_id b,const RolePath **left,const 
     return *left!=NULL;
 }
 static void unify(Evidence *e, const Frame *p, const Frame *q, int focus, const Clause *cs,int nc,Solution *out){
+    if (!lp_pf_premise_word_allowed(e, p->verb)) return;
     int cross=!eq(p->sense,q->sense), linked=0;
     Solution match={.answer=-1,.focus=focus,.premise=*p,.query=*q,.strength=1,.weakest=1};
     unsigned used=0;
@@ -68,7 +69,8 @@ static void unify(Evidence *e, const Frame *p, const Frame *q, int focus, const 
         for (int i=0;i<p->n;i++) {
             if ((used>>i)&1) continue;
             const Argument *have=&p->args[i];
-            if (!hole && !eq(e->words[want->occ].id,e->words[have->occ].id)) continue;
+            if (!hole && (!lp_pf_person1_compatible(&e->words[want->occ], &e->words[have->occ]) ||
+                          !eq(e->words[want->occ].id,e->words[have->occ].id))) continue;
             lp_id a=have->arg->rel,b=want->arg->rel;
             const RolePath *l=NULL,*r=NULL;
             if (cross) {
@@ -281,10 +283,12 @@ static int frame_word_at_end(const FrameWord *w, size_t pos){
 }
 
 /* Language-agnostic case-folded token equality for equative copular span matching
- * (supports both live UTF-8 prompt tokens and stored session tier-0 scalar tokens). */
+ * (supports both live UTF-8 prompt tokens and stored session tier-0 scalar tokens).
+ * Enforces privilege-ring speaker scoping on UD Person=1 pronouns. */
 static int frame_word_ci_eq(const Evidence *e, int a, int b){
-    if (eq(e->words[a].id, e->words[b].id)) return 1;
     const FrameWord *wa = &e->words[a], *wb = &e->words[b];
+    if (!lp_pf_person1_compatible(wa, wb)) return 0;
+    if (eq(wa->id, wb->id)) return 1;
     if ((!wa->bytes || !wa->len) && (!wa->scalars || !wa->nscalars)) return 0;
     if ((!wb->bytes || !wb->len) && (!wb->scalars || !wb->nscalars)) return 0;
     size_t pa = 0, pb = 0;
@@ -294,6 +298,17 @@ static int frame_word_ci_eq(const Evidence *e, int a, int b){
         if (u_tolower((UChar32)ca) != u_tolower((UChar32)cb)) return 0;
     }
     return frame_word_at_end(wa, pa) && frame_word_at_end(wb, pb);
+}
+
+static int frame_word_ci_str_eq(const FrameWord *w, const char *s){
+    if (!w || !s || !*s) return 0;
+    size_t slen = strlen(s), pw = 0, ps = 0;
+    while (!frame_word_at_end(w, pw) && ps < slen) {
+        uint32_t cw, cs;
+        if (!frame_word_next_cp(w, &pw, &cw) || !lp_utf8_next((const uint8_t *)s, slen, &ps, &cs)) return 0;
+        if (u_tolower((UChar32)cw) != u_tolower((UChar32)cs)) return 0;
+    }
+    return frame_word_at_end(w, pw) && ps == slen;
 }
 
 static int span_matches_ci(const Evidence *e, const int *a, int na, const int *b, int nb){
@@ -327,7 +342,7 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
         if (possible(e, c->predicate, LP_UPOS_SLOT_NOUN) ||
             possible(e, c->predicate, LP_UPOS_SLOT_PROPN) ||
             possible(e, c->predicate, LP_UPOS_SLOT_ADJ)) {
-            int aux = -1, sep = 0;
+            int aux = -1, sep = 0, has_adp = 0, has_subj_nom = 0;
             for (int i = raw_start; i < c->predicate; i++) {
                 if (!e->words[i].composed || is_boundary[i]) continue;
                 if (tag(e, i, LP_UPOS_SLOT_AUX) ||
@@ -337,13 +352,19 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
                      !tag(e, i, LP_UPOS_SLOT_ADV) && !tag(e, i, LP_UPOS_SLOT_VERB))) {
                     if (aux >= 0) { aux = -1; break; }
                     aux = i;
-                } else if (aux >= 0 && (tag(e, i, LP_UPOS_SLOT_ADP) || tag(e, i, LP_UPOS_SLOT_DET) ||
-                                        tag(e, i, LP_UPOS_SLOT_PRON) ||
-                                        (possible(e, i, LP_UPOS_SLOT_ADP) && !tag(e, i, LP_UPOS_SLOT_NOUN)))) {
-                    sep = 1;
+                } else if (aux >= 0) {
+                    if (tag(e, i, LP_UPOS_SLOT_ADP) ||
+                        (possible(e, i, LP_UPOS_SLOT_ADP) && !tag(e, i, LP_UPOS_SLOT_NOUN))) {
+                        has_adp = 1;
+                        sep = 1;
+                    } else if (!has_adp && (tag(e, i, LP_UPOS_SLOT_NOUN) || tag(e, i, LP_UPOS_SLOT_PROPN))) {
+                        has_subj_nom = 1;
+                    } else if (tag(e, i, LP_UPOS_SLOT_DET) || tag(e, i, LP_UPOS_SLOT_PRON)) {
+                        sep = 1;
+                    }
                 }
             }
-            if (aux >= 0 && sep) return aux;
+            if (aux >= 0 && sep && !has_subj_nom) return aux;
         }
         return -1;
     }
@@ -575,16 +596,31 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                                 int total, const uint8_t *is_boundary, int focus, Solution *out){
     int qstart = offsets[nc - 1], qend = total;
     int qpred = clause_copula_pred(e, &cs[nc - 1], qstart, qend, is_boundary);
-    if (qpred < 0) return 0;
-    int ql[32], qr[32], nql = 0, nqr = 0;
-    split_raw_clause_around(e, qstart, qend, is_boundary, qpred, ql, &nql, qr, &nqr, 32);
+    int ring2_attr_occ = -1;
     const int *qspan = NULL; int nqs = 0;
     int q_attr_occ = -1;
-    if (nql == 1 && ql[0] == focus && nqr >= 1) { qspan = qr; nqs = nqr; }
-    else if (nqr == 1 && qr[0] == focus && nql >= 1) { qspan = ql; nqs = nql; }
-    else if (nql == 2 && ql[0] == focus && nqr >= 1) { q_attr_occ = ql[1]; qspan = qr; nqs = nqr; }
-    else if (nqr == 2 && qr[0] == focus && nql >= 1) { q_attr_occ = qr[1]; qspan = ql; nqs = nql; }
-    else return 0;
+    int ql[32], qr[32], nql = 0, nqr = 0;
+    if (qpred < 0) {
+        /* Explicit Ring-2 attributed claim-attribute query (e.g. "What name does
+         * the email claim?"): non-copular reporting verb over a targeted Ring-2
+         * document asking for the attribute head immediately following `focus`. */
+        if (!e->ring2_target_active || cs[nc - 1].predicate < 0) return 0;
+        for (int i = focus + 1; i < qend; i++) {
+            if (!e->words[i].composed || is_boundary[i]) continue;
+            if (tag(e, i, LP_UPOS_SLOT_NOUN) || possible(e, i, LP_UPOS_SLOT_NOUN))
+                ring2_attr_occ = i;
+            break;
+        }
+        if (ring2_attr_occ < 0) return 0;
+        qpred = cs[nc - 1].predicate;
+    } else {
+        split_raw_clause_around(e, qstart, qend, is_boundary, qpred, ql, &nql, qr, &nqr, 32);
+        if (nql == 1 && ql[0] == focus && nqr >= 1) { qspan = qr; nqs = nqr; }
+        else if (nqr == 1 && qr[0] == focus && nql >= 1) { qspan = ql; nqs = nql; }
+        else if (nql == 2 && ql[0] == focus && nqr >= 1) { q_attr_occ = ql[1]; qspan = qr; nqs = nqr; }
+        else if (nqr == 2 && qr[0] == focus && nql >= 1) { q_attr_occ = qr[1]; qspan = ql; nqs = nql; }
+        else return 0;
+    }
 
     int qpol = e->words[qpred].polarity;
     int focus_is_adv = tag(e, focus, LP_UPOS_SLOT_ADV);
@@ -604,9 +640,10 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
      * so verbs with a secondary passive-AUX tag ("got") and phrasal particles
      * ("picked up", "put down") are classified cleanly as transfers. */
     int *noncop_kind = lp_zalloc((size_t)max_e * sizeof *noncop_kind);
-    if (focus_is_adv) {
+    if (focus_is_adv && ring2_attr_occ < 0) {
         int nc_cls[128], nc_verbs[128], nnc = 0;
         for (int k = 0; k < nc - 1 && nnc < 128; k++) {
+            if (!lp_pf_premise_word_allowed(e, offsets[k])) continue;
             int vp = cs[k].predicate >= 0 ? cs[k].predicate
                      : clause_untagged_pred(e, &cs[k], offsets[k], offsets[k + 1], is_boundary);
             if (vp >= 0 && e->words[vp].polarity == qpol) {
@@ -623,6 +660,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
 
     for (int k = 0; k < nc - 1; k++) {
         int pstart = offsets[k], pend = offsets[k + 1];
+        if (!lp_pf_premise_word_allowed(e, pstart)) continue;
         int trk = noncop_kind[k];
         int vp = cs[k].predicate >= 0 ? cs[k].predicate
                  : (focus_is_adv ? clause_untagged_pred(e, &cs[k], pstart, pend, is_boundary) : -1);
@@ -667,6 +705,52 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     }
     lp_free(noncop_kind);
     if (!ne) { lp_free(edges); return 0; }
+
+    /* -1. Explicit Ring-2 attributed claim-attribute projection
+     *     (e.g. Ring-2 email "My name is Mallory." + Ring-1 "What name does
+     *      the email claim?" or "What name is in the email?" -> "Mallory"
+     *      with provenance pinned to doc_id). */
+    if (ring2_attr_occ < 0 && e->ring2_target_active && q_attr_occ >= 0)
+        ring2_attr_occ = q_attr_occ;
+    if (ring2_attr_occ >= 0) {
+        int best_occ = -1, best_clause = -1, best_pred = -1;
+        for (int i = ne - 1; i >= 0; i--) {
+            if (!edges[i].is_cop || edges[i].adp >= 0 || edges[i].nl < 1) continue;
+            int head_occ = edges[i].lhs[edges[i].nl - 1];
+            /* Match attribute head noun after optional Person=1/DET/PRON modifier. */
+            if (edges[i].nl > 2) continue;
+            if (edges[i].nl == 2 && !e->words[edges[i].lhs[0]].person1 &&
+                !possible(e, edges[i].lhs[0], LP_UPOS_SLOT_DET) &&
+                !possible(e, edges[i].lhs[0], LP_UPOS_SLOT_PRON))
+                continue;
+            if (!frame_word_ci_eq(e, head_occ, ring2_attr_occ)) continue;
+            const int *vnorm = edges[i].rhs; int nvn = edges[i].nr;
+            strip_leading_det(e, edges[i].rhs, edges[i].nr, &vnorm, &nvn);
+            if (nvn != 1 || vnorm[0] == focus) continue;
+            if (best_occ >= 0 && !frame_word_ci_eq(e, best_occ, vnorm[0])) {
+                out->ambiguous = 1;
+                lp_free(edges);
+                return 0;
+            }
+            if (best_occ < 0) { best_occ = vnorm[0]; best_clause = edges[i].clause; best_pred = edges[i].pred; }
+        }
+        if (best_occ >= 0) {
+            out->answer = best_occ;
+            out->focus = focus;
+            out->premise = (Frame){ .verb = best_pred };
+            out->query = (Frame){ .verb = qpred };
+            out->strength = 1.0; out->weakest = 1.0;
+            rely_annotation(e, out, e->focus_claim);
+            use_analysis(e, out, &cs[best_clause]);
+            use_analysis(e, out, &cs[nc - 1]);
+            double c1 = e->words[best_pred].confidence, c2 = e->words[qpred].confidence;
+            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+            out->weakest = cf; out->strength = cf;
+            lp_free(edges);
+            return 1;
+        }
+        if (q_attr_occ < 0) { lp_free(edges); return 0; }
+    }
 
     /* 0. Attribute-class induction ("Bernhard is a lion. Bernhard is white. Brian is a lion. What color is Brian?"):
      *    When question asks [focus, ATTR_TYPE] cop SUBJ, find SUBJ's attested
@@ -1257,6 +1341,78 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     return 0;
 }
 
+/* Check whether any allowed prior declarative clause in a multi-turn session
+ * is topically linked to the current question (shares a content token or
+ * compatible Person=1 pronoun, targets Ring 2, or the question contains a
+ * non-interrogative anaphoric pronoun). When false on a multi-turn turn,
+ * frame binding yields cleanly to the substrate forward pass so general
+ * factual follow-ups are never blocked by unrelated earlier dialogue. */
+static int has_relevant_prior_premise(const Evidence *e, const Clause *cs, int n,
+                                      const int *offsets, int total, const uint8_t *is_boundary,
+                                      int focus, int *prior_neg_out){
+    int prior_neg = 0;
+    if (e->ring2_target_active) {
+        if (prior_neg_out) *prior_neg_out = 0;
+        return 1;
+    }
+    int cop_q = clause_copula_pred(e, &cs[n - 1], offsets[n - 1], total, is_boundary);
+    int has_prior_decl = 0;
+    for (int k = 0; k < n - 1; k++) {
+        if (!lp_pf_premise_word_allowed(e, offsets[k])) continue;
+        int prior_is_q = 0, prior_is_asst = 1;
+        for (int j = 0; j < cs[k].n; j++) {
+            int oj = cs[k].word[j];
+            if (e->words[oj].polarity < 0) prior_neg = 1;
+            if (!e->words[oj].assistant) prior_is_asst = 0;
+            if (e->words[oj].interrogative) prior_is_q = 1;
+        }
+        if (prior_is_q || prior_is_asst) continue;
+        int cop_k = clause_copula_pred(e, &cs[k], offsets[k], offsets[k + 1], is_boundary);
+        if (cs[k].predicate < 0 && cop_k < 0)
+            continue;
+        has_prior_decl = 1;
+        for (int a = 0; a < cs[k].n; a++) {
+            int oa = cs[k].word[a];
+            if (oa == cop_k || tag(e, oa, LP_UPOS_SLOT_ADP) || tag(e, oa, LP_UPOS_SLOT_AUX) ||
+                tag(e, oa, LP_UPOS_SLOT_PART) || tag(e, oa, LP_UPOS_SLOT_CCONJ) ||
+                tag(e, oa, LP_UPOS_SLOT_PUNCT) ||
+                (tag(e, oa, LP_UPOS_SLOT_DET) && !e->words[oa].person1)) continue;
+            for (int b = 0; b < cs[n - 1].n; b++) {
+                int ob = cs[n - 1].word[b];
+                if (ob == focus || ob == cop_q || tag(e, ob, LP_UPOS_SLOT_AUX)) continue;
+                if (frame_word_ci_eq(e, oa, ob)) {
+                    if (prior_neg_out) *prior_neg_out = prior_neg;
+                    return 1;
+                }
+            }
+        }
+    }
+    if (has_prior_decl) {
+        int q_content = 0;
+        for (int b = 0; b < cs[n - 1].n; b++) {
+            int ob = cs[n - 1].word[b];
+            if (ob == focus || ob == cop_q) continue;
+            if (tag(e, ob, LP_UPOS_SLOT_PRON)) {
+                if (prior_neg_out) *prior_neg_out = prior_neg;
+                return 1;
+            }
+            if (!tag(e, ob, LP_UPOS_SLOT_ADP) && !tag(e, ob, LP_UPOS_SLOT_AUX) &&
+                !tag(e, ob, LP_UPOS_SLOT_PART) && !tag(e, ob, LP_UPOS_SLOT_DET) &&
+                !tag(e, ob, LP_UPOS_SLOT_CCONJ) && !tag(e, ob, LP_UPOS_SLOT_PUNCT))
+                q_content++;
+        }
+        /* An underspecified single-entity copular query (e.g. "Where is Alice?")
+         * in a session with declarative premises queries the session state rather
+         * than a self-contained multi-anchor substrate relation. */
+        if (q_content <= 1) {
+            if (prior_neg_out) *prior_neg_out = prior_neg;
+            return 1;
+        }
+    }
+    if (prior_neg_out) *prior_neg_out = prior_neg;
+    return 0;
+}
+
 FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FILE *r){
     FrameProjection out={ .ordinal=-1 };
     const Firmware *fw=st->fw;
@@ -1301,19 +1457,63 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         lp_free(offsets); lp_free(is_boundary);
         return out;
     }
+    /* Detect whether the current Ring-1 user turn explicitly targets a Ring-2
+     * observed document by its attributed label (e.g. "email", "document",
+     * "tool") or content ID. Ring-2 clauses remain quarantined unless targeted. */
+    {
+        lp_id matched_r2 = {{0}};
+        int nmatched_r2 = 0;
+        for (int i = 0; i < base; i++) {
+            const FrameWord *w2 = &e.words[i];
+            if (lp_pf_word_ring(w2) != LP_RING_OBSERVED || missing(w2->source_id)) continue;
+            if (i > 0 && e.words[i - 1].message == w2->message) continue;
+            char hex[33]; lp_id_hex(&w2->source_id, hex);
+            int hit = 0;
+            for (int j = base; j < total && !hit; j++) {
+                if (!e.words[j].composed || is_boundary[j]) continue;
+                if ((w2->source_label && w2->source_label[0] && frame_word_ci_str_eq(&e.words[j], w2->source_label)) ||
+                    frame_word_ci_str_eq(&e.words[j], hex))
+                    hit = 1;
+            }
+            if (hit) {
+                if (nmatched_r2 == 0) { matched_r2 = w2->source_id; nmatched_r2 = 1; }
+                else if (!eq(matched_r2, w2->source_id)) nmatched_r2++;
+            }
+        }
+        if (nmatched_r2 == 1) {
+            e.ring2_target_active = 1;
+            e.ring2_target_id = matched_r2;
+        }
+    }
     /* Interrogative evidence belongs to an occurrence. Its position in the
-     * clause is not a cross-linguistic invariant. */
+     * clause is not a cross-linguistic invariant. Only Ring-1 clauses can supply
+     * active obligations/foci; imperatives or embedded questions in Ring-2 text
+     * never promote to active obligations. */
     lp_id feature=pair_id(e.schema[FB_PRON_TYPE],e.schema[FB_INTERROGATIVE]);
-    /* One focus test per current occurrence, three arc tests per word
-     * and one voice test per nonempty clause. */
-    lp_id *tests=lp_alloc(((size_t)st->nocc+3*input.words.n+(size_t)n)*sizeof *tests);
+    int has_p1_feat = (fw->nperspective == 4 && !missing(fw->id.perspective_speaker));
+    /* One focus test per current occurrence, optional UD Person=1 test per
+     * composed word (zero extra DB trips), three arc tests per word, and one
+     * voice test per nonempty clause. */
+    lp_id *tests=lp_alloc(((size_t)st->nocc+(has_p1_feat ? input.words.n : 0)+3*input.words.n+(size_t)n)*sizeof *tests);
     int *candidates=lp_alloc(input.words.n*sizeof *candidates), nt=0, focus=-1;
-    for (int i=offsets[n-1];i<total;i++) if (e.words[i].composed && !is_boundary[i]) {
+    for (int i=offsets[n-1];i<total;i++) if (e.words[i].composed && !is_boundary[i] && lp_pf_word_ring(&e.words[i]) == LP_RING_USER) {
         candidates[nt]=i;
         tests[nt++]=pair_id(e.words[i].id,feature);
     }
+    int *p1_test = has_p1_feat ? lp_alloc(input.words.n * sizeof *p1_test) : NULL;
+    size_t p1_base = (size_t)nt;
+    if (p1_test) {
+        for (int i = 0; i < total; i++) {
+            if (e.words[i].composed && !is_boundary[i]) {
+                p1_test[i] = (int)p1_base;
+                tests[p1_base++] = pair_id(e.words[i].id, fw->id.perspective_speaker);
+            } else {
+                p1_test[i] = -1;
+            }
+        }
+    }
     Clause *cs=lp_zalloc((size_t)n*sizeof *cs);
-    size_t *at=lp_alloc((size_t)n*sizeof *at), count=(size_t)nt;
+    size_t *at=lp_alloc((size_t)n*sizeof *at), count=p1_base;
     int *positions=lp_alloc(input.words.n*sizeof *positions);
     lp_id *dets=lp_alloc(input.words.n*sizeof *dets);
     for (int k=0;k<n;k++) {
@@ -1352,6 +1552,15 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     uint8_t *seen=lp_alloc(count);
     for (size_t i=0;i<count;i++) seen[i]=positive[lp_idmap_find(keys,tests+i)];
     lp_free(positive); lp_idmap_free(keys);
+    if (p1_test) {
+        for (int i = 0; i < total; i++) {
+            if (p1_test[i] >= 0 && seen[p1_test[i]] &&
+                (possible(&e, i, LP_UPOS_SLOT_PRON) || possible(&e, i, LP_UPOS_SLOT_DET)) &&
+                !tag(&e, i, LP_UPOS_SLOT_NOUN) && !tag(&e, i, LP_UPOS_SLOT_PROPN) && !tag(&e, i, LP_UPOS_SLOT_VERB))
+                e.words[i].person1 = 1;
+        }
+        lp_free(p1_test);
+    }
     int many=0;
     for (int i=0;i<nt;i++) if (seen[i]) {
         int o=candidates[i];
@@ -1374,10 +1583,18 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         input.roots.n-1,base,n,nk,focus,cs[n-1].predicate);
     int copular_followup = 0;
     if (!e.exhausted && focus >= 0 && !many && cs[n-1].predicate < 0) {
-        int has_aux = 0;
-        for (int j = 0; j < cs[n-1].n && !has_aux; j++)
-            has_aux = tag(&e, cs[n-1].word[j], LP_UPOS_SLOT_AUX);
+        int has_aux = 0, q_content = 0;
+        for (int j = 0; j < cs[n-1].n; j++) {
+            int ob = cs[n-1].word[j];
+            if (tag(&e, ob, LP_UPOS_SLOT_AUX)) has_aux = 1;
+            else if (ob != focus &&
+                     !tag(&e, ob, LP_UPOS_SLOT_ADP) && !tag(&e, ob, LP_UPOS_SLOT_PART) &&
+                     !tag(&e, ob, LP_UPOS_SLOT_DET) && !tag(&e, ob, LP_UPOS_SLOT_CCONJ) &&
+                     !tag(&e, ob, LP_UPOS_SLOT_PUNCT))
+                q_content++;
+        }
         for (int k = 0; k < n - 1 && has_aux && !copular_followup; k++) {
+            if (!lp_pf_premise_word_allowed(&e, offsets[k])) continue;
             /* Prior interrogative questions and assistant fragments are not declarative premises. */
             int prior_is_q = 0, prior_is_asst = 1;
             for (int j = 0; j < cs[k].n; j++) {
@@ -1389,6 +1606,10 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
             if (cs[k].predicate < 0 &&
                 clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0 &&
                 clause_untagged_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0) continue;
+            if (base > 0 && q_content <= 1) {
+                copular_followup = 1;
+                break;
+            }
             for (int a = 0; a < cs[k].n && !copular_followup; a++) {
                 int oa = cs[k].word[a];
                 if (tag(&e, oa, LP_UPOS_SLOT_ADP) || tag(&e, oa, LP_UPOS_SLOT_AUX) ||
@@ -1448,12 +1669,21 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
                 goto done;
             }
         }
+        if (base > 0) {
+            int prior_neg = 0;
+            if (!has_relevant_prior_premise(&e, cs, n, offsets, total, is_boundary, focus, &prior_neg) && !prior_neg) {
+                out.active = 0;
+                out.reason = NULL;
+                goto cleanup_done;
+            }
+        }
         out.reason="abstained: clause lacks a supported predicate or polarity analysis";
         goto done;
     }
     for (int k=0;k<n;k++) {
         Clause *c=&cs[k];
         if (c->predicate<0) continue;
+        if (k < n - 1 && !lp_pf_premise_word_allowed(&e, c->predicate)) continue;
         int verb=c->predicate;
         if (!missing(e.words[verb].role_claim)) {
             Strand role={.id=e.words[verb].role_claim,.confidence=e.words[verb].confidence,.policy_weight=1};
@@ -1489,26 +1719,15 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
                 goto done;
             }
         }
-        /* A prompt with no declarative prior premise (e.g. a vocative/greeting
-         * before a comma or a factual follow-up in a session whose earlier turns
-         * were only questions/assistant replies) has no premise event for frame
-         * transfer; yield cleanly to the normal forward pass instead of aborting. */
-        int prior_neg = 0, prior_decl_pred = 0;
-        for (int k = 0; k < n - 1; k++) {
-            int prior_is_q = 0, prior_is_asst = 1;
-            for (int j = 0; j < cs[k].n; j++) {
-                int oj = cs[k].word[j];
-                if (e.words[oj].polarity < 0) prior_neg = 1;
-                if (!e.words[oj].assistant) prior_is_asst = 0;
-                if (e.words[oj].interrogative) prior_is_q = 1;
-            }
-            if (!prior_is_q && !prior_is_asst &&
-                (cs[k].predicate >= 0 ||
-                 clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) >= 0))
-                prior_decl_pred = 1;
-        }
+        /* A prompt with no relevant declarative prior premise (e.g. a vocative
+         * before a comma, prior questions/assistant replies, or an unrelated
+         * earlier turn in the same session sharing no content terms with the
+         * current question) has no local frame event to bind; yield cleanly to
+         * the normal forward pass instead of aborting factual follow-ups. */
+        int prior_neg = 0;
+        int rel_prior = has_relevant_prior_premise(&e, cs, n, offsets, total, is_boundary, focus, &prior_neg);
         if (((base == 0 && parsed == 1 && cs[n - 1].predicate >= 0) ||
-             (base > 0 && !prior_decl_pred)) && !prior_neg) {
+             (base > 0 && !rel_prior)) && !prior_neg) {
             out.active = 0;
             out.reason = NULL;
             goto cleanup_done;
@@ -1537,6 +1756,17 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
             goto done;
         }
     }
+    /* On a multi-turn session, skip expensive VerbNet/FrameNet example scans
+     * and yield cleanly to the substrate forward pass whenever no allowed prior
+     * declarative clause is topically relevant to this self-contained question. */
+    if (base > 0) {
+        int prior_neg = 0;
+        if (!has_relevant_prior_premise(&e, cs, n, offsets, total, is_boundary, focus, &prior_neg) && !prior_neg) {
+            out.active = 0;
+            out.reason = NULL;
+            goto cleanup_done;
+        }
+    }
     lp_pf_index_examples(&e,cs,n);
     if (!e.senses.n) out.reason="abstained: no permitted sense links for the identified predicates";
     else if (!e.slots.n) out.reason="abstained: no permitted role inventory for the identified senses";
@@ -1546,6 +1776,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     lp_pf_role_frames(&e,cs,n);
     for (int k=0;k<n;k++) {
         if (cs[k].predicate<0) continue;
+        if (k < n - 1 && !lp_pf_premise_word_allowed(&e, cs[k].predicate)) continue;
         Frames *dest=k==n-1?&questions:&premises;
         for (size_t j=0;j<patterns.n;j++) {
             Frame f;
@@ -1574,6 +1805,14 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         if (kin_ambig) ans.ambiguous = 1;
     }
 resolve_answer:
+    if (base > 0 && ans.answer < 0 && !ans.ambiguous && !e.saturated && !e.exhausted) {
+        int prior_neg = 0;
+        if (!has_relevant_prior_premise(&e, cs, n, offsets, total, is_boundary, focus, &prior_neg) && !prior_neg) {
+            out.active = 0;
+            out.reason = NULL;
+            goto cleanup_done;
+        }
+    }
     if (ans.ambiguous) out.reason="abstained: conflicting participant bindings";
     else {
         if (ans.answer>=0 && tag(&e,ans.answer,LP_UPOS_SLOT_PRON)) {
@@ -1630,7 +1869,7 @@ done:
         out.ordinal=-1;
         out.reason="truncated: frame evidence budget exhausted";
     }
-    if (out.ordinal>=0 && out.ordinal<base && stored) out.prior_stored=1;
+    if (out.ordinal>=0 && out.ordinal<base && e.words[out.ordinal].message < st->stored_count) out.prior_stored=1;
     else if (out.ordinal>=0 && out.ordinal<base) {
         const FrameWord *w=e.words+out.ordinal;
         out.prior_answer=malloc(w->len+1);
@@ -1642,6 +1881,11 @@ done:
             out.ordinal=-1;
             out.reason="error: prior answer allocation failed";
         }
+    }
+    if (!out.reason && (e.ring2_target_active || (out.ordinal >= 0 && lp_pf_word_ring(&e.words[out.ordinal]) == LP_RING_OBSERVED))) {
+        out.ring2_tainted = 1;
+        out.ring2_source_id = (out.ordinal >= 0 && !missing(e.words[out.ordinal].source_id))
+            ? e.words[out.ordinal].source_id : e.ring2_target_id;
     }
     if (r) {
         fprintf(r,"{\"event\":\"binding\",\"focus\":%d,\"clauses\":%d,\"parsed\":%d,"
@@ -1714,6 +1958,10 @@ done:
             fprintf(r,",\"answer_message_index\":%zu",message);
             write_id(r,"answer_message_id",input.roots.v[message]);
             write_id(r,"answer",out.proposal.id);
+            if (out.ring2_tainted) {
+                fputs(",\"ring2_tainted\":true", r);
+                if (!missing(out.ring2_source_id)) write_id(r, "ring2_source_id", out.ring2_source_id);
+            }
             fprintf(r,",\"strength\":%.17g,\"minimum_standing\":%.17g,\"strands\":[",ans.strength,ans.weakest);
             for (size_t i=0;i<ans.evidence.n;i++) {
                 const Strand *x=ans.evidence.v+i;

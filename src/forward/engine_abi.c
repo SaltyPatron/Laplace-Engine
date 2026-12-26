@@ -395,19 +395,36 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     size_t messages = req->messages ? req->nmessages : 0;
     for (size_t i = 0; i <= messages; i++) {
         const char *text = req->system_prompt;
+        const char *role = NULL;
         if (i < messages) {
-            if (last_user_idx >= 0 && i >= (size_t)last_user_idx) continue;
             const LpEngineChatMessage *m = &req->messages[i];
             if (!m->role) continue;
+            role = m->role;
             text = m->content;
+            if (!text || !*text) continue;
+            if (!strcmp(role, "user") || !strcmp(role, "assistant")) {
+                if (last_user_idx >= 0 && i >= (size_t)last_user_idx) continue;
+                lp_push(&prior, ((LpPriorMessage){
+                    .text = text, .assistant = !strcmp(role, "assistant"), .ring = LP_RING_USER
+                }));
+                continue; /* Dialogue enters through the ordered history reader. */
+            }
+            if (strcmp(role, "system") != 0) {
+                /* Untrusted observed data (e.g. "tool", "email", "document",
+                 * "observation", "attachment") enters Ring 2 with its own
+                 * content-addressed doc_id rather than collapsing into Ring 1
+                 * or losing clause structure inside raw discourse. */
+                lp_id doc_id = {{0}};
+                lp_text_id(CTX[0], text, strlen(text), &doc_id);
+                lp_push(&prior, ((LpPriorMessage){
+                    .text = text, .assistant = 0, .ring = LP_RING_OBSERVED,
+                    .source_id = doc_id, .label = role
+                }));
+                continue;
+            }
+            if (last_user_idx >= 0 && i >= (size_t)last_user_idx) continue;
         }
         if (!text || !*text) continue;
-        if (i<messages && last_user_idx>=0 && i<(size_t)last_user_idx &&
-            (!strcmp(req->messages[i].role,"user") || !strcmp(req->messages[i].role,"assistant")))
-        {
-            lp_push(&prior,((LpPriorMessage){text,!strcmp(req->messages[i].role,"assistant")}));
-            continue; /* Dialogue enters through the ordered history reader. */
-        }
         size_t bytes = strlen(text), got = 0;
         lp_vec_reserve(&disc, disc.n + bytes);
         text_occurrences(CTX[0], (const uint8_t *)text, bytes, disc.v + disc.n, bytes, &got);

@@ -70,6 +70,14 @@ static void historical_roles(Evidence *e,FrameWords *words){
         const FrameWord *key=lp_idmap_lookup(unique,&w->id);
         w->role=key->role; w->role_claim=key->role_claim; w->confidence=key->confidence;
         w->mask=key->mask; w->interrogative=key->interrogative;
+        if (w->interrogative) {
+            int64_t rslot = lp_highway_slot(e->hw, e->upos->list, &w->role);
+            if (rslot == LP_UPOS_SLOT_ADP || rslot == LP_UPOS_SLOT_AUX ||
+                rslot == LP_UPOS_SLOT_PART || rslot == LP_UPOS_SLOT_VERB ||
+                rslot == LP_UPOS_SLOT_NOUN || rslot == LP_UPOS_SLOT_PROPN ||
+                (rslot == LP_UPOS_SLOT_DET && !lp_mask_has(w->mask, e->upos, LP_UPOS_SLOT_PRON)))
+                w->interrogative = 0;
+        }
         for (int k=0;k<fw->nnegate;k++) if (eq(w->id,fw->id.negate[k])) w->polarity=-1;
     }
     lp_idmap_free(unique);
@@ -208,14 +216,27 @@ lp_id lp_program_dialogue_id(State *st,const LpForwardRequest *req,const FrameIn
         result=pair_id(result,framing);
     }
     if (history->roots.n) {
-        lp_id roles[2];
+        lp_id roles[3];
         lp_text_id(st->c,"user",4,&roles[0]);
         lp_text_id(st->c,"assistant",9,&roles[1]);
+        lp_text_id(st->c,"observed",8,&roles[2]);
         Ids utterances={0};
+        size_t pm_idx = 0;
         for (size_t m=0;m<history->roots.n;m++) {
-            int speaker=st->stored_count ? (st->stored_assistant ? (int)st->stored_assistant[m] : (int)(m%2))
-                                         : req->prior_messages[m].assistant;
-            lp_push(&utterances,pair_id(roles[speaker],history->roots.v[m]));
+            int ridx = 0;
+            if (m < st->stored_count) {
+                ridx = st->stored_assistant ? (int)st->stored_assistant[m] : (int)(m%2);
+            } else {
+                while (pm_idx < req->nprior_messages && st->stored_count > 0 &&
+                       (req->prior_messages[pm_idx].ring == 0 || req->prior_messages[pm_idx].ring == LP_RING_USER))
+                    pm_idx++;
+                if (pm_idx < req->nprior_messages) {
+                    uint8_t r = req->prior_messages[pm_idx].ring ? req->prior_messages[pm_idx].ring : LP_RING_USER;
+                    ridx = (r == LP_RING_OBSERVED) ? 2 : (req->prior_messages[pm_idx].assistant ? 1 : 0);
+                    pm_idx++;
+                }
+            }
+            lp_push(&utterances,pair_id(roles[ridx],history->roots.v[m]));
         }
         lp_id sequence;
         lp_id_compose(utterances.v,utterances.n,&sequence);
@@ -227,36 +248,53 @@ lp_id lp_program_dialogue_id(State *st,const LpForwardRequest *req,const FrameIn
 
 int lp_program_history_input(State *st,const LpForwardRequest *req,FrameInput *input){
     int stored=st->stored_count!=0;
-    size_t messages=stored ? st->stored_count : req->nprior_messages;
     uint64_t before=reader_trips(st->rd);
     int valid=stored ? lp_program_history_project(st,req,input) : 1;
-    if (!stored) for (size_t m=0;m<messages;m++) {
-        const char *s=req->prior_messages[m].text;
+    if (valid<=0) return valid;
+    size_t stored_words = input->words.n;
+    for (size_t i=0;i<stored_words;i++) {
+        FrameWord *w=input->words.v+i;
+        w->ring=LP_RING_USER;
+        w->assistant=(st->stored_assistant && w->message < st->stored_count)
+                     ? (int)st->stored_assistant[w->message] : (int)(w->message%2);
+    }
+    for (size_t m=0;m<req->nprior_messages;m++) {
+        const LpPriorMessage *pm = &req->prior_messages[m];
+        uint8_t mr = pm->ring ? pm->ring : LP_RING_USER;
+        if (stored && mr != LP_RING_OBSERVED) continue;
+        if (!pm->text || !*pm->text) continue;
+        size_t msg_idx = input->roots.n;
+        size_t words_before = input->words.n;
+        Ids dummy_parents = {0};
         lp_id id;
-        valid=lp_program_frame_message(st->c,&input->words,&input->parents,(const uint8_t *)s,strlen(s),m,&id);
+        valid=lp_program_frame_message(st->c,&input->words,
+            mr == LP_RING_OBSERVED ? &dummy_parents : &input->parents,
+            (const uint8_t *)pm->text,strlen(pm->text),msg_idx,&id);
+        lp_vec_free(&dummy_parents);
         if (valid<=0) return valid;
         lp_push(&input->roots,id);
-        /* The session reader already placed the ordered roots after
-         * framing and before the segments. Supply the same operands for
-         * explicit messages. Only the holder query deduplicates them. */
-        lp_push(&st->disc,id);
+        lp_id sid = !missing(pm->source_id) ? pm->source_id : id;
+        if (mr != LP_RING_OBSERVED) lp_push(&st->disc,id);
+        for (size_t i=words_before;i<input->words.n;i++) {
+            FrameWord *w=input->words.v+i;
+            w->ring=mr;
+            w->assistant=(mr==LP_RING_OBSERVED) ? 0 : pm->assistant;
+            w->source_id=sid;
+            w->source_label=pm->label;
+        }
     }
     uint64_t trips=reader_trips(st->rd)-before;
     st->trips+=trips; st->work.db_probes+=trips;
     if (stored && req->receipt_out)
         fprintf(req->receipt_out,"{\"event\":\"history\",\"messages\":%zu,\"reused\":%zu,\"rebuilt\":%zu,\"path_probes\":%llu}\n",
-            messages,input->reused,input->rebuilt,(unsigned long long)trips);
-    if (valid<=0) return valid;
+            st->stored_count,input->reused,input->rebuilt,(unsigned long long)trips);
     if (input->words.n>(size_t)INT_MAX-(size_t)st->nocc) return -1;
     input->current=(int)input->words.n;
     if (st->fw->multi_tier)
         for (size_t i=0;i<input->parents.n;i++) lp_push(&st->disc,input->parents.v[i]);
     for (size_t i=0;i<input->words.n;i++) {
-        FrameWord *w=input->words.v+i;
-        w->assistant=stored ? (st->stored_assistant && w->message < st->stored_count
-                               ? (int)st->stored_assistant[w->message] : (int)(w->message%2))
-                            : req->prior_messages[w->message].assistant;
-        lp_push(&st->disc,w->id);
+        if (lp_pf_word_ring(&input->words.v[i]) != LP_RING_OBSERVED)
+            lp_push(&st->disc,input->words.v[i].id);
     }
     return 1;
 }
@@ -269,7 +307,7 @@ int lp_program_frame_input(Evidence *e,FrameInput *input){
         FrameWord w={.id=st->occ[i],.role=st->role_read[i],.role_claim=st->role_claim[i],
             .confidence=st->role_confidence[i],.polarity=st->polarity[i],.composed=st->composed[i],
             .tier=st->occ_tier[i],.sentence=st->sentence[i],.message=messages,.len=st->occ_len[i],
-            .mask=st->has_occ_mask[i]?st->occ_mask[i]:0};
+            .mask=st->has_occ_mask[i]?st->occ_mask[i]:0,.ring=LP_RING_USER};
         if (st->prompt_text && st->occ_off[i]<=st->prompt_len && w.len<=st->prompt_len-st->occ_off[i])
             w.bytes=st->prompt_text+st->occ_off[i];
         lp_push(&input->words,w);

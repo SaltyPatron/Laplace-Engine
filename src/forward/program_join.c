@@ -119,14 +119,14 @@ static Focus prior_focus(State *st,const FrameInput *in,const Hold *rows,int n){
     Focus f={0};
     if (!in->current) return f;
     const FrameWord *last=in->words.v+in->current-1;
-    if (!last->assistant || !last->message) return f;
+    if (!last->assistant || !last->message || lp_pf_word_ring(last) == LP_RING_OBSERVED) return f;
     size_t ask=last->message-1;
     lp_id answer=in->roots.v[last->message];
     lp_idmap *keys=lp_idmap_new(), *values=lp_idmap_sized(sizeof(lp_claim_parts));
     for (int i=in->current-1;i>=0;i--) {
         const FrameWord *w=in->words.v+i;
         if (w->message<ask) break;
-        if (w->message!=ask || w->assistant || !w->composed) continue;
+        if (w->message!=ask || w->assistant || !w->composed || lp_pf_word_ring(w) == LP_RING_OBSERVED) continue;
         if (w->polarity<0) goto done;
         lp_idmap_put(keys,&w->id,NULL);
     }

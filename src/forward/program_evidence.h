@@ -10,14 +10,16 @@ typedef struct {
 } Strand;
 typedef struct { Strand source, peer; } LexicalBridge;
 typedef struct {
-    lp_id id, role, role_claim;
+    lp_id id, role, role_claim, source_id;
     double confidence, lower;
     lp_mask mask;
     const uint8_t *bytes;
+    const char *source_label;
     const lp_id *scalars;
     size_t nscalars;
     size_t len, message, sentence;
     int composed, polarity, tier, interrogative, assistant;
+    uint8_t ring, person1;
 } FrameWord;
 typedef lp_vec(FrameWord) FrameWords;
 typedef struct FrameInput {
@@ -47,6 +49,8 @@ typedef struct {
     lp_id focus_claim;
     lp_vec(RolePath) roles;
     int exhausted, saturated;
+    int ring2_target_active;
+    lp_id ring2_target_id;
 } Evidence;
 int lp_program_frame_message(lp_text *,FrameWords *,Ids *,const uint8_t *,size_t,size_t,lp_id *);
 int lp_program_history_project(State *,const LpForwardRequest *,FrameInput *);
@@ -57,6 +61,21 @@ void lp_program_frame_input_free(FrameInput *);
 
 static inline int eq(lp_id a, lp_id b){ return lp_id_eq(&a, &b); }
 static inline int missing(lp_id id){ return eq(id, (lp_id){{0}}); }
+static inline uint8_t lp_pf_word_ring(const FrameWord *w){ return (w && w->ring) ? w->ring : LP_RING_USER; }
+static inline int lp_pf_premise_word_allowed(const Evidence *e, int occ){
+    if (!e || !e->words || occ < 0) return 0;
+    uint8_t r = lp_pf_word_ring(&e->words[occ]);
+    if (e->ring2_target_active)
+        return r == LP_RING_OBSERVED && eq(e->words[occ].source_id, e->ring2_target_id);
+    return r != LP_RING_OBSERVED;
+}
+static inline int lp_pf_person1_compatible(const FrameWord *wa, const FrameWord *wb){
+    if (!wa || !wb || !wa->person1 || !wb->person1) return 1;
+    uint8_t ra = lp_pf_word_ring(wa), rb = lp_pf_word_ring(wb);
+    if (ra != rb) return 0;
+    if (ra == LP_RING_OBSERVED && !eq(wa->source_id, wb->source_id)) return 0;
+    return 1;
+}
 static inline lp_id pair_id(lp_id a, lp_id b){
     lp_id parts[2] = {a,b}, id;
     lp_id_compose(parts, 2, &id);
