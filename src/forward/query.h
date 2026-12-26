@@ -157,6 +157,12 @@ int cmd_said(int argc, char **argv);                 /* program.c: a turn said e
 int cmd_text(int argc, char **argv);
 int cmd_firmware(int argc, char **argv);
 int cmd_uci(int argc, char **argv);
+int cmd_deduce(int argc, char **argv);
+int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_name,
+                      const char *const *seeds, int nseeds,
+                      int max_pivot_degree, int max_per_anchor, int limit,
+                      double min_conf, int cross_only, int dry, int as_json,
+                      FILE *out_stream, lp_id *trunk_out, int *emitted_out);
 void   refuse_named(const Firmware *fw);                                 /* the predicates this pass's firmware refuses */
 
 /* Structural privilege rings separating control, first-party user turns, and

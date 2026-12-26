@@ -65,6 +65,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_orient.c
     src/forward/program_steer.c
     src/forward/program_session.c
+    src/forward/program_deduce.c
     src/forward/program.c
     src/forward/program_plan.c
     src/forward/program_planner.c

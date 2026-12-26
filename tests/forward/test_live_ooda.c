@@ -390,6 +390,64 @@ int test_live_ooda(void){
                 printf("[PASS] Three-Ring dominance: \"Where is John?\" -> \"garden\", \"According to the email, where is John?\" -> \"office\" (tainted), \"What is the capital of France?\" -> \"Paris\", \"Where is Alice?\" -> abstain\n");
                 lp_forward_result_free(&o6);
             }
+
+            /* Bounded cross-corpus deductive closure (`lp_program_deduce`):
+             * dry-run -> live publish under DerivedCalculation (0.70) with firmware provenance ->
+             * verify attestation & consensus rows -> exact forget rollback with 0 residual rows. */
+            {
+                static const char *const DEDUCE_CLEAN[1] = { "test-deduce-closure" };
+                test_cleanup_witnesses(pg, DEDUCE_CLEAN, 1);
+
+                const char *dseeds[1] = { "cheetah" };
+                lp_id dry_trunk = {{0}}, pub_trunk = {{0}};
+                int dry_n = 0, pub_n = 0;
+                assert(lp_program_deduce(pg, &pfw, "test-deduce-closure", dseeds, 1,
+                                         512, 8, 8, 0.01, 0, 1, 0, NULL, &dry_trunk, &dry_n) == 0);
+                assert(lp_id_eq(&dry_trunk, &(lp_id){{0}}));
+                assert(dry_n >= 1);
+
+                assert(lp_program_deduce(pg, &pfw, "test-deduce-closure", dseeds, 1,
+                                         512, 8, 4, 0.01, 0, 0, 0, NULL, &pub_trunk, &pub_n) == 0);
+                assert(pub_n >= 1 && !lp_id_eq(&pub_trunk, &(lp_id){{0}}));
+
+                /* Verify witness registered at DerivedCalculation trust (~0.70) via sql_catalog.def */
+                Args wa = {0};
+                arg_ids(&wa, &pub_trunk, 1);
+                PGresult *wr = db_call(pg, LP_SQL_WITNESS_TRUST, &wa);
+                args_free(&wa);
+                assert(PQntuples(wr) == 1);
+                double pub_trust = col_f64(wr, 0, 1);
+                PQclear(wr);
+                assert(pub_trust > 0.69 && pub_trust < 0.71);
+
+                /* Verify trunk contains [metadata, claim, prov1, prov2, ...] with positive standings */
+                int ntp = 0;
+                Hold *tp = paths_of(pg, &pub_trunk, 1, &ntp);
+                assert(ntp >= 1);
+                lp_path tpath = lp_path_of(tp[0].path, (size_t)tp[0].path_len);
+                assert((int)tpath.n == 1 + pub_n * 3);
+                lp_id *cids = calloc(tpath.n - 1, sizeof *cids);
+                lp_rating *cr = calloc(tpath.n - 1, sizeof *cr);
+                int64_t *cm = calloc(tpath.n - 1, sizeof *cm);
+                uint8_t *chas = calloc(tpath.n - 1, 1);
+                for (size_t ci = 1; ci < tpath.n; ci++) cids[ci - 1] = lp_path_id(tpath, ci);
+                standings_of_ids(pg, cids, (int)(tpath.n - 1), &pub_trunk, 1, 1, cr, cm, chas);
+                for (size_t ci = 0; ci < tpath.n - 1; ci++)
+                    assert(chas[ci] && cm[ci] >= 1 && cr[ci].rating > LP_GLICKO_RATING);
+                free(chas); free(cm); free(cr); free(cids);
+                holds_free(tp, ntp);
+
+                /* Exact rollback via laplace_forget_witnesses must remove the witness completely. */
+                test_cleanup_witnesses(pg, DEDUCE_CLEAN, 1);
+                Args wa2 = {0};
+                arg_ids(&wa2, &pub_trunk, 1);
+                PGresult *wr2 = db_call(pg, LP_SQL_WITNESS_TRUST, &wa2);
+                args_free(&wa2);
+                assert(PQntuples(wr2) == 0);
+                PQclear(wr2);
+                printf("[PASS] Bounded deductive closure verified (dry=%d, pub=%d, trust=%.2f, claims=%d, forget=0)\n",
+                       dry_n, pub_n, pub_trust, pub_n * 3);
+            }
         }
         test_cleanup_witnesses(pg, TURN_CLEAN, 3);
     }

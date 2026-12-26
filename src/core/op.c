@@ -139,7 +139,11 @@ static const Param
     TRUNKS     = { "trunks", "--trunks", ARG_FLAG, NULL, "print each ingested file trunk ID to stderr" },
     INGEST_ONE = { "one", "--one", ARG_FLAG, NULL, "ingest named sources directly without spawning prerequisite runs" },
     RUN_ID     = { "run_id", "--run-id", ARG_TEXT, NULL, "explicit ingest run UUID for journal tracking" },
-    PROGRESS   = { "progress", "--progress", ARG_PATH, NULL, "explicit JSONL progress journal output path" };
+    PROGRESS   = { "progress", "--progress", ARG_PATH, NULL, "explicit JSONL progress journal output path" },
+    DEDUCE_PIV = { "max_pivot_degree", "--max-pivot-degree", ARG_INT, "512", "maximum claim degree of an intermediate bridge pivot" },
+    DEDUCE_ANC = { "max_per_anchor", "--max-per-anchor", ARG_INT, "16", "maximum derived claims emitted per seed anchor" },
+    DEDUCE_CONF = { "min_conf", "--min-conf", ARG_REAL, "0.15", "minimum series conductance for derived claims" },
+    DEDUCE_XSRC = { "cross_source", "--cross-source", ARG_FLAG, NULL, "require independent source witnesses for premise 1 and premise 2" };
 
 /* ---- the operations */
 #define END { NULL, 0, NULL, NULL }
@@ -186,6 +190,7 @@ static const Arg A_REALIZE[] = { O(CONNINFO), O(CODE_LANG), O(REALIZE_PROV), O(M
 static const Arg A_PGN[] = { O(CONNINFO), O(TIER0), O(OUT_PGN), O(VERIFY), { &ROOT, ARG_REQUIRED | ARG_MANY, NULL, NULL }, END };
 static const Arg A_TABLEBASE[] = { O(TABLES), O(TB_OPEN), O(TB_LINE), O(TB_PGN), { &FEN, ARG_MANY, NULL, NULL }, END };
 static const Arg A_UCI[] = { O(CONNINFO), O(FIRMWARE), O(TABLES), END };
+static const Arg A_DEDUCE[] = { O(CONNINFO), O(FIRMWARE), O(AS), { &LIMIT, 0, NULL, "256" }, O(DEDUCE_PIV), O(DEDUCE_ANC), O(DEDUCE_CONF), O(DEDUCE_XSRC), O(DRY), O(MODEL_JSON), { &TEXT, ARG_REQUIRED | ARG_MANY, "seed", NULL }, END };
 
 #define R_DB EFFECT_READS_DB
 #define W_DB (EFFECT_READS_DB | EFFECT_WRITES_DB)
@@ -230,6 +235,7 @@ const Op OPS[] = {
     { "pgn",       cmd_pgn,       "a PGN file's games written again from the database alone: the read edge of chess", A_PGN, R_DB | R_F, "PGN" },
     { "tablebase", cmd_tablebase, "a position's endgame tablebase verdict, its legal moves ranked and its best-play line, read from the Syzygy tables alone", A_TABLEBASE, R_F, "text" },
     { "uci",       cmd_uci,       "Universal Chess Interface (UCI) protocol over stdio backed by pure substrate trajectories, 4D Frechet and Syzygy", A_UCI, R_DB | R_F, "UCI" },
+    { "deduce",    cmd_deduce,    "bounded cross-corpus A + B -> C deductive closure under DerivedCalculation (0.70) with explicit premise provenance", A_DEDUCE, W_DB | R_F, "text" },
 };
 const size_t NOPS = sizeof OPS / sizeof *OPS;
 
