@@ -160,6 +160,8 @@ static int shape_measured_mode(State *st, const lp_id *ids, int n, const int *oc
         if (h[i].claim || lp_id_eq(&h[i].entity, &st->prompt) ||
             lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len))
             continue;
+        if (sub_align && (h[i].tier > 4 || lp_path_ids(h[i].path, (size_t)h[i].path_len, NULL, 0) > 64u))
+            continue;
         bool f; lp_idmap_put(seen, &h[i].entity, &f);
         if (f) pick[np_++] = i;
     }
@@ -449,18 +451,21 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
             PQclear(q); args_free(&a);
         }
     } else {
-        /* Multi-anchor relaxation nominates tier-3..8 trajectories via masked 4D kNN
-         * (filtering directly on physicality.mask256 in PG18 — requiring LP_KIND_CLAIM
-         * when no firmware kind filter overrides it). */
-        int has_kind = 0;
-        for (size_t i = 0; i < nreq; i++) if (req_bits[i] < 8) has_kind = 1;
-        if (!has_kind && nreq < 32) req_bits[nreq++] = LP_KIND_CLAIM;
+        /* Multi-anchor relaxation nominates tier-3+ trajectories: use masked 4D kNN
+         * when firmware specifies explicit mask banks, otherwise use index-only
+         * Hilbert-accelerated 4D kNN (LP_SQL_SHAPE_NEAREST_ENTITIES) to avoid
+         * forcing heap mask fetches across 300M+ rows. */
         Args a = {0};
         arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
-        arg_i16(&a, 3); arg_i16(&a, 8);
-        if (nreq > 0) arg_i16_array(&a, req_bits, nreq); else arg_null(&a);
-        if (nforbid > 0) arg_i16_array(&a, forbid_bits, nforbid); else arg_null(&a);
-        PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_MASKED, &a);
+        PGresult *q = NULL;
+        if (nreq > 0 || nforbid > 0) {
+            arg_i16(&a, 3); arg_i16(&a, 4);
+            if (nreq > 0) arg_i16_array(&a, req_bits, nreq); else arg_null(&a);
+            if (nforbid > 0) arg_i16_array(&a, forbid_bits, nforbid); else arg_null(&a);
+            q = call_st(st, LP_SQL_SHAPE_NEAREST_MASKED, &a);
+        } else {
+            q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
+        }
         int nq = PQntuples(q);
         for (int r = 0; r < nq; r++) {
             lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
