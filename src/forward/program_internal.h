@@ -86,7 +86,7 @@ typedef struct {
     int64_t cached_df;
     uint8_t has_mask, has_df;
     /* Unified catalog/label origin metadata (firmware `label_predicate` [E, label|alias, [lang, surf]]). */
-    uint8_t label_origin;
+    uint8_t label_origin, label_indirect;
     Bits label_support;
     double label_conf;
     lp_id label_claim;
@@ -600,12 +600,17 @@ static inline Bits lp_unreachable_by_joint(const State *st,const Field *fd){
     }
     return pending;
 }
-static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *tuple, size_t n){
+static inline void lp_program_note_form_gated(State *st, const Hold *h, const lp_id *tuple, size_t n, double best_lemma_conf){
     const Firmware *fw = st->fw;
     if (n != 3 || fw->nsense_predicate <= 2 || !h->claim || !h->stood ||
         h->matches <= 0 || !(h->r.rating > LP_GLICKO_RATING) ||
         !lp_id_eq(&tuple[1],&fw->id.sense_rel[2]) || lp_id_eq(&tuple[0],&tuple[2]) ||
         !head_read(fw,tuple,n)) return;
+    /* When a word already has a settled Glicko-2 consensus lemma (e.g.
+     * [Holmes, lemma, Holmes] with lower bound > 1500), reject single-witness
+     * uncertain outliers (e.g. WSD named-entity placeholder [Holmes, lemma, person]
+     * at conf=0.085) so unrelated class labels never alias proper nouns. */
+    if (best_lemma_conf >= 0.5 && lp_confidence(&h->r, fw->k) < best_lemma_conf * 0.5) return;
     /* Only subject positions establish this directed reading. */
     const Bits *subject=lp_idmap_lookup(st->occurrence_keys,&tuple[0]);
     if (!subject || !bit_count_and(subject,subject)) return;
@@ -614,6 +619,9 @@ static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *t
     Bits *forms=lp_idmap_get(st->forms,&tuple[2],&fresh);
     if (fresh) *forms=*subject;
     else bit_union(st->pool, forms, subject);
+}
+static inline void lp_program_note_form(State *st, const Hold *h, const lp_id *tuple, size_t n){
+    lp_program_note_form_gated(st, h, tuple, n, 0.0);
 }
 static inline int lp_program_form_match(const State *st, int occurrence, const lp_id *word){
     if (lp_id_eq(&st->occ[occurrence],word) ||

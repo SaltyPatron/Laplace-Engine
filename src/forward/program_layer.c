@@ -1487,6 +1487,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             if (src_cat_conf > 0.0 && bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > 0) {
                 const Cell *pred_c = cell_find(fd, &rel);
                 if (pred_c && pred_c->label_origin == 1 && pred_c->label_conf > 0.0 &&
+                    (!pred_c->label_indirect || other == 2) &&
                     bit_count_and(&pred_c->label_support, &LAYER_ANCHORS) > 0 &&
                     bit_count_and(&src_cat_sup, &pred_c->label_support) == 0) {
                     Bits comb = src_cat_sup;
@@ -1531,7 +1532,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                             bit_union(st->pool, &x->support, &merged);
                             if (x->layer < round) { x->layer = round; fresh_n++; }
                         }
-                    } else if (!(x->evidence_conf > 0.0)) {
+                    } else if (total_layer_anc >= 2 && !(x->evidence_conf > 0.0)) {
                         cat_converged = 1;
                         if (retain_tuple_support(st, x, h[r].entity, 0, step_cc, src_cat_sup)) {
                             x->binding_claim = src_cat_claim;

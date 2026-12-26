@@ -44,6 +44,7 @@ for pull
   property * "emoji version" * "accounting numeral" * "primary numeric value" * "other numeric value"
   property * number * "argument number" * "head slot"
   property * rule_of_thumb * safety_reason * safety_label * safety_annotations * "end of dialogue" * "turn context"
+  property * "rule quality objection" * characters * target * actor * agreement * judgment * moral_judgment * action_agreement * cultural_pressure
   # UCD form mappings stay lateral unless explicitly requested.
   lateral Case_Folding Simple_Case_Folding NFKC_Casefold NFKC_Simple_Casefold Decomposition_Mapping
   lateral Lowercase_Mapping Simple_Lowercase_Mapping Titlecase_Mapping Simple_Titlecase_Mapping Uppercase_Mapping Simple_Uppercase_Mapping

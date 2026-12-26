@@ -582,6 +582,13 @@ static int clause_untagged_pred(const Evidence *e, const Clause *c, int raw_star
     int cand = toks[1];
     if (missing(e->words[cand].role) && !(e->words[cand].mask & lp_mask_field(e->upos)))
         return cand;
+    /* Also recover attested participial verbs (e.g. "Daniel discarded the apple")
+     * when the clause lacks a dominant VERB/copula and the post-subject token
+     * carries VERB as a possible UPOS tag while ADJ slightly outranked VERB. */
+    if (possible(e, cand, LP_UPOS_SLOT_VERB) &&
+        !tag(e, cand, LP_UPOS_SLOT_NOUN) && !tag(e, cand, LP_UPOS_SLOT_PROPN) &&
+        !tag(e, cand, LP_UPOS_SLOT_DET) && !tag(e, cand, LP_UPOS_SLOT_ADP))
+        return cand;
     return -1;
 }
 

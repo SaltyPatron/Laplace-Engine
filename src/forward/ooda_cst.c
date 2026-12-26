@@ -441,7 +441,16 @@ int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const
                 if (distance < best) { best = distance; closest.n = 0; }
                 lp_push(&closest, d);
             }
-            if (closest.n) {
+            /* When no local declaration is a plausible spelling typo of `use.name`
+             * (e.g. an external type/function like `LpEngineHandle` vs local `h`),
+             * resolve exact `declared identifier` substrate imports BEFORE trying
+             * distant local renames that waste repair rounds. */
+            size_t ulen = strlen(use.name);
+            int close_local_typo = (closest.n > 0 && best <= 2 && best * 2 < ulen);
+            if (!close_local_typo && pg)
+                resolved = substrate_ast_resolve_symbol(pg, lang, src, len, use.name, orig_errors,
+                    tried, ntried, patched_out, patched_len_out) == 0;
+            if (!resolved && closest.n) {
                 double src_vec[LP_OODA_VEC_DIM];
                 if (closest.n > 1) lp_ooda_embed_ast_feature(src, len, lang, src_vec);
                 char *best_cand = NULL; size_t best_cand_len = 0; double best_res = -1.0;
@@ -475,7 +484,7 @@ int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const
                     resolved = 1;
                 }
             }
-            if (!resolved && pg)
+            if (!resolved && close_local_typo && pg)
                 resolved = substrate_ast_resolve_symbol(pg, lang, src, len, use.name, orig_errors,
                     tried, ntried, patched_out, patched_len_out) == 0;
         }

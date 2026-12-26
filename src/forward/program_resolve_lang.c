@@ -237,6 +237,58 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
         lp_push(&refs, ((LangRef){ qual, last, 2, 1.0, st->occ[i], st->occ[i], lsup }));
     }
 
+    /* Recover ISO-639 language naming claims ([code, name, Surface]) for any
+     * open prompt occurrences whose full postings were hub-deferred at scale
+     * (e.g. "French" at df=65K when "Translate" has df=597). Uses strictly the
+     * firmware-declared `property language <pred>` selectors in 1 batched GIN probe. */
+    if (st->pg && !st->witness_scoped && st->fw->nproperty > 0 && require_probes(st, 1)) {
+        lp_idmap *lpreds = lp_idmap_new();
+        for (int p = 0; p < st->fw->nproperty / 2; p++) {
+            if (!st->fw->slot[p].any_subject && !st->fw->slot[p].binary && !st->fw->slot[p].position &&
+                st->fw->slot[p].subjects == lang_list)
+                lp_idmap_put(lpreds, &st->fw->slot[p].predicate, NULL);
+        }
+        lp_idmap *lkeys = lp_idmap_sized(sizeof(int));
+        for (int i = 0; i < st->nocc; i++) {
+            if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0) continue;
+            if (bit_test(&tr_occ, i)) continue;
+            Bits lsup = {0}; bit_set(st->pool, &lsup, i);
+            if (!bits_share_sentence_with(st, &lsup, &tr_occ, NULL)) continue;
+            bool fresh = false;
+            int *slot = lp_idmap_get(lkeys, &st->occ[i], &fresh);
+            if (fresh) *slot = i;
+        }
+        int nlp = (int)lp_idmap_count(lpreds), nlk = (int)lp_idmap_count(lkeys);
+        if (nlp > 0 && nlk > 0) {
+            EndpointRows lr = read_filtered_endpoints(st, lp_idmap_keys(lkeys), nlk,
+                                                      lp_idmap_keys(lpreds), nlp);
+            Ids pts = {0};
+            for (int r = 0; r < lr.n; r++) {
+                int s = lr.rows[r].src;
+                if (s < 0 || s >= nlk || !lr.rows[r].claim || !lr.rows[r].stood ||
+                    !(lr.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+                path_into(&pts, endpoint_path(&lr.rows[r]));
+                if (pts.n != 3 || lp_highway_slot(hw, lang_list, &pts.v[0]) < 0) continue;
+                if (!lp_id_eq(&pts.v[2], lp_idmap_key(lkeys, (size_t)s))) continue;
+                int occ_i = *(const int *)lp_idmap_at(lkeys, (size_t)s);
+                Bits lsup = {0}; bit_set(st->pool, &lsup, occ_i);
+                int last = -1;
+                if (!bits_share_sentence_with(st, &lsup, &tr_occ, &last)) continue;
+                double conf = lp_confidence(&lr.rows[r].r, st->fw->k);
+                if (!(conf > 0.0)) continue;
+                double sup_w = st->role[occ_i];
+                int bare_word = (lp_highway_slot(hw, lang_list, &st->occ[occ_i]) >= 0 &&
+                                 inlang_occ && bit_test(inlang_occ, occ_i)) ? 1 : 0;
+                int qual = (sup_w >= floor_w) ? (bare_word ? 1 : 3) : 0;
+                lp_push(&refs, ((LangRef){ qual, last, 1, conf, pts.v[0], lr.rows[r].entity, lsup }));
+            }
+            lp_vec_free(&pts);
+            release_endpoint_rows(&lr);
+        }
+        lp_idmap_free(lkeys);
+        lp_idmap_free(lpreds);
+    }
+
     /* Batch-prefetch indirect language-code naming claims once so structure
      * verification never issues 1-by-1 path round-trips. */
     if (st->rd && fd->n > 0) {

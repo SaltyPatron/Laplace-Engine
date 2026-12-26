@@ -472,6 +472,22 @@ FrameProjection lp_program_epistemic(State *st, const LpForwardRequest *req, con
         break;
     }
 
+    /* Constraint 0: Epistemic provenance queries ask about the system's own
+     * knowledge or witness source (addressee Person=2 or SELF in the matrix
+     * clause, e.g. "Who told you ...", "How do you know ...", "Do you know ..."),
+     * never third-party historical reporting events ("when Obama told Christianity
+     * Today, '...'"). Check for Person=2 or SELF in [0..emb_start) of ep_sent. */
+    int matrix_addresses_self = 0;
+    for (int i = 0; i < emb_start && !matrix_addresses_self; i++) {
+        if (st->sentence[i] != ep_sent || !st->composed[i]) continue;
+        if (is_p2[i] || (has_self && lp_id_eq(&st->occ[i], &self_id)))
+            matrix_addresses_self = 1;
+    }
+    if (!matrix_addresses_self) {
+        lp_free(is_p1); lp_free(is_p2); lp_free(is_int);
+        return out;
+    }
+
     EmbAnchor emb[64];
     int n_emb = 0;
     int emb_pred_count = 0;

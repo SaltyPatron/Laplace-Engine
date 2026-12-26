@@ -105,19 +105,39 @@ static void resolve_lang_witnesses(State *st){
     const Lexicalization *lx = &st->lexical;
     if (lx->np <= 0 || lx->lang < 0 || lx->lang >= lx->np) { lp_vec_free(&pairs); return; }
 
-    lp_idmap *wmap = lp_idmap_sized(sizeof(double));
+    typedef struct { double w; int slot; } LangWordW;
+    lp_idmap *wmap = lp_idmap_sized(sizeof(LangWordW));
+    int n_prompt_comp = 0;
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
+        n_prompt_comp++;
         double f = occ_info_fraction(st, i);
         double w = f * f;
         bool fresh = false;
-        double *wp = lp_idmap_get(wmap, &st->occ[i], &fresh);
-        if (fresh || w > *wp) *wp = w;
+        LangWordW *wp = lp_idmap_get(wmap, &st->occ[i], &fresh);
+        if (fresh || w > wp->w) { wp->w = w; wp->slot = i; }
         if (st->has_occ_lower[i]) {
-            double *lp = lp_idmap_get(wmap, &st->occ_lower[i], &fresh);
-            if (fresh || w > *lp) *lp = w;
+            LangWordW *lp = lp_idmap_get(wmap, &st->occ_lower[i], &fresh);
+            if (fresh || w > lp->w) { lp->w = w; lp->slot = i; }
         }
     }
+    /* On short follow-up turns (< 4 composed words) inside an active session,
+     * include prior discourse words so language detection reflects the session
+     * rather than a single homograph (e.g. "Where is Alice?" -> Italian "alice"). */
+    int n_disc_added = 0;
+    if (n_prompt_comp < 4 && st->disc.n > 0) {
+        for (size_t d = 0; d < st->disc.n && n_disc_added < 64; d++) {
+            if (!lp_program_content_id(&st->disc.v[d])) continue;
+            bool fresh = false;
+            LangWordW *dp = lp_idmap_get(wmap, &st->disc.v[d], &fresh);
+            if (fresh) {
+                dp->w = 0.25;
+                dp->slot = st->nocc + n_disc_added;
+                n_disc_added++;
+            }
+        }
+    }
+    int total_slots = n_prompt_comp + n_disc_added;
     int nk = (int)lp_idmap_count(wmap);
     if (!nk || !require_probes(st, 1)) { lp_idmap_free(wmap); lp_vec_free(&pairs); return; }
 
@@ -148,23 +168,24 @@ static void resolve_lang_witnesses(State *st){
     PQclear(rows);
     if (used > 0) reader_prefetch_direct(st->rd, senses, (size_t)used);
 
-    typedef struct { double score; } LangScore;
+    typedef struct { double score; int slots; } LangScore;
     lp_idmap *lscores = lp_idmap_sized(sizeof(LangScore));
     lp_strmap *seen_wl = lp_strmap_sized(1);
     for (int i = 0; i < used; i++) {
         lp_id lang;
         if (!reader_field(st->rd, &senses[i], (size_t)lx->np, (size_t)lx->lang, &lang)) continue;
+        const LangWordW *lw = (const LangWordW *)lp_idmap_at(wmap, (size_t)origins[i]);
         uint8_t wlkey[20];
-        memcpy(wlkey, &origins[i], 4);
+        memcpy(wlkey, &lw->slot, 4);
         memcpy(wlkey + 4, lang.b, 16);
         bool fresh_wl = false;
         lp_strmap_put(seen_wl, wlkey, sizeof wlkey, &fresh_wl);
         if (!fresh_wl) continue;
-        double w = *(const double *)lp_idmap_at(wmap, (size_t)origins[i]);
         bool fresh_l = false;
         LangScore *ls = lp_idmap_get(lscores, &lang, &fresh_l);
-        if (fresh_l) ls->score = 0.0;
-        ls->score += w;
+        if (fresh_l) { ls->score = 0.0; ls->slots = 0; }
+        ls->score += lw->w;
+        ls->slots++;
     }
     lp_strmap_free(seen_wl);
     lp_free(origins);
@@ -172,15 +193,24 @@ static void resolve_lang_witnesses(State *st){
     lp_idmap_free(wmap);
 
     double best = 0.0;
+    int best_slots = 0;
     for (size_t i = 0; i < lp_idmap_count(lscores); i++) {
-        double sc = ((const LangScore *)lp_idmap_at(lscores, i))->score;
-        if (sc > best) best = sc;
+        const LangScore *ls = (const LangScore *)lp_idmap_at(lscores, i);
+        if (ls->score > best || (ls->score == best && ls->slots > best_slots)) {
+            best = ls->score;
+            best_slots = ls->slots;
+        }
     }
     Ids langs = {0};
-    if (best > 0.0) {
+    /* Never hard-scope UPOS treebanks from a single-word WordNet collision on a
+     * multi-word prompt (e.g. "Where is Alice?" where only "alice" hits Italian
+     * WordNet for "anchovy", wiping English ADV on "Where"). Require >= 2 distinct
+     * occurrences voting for the winning language before restricting UD scope. */
+    if (best > 0.0 && (total_slots < 2 || best_slots >= 2)) {
         for (size_t i = 0; i < lp_idmap_count(lscores); i++) {
-            double sc = ((const LangScore *)lp_idmap_at(lscores, i))->score;
-            if (sc >= best - 1e-9) lp_push(&langs, *lp_idmap_key(lscores, i));
+            const LangScore *ls = (const LangScore *)lp_idmap_at(lscores, i);
+            if (ls->score >= best - 1e-9 && (total_slots < 2 || ls->slots >= 2))
+                lp_push(&langs, *lp_idmap_key(lscores, i));
         }
     }
     lp_idmap_free(lscores);
@@ -1204,6 +1234,7 @@ void resolve_roles(State *st){
             const lp_tier0_record *r_aux = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_AUX);
             const lp_tier0_record *r_noun = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_NOUN);
             const lp_tier0_record *r_propn = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN);
+            const lp_tier0_record *r_pron = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PRON);
             const lp_tier0_record *r_verb = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB);
             lp_id det_rel = fw->id.frame[FB_DET];
             lp_id aux_rel = fw->id.frame[FB_AUX];
@@ -1240,7 +1271,8 @@ void resolve_roles(State *st){
                 }
                 if ((has_aux_rel || has_paux_rel) && r_verb &&
                     lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_VERB) &&
-                    !lp_id_eq(&st->role_read[i], &r_verb->id)) {
+                    !lp_id_eq(&st->role_read[i], &r_verb->id) &&
+                    (!r_pron || !lp_id_eq(&st->role_read[i], &r_pron->id))) {
                     /* Look back up to 3 composed words in the same sentence for an AUX
                      * (provided the immediate predecessor is not a bare DET). */
                     int prev_is_det = (prev_has_det &&

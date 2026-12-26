@@ -195,9 +195,9 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
                 if (x) x->force=0.0;
             }
             contextual_salience_lift(st,fd);
-            if (!envelope_hit(st)) resolve_prompt_langs(st,fd);
-            if (!envelope_hit(st)) lp_program_couple_concepts(st,fd,lp_highway_map(NULL));
-            if (!envelope_hit(st)) lp_program_couple_labels(st,fd,lp_highway_map(NULL));
+            if (!v->projection.active && !envelope_hit(st)) resolve_prompt_langs(st,fd);
+            if (!v->projection.active && !envelope_hit(st)) lp_program_couple_concepts(st,fd,lp_highway_map(NULL));
+            if (!v->projection.active && !envelope_hit(st)) lp_program_couple_labels(st,fd,lp_highway_map(NULL));
             if (!v->projection.active && !envelope_hit(st))
                 v->projection=lp_program_polar(st,fd,lp_highway_map(NULL),req->receipt_out);
             lp_joint_finish(st,fd,&v->plan,1);
