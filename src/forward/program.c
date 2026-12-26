@@ -628,11 +628,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (!lp_internal_step(&internal, &ss, req->receipt_out)) break;
     }
     /* Plane-2 narrative fallback: ONLY when the Plane-4 attested forward pass emitted zero
-     * grounded answers, climb asymmetrically up the Merkle DAG (`laplace_above`) from the
-     * selective pivot anchor to resolve multi-sentence narrative concordance. */
-    if (ss.nemit == 0 && !projection.active && !ungrounded_oov && !envelope_hit(st) &&
+     * grounded content answers (including when FOLLOWS emitted only discarded punctuation),
+     * climb asymmetrically up the Merkle DAG (`laplace_above`) from the selective pivot anchor
+     * to resolve multi-sentence narrative concordance. */
+    if ((ss.nemit == 0 || (!ss.emitted_content && !ss.answer_ready)) && !projection.active && !ungrounded_oov && !envelope_hit(st) &&
         !st->witness_scoped && uniq && initial.rows && initial.n > 0) {
         if (lp_program_couple_dag_context(st, &fd, uniq, hub, initial.rows, initial.n, req->receipt_out) > 0) {
+            ss.nemit = 0;
+            ss.outn = 0;
+            if (ss.out_buf) ss.out_buf[0] = 0;
+            st->emitted.n = 0;
+            st->emitted_claims.n = 0;
+            st->emitted_parts.n = 0;
             ss.step = 0;
             ss.budget = 1;
             ss.disposition = "unresolved";
