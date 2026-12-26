@@ -324,7 +324,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         int q_n_anchors = 0;
         int64_t min_anc_df = INT64_MAX;
         for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && bit_test(&st->open, i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st, i, q_mean_r)) {
+            if (st->composed[i] && bit_test(&st->open, i) &&
+                !(st->polarity[i] < 0 && lp_is_negate_op_occ(st, i)) &&
+                lp_is_anchor_occ(st, i, q_mean_r)) {
                 q_n_anchors++;
                 if (st->df_ready && st->df_exact[i] > 0 && st->df_exact[i] < min_anc_df)
                     min_anc_df = st->df_exact[i];
