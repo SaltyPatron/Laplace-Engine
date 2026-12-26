@@ -1130,10 +1130,10 @@ static void test_mold_qa_multiword(void){
         0.99, 0.85, 0.99
     };
     static const LpMoldFact FACTS[4] = {
-        { T_FRANCE, T_CAPITAL,  T_PARIS,   1.2, 0 },
-        { T_FRANCE, T_LANGUAGE, T_FRENCH,  1.2, 0 },
-        { T_HAMLET, T_AUTHOR,   T_SHAKES,  1.2, 0 },
-        { T_DOG,    -1,         T_DOG_DEF, 1.0, 0 }
+        { T_FRANCE, T_CAPITAL,  T_PARIS,   1.2, 0, { { 0 } } },
+        { T_FRANCE, T_LANGUAGE, T_FRENCH,  1.2, 0, { { 0 } } },
+        { T_HAMLET, T_AUTHOR,   T_SHAKES,  1.2, 0, { { 0 } } },
+        { T_DOG,    -1,         T_DOG_DEF, 1.0, 0, { { 0 } } }
     };
     static const int ROWS[4] = { T_FRANCE, T_FRANCE, T_HAMLET, T_DOG };
     static const int COLS[4] = { T_PARIS, T_FRENCH, T_SHAKES, T_DOG_DEF };
@@ -1186,6 +1186,46 @@ static void test_mold_qa_multiword(void){
     assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_unk, 8) == T_EOS);
     const size_t q_dom[] = { T_BOS, T_WHAT, T_IS, T_A, T_DOMEST, T_CANINE, T_QMARK };
     assert(qa_forward_top1(g, base, V_QA, D, NL, NH, NKV, FF, q_dom, 7) == T_EOS);
+
+    /* 6. Firmware governance divergence in --mode qa (enough, salience_floor, plane balance) */
+    {
+        const char *fw_path = "laplace_mold_qa_fw_test.gguf";
+        LpMoldSpec sp_fw = sp;
+        sp_fw.out_path = fw_path;
+        sp_fw.firmware_name = "adversarial.firmware";
+        sp_fw.fw_salience_floor = 0.25;
+        sp_fw.fw_enough = 0.25;
+        sp_fw.fw_bin_plane_w = 1.4;
+        sp_fw.fw_def_plane_w = 0.6;
+        assert(lp_mold_export_qa(&sp_fw) == 0);
+
+        size_t fsz = 0;
+        const uint8_t *fb = lp_map_file(fw_path, 0, &fsz);
+        assert(fb && fsz > 256);
+        lp_gguf *gf = lp_gguf_open(fb, fsz);
+        assert(gf != NULL);
+        const uint8_t *fbase = fb + lp_gguf_data_offset(gf);
+
+        assert(qa_forward_top1(gf, fbase, V_QA, D, NL, NH, NKV, FF, q_fr1, 8) == T_PARIS);
+        assert(qa_forward_top1(gf, fbase, V_QA, D, NL, NH, NKV, FF, q_dog, 6) == T_DOG_DEF);
+        assert(qa_forward_top1(gf, fbase, V_QA, D, NL, NH, NKV, FF, q_mars, 8) == T_EOS);
+
+        float *h1 = qa_load_f32(g,  base,  "output.weight", V_QA * D);
+        float *h2 = qa_load_f32(gf, fbase, "output.weight", V_QA * D);
+        float *d1 = qa_load_f32(g,  base,  "blk.1.ffn_down.weight", D * FF);
+        float *d2 = qa_load_f32(gf, fbase, "blk.1.ffn_down.weight", D * FF);
+        double h_l2 = 0.0, d_l2 = 0.0;
+        for (size_t i = 0; i < V_QA * D; i++) { double x = h1[i] - h2[i]; h_l2 += x * x; }
+        for (size_t i = 0; i < D * FF; i++) { double x = d1[i] - d2[i]; d_l2 += x * x; }
+        free(h1); free(h2); free(d1); free(d2);
+        assert(sqrt(h_l2) > 1e-3 && sqrt(d_l2) > 1e-3);
+
+        lp_gguf_close(gf);
+        lp_unmap_file(fb, fsz);
+        remove(fw_path);
+        printf("[PASS] Mold-a-Model --mode qa firmware governance verified (head_L2=%.4f, ffn_down_L2=%.4f)\n",
+               sqrt(h_l2), sqrt(d_l2));
+    }
 
     lp_gguf_close(g);
     lp_unmap_file(gb, gsz);

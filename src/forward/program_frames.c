@@ -1378,6 +1378,14 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         for (int j = 0; j < cs[n-1].n && !has_aux; j++)
             has_aux = tag(&e, cs[n-1].word[j], LP_UPOS_SLOT_AUX);
         for (int k = 0; k < n - 1 && has_aux && !copular_followup; k++) {
+            /* Prior interrogative questions and assistant fragments are not declarative premises. */
+            int prior_is_q = 0, prior_is_asst = 1;
+            for (int j = 0; j < cs[k].n; j++) {
+                int oj = cs[k].word[j];
+                if (!e.words[oj].assistant) prior_is_asst = 0;
+                if (oj < total && e.words[oj].interrogative) prior_is_q = 1;
+            }
+            if (prior_is_q || prior_is_asst) continue;
             if (cs[k].predicate < 0 &&
                 clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0 &&
                 clause_untagged_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) < 0) continue;
@@ -1481,14 +1489,26 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
                 goto done;
             }
         }
-        /* A single-turn prompt with a non-verbal vocative/greeting clause before
-         * a comma (e.g. "Hello, how are you?") has no premise event for frame
+        /* A prompt with no declarative prior premise (e.g. a vocative/greeting
+         * before a comma or a factual follow-up in a session whose earlier turns
+         * were only questions/assistant replies) has no premise event for frame
          * transfer; yield cleanly to the normal forward pass instead of aborting. */
-        int prior_neg = 0;
-        for (int k = 0; k < n - 1 && !prior_neg; k++)
-            for (int j = 0; j < cs[k].n && !prior_neg; j++)
-                if (e.words[cs[k].word[j]].polarity < 0) prior_neg = 1;
-        if (base == 0 && parsed == 1 && cs[n - 1].predicate >= 0 && !prior_neg) {
+        int prior_neg = 0, prior_decl_pred = 0;
+        for (int k = 0; k < n - 1; k++) {
+            int prior_is_q = 0, prior_is_asst = 1;
+            for (int j = 0; j < cs[k].n; j++) {
+                int oj = cs[k].word[j];
+                if (e.words[oj].polarity < 0) prior_neg = 1;
+                if (!e.words[oj].assistant) prior_is_asst = 0;
+                if (e.words[oj].interrogative) prior_is_q = 1;
+            }
+            if (!prior_is_q && !prior_is_asst &&
+                (cs[k].predicate >= 0 ||
+                 clause_copula_pred(&e, &cs[k], offsets[k], offsets[k + 1], is_boundary) >= 0))
+                prior_decl_pred = 1;
+        }
+        if (((base == 0 && parsed == 1 && cs[n - 1].predicate >= 0) ||
+             (base > 0 && !prior_decl_pred)) && !prior_neg) {
             out.active = 0;
             out.reason = NULL;
             goto cleanup_done;

@@ -445,11 +445,11 @@ int ingest_every(int argc, char **argv, Source *src, int nsrc, Recipe *rec, int 
     /* Campaign journal row in app.ingest_runs when loading multiple sources. */
     PGconn *camp_pg = NULL;
     char camp_id[64] = "", camp_label[128] = "ingest-batch", camp_host[128] = "", camp_trace[128] = "";
-    long camp_pid = (long)
+    long camp_pid = 0;
 #ifdef _WIN32
-        _getpid();
+    camp_pid = (long)_getpid();
 #else
-        getpid();
+    camp_pid = (long)getpid();
 #endif
     if (foundation) snprintf(camp_label, sizeof camp_label, "foundation");
     else if (cat_label && *cat_label) snprintf(camp_label, sizeof camp_label, "category:%s", cat_label);

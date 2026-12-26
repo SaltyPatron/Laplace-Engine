@@ -25,7 +25,8 @@ typedef struct {
 void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_claims,
                                        const lp_id *wscope, int nwscope, int scoped,
                                        const Firmware *fw, int has_fw,
-                                       EdgeBuf *ebufs, size_t n_planes){
+                                       EdgeBuf *ebufs, size_t n_planes,
+                                       LpMoldFact *qa_facts, size_t *n_qa_facts){
     size_t n_tc = lp_idmap_count(touched_claims);
     if (n_tc == 0) return;
 
@@ -189,6 +190,19 @@ void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_clai
                 lp_mold_eb_push_full(&ebufs[p], r0, c0, base_w * ak->share, &cid, ak->wit, ak->lin);
             }
         }
+    }
+
+    if (has_refused_wit && qa_facts && n_qa_facts && *n_qa_facts > 0) {
+        size_t kept = 0;
+        for (size_t fi = 0; fi < *n_qa_facts; fi++) {
+            if (!lp_id_eq(&qa_facts[fi].claim_id, &zero_id) &&
+                lp_idmap_find(touched_claims, &qa_facts[fi].claim_id) >= 0) {
+                ClaimSpan *sp = lp_idmap_lookup(c2span, &qa_facts[fi].claim_id);
+                if (!sp || sp->count == 0) continue;
+            }
+            qa_facts[kept++] = qa_facts[fi];
+        }
+        *n_qa_facts = kept;
     }
 
     for (size_t i = 0; i < n_cattrs; i++) { free(cattrs[i].wit); free(cattrs[i].lin); }

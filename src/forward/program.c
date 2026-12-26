@@ -265,6 +265,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     int scan_coverage=INT_MAX;
     JointPlan plan={.first=-1};
     ForwardHolders initial={0}, phrases={0};
+    lp_idmap *uniq = NULL;
+    int *hub = NULL;
     const char *no_joint="abstained: no attested property or relation grounds the prompt's obligations";
     if (projection.active) {
         lp_program_frame_input_free(&history);
@@ -280,7 +282,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
             out->exit_code = 2; return 2;
         }
-        lp_idmap *uniq = lp_idmap_new();
+        uniq = lp_idmap_new();
         int *bocc = lp_alloc((prompt_keys + st->disc.n) * sizeof *bocc);
         int nb = 0;
         /* Probe exact identities alongside alternatives, including zero
@@ -312,7 +314,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         const lp_id *bkeys = lp_idmap_keys(uniq);
 
-        int *hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int));
+        hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int));
         double t_holders=now();
         /* Query-conditioned coupling: when the prompt has higher-information anchors,
          * do NOT dump unbounded single-key claim stars for high-df non-anchor operator
@@ -480,7 +482,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (fw.evidence_layers && !projection.active && !plan.impossible && !envelope_hit(st))
             st->predicate_ends=lp_layer_predicate_ends(st,uniq,hub,hh,nh);
         lp_free(seq_of);
-        lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
+        lp_free(bocc);
 
         if (req->receipt_out) {
             fprintf(req->receipt_out,"{\"event\":\"coupling_plan\",\"joint\":%s,\"construction\":%s,\"unreachable_by_joint\":[",
@@ -613,8 +615,22 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (envelope_hit(st)) break;
         if (!lp_internal_step(&internal, &ss, req->receipt_out)) break;
     }
+    /* Plane-2 narrative fallback: ONLY when the Plane-4 attested forward pass emitted zero
+     * grounded answers, climb asymmetrically up the Merkle DAG (`laplace_above`) from the
+     * selective pivot anchor to resolve multi-sentence narrative concordance. */
+    if (ss.nemit == 0 && !projection.active && !ungrounded_oov && !envelope_hit(st) &&
+        !st->witness_scoped && uniq && initial.rows && initial.n > 0) {
+        if (lp_program_couple_dag_context(st, &fd, uniq, hub, initial.rows, initial.n, req->receipt_out) > 0) {
+            ss.step = 0;
+            ss.budget = 1;
+            ss.disposition = "unresolved";
+            (void)lp_internal_step(&internal, &ss, req->receipt_out);
+        }
+    }
     if (st->predicate_ends) { lp_idmap_free(st->predicate_ends); st->predicate_ends = NULL; }
     lp_vec_free(&st->predicate_hits);
+    if (hub) lp_free(hub);
+    if (uniq) lp_idmap_free(uniq);
     forward_holders_free(&phrases); forward_holders_free(&initial);
     free(ps.R.cand); free(ps.R.first);
     lp_free(ps.centre);

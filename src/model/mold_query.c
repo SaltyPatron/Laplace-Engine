@@ -10,7 +10,8 @@
 void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_claims,
                                         const lp_id *wscope, int nwscope, int scoped,
                                         const Firmware *fw, int has_fw,
-                                        EdgeBuf *ebufs, size_t n_planes);
+                                        EdgeBuf *ebufs, size_t n_planes,
+                                        LpMoldFact *qa_facts, size_t *n_qa_facts);
 
 static void causal_prefetch_tiers(PGconn *pg, lp_idmap *t1_cache, const lp_id *ids, size_t n){
     if (!pg || !t1_cache || !ids || !n) return;
@@ -1306,7 +1307,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         free(vmasks); free(vhas);
     }
 
-    lp_mold_resolve_claim_attributions(pg, touched_claims, wscope, nwscope, scoped, mold_fw, has_fw, ebufs, rs.n_planes);
+    lp_mold_resolve_claim_attributions(pg, touched_claims, wscope, nwscope, scoped, mold_fw, has_fw, ebufs, rs.n_planes,
+                                       qa_facts, &n_qa_facts);
 
     size_t total_edges = 0;
     for (size_t p = 0; p < rs.n_planes; p++) {
@@ -1508,6 +1510,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                                              1u, nv > 2u ? 2u : 0u);
     }
 
+    double fw_bin_pw = (sem_claim_idx >= 0 && (size_t)sem_claim_idx < rs.n_planes) ? plane_w[sem_claim_idx] : 1.0;
+    double fw_def_pw = (def_plane_idx >= 0 && (size_t)def_plane_idx < rs.n_planes) ? plane_w[def_plane_idx] : 1.0;
     const char *mname = (req->model_name && *req->model_name) ? req->model_name : (rs.name[0] ? rs.name : "laplace-molded");
     LpMoldSpec spec = {
         .name = mname, .out_path = req->out_path, .n_vocab = nv,
@@ -1521,7 +1525,11 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         .token_salience = qa_sal, .facts = qa_facts, .n_facts = n_qa_facts,
         .firmware_id = has_fw ? fw_id_hex : NULL,
         .firmware_name = (has_fw && fw_name_base && *fw_name_base) ? fw_name_base : NULL,
-        .fw_lambda = has_fw ? mold_fw->lambda : 0.0
+        .fw_lambda = has_fw ? mold_fw->lambda : 0.0,
+        .fw_salience_floor = has_fw ? mold_fw->salience_floor : 0.0,
+        .fw_enough = has_fw ? mold_fw->enough : 0.0,
+        .fw_bin_plane_w = fw_bin_pw,
+        .fw_def_plane_w = fw_def_pw
     };
 
     int rc = is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export(&spec);

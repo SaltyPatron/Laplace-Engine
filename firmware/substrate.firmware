@@ -72,6 +72,7 @@ for pull
   transfer_release i31618 i32857 i31785 i29197 i32755 i32953 i33072 i33073 i33171 i33176
   possessive_feature Poss Yes
   article_feature PronType Art
+  abbr_feature Abbr Yes
   # CILI kinship basis algebra over {U=parent, D=child, S=spouse} + gender {M, F, U} + canonical flag.
   kinship i89901 U M 1
   kinship i89370 U M 0

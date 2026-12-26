@@ -92,6 +92,8 @@ typedef struct {
     lp_id possessive_feature_id;
     char article_feature[2][32]; int narticle_feature;
     lp_id article_feature_id;
+    char abbr_feature[2][32]; int nabbr_feature;
+    lp_id abbr_feature_id;
     struct {
         char concept[32];
         char word[12];

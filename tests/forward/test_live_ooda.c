@@ -197,6 +197,21 @@ int test_live_ooda(void){
                    dec_hex, nfh);
             lp_forward_result_free(&res1);
 
+            /* 1b. Same-session factual follow-up (turns_before >= 1): must resolve "Paris", never abort */
+            LpForwardRequest req1b = {
+                .conninfo = conninfo, .pg = pg, .fw = &pfw,
+                .prompt_text = (const uint8_t *)q_prompt, .prompt_len = strlen(q_prompt),
+                .user = "test-ooda-user", .session = "test-ooda-sess", .responder = "test-ooda-bot",
+                .read_only = 1, .envelope = &env
+            };
+            LpForwardResult res1b = { 0 };
+            assert(lp_forward_execute(&req1b, &res1b) == 0);
+            assert(res1b.turns_before >= 1);
+            assert(res1b.text && strcmp(res1b.text, "Paris") == 0);
+            printf("[PASS] Same-session factual follow-up verified (turns_before=%d -> \"Paris\")\n",
+                   res1b.turns_before);
+            lp_forward_result_free(&res1b);
+
             /* 2. Witness negative refutation (score=0.0) on ["Paris", prompt] and verify OODA rejects "Paris" */
             TABLE_EACH(x) x->keep = 0;
             Ref wref = text_ref(CTX[0], (const uint8_t *)"test-ooda-refuter", 17);

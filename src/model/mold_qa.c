@@ -35,12 +35,13 @@ static int is_bare_punct_token(const char *s){
     return 0;
 }
 
-static double smooth_anchor_salience(double w_raw){
-    /* Steep continuous logistic transition around substrate anchor boundary (zero binary cliff):
+static double smooth_anchor_salience(double w_raw, double floor){
+    /* Steep continuous logistic transition around firmware salience floor (zero binary cliff):
      *   0.00 (punct/BOS/EOS) -> 0.0009 (crushed in Layer 0 softmax)
      *   0.02..0.12 (func)    -> 0.002..0.057 (crushed in Layer 0 softmax)
      *   0.28..1.00 (content) -> 0.943..1.000 (pooled uniformly across all prompt anchors!) */
-    return 1.0 / (1.0 + exp(-35.0 * (w_raw - 0.20)));
+    double f = (floor > 0.0 && floor < 0.9) ? floor : 0.20;
+    return 1.0 / (1.0 + exp(-35.0 * (w_raw - f)));
 }
 
 int lp_mold_export_qa(const LpMoldSpec *spec){
@@ -164,11 +165,22 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
     size_t *un_idx  = malloc(sizeof(size_t) * (spec->n_facts ? spec->n_facts : 1u));
     uint8_t *is_chain_subj = calloc(n, 1);
     size_t n_bin = 0, n_un = 0;
+    const double sal_floor = (spec->fw_salience_floor > 0.0 && spec->fw_salience_floor < 0.9) ? spec->fw_salience_floor : 0.20;
+    const double bin_pw = (spec->fw_bin_plane_w > 0.0) ? spec->fw_bin_plane_w : 1.0;
+    const double def_pw = (spec->fw_def_plane_w > 0.0) ? spec->fw_def_plane_w : 1.0;
+    const double mean_pw = 0.5 * (bin_pw + def_pw);
+    double fw_bin_scale = mean_pw > 0.0 ? pow(bin_pw / mean_pw, 0.25) : 1.0;
+    double fw_def_scale = mean_pw > 0.0 ? pow(def_pw / mean_pw, 0.25) : 1.0;
+    if (fw_bin_scale < 0.88) fw_bin_scale = 0.88;
+    if (fw_bin_scale > 1.15) fw_bin_scale = 1.15;
+    if (fw_def_scale < 0.85) fw_def_scale = 0.85;
+    if (fw_def_scale > 1.15) fw_def_scale = 1.15;
+
     for (size_t fi = 0; fi < spec->n_facts; fi++) {
         const LpMoldFact *f = &spec->facts[fi];
         if (f->subj < 0 || (size_t)f->subj >= n || f->obj < 0 || (size_t)f->obj >= n) continue;
         if (f->pred >= 0 && (size_t)f->pred < n && f->pred != f->subj) {
-            if (spec->token_salience && smooth_anchor_salience(spec->token_salience[f->pred]) < 0.50) continue;
+            if (spec->token_salience && smooth_anchor_salience(spec->token_salience[f->pred], sal_floor) < 0.50) continue;
             bin_idx[n_bin++] = fi;
             is_chain_subj[f->subj] = 1;
             is_sp_tok[f->subj] = 1;
@@ -266,7 +278,7 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
         else if (spec->token_salience) w_raw = spec->token_salience[i];
         if (w_raw < 0.0) w_raw = 0.0;
         if (w_raw > 1.0) w_raw = 1.0;
-        double w_anc = smooth_anchor_salience(w_raw);
+        double w_anc = smooth_anchor_salience(w_raw, sal_floor);
         double fire_init = (is_obj_tok[i] && !is_sp_tok[i] && !is_bos_eos && !is_unk) ? 2.0 : 0.0;
 
         float *er = E + i * D;
@@ -544,9 +556,9 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
                 const double *uS = U_id + (size_t)f->subj * W_BAND;
                 const double *uR = U_id + (size_t)f->pred * W_BAND;
                 const double *uO = U_id + (size_t)f->obj * W_BAND;
-                double w_gain = f->weight > 0.0 ? f->weight : 1.0;
-                if (w_gain < 0.90) w_gain = 0.90;
-                if (w_gain > 1.15) w_gain = 1.15;
+                double w_gain = (f->weight > 0.0 ? f->weight : 1.0) * fw_bin_scale;
+                if (w_gain < 0.85) w_gain = 0.85;
+                if (w_gain > 1.25) w_gain = 1.25;
                 /* Compensate Layer 1..NL-1 RMS^2 (~1.18) so K=2 hit produces +1.00 * w_gain * R_ANS. */
                 double out_scale  = (1.18 * R_ANS * w_gain) / (alpha_gate * (2.0 - tau_clean));
                 double fire_scale = (1.18 * w_gain) / (alpha_gate * (2.0 - tau_clean));
@@ -583,9 +595,9 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
                     const LpMoldFact *f = &spec->facts[un_idx[un_cursor++]];
                     const double *uS = U_id + (size_t)f->subj * W_BAND;
                     const double *uO = U_id + (size_t)f->obj * W_BAND;
-                    double w_gain = f->weight > 0.0 ? f->weight : 1.0;
-                    if (w_gain < 0.90) w_gain = 0.90;
-                    if (w_gain > 1.15) w_gain = 1.15;
+                    double w_gain = (f->weight > 0.0 ? f->weight : 1.0) * fw_def_scale;
+                    if (w_gain < 0.85) w_gain = 0.85;
+                    if (w_gain > 1.25) w_gain = 1.25;
                     double out_scale  = (1.18 * R_ANS * w_gain) / (alpha_gate * (1.0 - tau_un));
                     double fire_scale = (1.18 * w_gain) / (alpha_gate * (1.0 - tau_un));
 
@@ -641,10 +653,14 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
     float *head = calloc(n * D, sizeof(float));
     const double S_LM = 20.0;
     const size_t safe_eos = (size_t)spec->eos_id < n ? (size_t)spec->eos_id : 2u;
+    double eos_thresh = (spec->fw_enough > 0.0 && spec->fw_enough < 0.95)
+        ? (0.42 + 0.30 * (0.30 - spec->fw_enough)) : 0.42;
+    if (eos_thresh < 0.30) eos_thresh = 0.30;
+    if (eos_thresh > 0.65) eos_thresh = 0.65;
     for (size_t i = 0; i < n; i++) {
         float *hr = head + i * D;
         if (i == safe_eos) {
-            hr[CH_BIAS] = (float)(0.42 * S_LM / C_BIAS);
+            hr[CH_BIAS] = (float)(eos_thresh * S_LM / C_BIAS);
         } else {
             const double *ui = U_id + i * W_BAND;
             for (size_t d = 0; d < W_BAND; d++) {
@@ -687,9 +703,12 @@ fail_early:
 
 /* ---- Live substrate QA harvesting (zero hardcoded facts or English word lists) ---- */
 
-static void qa_fact_push(LpMoldFact **arr, size_t *n, size_t *cap, int s, int p, int o, double w, uint8_t hop){
+static void qa_fact_push(LpMoldFact **arr, size_t *n, size_t *cap, int s, int p, int o,
+                         double w, uint8_t hop, const lp_id *claim_id){
     if (s < 0 || o < 0 || s == o) return;
     if (p >= 0 && (p == s || p == o)) return;
+    lp_id cid = { { 0 } };
+    if (claim_id) cid = *claim_id;
     /* Keep the #1 highest-standing consensus object O per (S, P) pair so competing/historical
      * objects do not superpose ambiguously in Band C (deterministic tie-break by O index). */
     for (size_t i = 0; i < *n; i++) {
@@ -698,6 +717,7 @@ static void qa_fact_push(LpMoldFact **arr, size_t *n, size_t *cap, int s, int p,
                 (*arr)[i].obj = o;
                 (*arr)[i].weight = w;
                 (*arr)[i].hop = hop;
+                (*arr)[i].claim_id = cid;
             }
             return;
         }
@@ -706,7 +726,7 @@ static void qa_fact_push(LpMoldFact **arr, size_t *n, size_t *cap, int s, int p,
         *cap = *cap ? (*cap * 2u) : 128u;
         *arr = xrealloc(*arr, sizeof(LpMoldFact) * (*cap));
     }
-    (*arr)[(*n)++] = (LpMoldFact){ .subj = s, .pred = p, .obj = o, .weight = w, .hop = hop };
+    (*arr)[(*n)++] = (LpMoldFact){ .subj = s, .pred = p, .obj = o, .weight = w, .hop = hop, .claim_id = cid };
 }
 
 static int qa_is_schema_predicate(const Firmware *fw, int has_fw, const lp_id *pred){
@@ -823,24 +843,33 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
     LpMoldFact *facts = NULL;
     size_t nf = 0, fcap = 0;
     double fw_k = (has_fw && fw->k > 0.0) ? fw->k : 2.0;
+    double fw_lam = (has_fw && fw->lambda > 0.0 && fw->lambda < 0.9) ? fw->lambda : 0.05;
+    double hop1_decay = 1.0 - fw_lam;
+    double hop2_decay = hop1_decay * hop1_decay;
+    double hop3_decay = hop2_decay * hop1_decay;
 
     /* 1. Single-anchor definitions from already-verified seed-language definitions (top #1 per subject). */
     if (def_ebuf && def_ebuf->n > 0) {
         size_t cur_nv = lp_idmap_count(vmap);
         double *best_w = calloc(cur_nv ? cur_nv : 1u, sizeof(double));
         int *best_o = malloc(sizeof(int) * (cur_nv ? cur_nv : 1u));
+        lp_id *best_cl = calloc(cur_nv ? cur_nv : 1u, sizeof(lp_id));
         for (size_t i = 0; i < cur_nv; i++) best_o[i] = -1;
         for (size_t e = 0; e < def_ebuf->n; e++) {
             int r = def_ebuf->rows[e], c = def_ebuf->cols[e];
             double w = def_ebuf->weights[e];
             if (r < (int)seeded_count || (size_t)r >= cur_nv || c < (int)seeded_count || (size_t)c >= cur_nv) continue;
             if (r == c || !(w > 0.0)) continue;
-            if (w > best_w[r]) { best_w[r] = w; best_o[r] = c; }
+            if (w > best_w[r]) {
+                best_w[r] = w;
+                best_o[r] = c;
+                if (def_ebuf->claim_ids) best_cl[r] = def_ebuf->claim_ids[e];
+            }
         }
         for (size_t i = seeded_count; i < cur_nv; i++) {
-            if (best_o[i] >= 0) qa_fact_push(&facts, &nf, &fcap, (int)i, -1, best_o[i], 1.0, 0);
+            if (best_o[i] >= 0) qa_fact_push(&facts, &nf, &fcap, (int)i, -1, best_o[i], 1.0 * hop1_decay, 0, &best_cl[i]);
         }
-        free(best_w); free(best_o);
+        free(best_w); free(best_o); free(best_cl);
     }
 
     /* 2. Collect seed anchor IDs (up to 96 content seeds) for direct triples + label-bridged catalog triples. */
@@ -1024,11 +1053,12 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                     path_into(&pts, lp_path_of(qh[r].path, (size_t)qh[r].path_len));
                     if (pts.n != 3u || !lp_id_eq(&pts.v[0], &sq_ids[qs])) continue;
                     if (lp_id_eq(&pts.v[1], &lbl_rel) || !lp_mold_predicate_allowed(fw, has_fw, &pts.v[1])) continue;
+                    if (lp_mold_is_negate_relation(fw, has_fw, &pts.v[1])) continue;
                     if (fw->nlabel_predicate > 1 && lp_id_eq(&pts.v[1], &fw->id.label_rel[1])) continue;
                     if (lp_id_eq(&pts.v[2], &sq_ids[qs])) continue;
                     double qsw = lp_mold_firmware_strand_weight(fw, has_fw, pts.v, pts.n);
                     qts[nqt++] = (QTriple){ sel_q_anc[qs], pts.v[1], pts.v[2], qh[r].entity,
-                                            lp_confidence(&qh[r].r, fw_k) * qsw, sel_q_rank_w[qs] };
+                                            lp_confidence(&qh[r].r, fw_k) * qsw * hop1_decay, sel_q_rank_w[qs] };
                     lp_idmap_put(pv_map, &pts.v[1], NULL);
                     lp_idmap_put(pv_map, &pts.v[2], NULL);
                 }
@@ -1166,7 +1196,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                          * using their catalog prominence pv_df; literals like "Au" keep clean base weight. */
                         double obj_prom = (is_labeled_ent && pv_df[v_u] > 0) ? (0.02 * log1p((double)pv_df[v_u])) : 0.0;
                         double ent_bonus = is_labeled_ent ? 0.20 : 0.05;
-                        double fact_w = 1.20 + ent_bonus + qts[ti].rank_w + 0.08 * qts[ti].conf + obj_prom;
+                        double fact_w = (1.20 + ent_bonus + qts[ti].rank_w + 0.08 * qts[ti].conf + obj_prom) * hop1_decay;
 
                         lp_id plbl_id = pv_lbl[p_u];
                         char *plbl_txt = reader_text(prd, &plbl_id, 128);
@@ -1190,9 +1220,9 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                                     int64_t pi = lp_idmap_find(vmap, &parts[si].id);
                                     if (pi < 0 && lp_idmap_count(vmap) < fact_vocab_limit) pi = (int64_t)lp_idmap_put(vmap, &parts[si].id, NULL);
                                     if (pi >= 0) {
-                                        qa_fact_push(&facts, &nf, &fcap, qts[ti].s_vidx, (int)pi, (int)oi, fact_w, 0);
+                                        qa_fact_push(&facts, &nf, &fcap, qts[ti].s_vidx, (int)pi, (int)oi, fact_w, 0, &qts[ti].cl_id);
                                         if (touched_claims) lp_idmap_put(touched_claims, &qts[ti].cl_id, NULL);
-                                        if (attr_ebuf) lp_mold_eb_push(attr_ebuf, qts[ti].s_vidx, (int)oi, 1.3 + qts[ti].conf, &qts[ti].cl_id, NULL);
+                                        if (attr_ebuf) lp_mold_eb_push(attr_ebuf, qts[ti].s_vidx, (int)oi, (1.3 + qts[ti].conf) * hop1_decay, &qts[ti].cl_id, NULL);
                                         /* Only bridge single-word relational nouns (e.g. author -> write -> wrote). */
                                         if (n_word_parts == 1u) {
                                             size_t pwu = lp_idmap_put(pword_map, &parts[si].id, NULL);
@@ -1233,7 +1263,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                             if (bvi >= 0) {
                                 for (size_t k = 0; k < npwl; k++) {
                                     if (pwl[k].pw_u != (size_t)ps) continue;
-                                    qa_fact_push(&facts, &nf, &fcap, pwl[k].s_vidx, (int)bvi, pwl[k].o_vidx, 1.15, 0);
+                                    qa_fact_push(&facts, &nf, &fcap, pwl[k].s_vidx, (int)bvi, pwl[k].o_vidx, 1.15 * hop2_decay, 0, &pwl[k].cl_id);
                                 }
                             }
                         }
@@ -1261,7 +1291,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                                     if (vls[vi].bv_u != (size_t)bs) continue;
                                     for (size_t k = 0; k < npwl; k++) {
                                         if (pwl[k].pw_u != vls[vi].pw_u) continue;
-                                        qa_fact_push(&facts, &nf, &fcap, pwl[k].s_vidx, (int)ii, pwl[k].o_vidx, 1.12, 0);
+                                        qa_fact_push(&facts, &nf, &fcap, pwl[k].s_vidx, (int)ii, pwl[k].o_vidx, 1.12 * hop3_decay, 0, &pwl[k].cl_id);
                                     }
                                 }
                             }
@@ -1303,6 +1333,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
             if (pts.n != 3u || !lp_id_eq(&pts.v[0], &anc_ids[s])) continue;
             if (!lp_is_uax29_word_atom_id(&pts.v[1])) continue;
             if (qa_is_schema_predicate(fw, has_fw, &pts.v[1])) continue;
+            if (lp_mold_is_negate_relation(fw, has_fw, &pts.v[1])) continue;
             int is_ont = 0;
             if (has_fw && fw) {
                 for (int i = 0; i < fw->nactivity; i++) if (lp_id_eq(&pts.v[1], &fw->id.activity[i])) is_ont = 1;
@@ -1313,7 +1344,8 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
             if (!lp_mold_is_valid_vocab_entity(t0, hw, &pts.v[1]) ||
                 !lp_mold_is_valid_vocab_entity(t0, hw, other)) continue;
             if (hw && (lp_highway_contains(hw, &pts.v[1]) || lp_highway_contains(hw, other))) continue;
-            double conf = lp_confidence(&h[r].r, fw_k);
+            double sw = lp_mold_firmware_strand_weight(fw, has_fw, pts.v, pts.n);
+            double conf = lp_confidence(&h[r].r, fw_k) * sw;
             if (!(conf > 0.05)) continue;
             int64_t si = (int64_t)(seeded_count + (size_t)s);
             int64_t pi = lp_idmap_find(vmap, &pts.v[1]);
@@ -1321,7 +1353,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
             int64_t oi = lp_idmap_find(vmap, other);
             if (oi < 0 && lp_idmap_count(vmap) < fact_vocab_limit) oi = (int64_t)lp_idmap_put(vmap, other, NULL);
             if (pi >= 0 && oi >= 0) {
-                qa_fact_push(&facts, &nf, &fcap, (int)si, (int)pi, (int)oi, 1.00 + 0.05 * conf, 0);
+                qa_fact_push(&facts, &nf, &fcap, (int)si, (int)pi, (int)oi, 1.00 + 0.05 * conf, 0, &h[r].entity);
                 if (touched_claims) lp_idmap_put(touched_claims, &h[r].entity, NULL);
                 if (attr_ebuf) lp_mold_eb_push(attr_ebuf, (int)si, (int)oi, 1.0 + conf, &h[r].entity, NULL);
             }
@@ -1460,15 +1492,16 @@ double *lp_mold_qa_compute_salience(PGconn *pg, const lp_highway *hw, const Firm
         sal[i] = pow(ratio, 0.70) * win_role[i];
     }
     if (getenv("LAPLACE_MOLD_QA_TRACE") != NULL) {
+        double sf = (has_fw && fw && fw->salience_floor > 0.0 && fw->salience_floor < 0.9) ? fw->salience_floor : 0.20;
         for (size_t i = 0; i < nv && i < 20u; i++) {
             fprintf(stderr, "  SAL[%zu] '%s': df=%lld role=%.2f sal=%.3f w_anc=%.3f\n",
                     i, tokens[i] ? tokens[i] : "", (long long)dfs[i],
-                    win_role[i], sal[i], smooth_anchor_salience(sal[i]));
+                    win_role[i], sal[i], smooth_anchor_salience(sal[i], sf));
         }
         for (size_t i = nv > 20u ? nv - 20u : 20u; i < nv; i++) {
             fprintf(stderr, "  SAL[%zu] '%s': df=%lld role=%.2f sal=%.3f w_anc=%.3f\n",
                     i, tokens[i] ? tokens[i] : "", (long long)dfs[i],
-                    win_role[i], sal[i], smooth_anchor_salience(sal[i]));
+                    win_role[i], sal[i], smooth_anchor_salience(sal[i], sf));
         }
     }
 

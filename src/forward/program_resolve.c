@@ -880,7 +880,7 @@ static void weight_roles(State *st, double *resolved){
     double content_cutoff = max_fw_role > 0.0 ? 0.5 * max_fw_role : neutral;
     double intj_weight = fw->nrole > 0 ? min_fw_role : -1.0;
     double verb_weight = -1.0, aux_weight = -1.0;
-    lp_id aux_id = {{0}}, det_id = {{0}}, adp_id = {{0}}, verb_id = {{0}}, noun_id = {{0}}, propn_id = {{0}}, pron_id = {{0}};
+    lp_id aux_id = {{0}}, det_id = {{0}}, adp_id = {{0}}, part_id = {{0}}, adj_id = {{0}}, verb_id = {{0}}, noun_id = {{0}}, propn_id = {{0}}, pron_id = {{0}};
     if (upos_bank && hw) {
         const lp_tier0_record *r;
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_INTJ)))  for (int z = 0; z < fw->nrole; z++) if (lp_id_eq(&fw->id.role[z], &r->id)) { intj_weight = fw->role[z]; break; }
@@ -888,6 +888,8 @@ static void weight_roles(State *st, double *resolved){
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_AUX)))   { aux_id = r->id; for (int z = 0; z < fw->nrole; z++) if (lp_id_eq(&fw->id.role[z], &r->id)) { aux_weight = fw->role[z]; break; } }
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_DET)))   det_id   = r->id;
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_ADP)))   adp_id   = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PART)))  part_id  = r->id;
+        if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_ADJ)))   adj_id   = r->id;
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_NOUN)))  noun_id  = r->id;
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN))) propn_id = r->id;
         if ((r = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PRON)))  pron_id  = r->id;
@@ -939,14 +941,28 @@ static void weight_roles(State *st, double *resolved){
                 if (aux_at >= 0 && lp_id_eq(&st->role_read[i], &verb_id)) { has_verb = 1; break; }
             }
             if (aux_at >= 0 && !has_verb) {
-                int saw_subj = 0;
+                int subj_at = -1;
                 int prev_comp = aux_at;
                 for (int i = aux_at + 1; i < s1; i++) {
                     if (!st->composed[i]) continue;
-                    int prev_det_adp = (prev_comp >= 0 &&
+                    int prev_punct_clitic = 0;
+                    if (prev_comp > aux_at && prev_comp - 1 > aux_at && !st->composed[prev_comp - 1] &&
+                        st->prompt_text && st->occ_len[prev_comp - 1] > 0 &&
+                        st->occ_off[prev_comp - 1] + st->occ_len[prev_comp - 1] <= st->prompt_len) {
+                        size_t poff = 0; uint32_t pcp = 0;
+                        if (lp_utf8_next(st->prompt_text + st->occ_off[prev_comp - 1],
+                                         st->occ_len[prev_comp - 1], &poff, &pcp) &&
+                            u_ispunct((UChar32)pcp))
+                            prev_punct_clitic = 1;
+                    }
+                    int prev_nom_mod = (prev_comp >= 0 &&
                         (lp_id_eq(&st->role_read[prev_comp], &det_id) ||
-                         lp_id_eq(&st->role_read[prev_comp], &adp_id)));
-                    if (saw_subj && !prev_det_adp && st->role[i] > verb_weight &&
+                         lp_id_eq(&st->role_read[prev_comp], &adp_id) ||
+                         lp_id_eq(&st->role_read[prev_comp], &part_id) ||
+                         lp_id_eq(&st->role_read[prev_comp], &adj_id) ||
+                         (subj_at >= 0 && prev_comp != subj_at && lp_id_eq(&st->role_read[prev_comp], &pron_id)) ||
+                         prev_punct_clitic));
+                    if (subj_at >= 0 && !prev_nom_mod && st->role[i] > verb_weight &&
                         st->has_occ_mask[i] && lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_VERB)) {
                         st->role[i] = verb_weight;
                         st->role_read[i] = verb_id;
@@ -958,9 +974,10 @@ static void weight_roles(State *st, double *resolved){
                         }
                         break;
                     }
-                    if (lp_id_eq(&st->role_read[i], &noun_id) ||
-                        lp_id_eq(&st->role_read[i], &propn_id) ||
-                        lp_id_eq(&st->role_read[i], &pron_id)) saw_subj = 1;
+                    if (subj_at < 0 && !prev_punct_clitic &&
+                        (lp_id_eq(&st->role_read[i], &noun_id) ||
+                         lp_id_eq(&st->role_read[i], &propn_id) ||
+                         lp_id_eq(&st->role_read[i], &pron_id))) subj_at = i;
                     prev_comp = i;
                 }
             }

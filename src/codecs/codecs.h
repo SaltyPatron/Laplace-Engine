@@ -155,6 +155,7 @@ typedef struct {
     int     obj;
     double  weight;
     uint8_t hop;
+    lp_id   claim_id;
 } LpMoldFact;
 
 typedef struct {
@@ -196,6 +197,10 @@ typedef struct {
     const char            *firmware_id;      /* optional BLAKE3-128 hex of governing personality firmware */
     const char            *firmware_name;    /* optional basename of governing personality firmware */
     double                 fw_lambda;        /* optional firmware hop tax lambda (0 = unweighted default) */
+    double                 fw_salience_floor;/* optional firmware salience floor (0 = default 0.20) */
+    double                 fw_enough;        /* optional firmware completeness threshold (0 = default 0.30) */
+    double                 fw_bin_plane_w;   /* optional firmware weight for binary semantic facts (<=0 -> 1.0) */
+    double                 fw_def_plane_w;   /* optional firmware weight for unary definition facts (<=0 -> 1.0) */
 } LpMoldSpec;
 
 int lp_mold_export(const LpMoldSpec *spec);

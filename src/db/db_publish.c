@@ -132,23 +132,38 @@ void lp_db_drain_hot_gin(LoadStats *load){
 
 uint64_t lp_db_publish_pending(int publish, LoadStats *load){
     size_t partitions=writer.window_index ? writer.touched_partitions.n : 0;
-    /* Fan out GIN cleanup per individual index OID (ordered largest-first) so
-     * sibling physicality_paths and physicality_assertions indexes drain in
-     * parallel across all writer lanes instead of serially on one worker. */
+    /* Fan out GIN cleanup per individual index OID ordered by pending_pages DESC
+     * (when laplace_pending_gin_indexes is available, skipping 0-pending indexes
+     * so every writer lane drains real pending work immediately in parallel). */
     IndexPartitions gin_indexes = {0};
+    int used_pending_probe = 0;
     if (partitions) {
-        Args ga = {0};
-        arg_oid_array(&ga, writer.touched_partitions.v, partitions);
-        PGresult *gq = db_call(writer.series, LP_SQL_PARTITION_GIN_INDEXES, &ga);
-        args_free(&ga);
-        for (int r = 0; r < PQntuples(gq); r++) {
-            if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
-                lp_push(&gin_indexes, (uint32_t)lp_be((const uint8_t *)PQgetvalue(gq, r, 0), 4));
+        if (writer.has_pending_gin_probe) {
+            Args ga = {0};
+            arg_oid_array(&ga, writer.touched_partitions.v, partitions);
+            arg_i32(&ga, 1);
+            PGresult *gq = db_call(writer.series, LP_SQL_PENDING_GIN_INDEXES, &ga);
+            args_free(&ga);
+            for (int r = 0; r < PQntuples(gq); r++) {
+                if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
+                    lp_push(&gin_indexes, (uint32_t)lp_be((const uint8_t *)PQgetvalue(gq, r, 0), 4));
+            }
+            PQclear(gq);
+            used_pending_probe = 1;
+        } else {
+            Args ga = {0};
+            arg_oid_array(&ga, writer.touched_partitions.v, partitions);
+            PGresult *gq = db_call(writer.series, LP_SQL_PARTITION_GIN_INDEXES, &ga);
+            args_free(&ga);
+            for (int r = 0; r < PQntuples(gq); r++) {
+                if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
+                    lp_push(&gin_indexes, (uint32_t)lp_be((const uint8_t *)PQgetvalue(gq, r, 0), 4));
+            }
+            PQclear(gq);
         }
-        PQclear(gq);
     }
-    size_t clean_jobs = gin_indexes.n ? gin_indexes.n : partitions;
-    int clean_kind = gin_indexes.n ? 1 : 2;
+    size_t clean_jobs = used_pending_probe ? gin_indexes.n : (gin_indexes.n ? gin_indexes.n : partitions);
+    int clean_kind = (used_pending_probe || gin_indexes.n) ? 1 : 2;
     int use_affected=writer.series_changed || writer.witness_changed;
     size_t nnew=publish ? lp_idmap_count(writer.new_witnesses) : 0;
     const lp_id *new_ids=nnew ? lp_idmap_keys(writer.new_witnesses) : NULL;

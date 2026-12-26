@@ -404,6 +404,43 @@ int test_live_regressions(const AbiVtable *abi){
                     abi->turn_free(&cresp);
                 }
             }
+
+            /* Plane-2 asymmetric Merkle DAG climbing (laplace_above) + possessive head-noun
+             * preservation + negative-control abstention regressions */
+            lp_id w_sherlock = text_ref(CTX[0], (const uint8_t *)"Sherlock", 8).id;
+            uint8_t has_sh = 0;
+            posting_stats_of(pg, &w_sherlock, 1, NULL, &has_sh, NULL);
+            if (has_sh) {
+                static const struct { const char *prompt; const char *expect; int abstain; } DAG_CASES[] = {
+                    { "Who is Sherlock's partner?", "Watson", 0 },
+                    { "Who is Sherlock's friend?", "Watson", 0 },
+                    { "Who is Watson's friend?", "Holmes", 0 },
+                    { "Who is Sherlock's spaceship?", NULL, 1 },
+                    { "Who is Eiffel's partner?", NULL, 1 },
+                    { "What is the planet whose capital is Paris?", NULL, 1 },
+                    { "What is a domesticated canine?", "dog", 0 }
+                };
+                for (size_t di = 0; di < sizeof DAG_CASES / sizeof DAG_CASES[0]; di++) {
+                    const LpEngineChatMessage dmsgs[1] = { { .role = "user", .content = DAG_CASES[di].prompt } };
+                    LpEngineTurnRequest dtr = { .model_name = "program", .messages = dmsgs, .nmessages = 1, .read_only = 1, .envelope = &deep_env };
+                    LpEngineTurnResponse dresp = { 0 };
+                    int drc = abi->turn(h, &dtr, &dresp);
+                    int ok = DAG_CASES[di].abstain
+                        ? (drc == 0 && !dresp.work.truncated && dresp.text_len == 0 && strstr(dresp.disposition, "abstained:") != NULL)
+                        : (drc == 0 && !dresp.work.truncated && dresp.text && strstr(dresp.text, DAG_CASES[di].expect) != NULL);
+                    if (!ok) {
+                        fprintf(stderr, "[DIAG] dag_context[%zu] \"%s\" drc=%d trunc=%u disp=\"%s\" text=\"%s\"\n",
+                                di, DAG_CASES[di].prompt, drc, (unsigned)dresp.work.truncated,
+                                dresp.disposition, dresp.text ? dresp.text : "");
+                        fflush(stderr);
+                    }
+                    assert(ok);
+                    printf("[PASS] Regression dag_context[%zu] \"%s\" -> \"%s\" (wall=%.2f ms)\n",
+                           di, DAG_CASES[di].prompt, dresp.text ? dresp.text : "",
+                           (double)dresp.work.wall_us / 1000.0);
+                    abi->turn_free(&dresp);
+                }
+            }
         }
         }
     }

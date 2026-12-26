@@ -465,6 +465,10 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: article_feature ATTR VALUE\n", file_path, line);
             else { FIELD(fw.article_feature[0], a_); FIELD(fw.article_feature[1], b_); fw.narticle_feature = 2; }
+        } else if (!strcmp(tok, "abbr_feature") && in == FW_PULL) {
+            char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
+            if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: abbr_feature ATTR VALUE\n", file_path, line);
+            else { FIELD(fw.abbr_feature[0], a_); FIELD(fw.abbr_feature[1], b_); fw.nabbr_feature = 2; }
         } else if (!strcmp(tok, "kinship") && in == FW_PULL) {
             char *c_ = strtok(NULL, " \t\r\n"), *w_ = strtok(NULL, " \t\r\n"),
                  *g_ = strtok(NULL, " \t\r\n"), *k_ = strtok(NULL, " \t\r\n");

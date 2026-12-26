@@ -790,3 +790,7 @@ LP_SQL(SHAPE_NEAREST_MASKED, 6,
     "SELECT id FROM @extschema@.laplace_knn4d_masked(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, false, $3::smallint, $4::smallint, $5::smallint[], $6::smallint[])")
 LP_SQL(SHAPE_HILBERT_NEIGHBORS, 4,
     "SELECT id FROM @extschema@.laplace_hilbert_neighbors(@postgis@.ST_GeomFromEWKB($1::bytea), $2::@extschema@.blake3, $3::integer, $4::smallint)")
+LP_SQL(ABOVE, 3,
+    "SELECT entity, tier, hops FROM @extschema@.laplace_above($1::@extschema@.blake3[], $2::integer, $3::bigint)")
+LP_SQL(BELOW, 2,
+    "SELECT parent, ordinal, child, run_length, flags, depth FROM @extschema@.laplace_below($1::@extschema@.blake3[], $2::integer)")
