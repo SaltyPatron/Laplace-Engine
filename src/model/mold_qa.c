@@ -397,6 +397,10 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
         rc |= lp_gguf_writer_add_u32(gw, "laplace.vocab.size", (uint32_t)n);
         rc |= lp_gguf_writer_add_u8_array(gw, "laplace.vocab.blake3_ids", ids16, 16u * n);
         rc |= lp_gguf_writer_add_str(gw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "qa");
+        if (spec->firmware_id && *spec->firmware_id)
+            rc |= lp_gguf_writer_add_str(gw, "laplace.mold.firmware_id", spec->firmware_id);
+        if (spec->firmware_name && *spec->firmware_name)
+            rc |= lp_gguf_writer_add_str(gw, "laplace.mold.firmware_name", spec->firmware_name);
         rc |= lp_gguf_writer_add_u32(gw, "laplace.mold.embedding_rank", (uint32_t)W_BAND);
         rc |= lp_gguf_writer_add_u32(gw, "laplace.mold.fisher_total_bp", 10000u);
         rc |= lp_gguf_writer_add_str_array(gw, "laplace.mold.witnesses", (const char *const *)witnesses, n_witness);
@@ -430,6 +434,10 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.fisher_total_bp", "10000");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.raw_weight_bytes_retained", "0");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "qa");
+        if (spec->firmware_id && *spec->firmware_id)
+            rc |= lp_st_writer_add_meta(sw, "laplace.mold.firmware_id", spec->firmware_id);
+        if (spec->firmware_name && *spec->firmware_name)
+            rc |= lp_st_writer_add_meta(sw, "laplace.mold.firmware_name", spec->firmware_name);
     }
 
     uint64_t emb_dims[2] = { (uint64_t)D, (uint64_t)n };
@@ -703,7 +711,7 @@ static void qa_fact_push(LpMoldFact **arr, size_t *n, size_t *cap, int s, int p,
 
 static int qa_is_schema_predicate(const Firmware *fw, int has_fw, const lp_id *pred){
     if (!has_fw || !fw || !pred) return 0;
-    if (lp_mold_is_refused_predicate(fw, has_fw, pred)) return 1;
+    if (!lp_mold_predicate_allowed(fw, has_fw, pred)) return 1;
     for (int i = 0; i < fw->nup; i++) if (lp_id_eq(pred, &fw->id.up[i])) return 1;
     for (int i = 0; i < fw->nsense_predicate; i++) if (lp_id_eq(pred, &fw->id.sense_rel[i])) return 1;
     for (int i = 0; i < fw->nlabel_predicate; i++) if (lp_id_eq(pred, &fw->id.label_rel[i])) return 1;
@@ -1015,11 +1023,12 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                     if (qs < 0 || (size_t)qs >= n_sel_q) continue;
                     path_into(&pts, lp_path_of(qh[r].path, (size_t)qh[r].path_len));
                     if (pts.n != 3u || !lp_id_eq(&pts.v[0], &sq_ids[qs])) continue;
-                    if (lp_id_eq(&pts.v[1], &lbl_rel) || lp_mold_is_refused_predicate(fw, has_fw, &pts.v[1])) continue;
+                    if (lp_id_eq(&pts.v[1], &lbl_rel) || !lp_mold_predicate_allowed(fw, has_fw, &pts.v[1])) continue;
                     if (fw->nlabel_predicate > 1 && lp_id_eq(&pts.v[1], &fw->id.label_rel[1])) continue;
                     if (lp_id_eq(&pts.v[2], &sq_ids[qs])) continue;
+                    double qsw = lp_mold_firmware_strand_weight(fw, has_fw, pts.v, pts.n);
                     qts[nqt++] = (QTriple){ sel_q_anc[qs], pts.v[1], pts.v[2], qh[r].entity,
-                                            lp_confidence(&qh[r].r, fw_k), sel_q_rank_w[qs] };
+                                            lp_confidence(&qh[r].r, fw_k) * qsw, sel_q_rank_w[qs] };
                     lp_idmap_put(pv_map, &pts.v[1], NULL);
                     lp_idmap_put(pv_map, &pts.v[2], NULL);
                 }

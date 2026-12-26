@@ -113,6 +113,7 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     }
 
     j_copy_str(j, LP_JSON_ROOT, "name", rs->name, sizeof rs->name);
+    j_copy_str(j, LP_JSON_ROOT, "firmware", rs->firmware_path, sizeof rs->firmware_path);
     char mode_str[32] = "";
     j_copy_str(j, LP_JSON_ROOT, "mode", mode_str, sizeof mode_str);
     if (!strcasecmp(mode_str, "causal")) rs->mode = LP_MOLD_MODE_CAUSAL;
@@ -332,10 +333,117 @@ int lp_mold_is_separator_entity(const lp_tier0_record *t0, const lp_id *id){
 }
 
 int lp_mold_is_refused_predicate(const Firmware *fw, int has_fw, const lp_id *pred){
-    if (!has_fw) return 0;
+    if (!has_fw || !fw || !pred) return 0;
     for (int i = 0; i < fw->nrefuse_predicate; i++) {
         if (lp_id_eq(pred, &fw->id.refuse[i])) return 1;
     }
+    return 0;
+}
+
+int lp_mold_predicate_allowed(const Firmware *fw, int has_fw, const lp_id *pred){
+    if (!has_fw || !fw || !pred) return 1;
+    if (lp_mold_is_refused_predicate(fw, has_fw, pred)) return 0;
+    if (fw->nonly_predicate > 0) {
+        for (int i = 0; i < fw->nonly_predicate; i++)
+            if (lp_id_eq(pred, &fw->id.only[i])) return 1;
+        return 0;
+    }
+    return 1;
+}
+
+int lp_mold_is_negate_relation(const Firmware *fw, int has_fw, const lp_id *pred){
+    if (!has_fw || !fw || !pred) return 0;
+    for (int i = 0; i < fw->nnegate_relation; i++) {
+        if (lp_id_eq(pred, &fw->id.negate_relation[i])) return 1;
+    }
+    return 0;
+}
+
+double lp_mold_firmware_strand_weight(const Firmware *fw, int has_fw, const lp_id *tuple, size_t n){
+    if (!has_fw || !fw || !tuple || n < 2) return 1.0;
+    double w = strand_weight(fw, fw->id.weigh, tuple, (int)n);
+    if (n >= 3) {
+        for (int i = 0; i < fw->nlateral_relation; i++) {
+            if (lp_id_eq(&tuple[1], &fw->id.lateral[i])) {
+                w = lp_cond_series(w, fw->lambda > 0.0 ? fw->lambda : 0.05);
+                break;
+            }
+        }
+    }
+    return (isfinite(w) && w > 0.0) ? w : 1.0;
+}
+
+double lp_mold_firmware_plane_weight(const Firmware *fw, int has_fw, const PlaneDef *pd){
+    if (!has_fw || !fw || !pd) return 1.0;
+    int ekey = FW_E_HEADS;
+    double plan_w = 1.0;
+    if (pd->kind == LP_MOLD_PLANE_METRIC) {
+        ekey = FW_E_SHAPE;
+        plan_w = fw->planner_w_relax > 0.0 ? fw->planner_w_relax : 1.0;
+    } else if (pd->kind == LP_MOLD_PLANE_UNARY) {
+        ekey = FW_E_CONFIDENCE;
+        plan_w = fw->planner_w_discriminate > 0.0 ? fw->planner_w_discriminate : 1.0;
+    } else if (pd->kind == LP_MOLD_PLANE_TRAJECTORY) {
+        ekey = !strcmp(pd->subtype, "gapped") ? FW_E_COOCCUR : FW_E_CONTINUITY;
+        plan_w = fw->planner_w_extend > 0.0 ? fw->planner_w_extend : 1.0;
+    } else if (pd->kind == LP_MOLD_PLANE_RELATION) {
+        if (pd->is_inhibitory) {
+            ekey = FW_E_AGREE;
+            plan_w = fw->planner_w_discriminate > 0.0 ? fw->planner_w_discriminate : 1.0;
+        } else if (!strncmp(pd->subtype, "mask:", 5)) {
+            ekey = FW_E_SHARED;
+            plan_w = fw->planner_w_discriminate > 0.0 ? fw->planner_w_discriminate : 1.0;
+        } else if (!strcmp(pd->subtype, "IS_SYNONYM_OF") || !strcmp(pd->subtype, "IS_A") ||
+                   !strcmp(pd->subtype, "HYPERNYM") || !strcmp(pd->subtype, "HAS_PART") ||
+                   !strcmp(pd->subtype, "HAS_DEFINITION")) {
+            ekey = FW_E_LEXICAL;
+            plan_w = fw->planner_w_intersect > 0.0 ? fw->planner_w_intersect : 1.0;
+        } else {
+            ekey = FW_E_HEADS;
+            plan_w = fw->planner_w_intersect > 0.0 ? fw->planner_w_intersect : 1.0;
+        }
+    }
+    int rank = fw->nelect > 0 ? (fw->nelect + 1) : 6;
+    for (int i = 0; i < fw->nelect; i++) {
+        if (fw->elect[i] == ekey) { rank = i; break; }
+    }
+    double lam = (fw->lambda > 0.0 && fw->lambda < 0.9) ? fw->lambda : 0.05;
+    double pw = pow(1.0 - lam, (double)rank) * plan_w;
+    return (isfinite(pw) && pw > 0.05) ? pw : 0.05;
+}
+
+int lp_mold_is_refused_witness(const Firmware *fw, int has_fw, const lp_id *wit_id, const char *wit_name){
+    if (!has_fw || !fw || fw->nrefuse_witness <= 0) return 0;
+    for (int i = 0; i < fw->nrefuse_witness; i++) {
+        if (wit_id && lp_id_eq(wit_id, &fw->id.refuse_witness[i])) return 1;
+        if (wit_name && fw->refuse_witness[i][0] && !strcasecmp(wit_name, fw->refuse_witness[i])) return 1;
+    }
+    return 0;
+}
+
+int lp_mold_resolve_firmware_path(const char *arg, char *out, size_t cap){
+    if (!arg || !*arg || !out || !cap) return 0;
+    if (os_exists(arg)) {
+        snprintf(out, cap, "%s", arg);
+        return 1;
+    }
+    const char *def_fw = os_config()->firmware;
+    if (def_fw && *def_fw) {
+        const char *sl = strrchr(def_fw, '/'), *bs = strrchr(def_fw, '\\');
+        if (bs && (!sl || bs > sl)) sl = bs;
+        if (sl) {
+            int dlen = (int)(sl - def_fw);
+            snprintf(out, cap, "%.*s/%s", dlen, def_fw, arg);
+            if (os_exists(out)) return 1;
+            snprintf(out, cap, "%.*s/%s.firmware", dlen, def_fw, arg);
+            if (os_exists(out)) return 1;
+        }
+    }
+    snprintf(out, cap, "firmware/%s", arg);
+    if (os_exists(out)) return 1;
+    snprintf(out, cap, "firmware/%s.firmware", arg);
+    if (os_exists(out)) return 1;
+    out[0] = 0;
     return 0;
 }
 
@@ -479,7 +587,7 @@ static char *slurp_mold_file(const char *path){
 
 int cmd_mold(int argc, char **argv){
     const char *conninfo = laplace_db();
-    const char *out_path = NULL, *model_name = NULL, *recipe_arg = NULL, *fmt_str = NULL, *mode_str = NULL;
+    const char *out_path = NULL, *model_name = NULL, *recipe_arg = NULL, *fmt_str = NULL, *mode_str = NULL, *fw_arg = NULL;
     uint32_t max_vocab = 0, hidden_dim = 0, n_layers = 0, n_heads = 0, n_kv_heads = 0, ffn_dim = 0;
     int f16 = 0, tied = 0, mode = LP_MOLD_MODE_AUTO;
     const char *wit_args[64];
@@ -492,6 +600,7 @@ int cmd_mold(int argc, char **argv){
         else if (!strcmp(argv[a], "--mode") && a + 1 < argc) mode_str = argv[++a];
         else if (!strcmp(argv[a], "--name") && a + 1 < argc) model_name = argv[++a];
         else if (!strcmp(argv[a], "--recipe") && a + 1 < argc) recipe_arg = argv[++a];
+        else if (!strcmp(argv[a], "--firmware") && a + 1 < argc) fw_arg = argv[++a];
         else if (!strcmp(argv[a], "--vocab") && a + 1 < argc) {
             int v = atoi(argv[++a]);
             if (v <= 0) { fprintf(stderr, "laplace mold: --vocab must be positive\n"); return 2; }
@@ -530,7 +639,7 @@ int cmd_mold(int argc, char **argv){
     }
 
     if (!out_path || !*out_path) {
-        fprintf(stderr, "usage: laplace mold [-d conninfo] [-o out.gguf] [--format gguf|safetensors] [--mode auto|causal|reranker|handle|qa|qa-handle] [--name model] [--recipe file_or_id] [--vocab N] [--dim D] [--layers L] [--heads H] [--kv-heads KV] [--ffn FF] [--f16] [--tie-embeddings] [--witness W ...] [out_path]\n");
+        fprintf(stderr, "usage: laplace mold [-d conninfo] [-o out.gguf] [--format gguf|safetensors] [--mode auto|causal|reranker|handle|qa|qa-handle] [--firmware file_or_name] [--name model] [--recipe file_or_id] [--vocab N] [--dim D] [--layers L] [--heads H] [--kv-heads KV] [--ffn FF] [--f16] [--tie-embeddings] [--witness W ...] [out_path]\n");
         return 2;
     }
 
@@ -630,7 +739,7 @@ int cmd_mold(int argc, char **argv){
     };
     LpEngineMoldResponse resp;
     memset(&resp, 0, sizeof resp);
-    int rc = lp_engine_mold_execute(pg, &req, &resp);
+    int rc = lp_engine_mold_execute_fw(pg, &req, fw_arg, &resp);
     if (rc != 0 && resp.error[0]) fprintf(stderr, "laplace mold: %s\n", resp.error);
 
     PQfinish(pg);

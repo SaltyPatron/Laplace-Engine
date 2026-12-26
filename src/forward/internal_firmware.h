@@ -85,6 +85,11 @@ int lp_internal_decode(const uint8_t *,size_t,InternalFirmware *,char *,size_t);
 int lp_internal_load(lp_text *,InternalFirmware *,char *,size_t);
 FrameProjection lp_internal_prepare(const InternalFirmware *,State *,const LpForwardRequest *);
 FrameProjection lp_program_apply(const InternalFirmware *,State *,const LpForwardRequest *);
+int lp_program_apply_eval_expr(const InternalFirmware *, State *, const LpForwardRequest *,
+                               const char *expr, char *result_out, size_t result_cap,
+                               double *conf_out, Ids *op_claims_out, const char **reason_out);
+FrameProjection lp_program_apply_from_field(const InternalFirmware *, State *,
+                                            const LpForwardRequest *, const Field *);
 void lp_internal_retrieve(const InternalFirmware *, State *, const LpForwardRequest *, Field *, Retrieval *);
 void lp_internal_expand(const InternalFirmware *, State *, const LpForwardRequest *, Field *, int, int);
 void lp_internal_plan(const InternalFirmware *, PlanState *, int pending, FILE *receipt_out);

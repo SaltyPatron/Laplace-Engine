@@ -380,7 +380,7 @@ int lp_mold_emit_tensor(lp_gguf_writer *gw, lp_st_writer *sw, const char *name,
 }
 
 void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, size_t NH, size_t NKV, size_t HD, size_t FF,
-                                   size_t eos_id, const double *Xd,
+                                   size_t eos_id, double fw_lambda, const double *Xd,
                                    const CompactPlane *planes, size_t n_planes,
                                    const size_t *head_planes, size_t ffn_plane,
                                    float *wq, float *wk, float *wv, float *wo,
@@ -409,18 +409,39 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
 
     size_t *plane_occ = calloc(n_planes ? n_planes : 1u, sizeof(size_t));
 
+    double mean_pw = 0.0;
+    for (size_t h = 0; h < NH; h++) {
+        size_t pi = head_planes ? (head_planes[h] % n_planes) : (h % n_planes);
+        double pw = planes[pi].plane_weight > 0.0 ? planes[pi].plane_weight : 1.0;
+        mean_pw += pw;
+    }
+    mean_pw = NH ? (mean_pw / (double)NH) : 1.0;
+    if (!(mean_pw > 0.0)) mean_pw = 1.0;
+
     for (size_t h = 0; h < NH; h++) {
         size_t pi = head_planes ? (head_planes[h] % n_planes) : (h % n_planes);
         size_t occ_idx = plane_occ[pi]++;
         const CompactPlane *pl = &planes[pi];
+        double pw_rel = (pl->plane_weight > 0.0 ? pl->plane_weight : 1.0) / mean_pw;
+        double head_gain = sqrt(pw_rel);
+        double qk_gain = sqrt(head_gain);
 
         lp_mold_sparse_apply_plane(pl, eos_id, Xd, MX, n, D);
         if (L > 0 && (pl->kind == LP_MOLD_PLANE_TRAJECTORY || pl->kind == LP_MOLD_PLANE_RELATION)) {
             size_t extra_steps = L < 3u ? L : 3u;
+            double acc_w = 1.0;
             for (size_t st = 0; st < extra_steps; st++) {
                 lp_mold_sparse_apply_plane(pl, eos_id, MX, MX_step, n, D);
-                double w_prev = (double)(st + 1u) / (double)(st + 2u);
-                double w_cur = 1.0 - w_prev;
+                double w_prev, w_cur;
+                if (fw_lambda > 0.0 && fw_lambda < 0.9) {
+                    double hop_gamma = pow(1.0 - fw_lambda, (double)(st + 1u));
+                    w_cur = hop_gamma / (acc_w + hop_gamma);
+                    w_prev = 1.0 - w_cur;
+                    acc_w += hop_gamma;
+                } else {
+                    w_prev = (double)(st + 1u) / (double)(st + 2u);
+                    w_cur = 1.0 - w_prev;
+                }
                 for (size_t i = 0; i < n * D; i++) MX[i] = w_prev * MX[i] + w_cur * MX_step[i];
             }
         }
@@ -447,14 +468,14 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
             size_t krow = kv * HD + j;
             size_t mode = (mode_base + j) % D;
             if (rcB == 0 && SB[mode] > 0.0) {
-                double sgn = sqrt(SB[mode] / sB_norm) * depth_gain;
+                double sgn = sqrt(SB[mode] / sB_norm) * depth_gain * qk_gain;
                 for (size_t c = 0; c < D; c++) {
                     wq[qrow * D + c] = (float)(sgn * UB[c * D + mode]);
                     wk_acc[krow * D + c] += sgn * VtB[mode * D + c] * inv_g;
                 }
             }
             if (rcT == 0 && ST[mode] > 0.0) {
-                double sgn = sqrt(ST[mode] / sT_norm) * 0.5 * depth_gain / sqrt((double)NH);
+                double sgn = sqrt(ST[mode] / sT_norm) * 0.5 * depth_gain * head_gain / sqrt((double)NH);
                 for (size_t c = 0; c < D; c++) {
                     wv_acc[krow * D + c] += sgn * UT[c * D + mode] * inv_g;
                     wo[c * qdim + qrow] = (float)(sgn * VtT[mode * D + c]);
@@ -468,6 +489,9 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
     }
 
     const CompactPlane *fpl = &planes[ffn_plane % n_planes];
+    double ffn_pw = sqrt((fpl->plane_weight > 0.0 ? fpl->plane_weight : 1.0) / mean_pw);
+    if (ffn_pw < 0.5) ffn_pw = 0.5;
+    if (ffn_pw > 2.0) ffn_pw = 2.0;
     lp_mold_sparse_apply_plane(fpl, eos_id, Xd, MX, n, D);
     cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans,
                 (MKL_INT)D, (MKL_INT)D, (MKL_INT)n,
@@ -486,7 +510,7 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
     if (rcFR == 0 && rcFB == 0) {
         double sFB_norm = SB[0] > 1.0 ? SB[0] : 1.0;
         double sFR_norm = ST[0] > 1.0 ? ST[0] : 1.0;
-        double ffn_norm = 0.5 * depth_gain / sqrt((double)(FF / D ? (FF / D) : 1u));
+        double ffn_norm = 0.5 * depth_gain * ffn_pw / sqrt((double)(FF / D ? (FF / D) : 1u));
         for (size_t z = 0; z < FF; z++) {
             size_t mode = z % D;
             size_t harmonic_band = z / D;

@@ -26,6 +26,7 @@ CompactPlane lp_mold_compact_plane_from_raw(LpMoldPlaneKind kind, const char *ta
     memset(&cp, 0, sizeof cp);
     cp.kind = kind;
     cp.tag = tag ? tag : "trajectory";
+    cp.plane_weight = 1.0;
     cp.row_abs = calloc(n_vocab, sizeof(double));
     cp.row_pos = calloc(n_vocab, sizeof(double));
     size_t max_col = (kind == LP_MOLD_PLANE_UNARY) ? (n_features ? n_features : 1u) : n_vocab;
@@ -101,12 +102,13 @@ void lp_mold_compute_fisher_bp(const LpMoldSpec *spec, char ***witnesses_out,
         for (size_t p = 0; p < spec->n_planes; p++) {
             const LpMoldPlane *pl = &spec->planes[p];
             if (!pl->n_edges || (!pl->witnesses && !pl->lineages)) continue;
+            double pw = (pl->plane_weight > 0.0) ? pl->plane_weight : 1.0;
             for (size_t i = 0; i < pl->n_edges; i++) {
                 const char *k = (pl->lineages && pl->lineages[i])
                     ? pl->lineages[i]
                     : ((pl->witnesses && pl->witnesses[i]) ? pl->witnesses[i] : NULL);
                 if (!k || !*k) continue;
-                double w = pl->weights ? fabs(pl->weights[i]) : 1.0;
+                double w = (pl->weights ? fabs(pl->weights[i]) : 1.0) * pw;
                 if (!isfinite(w) || !(w > 0.0)) continue;
                 bool fresh = false;
                 size_t *slot = lp_strmap_get(seen, k, strlen(k), &fresh);
@@ -766,26 +768,50 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
         }
     }
 
+    size_t *p_ord = malloc(sizeof(size_t) * (n_planes ? n_planes : 1u));
+    for (size_t p = 0; p < n_planes; p++) p_ord[p] = p;
+    for (size_t i = 0; i < n_planes; i++) {
+        size_t best = i;
+        double bw = (planes[p_ord[i]].plane_weight > 0.0) ? planes[p_ord[i]].plane_weight : 1.0;
+        for (size_t j = i + 1u; j < n_planes; j++) {
+            double jw = (planes[p_ord[j]].plane_weight > 0.0) ? planes[p_ord[j]].plane_weight : 1.0;
+            if (jw > bw + 1e-12 || (fabs(jw - bw) <= 1e-12 && p_ord[j] < p_ord[best])) {
+                best = j; bw = jw;
+            }
+        }
+        if (best != i) { size_t tmp = p_ord[i]; p_ord[i] = p_ord[best]; p_ord[best] = tmp; }
+    }
+
     size_t sym_planes = 0, asym_planes = 0;
+    double sym_w_sum = 0.0, asym_w_sum = 0.0;
     for (size_t p = 0; p < n_planes; p++) {
         if (planes[p].ne == 0) continue;
+        double pw = (planes[p].plane_weight > 0.0) ? planes[p].plane_weight : 1.0;
         if (planes[p].kind == LP_MOLD_PLANE_METRIC || planes[p].kind == LP_MOLD_PLANE_UNARY ||
-            planes[p].kind == LP_MOLD_PLANE_RELATION)
+            planes[p].kind == LP_MOLD_PLANE_RELATION) {
             sym_planes++;
-        if (planes[p].kind == LP_MOLD_PLANE_TRAJECTORY || planes[p].kind == LP_MOLD_PLANE_RELATION)
+            sym_w_sum += pw;
+        }
+        if (planes[p].kind == LP_MOLD_PLANE_TRAJECTORY || planes[p].kind == LP_MOLD_PLANE_RELATION) {
             asym_planes++;
+            asym_w_sum += pw;
+        }
     }
 
     if (filled < target_rank && sym_planes > 0) {
         size_t rem = target_rank - filled;
         size_t sym_total = asym_planes > 0 ? (rem + 1u) / 2u : rem;
-        size_t per_sym = (sym_total + sym_planes - 1u) / sym_planes;
-        if (per_sym < 1u) per_sym = 1u;
-        double *modes = malloc(sizeof(double) * per_sym * n);
-        for (size_t p = 0; p < n_planes && filled < target_rank && sym_total > 0; p++) {
+        double *modes = malloc(sizeof(double) * (sym_total ? sym_total : 1u) * n);
+        double rem_w = sym_w_sum;
+        for (size_t oi = 0; oi < n_planes && filled < target_rank && sym_total > 0; oi++) {
+            size_t p = p_ord[oi];
             if (planes[p].ne == 0 || planes[p].kind == LP_MOLD_PLANE_TRAJECTORY) continue;
-            size_t ask = per_sym < sym_total ? per_sym : sym_total;
+            double pw = (planes[p].plane_weight > 0.0) ? planes[p].plane_weight : 1.0;
+            size_t ask = (rem_w > 0.0) ? (size_t)ceil((double)sym_total * (pw / rem_w)) : 1u;
+            if (ask < 1u) ask = 1u;
+            if (ask > sym_total) ask = sym_total;
             if (ask > target_rank - filled) ask = target_rank - filled;
+            rem_w -= pw;
             size_t got = extract_symmetric_eigenmaps(&planes[p], n, anchors4d, ask, modes);
             for (size_t k = 0; k < got && filled < target_rank && sym_total > 0; k++) {
                 memcpy(vecs + filled * n, modes + k * n, sizeof(double) * n);
@@ -798,14 +824,18 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
 
     if (filled < target_rank && asym_planes > 0) {
         size_t rem = target_rank - filled;
-        size_t per_asym = (rem + asym_planes - 1u) / asym_planes;
-        if (per_asym < 2u) per_asym = 2u;
-        double *modes = malloc(sizeof(double) * per_asym * n);
-        for (size_t p = 0; p < n_planes && filled < target_rank; p++) {
+        double *modes = malloc(sizeof(double) * (rem ? rem : 1u) * n);
+        double rem_w = asym_w_sum;
+        for (size_t oi = 0; oi < n_planes && filled < target_rank; oi++) {
+            size_t p = p_ord[oi];
             if (planes[p].ne == 0) continue;
             if (planes[p].kind != LP_MOLD_PLANE_TRAJECTORY && planes[p].kind != LP_MOLD_PLANE_RELATION) continue;
-            size_t ask = target_rank - filled;
-            if (ask > per_asym) ask = per_asym;
+            double pw = (planes[p].plane_weight > 0.0) ? planes[p].plane_weight : 1.0;
+            size_t avail = target_rank - filled;
+            size_t ask = (rem_w > 0.0) ? (size_t)ceil((double)avail * (pw / rem_w)) : 2u;
+            if (ask < 2u) ask = 2u;
+            if (ask > avail) ask = avail;
+            rem_w -= pw;
             size_t got = extract_asymmetric_causal_modes(&planes[p], n, anchors4d, ask, modes);
             for (size_t k = 0; k < got && filled < target_rank; k++) {
                 memcpy(vecs + filled * n, modes + k * n, sizeof(double) * n);
@@ -814,6 +844,7 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
         }
         free(modes);
     }
+    free(p_ord);
 
     size_t fourier_cursor = 0;
     while (filled < target_rank) {

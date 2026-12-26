@@ -147,6 +147,121 @@ int test_live_ooda(void){
 
 
     test_cleanup_witnesses(pg, CLEAN_NAMES, 2);
+
+    /* Live turn-level decision witnessing + OODA pre-emission refutation + exact forget rollback */
+    {
+        static const char *const TURN_CLEAN[3] = { "test-ooda-user", "test-ooda-bot", "test-ooda-refuter" };
+        test_cleanup_witnesses(pg, TURN_CLEAN, 3);
+        tier0_open(NULL); table_init(); ctx_open(1);
+
+        lp_id w_france = text_ref(CTX[0], (const uint8_t *)"France", 6).id;
+        uint8_t has_fr = 0;
+        posting_stats_of(pg, &w_france, 1, NULL, &has_fr, NULL);
+        if (has_fr) {
+            char fw_err[256] = "";
+            Firmware pfw = { 0 };
+            assert(firmware_load_checked(NULL, FW_PULL, &pfw, fw_err, sizeof fw_err) == 0);
+            assert(pfw.ooda_rounds >= 1);
+            snprintf(pfw.self_name, sizeof pfw.self_name, "%s", "test-ooda-bot");
+
+            const char *q_prompt = "What is the capital of France?";
+            lp_envelope env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            env.max_wall_us = 10000000ull;
+
+            /* 1. Write-mode turn: witness turn + decision_id + disposition + firmware + derived_from */
+            LpForwardRequest req1 = {
+                .conninfo = conninfo, .pg = pg, .fw = &pfw,
+                .prompt_text = (const uint8_t *)q_prompt, .prompt_len = strlen(q_prompt),
+                .user = "test-ooda-user", .session = "test-ooda-sess", .responder = "test-ooda-bot",
+                .read_only = 0, .envelope = &env
+            };
+            LpForwardResult res1 = { 0 };
+            assert(lp_forward_execute(&req1, &res1) == 0);
+            assert(res1.text && strcmp(res1.text, "Paris") == 0);
+            assert(!lp_id_eq(&res1.decision_id, &(lp_id){{0}}));
+            assert(!lp_id_eq(&res1.turn_id, &(lp_id){{0}}));
+
+            /* Verify [turn, "decision", decision_hex] and [decision_hex, "derived from", ...] exist in PG18 */
+            char dec_hex[33];
+            lp_id_hex(&res1.decision_id, dec_hex);
+            lp_id dec_hex_id = text_ref(CTX[0], (const uint8_t *)dec_hex, 32).id;
+            lp_id r_dec = text_ref(CTX[0], (const uint8_t *)"decision", 8).id;
+            lp_id r_from = text_ref(CTX[0], (const uint8_t *)"derived from", 12).id;
+            int ndh = 0, nfh = 0;
+            Hold *dh = holds_relations_scoped(pg, &res1.turn_id, 1, &r_dec, NULL, 0, 0, &ndh);
+            Hold *fh = holds_relations_scoped(pg, &dec_hex_id, 1, &r_from, NULL, 0, 0, &nfh);
+            assert(ndh >= 1 && nfh >= 1);
+            holds_free(dh, ndh);
+            holds_free(fh, nfh);
+            printf("[PASS] Permanent decision & derivation witnessing verified in 4-table substrate (dec=%s, derived=%d)\n",
+                   dec_hex, nfh);
+            lp_forward_result_free(&res1);
+
+            /* 2. Witness negative refutation (score=0.0) on ["Paris", prompt] and verify OODA rejects "Paris" */
+            TABLE_EACH(x) x->keep = 0;
+            Ref wref = text_ref(CTX[0], (const uint8_t *)"test-ooda-refuter", 17);
+            Ref r_paris = text_ref(CTX[0], (const uint8_t *)"Paris", 5);
+            Ref r_prompt = text_ref(CTX[0], (const uint8_t *)q_prompt, strlen(q_prompt));
+            Ref np[2] = { r_paris, r_prompt }; np[0].said = np[1].said = 0;
+            Ref neg_cl = said_claim(compose(np, 2, ref_above(np, 2)));
+            neg_cl.outcome = (uint8_t)lp_outcome_of(0.0, &neg_cl.spare);
+            Ref tr[2] = { said_metadata(wref), neg_cl };
+            Ref trunk = compose(tr, 2, ref_above(tr, 2));
+            File rf; memset(&rf, 0, sizeof rf);
+            rf.path = "ooda-refute"; rf.witness = wref; rf.lineage = wref; rf.has_lineage = 1;
+            rf.trust = 0.90; rf.trunk = trunk; rf.file = trunk; rf.has_file = 1;
+            Event nev = { .claim = neg_cl.id, .witnessed = neg_cl.id, .score = 0.0f,
+                          .enter_rating = 1500.0f, .position = 1, .kind = EV_CLAIM };
+            ev_push(&rf.ev, &nev);
+            Fold *fold = fold_new(); fold_events(fold, &rf, 1);
+            LoadWitness lw = { .id = trunk.id, .lineage = wref.id, .trust = 0.90, .has_lineage = 1 };
+            LoadStats ls = { 0 };
+            assert(lp_stage_publish_fast(pg, fold, &lw, 1, &rf, 1, &ls) == 0);
+            fold_free(fold); free(rf.ev.e);
+            TABLE_EACH(x) x->keep = 0;
+
+            const char *rcp_path = "laplace_ooda_reject_rcp_tmp.ndjson";
+            FILE *rcp = fopen(rcp_path, "wb+");
+            assert(rcp != NULL);
+            LpForwardRequest req2 = {
+                .conninfo = conninfo, .pg = pg, .fw = &pfw,
+                .prompt_text = (const uint8_t *)q_prompt, .prompt_len = strlen(q_prompt),
+                .user = "test-ooda-user", .session = "test-ooda-sess-2", .responder = "test-ooda-bot",
+                .read_only = 1, .receipt_out = rcp, .envelope = &env
+            };
+            LpForwardResult res2 = { 0 };
+            assert(lp_forward_execute(&req2, &res2) == 0);
+            assert(!res2.text || strcmp(res2.text, "Paris") != 0);
+            fflush(rcp);
+            fseek(rcp, 0, SEEK_END);
+            long rlen = ftell(rcp);
+            rewind(rcp);
+            char *rbuf = calloc((size_t)(rlen > 0 ? rlen : 1) + 1, 1);
+            if (rlen > 0) (void)fread(rbuf, 1, (size_t)rlen, rcp);
+            fclose(rcp); remove(rcp_path);
+            assert(strstr(rbuf, "\"event\":\"ooda_reject\"") != NULL);
+            printf("[PASS] Turn-level OODA pre-emission refutation verified (rejected Paris -> \"%s\", disp=\"%s\")\n",
+                   res2.text ? res2.text : "", res2.disposition);
+            free(rbuf);
+            lp_forward_result_free(&res2);
+
+            /* 3. Exact rollback via forget -> verify Paris recovers immediately */
+            test_cleanup_witnesses(pg, TURN_CLEAN, 3);
+            LpForwardRequest req3 = {
+                .conninfo = conninfo, .pg = pg, .fw = &pfw,
+                .prompt_text = (const uint8_t *)q_prompt, .prompt_len = strlen(q_prompt),
+                .user = "test-ooda-user", .session = "test-ooda-sess-3", .responder = "test-ooda-bot",
+                .read_only = 1, .envelope = &env
+            };
+            LpForwardResult res3 = { 0 };
+            assert(lp_forward_execute(&req3, &res3) == 0);
+            assert(res3.text && strcmp(res3.text, "Paris") == 0);
+            printf("[PASS] Exact forget rollback restored unrefuted answer (\"Paris\")\n");
+            lp_forward_result_free(&res3);
+        }
+        test_cleanup_witnesses(pg, TURN_CLEAN, 3);
+    }
+
     PQfinish(pg);
     return 0;
 }

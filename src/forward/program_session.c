@@ -83,6 +83,136 @@ int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref han
     return 0;
 }
 
+/* Witness a turn's decision identity, active firmware hash, disposition,
+ * supporting derivation claims ("derived from"), and any OODA-rejected
+ * candidates permanently into the 4-table substrate under InternalMonologue
+ * trust (0.10), scoped to responder lineage so `laplace forget` cleanly rolls
+ * back every entity and attestation with zero residual rows. */
+int lp_program_decision_witness(PGconn *pg, const char *conninfo, Ref by, Ref handle, Ref pr, int has_resp, Ref resp,
+                                const lp_id *decision_id, const lp_id *fw_image_id, const char *disposition,
+                                const lp_id *claims, size_t nclaims,
+                                const lp_id *rejected, const char *const *rejected_text, size_t nrejected,
+                                int ordinal, LoadStats *ls){
+    if (!decision_id || !disposition || (!pg && (!conninfo || !*conninfo))) return 0;
+    const lp_trust_class *mc = lp_trust_class_named("InternalMonologue");
+    double trust = mc ? mc->prior : 0.10;
+
+    Ref turn_ref = pr;
+    if (has_resp) {
+        Ref tp[2] = { pr, resp }; tp[0].said = tp[1].said = 0;
+        turn_ref = compose(tp, 2, ref_above(tp, 2));
+    }
+    turn_ref.said = turn_ref.outcome = turn_ref.position = turn_ref.spare = 0;
+
+    char dec_hex[33], fw_hex[33];
+    lp_id_hex(decision_id, dec_hex);
+    lp_id_hex(fw_image_id ? fw_image_id : &(lp_id){{0}}, fw_hex);
+    Ref dec_ref = text_ref(CTX[0], (const uint8_t *)dec_hex, 32);
+    Ref fw_ref = text_ref(CTX[0], (const uint8_t *)fw_hex, 32);
+    Ref disp_ref = text_ref(CTX[0], (const uint8_t *)disposition, strlen(disposition));
+    Ref r_dec = text_ref(CTX[0], (const uint8_t *)"decision", 8);
+    Ref r_disp = text_ref(CTX[0], (const uint8_t *)"disposition", 11);
+    Ref r_fw = text_ref(CTX[0], (const uint8_t *)"firmware", 8);
+    Ref r_from = text_ref(CTX[0], (const uint8_t *)"derived from", 12);
+    Ref r_rej = text_ref(CTX[0], (const uint8_t *)"rejected", 8);
+
+    File f; memset(&f, 0, sizeof f);
+    f.path = "turn-decision"; f.witness = by; f.lineage = by; f.has_lineage = 1;
+    f.trust = trust;
+
+    lp_vec(Ref) body_refs = {0};
+    /* 1. [turn, "decision", dec_hex], [turn, "disposition", disp], [turn, "firmware", fw_hex] */
+    {
+        Ref c1p[3] = { turn_ref, r_dec, dec_ref };
+        Ref c1 = said_claim(compose(c1p, 3, ref_above(c1p, 3)));
+        c1.outcome = (uint8_t)lp_outcome_of(1.0, &c1.spare); c1.position = (uint32_t)ordinal;
+        lp_push(&body_refs, c1);
+        Event ev = { .claim = c1.id, .witnessed = c1.id, .score = 1.0f, .enter_rating = 1500.0f,
+                     .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+        ev_push(&f.ev, &ev);
+    }
+    {
+        Ref c2p[3] = { turn_ref, r_disp, disp_ref };
+        Ref c2 = said_claim(compose(c2p, 3, ref_above(c2p, 3)));
+        c2.outcome = (uint8_t)lp_outcome_of(1.0, &c2.spare); c2.position = (uint32_t)ordinal;
+        lp_push(&body_refs, c2);
+        Event ev = { .claim = c2.id, .witnessed = c2.id, .score = 1.0f, .enter_rating = 1500.0f,
+                     .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+        ev_push(&f.ev, &ev);
+    }
+    {
+        Ref c3p[3] = { turn_ref, r_fw, fw_ref };
+        Ref c3 = said_claim(compose(c3p, 3, ref_above(c3p, 3)));
+        c3.outcome = (uint8_t)lp_outcome_of(1.0, &c3.spare); c3.position = (uint32_t)ordinal;
+        lp_push(&body_refs, c3);
+        Event ev = { .claim = c3.id, .witnessed = c3.id, .score = 1.0f, .enter_rating = 1500.0f,
+                     .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+        ev_push(&f.ev, &ev);
+    }
+    /* 2. [dec_hex, "derived from", claim_hex] for each unique supporting substrate claim */
+    lp_idmap *seen = lp_idmap_new();
+    size_t added_claims = 0;
+    for (size_t i = 0; i < nclaims && added_claims < 32u; i++) {
+        if (lp_id_eq(&claims[i], &(lp_id){{0}})) continue;
+        bool fresh = false;
+        lp_idmap_put(seen, &claims[i], &fresh);
+        if (!fresh) continue;
+        char ch[33]; lp_id_hex(&claims[i], ch);
+        Ref cr = text_ref(CTX[0], (const uint8_t *)ch, 32);
+        Ref cp[3] = { dec_ref, r_from, cr };
+        Ref cl = said_claim(compose(cp, 3, ref_above(cp, 3)));
+        cl.outcome = (uint8_t)lp_outcome_of(1.0, &cl.spare); cl.position = (uint32_t)ordinal;
+        lp_push(&body_refs, cl);
+        Event ev = { .claim = cl.id, .witnessed = cl.id, .score = 1.0f, .enter_rating = 1500.0f,
+                     .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+        ev_push(&f.ev, &ev);
+        added_claims++;
+    }
+    lp_idmap_free(seen);
+
+    /* 3. OODA-rejected candidates: [turn, "rejected", rej_hex] + negative [rej_ref, pr] (score 0.0) */
+    for (size_t i = 0; i < nrejected && i < 16u; i++) {
+        if (lp_id_eq(&rejected[i], &(lp_id){{0}})) continue;
+        char rh[33]; lp_id_hex(&rejected[i], rh);
+        Ref rhr = text_ref(CTX[0], (const uint8_t *)rh, 32);
+        Ref rp[3] = { turn_ref, r_rej, rhr };
+        Ref rc = said_claim(compose(rp, 3, ref_above(rp, 3)));
+        rc.outcome = (uint8_t)lp_outcome_of(1.0, &rc.spare); rc.position = (uint32_t)ordinal;
+        lp_push(&body_refs, rc);
+        Event ev = { .claim = rc.id, .witnessed = rc.id, .score = 1.0f, .enter_rating = 1500.0f,
+                     .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+        ev_push(&f.ev, &ev);
+        if (rejected_text && rejected_text[i] && *rejected_text[i]) {
+            Ref rr = text_ref(CTX[0], (const uint8_t *)rejected_text[i], strlen(rejected_text[i]));
+            if (lp_id_eq(&rr.id, &rejected[i])) {
+                Ref np[2] = { rr, pr }; np[0].said = np[1].said = 0;
+                Ref nc = said_claim(compose(np, 2, ref_above(np, 2)));
+                nc.outcome = (uint8_t)lp_outcome_of(0.0, &nc.spare); nc.position = (uint32_t)ordinal;
+                lp_push(&body_refs, nc);
+                Event nev = { .claim = nc.id, .witnessed = nc.id, .score = 0.0f, .enter_rating = 1500.0f,
+                              .position = (uint32_t)ordinal, .kind = EV_CLAIM };
+                ev_push(&f.ev, &nev);
+            }
+        }
+    }
+
+    Ref body = body_refs.n == 1 ? body_refs.v[0]
+             : compose(body_refs.v, (uint32_t)body_refs.n, ref_above(body_refs.v, body_refs.n));
+    lp_vec_free(&body_refs);
+    Ref hclean = handle; hclean.said = LP_SAID_TUPLE;
+    Ref tr[3] = { said_metadata(by), hclean, body };
+    Ref trunk = compose(tr, 3, ref_above(tr, 3));
+    f.trunk = trunk; f.file = trunk; f.has_file = 1;
+
+    Fold *fold = fold_new(); fold_events(fold, &f, 1);
+    LoadWitness lw = { .id = trunk.id, .lineage = by.id, .trust = trust, .has_lineage = 1 };
+    int rc_ = (pg && lp_stage_publish_fast(pg, fold, &lw, 1, &f, 1, ls) == 0) ? 0
+        : (load(conninfo, 1, &f, 1, ls) || load_register(conninfo, 1, &lw, 1, &f, 1) || merge(conninfo, 1, ls));
+    fold_free(fold);
+    free(f.ev.e);
+    return rc_ ? 1 : 0;
+}
+
 static void receipt_id(FILE *R, const char *key, const lp_id *id){ char h[33]; lp_id_hex(id, h); fprintf(R, ",\"%s\":\"%s\"", key, h); }
 static void receipt_end(FILE *R){ fputs("}\n", R); fflush(R); }
 

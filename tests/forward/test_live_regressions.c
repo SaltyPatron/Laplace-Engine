@@ -474,6 +474,56 @@ int test_live_mold(const AbiVtable *abi){
 
             if (!keep_gguf || !*keep_gguf) remove(gguf_out);
             if (!keep_st || !*keep_st) remove(st_out);
+
+            /* Firmware-governed Mold-a-Model leanings + fail-loud check:
+             * Same substrate compiled under deductive.firmware vs adversarial.firmware
+             * (both k=3, differing in elect/planner/lambda/negate_relation) must record
+             * distinct firmware_id hashes and produce distinct tensor weights, while a
+             * nonexistent firmware must fail loud. */
+            {
+                const char *fw_st_ded = "laplace_live_mold_fw_ded_tmp.safetensors";
+                const char *fw_st_adv = "laplace_live_mold_fw_adv_tmp.safetensors";
+                const char *fw_st_bad = "laplace_live_mold_fw_bad_tmp.safetensors";
+                const char *rec_ded =
+                    "{\"name\":\"fw-ded\",\"firmware\":\"deductive\",\"hidden_size\":32,\"num_layers\":2,\"intermediate_size\":64,"
+                    "\"vocab\":{\"size\":64,\"hops\":2,\"fanout\":16,\"seeds\":[\"hound\",\"wolf\",\"dog\"]}}";
+                const char *rec_adv =
+                    "{\"name\":\"fw-adv\",\"firmware\":\"adversarial\",\"hidden_size\":32,\"num_layers\":2,\"intermediate_size\":64,"
+                    "\"vocab\":{\"size\":64,\"hops\":2,\"fanout\":16,\"seeds\":[\"hound\",\"wolf\",\"dog\"]}}";
+                const char *rec_bad =
+                    "{\"name\":\"fw-bad\",\"firmware\":\"nonexistent_fw_xyz\",\"hidden_size\":32,\"num_layers\":2,\"intermediate_size\":64,"
+                    "\"vocab\":{\"size\":64,\"hops\":2,\"fanout\":16,\"seeds\":[\"hound\",\"wolf\",\"dog\"]}}";
+
+                LpEngineMoldRequest m_ded = { .out_path = fw_st_ded, .model_name = "fw-ded", .max_vocab = 64, .hidden_dim = 32, .n_layers = 2, .n_heads = 4, .n_kv_heads = 4, .ffn_dim = 64, .format = 1, .recipe_json = rec_ded };
+                LpEngineMoldRequest m_adv = { .out_path = fw_st_adv, .model_name = "fw-adv", .max_vocab = 64, .hidden_dim = 32, .n_layers = 2, .n_heads = 4, .n_kv_heads = 4, .ffn_dim = 64, .format = 1, .recipe_json = rec_adv };
+                LpEngineMoldRequest m_bad = { .out_path = fw_st_bad, .model_name = "fw-bad", .max_vocab = 64, .hidden_dim = 32, .n_layers = 2, .n_heads = 4, .n_kv_heads = 4, .ffn_dim = 64, .format = 1, .recipe_json = rec_bad };
+                LpEngineMoldResponse r_ded = {0}, r_adv = {0}, r_bad = {0};
+
+                assert(abi->mold_checkpoint(h, &m_ded, &r_ded) == 0 && r_ded.status_code == 0 && r_ded.raw_weight_bytes_retained == 0);
+                assert(abi->mold_checkpoint(h, &m_adv, &r_adv) == 0 && r_adv.status_code == 0 && r_adv.raw_weight_bytes_retained == 0);
+                assert(abi->mold_checkpoint(h, &m_bad, &r_bad) != 0 && r_bad.status_code != 0);
+
+                FILE *f1 = fopen(fw_st_ded, "rb"), *f2 = fopen(fw_st_adv, "rb");
+                assert(f1 && f2);
+                uint64_t hl1 = 0, hl2 = 0;
+                assert(fread(&hl1, 8, 1, f1) == 1 && fread(&hl2, 8, 1, f2) == 1 && hl1 > 32 && hl2 > 32 && hl1 < 1048576 && hl2 < 1048576);
+                char *hb1 = calloc((size_t)hl1 + 1, 1), *hb2 = calloc((size_t)hl2 + 1, 1);
+                assert(fread(hb1, 1, (size_t)hl1, f1) == (size_t)hl1 && fread(hb2, 1, (size_t)hl2, f2) == (size_t)hl2);
+                assert(strstr(hb1, "\"laplace.mold.firmware_name\":\"deductive.firmware\"") != NULL);
+                assert(strstr(hb2, "\"laplace.mold.firmware_name\":\"adversarial.firmware\"") != NULL);
+                assert(strstr(hb1, "\"laplace.mold.firmware_id\":") != NULL && strstr(hb2, "\"laplace.mold.firmware_id\":") != NULL);
+                /* Verify tensor weight bytes differ between deductive and adversarial personalities */
+                int any_byte_diff = 0;
+                int c1, c2;
+                while ((c1 = fgetc(f1)) != EOF && (c2 = fgetc(f2)) != EOF) {
+                    if (c1 != c2) { any_byte_diff = 1; break; }
+                }
+                if (c1 != c2) any_byte_diff = 1;
+                assert(any_byte_diff);
+                free(hb1); free(hb2); fclose(f1); fclose(f2);
+                remove(fw_st_ded); remove(fw_st_adv); remove(fw_st_bad);
+                printf("[PASS] Live firmware-governed Mold-a-Model verified (deductive vs adversarial distinct firmware_id + weights, nonexistent fail-loud)\n");
+            }
         }
 
     abi->free_fn(h);

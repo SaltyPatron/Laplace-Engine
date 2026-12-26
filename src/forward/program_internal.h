@@ -226,6 +226,8 @@ typedef struct {
     lp_vec(lp_idmap *) context_maps;
     lp_idmap **ctx; int *ctx_n, *ctx_hub; lp_idmap *ctx_all; int ctx_total;
     lp_idmap *heads, *ctx_obs, *internal_heads, *pred_bridge;
+    Ids ooda_rejected;
+    char **ooda_rejected_text; size_t ooda_rejected_text_n;
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
     lp_id *lang_witnesses; int nlang_witnesses;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
@@ -1011,6 +1013,11 @@ Ref lp_program_session_handle(const char *user, const char *session, Ref *who);
 Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *handle, int *nturn, int *ordinal);
 int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id);
 int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref handle, Ref pr, int ordinal, LoadStats *ls, lp_id *turn_id);
+int lp_program_decision_witness(PGconn *pg, const char *conninfo, Ref by, Ref handle, Ref pr, int has_resp, Ref resp,
+                                const lp_id *decision_id, const lp_id *fw_image_id, const char *disposition,
+                                const lp_id *claims, size_t nclaims,
+                                const lp_id *rejected, const char *const *rejected_text, size_t nrejected,
+                                int ordinal, LoadStats *ls);
 struct Retrieval;
 void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st, const struct Retrieval *batch);
 void lp_program_receipt_obligations(FILE *, int, const State *, const Bits *, const Bits *,

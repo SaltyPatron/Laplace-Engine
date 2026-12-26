@@ -24,6 +24,7 @@ typedef struct {
 
 void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_claims,
                                        const lp_id *wscope, int nwscope, int scoped,
+                                       const Firmware *fw, int has_fw,
                                        EdgeBuf *ebufs, size_t n_planes){
     size_t n_tc = lp_idmap_count(touched_claims);
     if (n_tc == 0) return;
@@ -86,6 +87,7 @@ void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_clai
                 }
                 lp_id dep_root = att[r].trunk;
                 WitMeta *wm = lp_idmap_lookup(wmeta_map, &att[r].trunk);
+                if (lp_mold_is_refused_witness(fw, has_fw, &att[r].trunk, wm ? wm->wit_hex : NULL)) continue;
                 if (wm && wm->lineage_str && strlen(wm->lineage_str) == 32u)
                     (void)lp_id_unhex(wm->lineage_str, &dep_root);
                 lp_series_entry se;
@@ -162,12 +164,19 @@ void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_clai
     }
 
     static const lp_id zero_id = { { 0 } };
+    int has_refused_wit = (has_fw && fw && fw->nrefuse_witness > 0);
     for (size_t p = 0; p < n_planes; p++) {
         size_t orig_n = ebufs[p].n;
         for (size_t e = 0; e < orig_n; e++) {
             if (ebufs[p].witnesses[e] || lp_id_eq(&ebufs[p].claim_ids[e], &zero_id)) continue;
             ClaimSpan *sp = lp_idmap_lookup(c2span, &ebufs[p].claim_ids[e]);
-            if (!sp || sp->count == 0) continue;
+            if (!sp || sp->count == 0) {
+                /* If firmware refused witnesses and every witness for this claim
+                 * was excluded, drop its weight so it never enters exported tensors. */
+                if (has_refused_wit && lp_idmap_find(touched_claims, &ebufs[p].claim_ids[e]) >= 0)
+                    ebufs[p].weights[e] = 0.0;
+                continue;
+            }
             double base_w = ebufs[p].weights[e];
             lp_id cid = ebufs[p].claim_ids[e];
             int r0 = ebufs[p].rows[e], c0 = ebufs[p].cols[e];

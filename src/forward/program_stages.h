@@ -84,6 +84,7 @@ struct WitnessState {
     LpForwardResult *out;
     const char *conninfo, *responder, *disposition;
     Ref who, handle, pr, resp;
+    lp_id decision_id;
     int ordinal;
     const char *out_buf;
     size_t outn;

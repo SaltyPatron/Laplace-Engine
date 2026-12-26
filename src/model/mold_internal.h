@@ -36,6 +36,7 @@ typedef struct {
     double         *row_pos;
     double         *col_abs;
     size_t          n_features;
+    double          plane_weight;
 } CompactPlane;
 
 typedef struct {
@@ -70,6 +71,7 @@ typedef struct {
     double   lm_head_max_outside_prob;
     int      has_explicit_layers;
     int      mode; /* LP_MOLD_MODE_* */
+    char     firmware_path[512];
 } RecipeSchedule;
 
 typedef struct {
@@ -118,13 +120,20 @@ size_t lp_mold_resolve_relation_predicates(lp_text *tx, const char *subtype, lp_
 int    lp_mold_is_valid_vocab_entity(const lp_tier0_record *t0, const lp_highway *hw, const lp_id *id);
 int    lp_mold_is_separator_entity(const lp_tier0_record *t0, const lp_id *id);
 int    lp_mold_is_refused_predicate(const Firmware *fw, int has_fw, const lp_id *pred);
+int    lp_mold_predicate_allowed(const Firmware *fw, int has_fw, const lp_id *pred);
+int    lp_mold_is_negate_relation(const Firmware *fw, int has_fw, const lp_id *pred);
+double lp_mold_firmware_strand_weight(const Firmware *fw, int has_fw, const lp_id *tuple, size_t n);
+double lp_mold_firmware_plane_weight(const Firmware *fw, int has_fw, const PlaneDef *pd);
+int    lp_mold_is_refused_witness(const Firmware *fw, int has_fw, const lp_id *wit_id, const char *wit_name);
 double lp_mold_signed_claim_conductance(const lp_rating *r, double fw_k, int force_inhibitory);
+int    lp_mold_resolve_firmware_path(const char *arg, char *out, size_t cap);
 void   lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0_record *t0,
                                   const char *const *tokens, const double *coords4d,
                                   size_t seeded_count, size_t nv);
 int    lp_mold_cmp_def_cand(const void *a, const void *b);
 
 /* mold_query.c */
+int    lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const char *firmware_override, LpEngineMoldResponse *out);
 int    lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineMoldResponse *out);
 
 /* mold_qa.c */

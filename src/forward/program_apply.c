@@ -288,6 +288,267 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
     return ok && p->count >= 2 && p->nodes[p->result].notation != NULL;
 }
 
+int lp_program_apply_eval_expr(const InternalFirmware *image, State *st, const LpForwardRequest *req,
+                               const char *expr, char *result_out, size_t result_cap,
+                               double *conf_out, Ids *op_claims_out, const char **reason_out){
+    if (reason_out) *reason_out = NULL;
+    if (conf_out) *conf_out = 0.0;
+    if (!image || !st || !req || !expr || !*expr || !result_out || result_cap < 2) return 0;
+    MathProgram *p = lp_alloc(sizeof *p);
+    int parsed = math_compile_expression(p, expr);
+    if (!parsed || p->count < 2 || !p->nodes[p->result].notation) {
+        lp_free(p);
+        return 0;
+    }
+    int ok = 0;
+    const char *reason = NULL;
+    lp_id spelling, definition;
+    char err[512];
+    lp_idmap *claims = lp_idmap_new();
+    const char *not_rel = st->fw->operation_notation[0] ? st->fw->operation_notation : image->notation;
+    const char *def_rel = st->fw->operation_definition[0] ? st->fw->operation_definition : image->definition;
+    if (!not_rel[0] || !def_rel[0] ||
+        firmware_relation_id(st->c, st->fw->path, not_rel, &spelling, err, sizeof err) ||
+        firmware_relation_id(st->c, st->fw->path, def_rel, &definition, err, sizeof err)) {
+        reason = "abstained: operation binding unavailable in loaded recipes";
+        if (st->trace_out) fputs(err, st->trace_out);
+        goto done;
+    }
+    for (int i = 0; i < p->count; i++) {
+        const MathNode *node = p->nodes + i;
+        if (!node->notation) continue;
+        MathBinding b = math_binding(st->c, node, spelling, definition);
+        lp_id a[] = { b.symbol, spelling, b.token }, d[] = { b.symbol, definition, b.label };
+        if (!head_read(st->fw, a, 3) || !head_read(st->fw, d, 3)) {
+            reason = "abstained: operation outside permitted evidence"; goto done;
+        }
+        lp_idmap_put(claims, &b.spelling, NULL);
+        lp_idmap_put(claims, &b.name, NULL);
+        if (req->receipt_out) {
+            char op[33], token[33], name[33];
+            lp_id_hex(&b.symbol, op); lp_id_hex(&b.spelling, token); lp_id_hex(&b.name, name);
+            fprintf(req->receipt_out, "{\"event\":\"operation\",\"ordinal\":%d,\"symbol\":\"%s\",\"spelling\":\"%s\",\"definition\":\"%s\",\"a\":%d,\"b\":%d}\n",
+                i, op, token, name, node->a, node->b);
+        }
+    }
+    size_t count = lp_idmap_count(claims);
+    const lp_id *ids = lp_idmap_keys(claims);
+    double confidence = 1.0;
+    for (size_t start = 0; start < count;) {
+        size_t len = count - start;
+        if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+        if (!require_probes(st, 1)) { reason = "truncated: operation evidence incomplete"; goto done; }
+        lp_rating *ratings = lp_alloc(len * sizeof *ratings);
+        uint8_t *has = lp_alloc(len);
+        standings_of_ids(st->pg, ids + start, (int)len, st->witness_scope, st->nwitness_scope, st->witness_scoped, ratings, NULL, has);
+        st->trips++; st->work.db_probes++;
+        for (size_t j = 0; j < len; j++) {
+            if (has[j]) st->work.rows_scanned++;
+            if (!has[j] || !(ratings[j].rating > LP_GLICKO_RATING))
+                reason = "abstained: operation lacks affirmative testimony in scope";
+            else confidence = lp_cond_series(confidence, lp_confidence(ratings + j, st->fw->k));
+        }
+        lp_free(ratings); lp_free(has);
+        if (reason) goto done;
+        start += len;
+    }
+    char result[MATH_RESULT] = {0};
+    if (!(confidence > 0) || !math_run(p, 0, NULL, result)) {
+        reason = "abstained: exact operation has no supported result";
+        if (req->receipt_out && p->error) {
+            fputs("{\"event\":\"operation_error\",\"reason\":", req->receipt_out);
+            lp_fput_json(req->receipt_out, p->error); fputs("}\n", req->receipt_out);
+        }
+        goto done;
+    }
+    if (strlen(result) + 1 > result_cap) {
+        reason = "abstained: computed value exceeds result buffer";
+        goto done;
+    }
+    strcpy(result_out, result);
+    if (conf_out) *conf_out = confidence;
+    if (op_claims_out) for (size_t j = 0; j < count; j++) lp_push(op_claims_out, ids[j]);
+    ok = 1;
+done:
+    if (reason_out) *reason_out = reason;
+    lp_idmap_free(claims);
+    lp_free(p);
+    return ok;
+}
+
+static int parse_clean_numeric_value(const char *s, char *num_out, size_t ncap, char *unit_out, size_t ucap){
+    if (!s || !*s || !num_out || ncap < 4) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = 0;
+    int digits = 0, dots = 0;
+    if (*s == '-' || *s == '+') { num_out[n++] = *s++; }
+    while (*s && n + 1 < ncap) {
+        if (*s >= '0' && *s <= '9') { num_out[n++] = *s++; digits++; }
+        else if (*s == ',' && digits > 0 && s[1] >= '0' && s[1] <= '9') { s++; }
+        else if (*s == '.' && !dots) { num_out[n++] = *s++; dots = 1; }
+        else break;
+    }
+    if (!digits) return 0;
+    num_out[n] = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (unit_out && ucap > 0) {
+        size_t u = 0;
+        while (*s && *s != ' ' && *s != '\t' && *s != '\r' && *s != '\n' && u + 1 < ucap)
+            unit_out[u++] = *s++;
+        unit_out[u] = 0;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s != 0) return 0; /* Reject prose sentences that merely start with a digit */
+    }
+    return 1;
+}
+
+/* Post-retrieval APPLY over grounded substrate numeric properties:
+ * Fires ONLY after COUPLE/EXPAND when a prompt contains two coordinated choice
+ * anchors (A, B), an attested comparative adjective ([w, [Degree, Cmp]] in UD),
+ * and both anchors resolve attested numeric claims on the exact same prompt-matched
+ * relation and matching unit. Evaluates (val_A - val_B) via witnessed APPLY
+ * arithmetic (@latex-math-notation / @openmath-symbols) and returns the winning
+ * anchor with full provenance over both retrieved claims and the APPLY operator. */
+FrameProjection lp_program_apply_from_field(const InternalFirmware *image, State *st,
+                                            const LpForwardRequest *req, const Field *fd){
+    FrameProjection out = { .ordinal = -1 };
+    if (!image || !st || !req || !fd || !st->pg || !st->rd || envelope_hit(st)) return out;
+    const lp_highway *hw = lp_highway_map(NULL);
+    if (!hw || fd->n < 2) return out;
+
+    /* Require >= 2 open coordinated anchors (e.g. "A or B"). */
+    double mean_r = lp_mean_composed_role(st);
+    int ancs[8], nanc = 0;
+    for (int i = 0; i < st->nocc && nanc < 8; i++) {
+        if (st->composed[i] && bit_test(&st->open, i) && lp_is_anchor_occ(st, i, mean_r))
+            ancs[nanc++] = i;
+    }
+    if (nanc < 2) return out;
+    int a_occ = -1, b_occ = -1;
+    for (int i = 0; i < nanc && a_occ < 0; i++) {
+        for (int j = i + 1; j < nanc && a_occ < 0; j++) {
+            if (lp_program_prompt_anchors_coordinated(st, hw, ancs[i], ancs[j])) {
+                a_occ = ancs[i]; b_occ = ancs[j];
+            }
+        }
+    }
+    if (a_occ < 0 || b_occ < 0) return out;
+
+    /* Check if prompt carries an attested UD comparative [word, [Degree, Cmp]]. */
+    lp_id cwords[32]; int cocc[32]; int ncw = 0;
+    for (int i = 0; i < st->nocc && ncw < 32; i++) {
+        if (!st->composed[i] || i == a_occ || i == b_occ) continue;
+        cwords[ncw] = st->has_occ_lower[i] ? st->occ_lower[i] : st->occ[i];
+        cocc[ncw++] = i;
+    }
+    if (!ncw || !require_probes(st, 1)) return out;
+    lp_id deg = lp_text_decompose(st->c, (const uint8_t *)"Degree", 6, NULL, NULL).id;
+    lp_id cmp = lp_text_decompose(st->c, (const uint8_t *)"Cmp", 3, NULL, NULL).id;
+    lp_id feat_pair[2] = { deg, cmp }, feat;
+    lp_id_compose(feat_pair, 2, &feat);
+    lp_id ctests[32];
+    for (int i = 0; i < ncw; i++) {
+        lp_id p2[2] = { cwords[i], feat };
+        lp_id_compose(p2, 2, &ctests[i]);
+    }
+    lp_rating cr[32]; uint8_t chas[32] = {0};
+    const lp_id *rscope = NULL; int nrscope = 0, is_rscoped = 0;
+    lp_morph_scope(st, &rscope, &nrscope, &is_rscoped);
+    standings_of_ids(st->pg, ctests, ncw, rscope, nrscope, is_rscoped, cr, NULL, chas);
+    st->trips++; st->work.db_probes++;
+    int cmp_occ = -1;
+    for (int i = 0; i < ncw && cmp_occ < 0; i++) {
+        if (chas[i] && cr[i].rating > LP_GLICKO_RATING) cmp_occ = cocc[i];
+    }
+    if (cmp_occ < 0) return out;
+
+    /* Scan field for direct-evidence value cells on a shared prompt-matched relation
+     * for anchor A and anchor B separately. */
+    typedef struct { const Cell *c; char num[64]; char unit[32]; } NumVal;
+    NumVal best_a = {0}, best_b = {0};
+    lp_id matched_rel = {{0}};
+    double best_pair_conf = 0.0;
+    for (int i = 0; i < fd->n; i++) {
+        const Cell *ca = &fd->c[i];
+        if (!ca->has_r || ca->lateral_hop || lp_id_eq(&ca->rel, &(lp_id){{0}})) continue;
+        if (!bit_test(&ca->direct_support, a_occ) || bit_test(&ca->direct_support, b_occ)) continue;
+        if (!ca->evidence_predicate) continue;
+        for (int j = 0; j < fd->n; j++) {
+            const Cell *cb = &fd->c[j];
+            if (j == i || !cb->has_r || cb->lateral_hop || !lp_id_eq(&cb->rel, &ca->rel)) continue;
+            if (!bit_test(&cb->direct_support, b_occ) || bit_test(&cb->direct_support, a_occ)) continue;
+            if (!cb->evidence_predicate) continue;
+            double pc = lp_cond_series(ca->evidence_conf, cb->evidence_conf);
+            if (!(pc > best_pair_conf)) continue;
+            char *ta = reader_text(st->rd, &ca->id, 64);
+            char *tb = reader_text(st->rd, &cb->id, 64);
+            char na[64], nb[64], ua[32], ub[32];
+            int ok_num = ta && tb &&
+                         parse_clean_numeric_value(ta, na, sizeof na, ua, sizeof ua) &&
+                         parse_clean_numeric_value(tb, nb, sizeof nb, ub, sizeof ub) &&
+                         strcasecmp(ua, ub) == 0;
+            free(ta); free(tb);
+            if (!ok_num) continue;
+            best_pair_conf = pc;
+            matched_rel = ca->rel;
+            best_a.c = ca; strcpy(best_a.num, na); strcpy(best_a.unit, ua);
+            best_b.c = cb; strcpy(best_b.num, nb); strcpy(best_b.unit, ub);
+        }
+    }
+    if (!best_a.c || !best_b.c) return out;
+
+    /* Evaluate exact rational difference via witnessed APPLY arithmetic! */
+    char expr[160];
+    snprintf(expr, sizeof expr, "(%s) - (%s)", best_a.num, best_b.num);
+    char diff_str[MATH_RESULT] = {0};
+    double op_conf = 0.0;
+    const char *eval_reason = NULL;
+    Ids op_claims = {0};
+    if (!lp_program_apply_eval_expr(image, st, req, expr, diff_str, sizeof diff_str,
+                                    &op_conf, &op_claims, &eval_reason)) {
+        lp_vec_free(&op_claims);
+        return out;
+    }
+    /* Nonzero sign of (val_A - val_B) decides the winner (abstain on exact tie 0). */
+    int is_zero = (strcmp(diff_str, "0") == 0);
+    if (is_zero) { lp_vec_free(&op_claims); return out; }
+    int a_greater = (diff_str[0] != '-');
+    int want_greater = (st->polarity[cmp_occ] >= 0);
+    int win_occ = (a_greater == want_greater) ? a_occ : b_occ;
+    if (!st->prompt_text || st->occ_off[win_occ] + st->occ_len[win_occ] > st->prompt_len) {
+        lp_vec_free(&op_claims); return out;
+    }
+
+    char ans[256];
+    int alen = snprintf(ans, sizeof ans, "%.*s", (int)st->occ_len[win_occ],
+                        (const char *)(st->prompt_text + st->occ_off[win_occ]));
+    if (alen <= 0 || (size_t)alen >= sizeof ans) { lp_vec_free(&op_claims); return out; }
+
+    double final_conf = lp_cond_series(best_pair_conf, op_conf);
+    out.active = 1;
+    out.ordinal = 0;
+    out.prior_length = (size_t)alen;
+    out.prior_answer = strdup(ans);
+    out.proposal = (Prop){
+        .id = st->occ[win_occ], .chain_claim = best_a.c->claim_id,
+        .kind = P_COMPUTED, .occ = win_occ, .agree = 1, .shape = INFINITY,
+        .conf = final_conf > 0.0 ? final_conf : 0.5, .force = final_conf > 0.0 ? final_conf : 0.5
+    };
+    bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+    out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+    for (size_t k = 0; k < op_claims.n; k++) lp_push(&out.operation_claims, op_claims.v[k]);
+    if (!lp_id_eq(&best_a.c->claim_id, &(lp_id){{0}})) lp_push(&out.operation_claims, best_a.c->claim_id);
+    if (!lp_id_eq(&best_b.c->claim_id, &(lp_id){{0}})) lp_push(&out.operation_claims, best_b.c->claim_id);
+    lp_vec_free(&op_claims);
+    if (req->receipt_out) {
+        char rh[33]; lp_id_hex(&matched_rel, rh);
+        fprintf(req->receipt_out,
+                "{\"event\":\"apply_field\",\"relation\":\"%s\",\"expr\":\"%s\",\"diff\":\"%s\",\"winner\":\"%s\",\"confidence\":%.6f}\n",
+                rh, expr, diff_str, ans, final_conf);
+    }
+    return out;
+}
+
 FrameProjection lp_program_apply(const InternalFirmware *image,State *st,const LpForwardRequest *req){
     FrameProjection out={.ordinal=-1};
     if (!req->prompt_len || req->prompt_len>MATH_INPUT || memchr(req->prompt_text,0,req->prompt_len)) return out;

@@ -9,6 +9,7 @@
 
 void lp_mold_resolve_claim_attributions(PGconn *pg, const lp_idmap *touched_claims,
                                         const lp_id *wscope, int nwscope, int scoped,
+                                        const Firmware *fw, int has_fw,
                                         EdgeBuf *ebufs, size_t n_planes);
 
 static void causal_prefetch_tiers(PGconn *pg, lp_idmap *t1_cache, const lp_id *ids, size_t n){
@@ -61,6 +62,10 @@ static void qa_count_uax29_word(void *sink, size_t offset, size_t length, const 
 }
 
 int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineMoldResponse *out){
+    return lp_engine_mold_execute_fw(pg, req, NULL, out);
+}
+
+int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const char *firmware_override, LpEngineMoldResponse *out){
     if (!pg) {
         out->status_code = 1;
         snprintf(out->error, sizeof out->error, "mold export requires live PostgreSQL substrate connection");
@@ -176,11 +181,40 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     }
 
     Firmware *mold_fw = calloc(1, sizeof *mold_fw);
-    char dummy_err[256] = "";
-    int has_fw = (mold_fw && firmware_load_checked(NULL, FW_PULL, mold_fw, dummy_err, sizeof dummy_err) == 0 &&
-                  firmware_ids_checked(mold_fw, dummy_err, sizeof dummy_err) == 0);
+    char fw_err[256] = "";
+    const char *fw_req = (firmware_override && *firmware_override) ? firmware_override
+                       : (rs.firmware_path[0] ? rs.firmware_path : NULL);
+    char fw_resolved[512] = "";
+    int has_fw = 0;
+    if (fw_req) {
+        if (!lp_mold_resolve_firmware_path(fw_req, fw_resolved, sizeof fw_resolved)) {
+            free(loaded_recipe); free(mold_fw); lp_text_free(tx);
+            out->status_code = 2;
+            snprintf(out->error, sizeof out->error, "requested firmware '%s' not found", fw_req);
+            return 2;
+        }
+        if (!mold_fw || firmware_load_checked(fw_resolved, FW_PULL, mold_fw, fw_err, sizeof fw_err) != 0) {
+            free(loaded_recipe); free(mold_fw); lp_text_free(tx);
+            out->status_code = 2;
+            snprintf(out->error, sizeof out->error, "failed to load firmware '%s': %s", fw_resolved, fw_err);
+            return 2;
+        }
+        has_fw = 1;
+    } else {
+        has_fw = (mold_fw && firmware_load_checked(NULL, FW_PULL, mold_fw, fw_err, sizeof fw_err) == 0);
+    }
     if (has_fw) refuse_named(mold_fw);
     double fw_k = (has_fw && mold_fw->k > 0.0) ? mold_fw->k : 2.0;
+    double fw_lambda = (has_fw && mold_fw->lambda > 0.0 && mold_fw->lambda < 1.0) ? mold_fw->lambda : 0.05;
+    char fw_id_hex[33] = "";
+    const char *fw_name_base = NULL;
+    if (has_fw) {
+        lp_id_hex(&mold_fw->id.image_id, fw_id_hex);
+        const char *p = mold_fw->path;
+        const char *sl = strrchr(p, '/'), *bs = strrchr(p, '\\');
+        if (bs && (!sl || bs > sl)) sl = bs;
+        fw_name_base = sl ? sl + 1 : p;
+    }
 
     const lp_id *wscope = (req->authority && req->authority->scoped) ? req->authority->witnesses : NULL;
     int nwscope = (req->authority && req->authority->scoped) ? (int)req->authority->nwitnesses : 0;
@@ -273,6 +307,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     lp_id def_rel_id = (has_fw && mold_fw->ngloss_predicate > 1) ? mold_fw->id.gloss_rel[1] : lp_text_decompose(tx, (const uint8_t *)"definition", 10, NULL, NULL).id;
 
     for (int hop = 0; hop < hops; hop++) {
+        double hop_decay = (hop > 0) ? pow(lp_clamp01(1.0 - fw_lambda), (double)hop) : 1.0;
         size_t cur_nv = lp_idmap_count(vmap);
         if (cur_nv <= expanded_upto) break;
         size_t batch_n = cur_nv - expanded_upto;
@@ -897,11 +932,14 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
                         if (s < 0 || (size_t)s >= batch_n) continue;
                         path_into(&pts, lp_path_of(h[r].path, (size_t)h[r].path_len));
                         if (pts.n < 3) continue;
+                        if (!lp_mold_predicate_allowed(mold_fw, has_fw, &pts.v[1])) continue;
                         int other = lp_tuple_other(pts.v, pts.n, &bkeys[s]);
                         if (other < 0 || lp_id_eq(&pts.v[other], &bkeys[s])) continue;
                         if (!lp_mold_is_valid_vocab_entity(t0, hw, &pts.v[other])) continue;
 
-                        double w = lp_mold_signed_claim_conductance(&h[r].r, fw_k, rs.planes[p].is_inhibitory);
+                        int inhib = rs.planes[p].is_inhibitory || lp_mold_is_negate_relation(mold_fw, has_fw, &pts.v[1]);
+                        double sw = lp_mold_firmware_strand_weight(mold_fw, has_fw, pts.v, pts.n);
+                        double w = lp_mold_signed_claim_conductance(&h[r].r, fw_k, inhib) * sw * hop_decay;
                         int64_t i0 = (int64_t)(base_vidx + (size_t)s);
                         int64_t i1 = lp_idmap_find(vmap, &pts.v[other]);
                         if (i1 < 0 && lp_idmap_count(vmap) < max_vocab && causal_is_surface(pg, t1_cache, &pts.v[other]))
@@ -932,9 +970,12 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
                             if (us < 0 || (size_t)us >= n_uniq_syn) continue;
                             path_into(&pts, lp_path_of(sh[r].path, (size_t)sh[r].path_len));
                             if (pts.n < 3 || !lp_id_eq(&pts.v[0], &uniq_syn_ids[us])) continue;
+                            if (!lp_mold_predicate_allowed(mold_fw, has_fw, &pts.v[1])) continue;
                             const lp_id *tgt = &pts.v[pts.n - 1];
                             if (lp_id_eq(tgt, &uniq_syn_ids[us])) continue;
-                            double w = lp_mold_signed_claim_conductance(&sh[r].r, fw_k, rs.planes[p].is_inhibitory);
+                            int inhib = rs.planes[p].is_inhibitory || lp_mold_is_negate_relation(mold_fw, has_fw, &pts.v[1]);
+                            double sw = lp_mold_firmware_strand_weight(mold_fw, has_fw, pts.v, pts.n);
+                            double w = lp_mold_signed_claim_conductance(&sh[r].r, fw_k, inhib) * sw * hop_decay;
 
                             if (hw && lp_highway_contains(hw, tgt)) {
                                 size_t ut = lp_idmap_put(uniq_tgt_map, tgt, NULL);
@@ -1078,11 +1119,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
                     if (lp_is_internal_metadata_path(tx, h[r].path, (size_t)h[r].path_len)) continue;
                     path_into(&pts, lp_path_of(h[r].path, (size_t)h[r].path_len));
                     if (pts.n < 2) continue;
-                    if (pts.n >= 3 && lp_mold_is_refused_predicate(mold_fw, has_fw, &pts.v[1])) continue;
+                    if (pts.n >= 3 && !lp_mold_predicate_allowed(mold_fw, has_fw, &pts.v[1])) continue;
                     int other = lp_tuple_other(pts.v, pts.n, &bkeys[s]);
                     if (other < 0 || lp_id_eq(&pts.v[other], &bkeys[s])) continue;
 
-                    double w = lp_mold_signed_claim_conductance(&h[r].r, fw_k, 0);
+                    int inhib = (pts.n >= 3) && lp_mold_is_negate_relation(mold_fw, has_fw, &pts.v[1]);
+                    double sw = lp_mold_firmware_strand_weight(mold_fw, has_fw, pts.v, pts.n);
+                    double w = lp_mold_signed_claim_conductance(&h[r].r, fw_k, inhib) * sw * hop_decay;
                     int64_t i0 = (int64_t)(base_vidx + (size_t)s);
                     if (pts.n == 2 || (hw && lp_highway_bank_of(hw, &pts.v[other], NULL))) {
                         if (need_unary) {
@@ -1263,7 +1306,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         free(vmasks); free(vhas);
     }
 
-    lp_mold_resolve_claim_attributions(pg, touched_claims, wscope, nwscope, scoped, ebufs, rs.n_planes);
+    lp_mold_resolve_claim_attributions(pg, touched_claims, wscope, nwscope, scoped, mold_fw, has_fw, ebufs, rs.n_planes);
 
     size_t total_edges = 0;
     for (size_t p = 0; p < rs.n_planes; p++) {
@@ -1271,9 +1314,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         total_edges += ebufs[p].n;
     }
 
+    double plane_w[MAX_MOLD_PLANES];
+    for (size_t p = 0; p < rs.n_planes; p++)
+        plane_w[p] = lp_mold_firmware_plane_weight(mold_fw, has_fw, &rs.planes[p]);
+
     /* When no explicit layer schedule was supplied, rank non-empty planes by
-     * deterministic Gram-Schmidt orthogonal residual novelty across a 64-dim
-     * operator sketch so each layer's heads span maximally independent axes. */
+     * deterministic Gram-Schmidt orthogonal residual novelty weighted by the
+     * governing personality firmware's election and planner priorities. */
     if (!rs.has_explicit_layers && rs.n_planes > 1u) {
         enum { SKETCH_D = 64 };
         double *vecs = calloc(rs.n_planes * SKETCH_D, sizeof(double));
@@ -1298,13 +1345,13 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
             for (int d = 0; d < SKETCH_D; d++) vp[d] /= l2;
             ord[n_active++] = p;
         }
-        /* Greedy pivoted Gram-Schmidt: pick the highest-residual orthogonal plane at each step. */
+        /* Greedy pivoted Gram-Schmidt: pick the highest firmware-weighted orthogonal plane at each step. */
         size_t n_picked = 0;
         size_t *picked = malloc((n_active ? n_active : 1u) * sizeof(size_t));
         uint8_t *used = calloc(rs.n_planes, 1);
         for (size_t step = 0; step < n_active; step++) {
             size_t best_p = SIZE_MAX;
-            double best_res = -1.0;
+            double best_score = -1.0;
             double best_vec[SKETCH_D];
             for (size_t ai = 0; ai < n_active; ai++) {
                 size_t p = ord[ai];
@@ -1320,17 +1367,19 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
                 double rn = 0.0;
                 for (int d = 0; d < SKETCH_D; d++) rn += tmp[d] * tmp[d];
                 rn = sqrt(rn);
+                if (rn < 0.05) continue;
+                double score = rn * plane_w[p];
                 /* On step 0, anchor on trajectory plane so lm_head / sequence continuity stays first. */
-                if (step == 0 && p == traj_plane_idx) rn = 2.0;
-                if (rn > best_res) {
-                    best_res = rn;
+                if (step == 0 && p == traj_plane_idx) score = 2.0 * plane_w[p] + 2.0;
+                if (score > best_score) {
+                    best_score = score;
                     best_p = p;
                     memcpy(best_vec, tmp, sizeof best_vec);
                 }
             }
-            if (best_p == SIZE_MAX || best_res < 0.05) break;
+            if (best_p == SIZE_MAX) break;
             used[best_p] = 1;
-            nov[best_p] = best_res;
+            nov[best_p] = best_score;
             double bn = 0.0;
             for (int d = 0; d < SKETCH_D; d++) bn += best_vec[d] * best_vec[d];
             bn = sqrt(bn);
@@ -1428,6 +1477,7 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         mplanes[p].witnesses = (const char **)ebufs[p].witnesses;
         mplanes[p].lineages = (const char **)ebufs[p].lineages;
         mplanes[p].n_features = ebufs[p].n_features;
+        mplanes[p].plane_weight = plane_w[p];
     }
 
     LpMoldLayerSpec *mlayers = calloc(n_layers, sizeof(LpMoldLayerSpec));
@@ -1468,7 +1518,10 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
         .tied_embeddings = tied_emb, .n_planes = rs.n_planes, .planes = mplanes, .layer_specs = mlayers,
         .lm_head_plane = rs.lm_head_plane, .lm_head_set_mode = rs.lm_head_set_mode,
         .lm_head_max_outside_prob = rs.lm_head_max_outside_prob, .mode = mode_name,
-        .token_salience = qa_sal, .facts = qa_facts, .n_facts = n_qa_facts
+        .token_salience = qa_sal, .facts = qa_facts, .n_facts = n_qa_facts,
+        .firmware_id = has_fw ? fw_id_hex : NULL,
+        .firmware_name = (has_fw && fw_name_base && *fw_name_base) ? fw_name_base : NULL,
+        .fw_lambda = has_fw ? mold_fw->lambda : 0.0
     };
 
     int rc = is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export(&spec);

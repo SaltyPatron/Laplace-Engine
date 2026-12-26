@@ -247,10 +247,116 @@ int lp_stage_select(StepState *ss){
     Prop *pp = ss->pp;
     int np = ss->np;
 
+    /* Turn-level OODA pre-emission verification (governed by firmware `ooda N`):
+     * Batch-check top candidate(s) against the 4-table substrate in 1 PK probe (~1 ms):
+     *   1. Prior direct refutation: [cand, prompt] carries negative Glicko-2 standing
+     *      (rating < LP_GLICKO_RATING) from user feedback, correction, or prior OODA rejection.
+     *   2. Direct negate_relation contradiction: [via, neg_rel, cand] carries strictly
+     *      higher Glicko-2 lower confidence than the candidate's supporting claim.
+     * Contradicted candidates are rejected (logged to receipt + st->ooda_rejected);
+     * if no grounded unrejected candidate remains, fail closed and abstain honestly. */
+    uint8_t *ooda_bad = NULL;
+    if (fw->ooda_rounds > 0 && np > 0 && st->pg && !envelope_hit(st) && require_probes(st, 1)) {
+        int nchk = fw->ooda_rounds + 1;
+        if (nchk > np) nchk = np;
+        if (nchk > 16) nchk = 16;
+
+        typedef struct { int cand_idx; int is_neg; lp_id id; } OodaCheck;
+        OodaCheck *chks = NULL;
+        size_t nchks = 0, ccap = 0;
+        for (int k = 0; k < nchk; k++) {
+            lp_id pr_pair[2] = { pp[k].id, st->prompt }, pr_claim;
+            lp_id_compose(pr_pair, 2, &pr_claim);
+            lp_reserve((void **)&chks, &ccap, nchks + 1, sizeof *chks);
+            chks[nchks++] = (OodaCheck){ k, 0, pr_claim };
+
+            const Cell *cx = (ss->fd && pp[k].kind != P_BOUND && pp[k].kind != P_COMPUTED)
+                ? cell_find(ss->fd, &pp[k].id) : NULL;
+            if (cx && !lp_id_eq(&cx->via, &(lp_id){{0}}) && !lp_id_eq(&cx->rel, &(lp_id){{0}}) &&
+                !is_neg_rel(st, &cx->rel) && fw->nnegate_relation > 0) {
+                for (int ni = 0; ni < fw->nnegate_relation; ni++) {
+                    lp_id neg3[3] = { cx->via, fw->id.negate_relation[ni], pp[k].id }, nclaim;
+                    lp_id_compose(neg3, 3, &nclaim);
+                    lp_reserve((void **)&chks, &ccap, nchks + 1, sizeof *chks);
+                    chks[nchks++] = (OodaCheck){ k, 1, nclaim };
+                }
+            }
+        }
+        if (nchks > 0) {
+            lp_id *qids = lp_alloc(nchks * sizeof *qids);
+            for (size_t i = 0; i < nchks; i++) qids[i] = chks[i].id;
+            lp_rating *qrat = lp_alloc(nchks * sizeof *qrat);
+            uint8_t *qhas = lp_zalloc(nchks);
+            standings_of_ids(st->pg, qids, (int)nchks,
+                             st->witness_scope, st->nwitness_scope, st->witness_scoped,
+                             qrat, NULL, qhas);
+            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nchks;
+
+            ooda_bad = lp_zalloc((size_t)np);
+            int nrej_this_step = 0;
+            for (size_t i = 0; i < nchks; i++) {
+                if (!qhas[i]) continue;
+                int k = chks[i].cand_idx;
+                if (ooda_bad[k]) continue;
+                const char *reason = NULL;
+                if (!chks[i].is_neg) {
+                    if (qrat[i].rating < LP_GLICKO_RATING)
+                        reason = "refuted by negative substrate standing on [candidate, prompt]";
+                } else {
+                    if (qrat[i].rating > LP_GLICKO_RATING &&
+                        lp_confidence(&qrat[i], fw->k) > pp[k].conf)
+                        reason = "contradicted by higher-standing negate_relation claim";
+                }
+                if (reason && nrej_this_step < fw->ooda_rounds) {
+                    ooda_bad[k] = 1;
+                    nrej_this_step++;
+                    lp_push(&st->ooda_rejected, pp[k].id);
+                    char *rtxt = NULL;
+                    if (pp[k].kind == P_BOUND || pp[k].kind == P_COMPUTED) {
+                        if (ss->projection && ss->projection->prior_answer)
+                            rtxt = strdup(ss->projection->prior_answer);
+                    } else if (st->rd) {
+                        rtxt = reader_text(st->rd, &pp[k].id, 0);
+                    }
+                    st->ooda_rejected_text = xrealloc(st->ooda_rejected_text,
+                        (st->ooda_rejected_text_n + 1) * sizeof *st->ooda_rejected_text);
+                    st->ooda_rejected_text[st->ooda_rejected_text_n++] = rtxt;
+                    if (ss->req && ss->req->receipt_out) {
+                        char ch_c[33], ch_r[33];
+                        lp_id_hex(&pp[k].id, ch_c); lp_id_hex(&chks[i].id, ch_r);
+                        fprintf(ss->req->receipt_out,
+                                "{\"event\":\"ooda_reject\",\"step\":%d,\"candidate\":\"%s\",\"refuting_claim\":\"%s\",\"rating\":%.2f,\"reason\":\"%s\"}\n",
+                                ss->step + 1, ch_c, ch_r, qrat[i].rating, reason);
+                    }
+                    if (st->trace_out) {
+                        char ch_c[33]; lp_id_hex(&pp[k].id, ch_c);
+                        fprintf(st->trace_out, "OODA       rejected candidate %s (rating=%.1f, %s)\n",
+                                ch_c, qrat[i].rating, reason);
+                    }
+                }
+            }
+            lp_free(qhas); lp_free(qrat); lp_free(qids);
+        }
+        lp_free(chks);
+    }
+
+    int first_ok = -1;
+    for (int z = 0; z < np; z++) {
+        if (!ooda_bad || !ooda_bad[z]) { first_ok = z; break; }
+    }
+    if (first_ok < 0 || (!pp[first_ok].grounds && (ss->nemit == 0 || bit_count_and(&st->open, &st->open)))) {
+        lp_free(ooda_bad); lp_free(pp); ss->pp = NULL; ss->np = 0;
+        if (!ss->nemit) ss->disposition = "abstained: candidate refuted by substrate evidence";
+        return 0;
+    }
+
     int *tied = lp_alloc((size_t)np * sizeof *tied);
     int nt = 0;
-    for (int z = 0; z < np; z++) if (!z || lp_program_cannot_tell(&pp[0], &pp[z], fw)) tied[nt++] = z;
-    int pick = 0;
+    for (int z = first_ok; z < np; z++) {
+        if (ooda_bad && ooda_bad[z]) continue;
+        if (z == first_ok || lp_program_cannot_tell(&pp[first_ok], &pp[z], fw)) tied[nt++] = z;
+    }
+    int pick = first_ok;
     if (nt > 1) {
         if (fw->tie == FW_TIE_DRAW) pick = tied[(int)(draw(st, 0x5e1ec7u, (uint32_t)ss->step, 0) * nt)];
         else if (fw->tie == FW_TIE_ASK && !ss->nemit) {
@@ -262,7 +368,7 @@ int lp_stage_select(StepState *ss){
             size_t capacity = strlen(ask) + strlen(t0) + strlen(t1) + 4;
             char *askbuf = xrealloc(NULL, capacity);
             snprintf(askbuf, capacity, ask, t0, t1);
-            free(t0); free(t1); lp_free(tied); lp_free(pp); ss->pp = NULL; ss->np = 0;
+            free(t0); free(t1); lp_free(ooda_bad); lp_free(tied); lp_free(pp); ss->pp = NULL; ss->np = 0;
             if (envelope_hit(st)) { free(askbuf); return 0; }
             lp_program_append_out(&ss->out_buf, &ss->outn, askbuf, 0, fw->combine_clauses);
             free(askbuf);
@@ -272,7 +378,7 @@ int lp_stage_select(StepState *ss){
     }
     ss->sel = pp[pick];
     ss->nt = nt;
-    lp_free(tied); lp_free(pp); ss->pp = NULL; ss->np = 0;
+    lp_free(ooda_bad); lp_free(tied); lp_free(pp); ss->pp = NULL; ss->np = 0;
     return 1;
 }
 

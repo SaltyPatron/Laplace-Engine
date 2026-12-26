@@ -34,7 +34,7 @@ int lp_mold_emit_tensor(lp_gguf_writer *gw, lp_st_writer *sw, const char *name,
                         const uint64_t *gguf_dims, uint32_t ndim,
                         const float *f32, int use_f16);
 void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, size_t NH, size_t NKV, size_t HD, size_t FF,
-                                    size_t eos_id, const double *Xd,
+                                    size_t eos_id, double fw_lambda, const double *Xd,
                                     const CompactPlane *planes, size_t n_planes,
                                     const size_t *head_planes, size_t ffn_plane,
                                     float *wq, float *wk, float *wv, float *wo,
@@ -91,6 +91,7 @@ int lp_mold_export(const LpMoldSpec *spec){
             const LpMoldPlane *pl = &spec->planes[p];
             cplanes[p] = lp_mold_compact_plane_from_raw(pl->kind, pl->tag, pl->rows, pl->cols, pl->weights,
                                                         pl->n_edges, n, pl->n_features);
+            cplanes[p].plane_weight = (pl->plane_weight > 0.0) ? pl->plane_weight : 1.0;
         }
     } else {
         cplanes[0] = lp_mold_compact_plane_from_raw(LP_MOLD_PLANE_TRAJECTORY, "trajectory",
@@ -236,6 +237,10 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_gguf_writer_add_u32(gw, "laplace.vocab.size", (uint32_t)n);
         rc |= lp_gguf_writer_add_u8_array(gw, "laplace.vocab.blake3_ids", ids16, 16u * n);
         rc |= lp_gguf_writer_add_str(gw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "auto");
+        if (spec->firmware_id && *spec->firmware_id)
+            rc |= lp_gguf_writer_add_str(gw, "laplace.mold.firmware_id", spec->firmware_id);
+        if (spec->firmware_name && *spec->firmware_name)
+            rc |= lp_gguf_writer_add_str(gw, "laplace.mold.firmware_name", spec->firmware_name);
         rc |= lp_gguf_writer_add_str_array(gw, "laplace.mold.planes", ptags, n_planes);
         rc |= lp_gguf_writer_add_str(gw, "laplace.mold.lm_head_plane", cplanes[lm_pi].tag);
         free(ptags);
@@ -271,6 +276,10 @@ int lp_mold_export(const LpMoldSpec *spec){
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.raw_weight_bytes_retained", "0");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.tied_embeddings", spec->tied_embeddings ? "true" : "false");
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.mode", (spec->mode && *spec->mode) ? spec->mode : "auto");
+        if (spec->firmware_id && *spec->firmware_id)
+            rc |= lp_st_writer_add_meta(sw, "laplace.mold.firmware_id", spec->firmware_id);
+        if (spec->firmware_name && *spec->firmware_name)
+            rc |= lp_st_writer_add_meta(sw, "laplace.mold.firmware_name", spec->firmware_name);
         rc |= lp_st_writer_add_meta(sw, "laplace.mold.lm_head_plane", cplanes[lm_pi].tag);
 
         size_t wlen_est = 16;
@@ -351,7 +360,7 @@ int lp_mold_export(const LpMoldSpec *spec){
         size_t fp = spec->layer_specs ? spec->layer_specs[L].ffn_plane : (L + 1u == NL ? lm_pi : (L % n_planes));
 
         lp_mold_compile_layer_per_head(L, NL, n, D, NH, NKV, HD, FF, eos_idx,
-                               Xd, cplanes, n_planes, hp, fp,
+                               spec->fw_lambda, Xd, cplanes, n_planes, hp, fp,
                                wq, wk, wv, wo, fg, fu, fd);
 
         rows_rmsnorm_f32(h_bos, h_bos_norm, 1u, D, eps);

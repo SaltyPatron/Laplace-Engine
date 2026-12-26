@@ -139,6 +139,7 @@ typedef struct {
     const char    **witnesses;    /* optional witness trunk label per edge */
     const char    **lineages;     /* optional causal lineage per edge */
     size_t          n_features;   /* for UNARY: number of feature columns */
+    double          plane_weight; /* firmware-derived plane weight (<=0 defaults to 1.0) */
 } LpMoldPlane;
 
 typedef struct {
@@ -192,6 +193,9 @@ typedef struct {
     const double          *token_salience;   /* optional n_vocab substrate salience * role_weight in [0, 1] */
     const LpMoldFact      *facts;            /* optional attested (S, R) -> O and unary S -> def bindings */
     size_t                 n_facts;
+    const char            *firmware_id;      /* optional BLAKE3-128 hex of governing personality firmware */
+    const char            *firmware_name;    /* optional basename of governing personality firmware */
+    double                 fw_lambda;        /* optional firmware hop tax lambda (0 = unweighted default) */
 } LpMoldSpec;
 
 int lp_mold_export(const LpMoldSpec *spec);

@@ -573,6 +573,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                            !projection.active && !ungrounded_oov && !plan.impossible,
                            !projection.active && !envelope_hit(st),
                            want_times);
+    if (!projection.active && !ungrounded_oov && !envelope_hit(st)) {
+        FrameProjection af = lp_program_apply_from_field(&internal, st, req, &fd);
+        if (af.active) projection = af;
+    }
     double t_sc1 = now();
     lp_program_receipt_frontier(req->receipt_out, st, &fd, hw, bind);
     if (want_times && st->trace_out)
@@ -674,12 +678,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     lp_vec_free(&ss.pending);
     if (st->trace_out) fprintf(st->trace_out, "REALIZE    \"%s\"\n           %s\n", out_buf, disposition);
 
+    lp_id decision_id = {{0}};
     {
         lp_id *parts=lp_alloc(((size_t)nemit+2)*sizeof *parts); size_t np = 0;
         parts[np++] = st->program_id;
         for (int i = 0; i < nemit; i++) parts[np++] = st->emitted.v[i];
         parts[np++] = entity_named(st->c, disposition, NULL, 0, NULL).id;
-        lp_id decision_id; lp_id_compose(parts, np, &decision_id);
+        lp_id_compose(parts, np, &decision_id);
         lp_free(parts);
         out->decision_id = decision_id;
         receipt_realize(req->receipt_out, &fw.id.image_id, &st->program_id, &decision_id, out_buf, disposition);
@@ -695,6 +700,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         .st = st, .req = req, .out = out,
         .conninfo = conninfo, .responder = responder, .disposition = disposition,
         .who = who, .handle = handle, .pr = pr, .resp = resp,
+        .decision_id = decision_id,
         .ordinal = ordinal, .out_buf = out_buf, .outn = outn,
     };
     if (lp_internal_witness(&internal, &ws, !st->work.truncated, !req->read_only, req->receipt_out)) {
