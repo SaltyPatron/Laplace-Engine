@@ -311,6 +311,18 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             int edge_lat_rel = is_lateral_hop_rel(st, &rel);
             double lat_mul = (edge_lat_rel && !has_pred_occ) ? fw->lambda : 1.0;
             double step_g = lp_cond_series(conf, lp_cond_series(lat_mul, eff_pull)) / (double)rdeg;
+            /* When keys[s] matched only the relation slot v[1] (e.g. "What is a name?"
+             * hitting [soh, name, Aka]), skip unanchored predicate-only triples whose
+             * endpoints are completely absent from the prompt so random entities never
+             * enter the layer-0 field and bounce back in layer 1. */
+            if (rn.n >= 3 && lp_id_eq(&keys[s], &rel)) {
+                int any_ep_in_prompt = 0;
+                for (size_t p = 0; p < rn.n && !any_ep_in_prompt; p++) {
+                    if (p == 1) continue;
+                    if (lp_idmap_find(st->occurrence_keys, &rn.v[p]) >= 0) any_ep_in_prompt = 1;
+                }
+                if (!any_ep_in_prompt) continue;
+            }
             int before = fd->n; Cell *x = cell(fd, &rn.v[other]);
             if (h[i].has_mask && h[i].mask && hw) {
                 if (lf_bank) { int lfs = lp_mask_get(h[i].mask, lf_bank); if (lfs >= 0 && lfs < 64) x->lexfile_bits |= (UINT64_C(1) << lfs); }

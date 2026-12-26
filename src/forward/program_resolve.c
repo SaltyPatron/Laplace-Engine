@@ -1236,6 +1236,10 @@ void resolve_roles(State *st){
             const lp_tier0_record *r_propn = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN);
             const lp_tier0_record *r_pron = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PRON);
             const lp_tier0_record *r_verb = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB);
+            const lp_tier0_record *r_adp = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_ADP);
+            const lp_tier0_record *r_part = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PART);
+            const lp_tier0_record *r_cconj = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_CCONJ);
+            const lp_tier0_record *r_sconj = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_SCONJ);
             lp_id det_rel = fw->id.frame[FB_DET];
             lp_id aux_rel = fw->id.frame[FB_AUX];
             lp_id paux_rel = fw->id.frame[FB_PASSIVE_AUX];
@@ -1272,7 +1276,13 @@ void resolve_roles(State *st){
                 if ((has_aux_rel || has_paux_rel) && r_verb &&
                     lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_VERB) &&
                     !lp_id_eq(&st->role_read[i], &r_verb->id) &&
-                    (!r_pron || !lp_id_eq(&st->role_read[i], &r_pron->id))) {
+                    (!r_pron || !lp_id_eq(&st->role_read[i], &r_pron->id)) &&
+                    (!r_aux || !lp_id_eq(&st->role_read[i], &r_aux->id)) &&
+                    (!r_adp || !lp_id_eq(&st->role_read[i], &r_adp->id)) &&
+                    (!r_part || !lp_id_eq(&st->role_read[i], &r_part->id)) &&
+                    (!r_det || !lp_id_eq(&st->role_read[i], &r_det->id)) &&
+                    (!r_cconj || !lp_id_eq(&st->role_read[i], &r_cconj->id)) &&
+                    (!r_sconj || !lp_id_eq(&st->role_read[i], &r_sconj->id))) {
                     /* Look back up to 3 composed words in the same sentence for an AUX
                      * (provided the immediate predecessor is not a bare DET). */
                     int prev_is_det = (prev_has_det &&

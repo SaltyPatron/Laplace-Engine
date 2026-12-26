@@ -527,7 +527,7 @@ void resolve_prompt_langs(State *st, Field *fd){
         lp_idmap_free(lu);
     }
 
-    typedef struct { Bits b; double force; int64_t uses; double max_cc; double *occ_cc; double score; } LangVote;
+    typedef struct { Bits b; double force; int64_t uses; double max_cc; double *occ_cc; double score; int has_content; } LangVote;
     lp_idmap *votes = lp_idmap_sized(sizeof(LangVote));
     int nocc_lang = st->nocc > 0 ? st->nocc : 1;
     int any_role = 0;
@@ -581,18 +581,22 @@ void resolve_prompt_langs(State *st, Field *fd){
                 double wj = 1.0;
                 if (any_role) {
                     double r = st->role[j] > 0.0 ? st->role[j] : 0.0;
+                    if (!theta || r >= theta) lv->has_content = 1;
                     if (t6 > 0.0) {
                         double r2 = r * r, r6 = r2 * r2 * r2;
                         wj = r6 / (r6 + t6);
                     } else {
                         wj = r;
                     }
+                } else {
+                    lv->has_content = 1;
                 }
                 double cs = lv->occ_cc[j] > 0.0 ? sqrt(lp_clamp01(lv->occ_cc[j])) : 0.1;
                 sc += wj * cs;
             }
         }
         lv->score = sc;
+        if (!lv->has_content) continue;
         if (sc > best_score + 1e-9 ||
             (fabs(sc - best_score) <= 1e-9 && lv->uses > best_uses) ||
             (fabs(sc - best_score) <= 1e-9 && lv->uses == best_uses && lv->max_cc > best_cc + 1e-6) ||
@@ -600,13 +604,14 @@ void resolve_prompt_langs(State *st, Field *fd){
             best_score = sc; best_uses = lv->uses; best_cc = lv->max_cc; best_force = lv->force;
         }
     }
-    /* Require meaningful content-word support (>= 0.01 after Hill saturation)
-     * before locking prompt language from OMW so a single sub-floor function
-     * word homograph (e.g. English "is" = Norwegian/Swedish "ice" at ~1e-8)
-     * never locks a foreign language on code/identifier prompts like "What is A000045?". */
-    if (best_score >= 0.01) {
+    /* Require at least one anchor/content word above firmware salience_floor
+     * to have voted before locking prompt language from OMW, so a single
+     * sub-floor function word homograph (e.g. English "is" = Norwegian "ice")
+     * never locks a foreign language on code/identifier prompts. */
+    if (best_score > 0.0) {
         for (size_t i = 0; i < nv; i++) {
             const LangVote *lv = lp_idmap_at(votes, i);
+            if (!lv->has_content) continue;
             if (lv->score >= best_score - 1e-9 && lv->uses == best_uses &&
                 lv->max_cc >= best_cc - 1e-6 && lv->force >= best_force - 1e-6) {
                 lp_reserve((void **)&st->lang,&st->lang_cap,(size_t)st->nlang+1,sizeof *st->lang);
@@ -689,6 +694,51 @@ void resolve_prompt_langs(State *st, Field *fd){
         }
     }
     lp_idmap_free(c_mask_map);
+
+    /* Firmware label_reading framing operator (e.g. "What is the name/title of X?"
+     * in any attested OMW language via CILI label_reading + UD ADP): when the
+     * leading open anchor of a sentence carries an attested in-language
+     * label_reading concept, is followed immediately by an attested ADP, and
+     * additional open anchors follow in the same sentence, it asks for the
+     * realization of the target rather than a separate graph relation. Attenuate
+     * its obligation weight by firmware lambda so downstream Wikidata, lexical,
+     * and Merkle DAG stages solve the underlying anchors uniformly. */
+    if (st->fw && st->fw->nlabel_reading > 0 && upos_bk && shw) {
+        const lp_tier0_record *r_adp = lp_highway_at(shw, upos_bk->list, LP_UPOS_SLOT_ADP);
+        if (r_adp) {
+            double mean_lr = lp_mean_composed_role(st);
+            for (int j = 0; j < st->fw->nlabel_reading; j++) {
+                Cell *op = cell_find(fd, &st->fw->label_reading_id[j]);
+                if (!op || !op->inlang || op->activity_origin || !(op->lexical_conf > 0.0)) continue;
+                for (int o = 0; o < st->nocc; o++) {
+                    if (!bit_test(&op->lexical_support, o) || !bit_test(&st->open, o) ||
+                        st->polarity[o] < 0 || !lp_is_anchor_occ(st, o, mean_lr)) continue;
+                    unsigned sent = st->sentence[o];
+                    int prev_anc = 0;
+                    for (int p = 0; p < o; p++) {
+                        if (st->sentence[p] == sent && bit_test(&st->open, p) &&
+                            lp_is_anchor_occ(st, p, mean_lr)) { prev_anc = 1; break; }
+                    }
+                    if (prev_anc) continue;
+                    int next_comp = -1;
+                    for (int k = o + 1; k < st->nocc && st->sentence[k] == sent; k++) {
+                        if (st->composed[k]) { next_comp = k; break; }
+                    }
+                    if (next_comp < 0 || !lp_id_eq(&st->role_read[next_comp], &r_adp->id)) continue;
+                    int after_anc = 0;
+                    for (int k = next_comp + 1; k < st->nocc && st->sentence[k] == sent; k++) {
+                        if (bit_test(&st->open, k) && lp_is_anchor_occ(st, k, mean_lr)) { after_anc = 1; break; }
+                    }
+                    if (!after_anc) continue;
+                    st->role[o] = lp_cond_series(st->role[o], st->fw->lambda);
+                    Bits clr = {0};
+                    bit_set(st->pool, &clr, o);
+                    bit_clear(st->pool, &op->lexical_support, &clr);
+                    if (!bit_any(&op->lexical_support)) op->lexical_conf = 0.0;
+                }
+            }
+        }
+    }
 
     Bits tr_occ = {0};
     resolve_target_lang(st, fd, &inlang_occ, &tr_occ);

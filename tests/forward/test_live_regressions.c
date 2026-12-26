@@ -413,12 +413,19 @@ int test_live_regressions(const AbiVtable *abi){
             if (has_sh) {
                 static const struct { const char *prompt; const char *expect; int abstain; } DAG_CASES[] = {
                     { "Who is Sherlock's partner?", "Watson", 0 },
+                    { "What is the name of Sherlock's partner?", "Watson", 0 },
                     { "Who is Sherlock's friend?", "Watson", 0 },
                     { "Who is Watson's friend?", "Holmes", 0 },
                     { "Who is Sherlock's spaceship?", NULL, 1 },
                     { "Who is Eiffel's partner?", NULL, 1 },
                     { "What is the planet whose capital is Paris?", NULL, 1 },
-                    { "What is a domesticated canine?", "dog", 0 }
+                    { "What is the name of the capital of France?", "Paris", 0 },
+                    { "What is a name?", "language unit", 0 },
+                    { "What is a domesticated canine?", "dog", 0 },
+                    { "Alice has 10 apples. She gives three to Bob and buys four more. How many apples does Alice have?", "11", 0 },
+                    { "Alice has some apples and gives 2 to Bob. How many apples does Alice have?", NULL, 1 },
+                    { "James decides to run 3 sprints 3 times a week. He runs 60 meters each sprint. How many total meters does he run a week?", "540", 0 },
+                    { "A candle melts by 2 centimeters every hour that it burns. How many centimeters shorter will a candle be after burning from 1:00 PM to 5:00 PM?", "8", 0 }
                 };
                 for (size_t di = 0; di < sizeof DAG_CASES / sizeof DAG_CASES[0]; di++) {
                     const LpEngineChatMessage dmsgs[1] = { { .role = "user", .content = DAG_CASES[di].prompt } };

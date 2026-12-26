@@ -667,16 +667,36 @@ const char *lp_program_answer_exclusion(const State *st, const lp_highway *hw, c
     if (x->bridge || (x->has_r && is_intermediate_chain_rel(st->fw, &x->rel))) return "intermediate";
     if (x->has_r && internal_head(st, &x->rel) && lp_id_eq(&x->evidence, &(lp_id){{0}}))
         return "firmware_internal_bank";
-    /* Schema-level properties (firmware `property` declarations such as FrameNet
-     * LU boolean flags or WordNet synset metadata) are never standalone answers
-     * unless the prompt itself explicitly asks that property predicate. */
-    if (x->onward == ROUTE_PROPERTY && !x->evidence_predicate)
-        return "schema_property";
+    /* Schema-level properties and predicate-matched claims (v[1] matching a
+     * prompt word, e.g. "What is a name?" hitting [nor, name, Norwegian]) require
+     * at least two open prompt anchors (predicate + subject/object endpoint) to
+     * ground a standalone answer; a single-anchor prompt asks about the word
+     * itself (its gloss/definition), never an arbitrary triple carrying it as v[1]. */
+    if (x->onward == ROUTE_PROPERTY || x->evidence_predicate) {
+        if (x->onward == ROUTE_PROPERTY && !x->evidence_predicate) return "schema_property";
+        if (bit_any(&x->evidence_support) && bit_any(&st->open)) {
+            Bits psup = x->evidence_support;
+            bit_intersect(st->pool, &psup, &x->direct_support);
+            bit_intersect(st->pool, &psup, &st->open);
+            if (bit_count_and(&psup, &psup) < 2)
+                return x->onward == ROUTE_PROPERTY ? "schema_property" : "unanchored_predicate";
+        }
+    }
     const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
     if (lang_list && lp_highway_slot(hw, lang_list, &x->id) >= 0 &&
-        (x->onward == ROUTE_PROPERTY ||
-         (x->has_r && is_language_rel(st, &x->rel) && lp_id_eq(&x->lexical_to, &(lp_id){{0}}))))
-        return "unrenderable_identifier";
+        lp_id_eq(&x->lexical_to, &(lp_id){{0}})) {
+        int via_lang_prop = (x->onward == ROUTE_PROPERTY) ||
+                            (x->has_r && is_language_rel(st, &x->rel));
+        if (!via_lang_prop && x->has_r && st->fw) {
+            int nslots = st->fw->nproperty / 2;
+            for (int pi = 0; pi < nslots && !via_lang_prop; pi++) {
+                if (st->fw->slot[pi].subjects == lang_list &&
+                    lp_id_eq(&x->rel, &st->fw->slot[pi].predicate))
+                    via_lang_prop = 1;
+            }
+        }
+        if (via_lang_prop) return "unrenderable_identifier";
+    }
     const WitnessPositions *entry=lp_idmap_lookup(st->witness_positions,&x->id);
     if (entry && entry->first_exact) return "prompt_occurrence";
     if (entry && bit_any(&entry->span)) return "prompt_span";

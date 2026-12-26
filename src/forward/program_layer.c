@@ -538,7 +538,8 @@ static int segment_matches_prompt_half(const State *st, const lp_id *id){
         if (lp_idmap_find(st->occurrence_keys, &uparts[k]) >= 0) matched_w++;
     }
     lp_free(uparts);
-    return total_w > 0 && matched_w * 2 >= total_w;
+    double min_cov = (st->fw && st->fw->enough > 0.0) ? st->fw->enough : 0.5;
+    return total_w > 0 && ((double)matched_w / (double)total_w) >= min_cov;
 }
 
 static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *keys, int n, const int *partial, int matches){
@@ -1435,9 +1436,15 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         int forward_bridge_member = (rn.n == 2 && cbridge[s] && other == 1);
         int sibling_gloss_bounce = is_gloss_rel(st, &crels[s]) && is_gloss_rel(st, &rel);
         int edge_lat = (spec_converged || sense_realize) ? 0 : (lat[s] || unattested_seg_hop || sibling_gloss_bounce || (rn.n == 2 && !forward_bridge_member) || nary_sibling_spray || (!active_flip && is_lateral_hop_rel(st, &rel)) || (is_sense_edge && other == 0));
+        int unanchored_pred = 0;
+        if (rn.n >= 3 && lp_id_eq(&keys[s], &rel)) {
+            Bits other_anc = sup[s];
+            bit_clear(st->pool, &other_anc, &pred_sup);
+            if (!bit_count_and(&other_anc, &LAYER_ANCHORS)) unanchored_pred = 1;
+        }
         int was_property=x->onward==ROUTE_PROPERTY;
         lp_note_onward(x,edge_lat,rn.property);
-        if (!rn.property || has_pred_occ)
+        if (!unanchored_pred && (!rn.property || has_pred_occ))
             note_run_evidence(st, x, h[r].entity, keys[s], rel, edge_lat, has_pred_occ, step_c, tuple_packed(path));
         /* General multi-hop concept/chain predicate composition: when an attested
          * non-lateral source cell (lexical concept or earlier claim target) crosses

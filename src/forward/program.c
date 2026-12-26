@@ -3,6 +3,7 @@
 #include "program_evidence.h"
 #include "ooda.h"
 #include "chess/chess_ooda.h"
+#include <unicode/uchar.h>
 
 int lp_program_cli_times = 0;
 
@@ -322,6 +323,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (fresh) bocc[nb++] = -2;
         }
         const lp_id *bkeys = lp_idmap_keys(uniq);
+        int ndisc_keys = nb - before_discourse;
+        LpPostingStats *disc_stats = NULL;
+        if (!st->witness_scoped && ndisc_keys > 0 && require_probes(st, 1)) {
+            disc_stats = lp_zalloc((size_t)ndisc_keys * sizeof *disc_stats);
+            for (int off = 0; off < ndisc_keys; ) {
+                int chunk = ndisc_keys - off;
+                if (chunk > DB_ID_WINDOW) chunk = DB_ID_WINDOW;
+                posting_stats_of(st->pg, bkeys + before_discourse + off, chunk, NULL, NULL, disc_stats + off);
+                st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)chunk;
+                off += chunk;
+            }
+        }
 
         hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int));
         double t_holders=now();
@@ -370,6 +383,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                      * positively via lp_joint_paths. */
                     defer_aux = 1;
                 }
+            } else if (!st->witness_scoped && raw_o == -2 && disc_stats) {
+                int64_t d_df = disc_stats[k - before_discourse].df;
+                if (d_df > (int64_t)fw.fan) defer_aux = 1;
             }
             if (defer_aux) {
                 /* 2 = query-conditioned deferral (distinct from 1 = DB claim truncation):
@@ -382,6 +398,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 probe_map[nprobe++] = k;
             }
         }
+        lp_free(disc_stats);
         int *phub = lp_zalloc((size_t)(nprobe ? nprobe * 2 : 2) * sizeof(int));
         int eff_fan = fw.fan;
         if (!st->witness_scoped && nprobe > 12 && fw.fan > 1024) {
@@ -701,6 +718,18 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             disposition = "truncated: wall deadline exceeded";
         else if (strncmp(disposition, "truncated:", 10))
             disposition = "truncated: required evidence incomplete";
+    }
+    if (nemit && outn > 0) {
+        int any_non_ws = 0;
+        for (size_t wp = 0; wp < outn; ) {
+            uint32_t wcp = 0;
+            if (!lp_utf8_next((const uint8_t *)out_buf, outn, &wp, &wcp)) { any_non_ws = 1; break; }
+            if (!u_isUWhiteSpace((UChar32)wcp)) { any_non_ws = 1; break; }
+        }
+        if (!any_non_ws) {
+            answer_ready = 0;
+            disposition = "abstained: no grounded content token in realization";
+        }
     }
     if (st->work.truncated || (nemit && (!answer_ready || !outn))) {
         out_buf[0] = 0; outn = 0; nemit = 0;

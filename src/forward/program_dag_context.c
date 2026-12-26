@@ -576,15 +576,15 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     }
     verify_propn_standings(st, hw, anc_ids, anc_masks, (size_t)n_anc, anc_is_propn);
 
-    /* Select the lowest-df selective named individual (PROPN) by continuous
-     * self-information fraction rather than a hard df <= fw->fan binary cliff,
-     * so narrative pivots (e.g. "Holmes" at df=6374 on a 500M-entity DB) stay
-     * smoothly reachable as the substrate grows while mega-hubs remain excluded. */
+    /* Select the lowest-df selective named individual (PROPN) using the
+     * substrate-intrinsic self-information midpoint (ifrac >= 0.50, i.e.
+     * df <= sqrt(N), identical to Stage E candidate specificity) rather than a
+     * hard df <= fw->fan binary cliff. */
     double max_piv_bits = st->substrate_total > 1 ? log2((double)st->substrate_total + 1.0) : 28.0;
     int piv_idx = -1;
     int64_t best_df = INT64_MAX;
     int64_t fan_lim = fw->fan > 0 ? (int64_t)fw->fan : 4096LL;
-    int64_t max_piv_df = fan_lim * 4LL;
+    int64_t max_piv_df = (int64_t)DB_ID_WINDOW;
     for (int k = 0; k < n_anc; k++) {
         if (!anc_is_propn[k]) continue;
         int o = ancs[k];
@@ -593,7 +593,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         double ib = st->info_bits[o] > 0.0 ? st->info_bits[o]
                   : (max_piv_bits > 0.0 ? max_piv_bits - log2((double)d + 1.0) : 0.0);
         double ifrac = max_piv_bits > 0.0 ? lp_clamp01(ib / max_piv_bits) : 0.5;
-        if (ifrac >= 0.48 && d < best_df) {
+        if (ifrac >= 0.50 && d < best_df) {
             best_df = d;
             piv_idx = k;
         }

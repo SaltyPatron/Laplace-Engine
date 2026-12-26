@@ -2,6 +2,7 @@
 #include "program_evidence.h"
 #include "program_endpoints.h"
 #include <limits.h>
+#include <unicode/uchar.h>
 
 #define turn_witness lp_program_turn_witness
 #define receipt_step lp_program_receipt_step
@@ -138,7 +139,16 @@ int lp_stage_realize(StepState *ss){
         tx = reader_text(st->rd, &realize_id, 0);
         tl = tx ? strlen(tx) : 0;
     }
-    int echo_skip = unlocalized_catalog_id || (!local_value && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW));
+    int all_ws = (!local_value && tx && tl > 0);
+    if (all_ws) {
+        for (size_t wp = 0; wp < tl; ) {
+            uint32_t wcp = 0;
+            if (!lp_utf8_next((const uint8_t *)tx, tl, &wp, &wcp)) { all_ws = 0; break; }
+            if (!u_isUWhiteSpace((UChar32)wcp)) { all_ws = 0; break; }
+        }
+    }
+    int echo_skip = unlocalized_catalog_id || (all_ws && sel.kind != P_FOLLOW) ||
+                    (!local_value && lp_program_is_prompt_echo(req->prompt_text, req->prompt_len, tx, tl, sel.kind == P_FOLLOW));
     if (!echo_skip && sel.kind != P_COMPUTED && !(local_value && ss->projection->attested_surface) &&
         lp_program_is_lexical_tuple_id(st, hw, &sel.id)) echo_skip = 1;
     if (!echo_skip && lp_program_is_raw_uri_artifact(tx, tl, req->prompt_text, req->prompt_len)) echo_skip = 1;

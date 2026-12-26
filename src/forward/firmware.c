@@ -445,6 +445,8 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc = names_chk(fw.translate_reading, &fw.ntranslate_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "provenance_reading") && in == FW_PULL) {
             rc = names_chk(fw.provenance_reading, &fw.nprovenance_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "label_reading") && in == FW_PULL) {
+            rc = names_chk(fw.label_reading, &fw.nlabel_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "provenance_predicate") && in == FW_PULL) {
             rc = names_chk(fw.provenance_predicate, &fw.nprovenance_predicate, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "arith_sub") && in == FW_PULL) {
@@ -453,6 +455,14 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc = names_chk(fw.arith_add, &fw.narith_add, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "arith_mul") && in == FW_PULL) {
             rc = names_chk(fw.arith_mul, &fw.narith_mul, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_currency") && in == FW_PULL) {
+            rc = names_chk(fw.arith_currency, &fw.narith_currency, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_freq") && in == FW_PULL) {
+            rc = names_chk(fw.arith_freq, &fw.narith_freq, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_hour") && in == FW_PULL) {
+            rc = names_chk(fw.arith_hour, &fw.narith_hour, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "arith_ratio") && in == FW_PULL) {
+            rc = names_chk(fw.arith_ratio, &fw.narith_ratio, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "transfer_acquire") && in == FW_PULL) {
             rc = names_chk(fw.transfer_acquire, &fw.ntransfer_acquire, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "transfer_release") && in == FW_PULL) {

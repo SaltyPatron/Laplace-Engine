@@ -77,6 +77,8 @@ typedef struct {
     lp_id translate_reading_id[FW_CHAIN * 2];
     char provenance_reading[FW_CHAIN * 2][96]; int nprovenance_reading;
     lp_id provenance_reading_id[FW_CHAIN * 2];
+    char label_reading[FW_CHAIN * 2][96]; int nlabel_reading;
+    lp_id label_reading_id[FW_CHAIN * 2];
     char provenance_predicate[FW_CHAIN][96]; int nprovenance_predicate;
     char arith_sub[FW_CHAIN * 2][96]; int narith_sub;
     lp_id arith_sub_id[FW_CHAIN * 2];
@@ -84,6 +86,14 @@ typedef struct {
     lp_id arith_add_id[FW_CHAIN * 2];
     char arith_mul[FW_CHAIN * 2][96]; int narith_mul;
     lp_id arith_mul_id[FW_CHAIN * 2];
+    char arith_currency[FW_CHAIN * 2][96]; int narith_currency;
+    lp_id arith_currency_id[FW_CHAIN * 2];
+    char arith_freq[FW_CHAIN][96]; int narith_freq;
+    lp_id arith_freq_id[FW_CHAIN];
+    char arith_hour[FW_CHAIN][96]; int narith_hour;
+    lp_id arith_hour_id[FW_CHAIN];
+    char arith_ratio[FW_CHAIN * 2][96]; int narith_ratio;
+    lp_id arith_ratio_id[FW_CHAIN * 2];
     char transfer_acquire[FW_CHAIN * 2][96]; int ntransfer_acquire;
     lp_id transfer_acquire_id[FW_CHAIN * 2];
     char transfer_release[FW_CHAIN * 2][96]; int ntransfer_release;

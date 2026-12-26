@@ -163,6 +163,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->translate_reading[i], &fw->translate_reading_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nprovenance_reading; i++)
         rc = firmware_name_chk(c, fw, fw->provenance_reading[i], &fw->provenance_reading_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nlabel_reading; i++)
+        rc = firmware_name_chk(c, fw, fw->label_reading[i], &fw->label_reading_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nprovenance_predicate; i++)
         rc = firmware_name_chk(c, fw, fw->provenance_predicate[i], &fw->id.provenance_pred[i], err, err_cap);
     for (int i = 0; !rc && i < fw->narith_sub; i++)
@@ -171,6 +173,14 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->arith_add[i], &fw->arith_add_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->narith_mul; i++)
         rc = firmware_name_chk(c, fw, fw->arith_mul[i], &fw->arith_mul_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_currency; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_currency[i], &fw->arith_currency_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_freq; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_freq[i], &fw->arith_freq_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_hour; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_hour[i], &fw->arith_hour_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->narith_ratio; i++)
+        rc = firmware_name_chk(c, fw, fw->arith_ratio[i], &fw->arith_ratio_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntransfer_acquire; i++)
         rc = firmware_name_chk(c, fw, fw->transfer_acquire[i], &fw->transfer_acquire_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntransfer_release; i++)
@@ -310,6 +320,7 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
     json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);
     json_str_list("provenance_reading", fw.provenance_reading, fw.nprovenance_reading);
+    json_str_list("label_reading", fw.label_reading, fw.nlabel_reading);
     json_str_list("provenance_predicate", fw.provenance_predicate, fw.nprovenance_predicate);
     printf(",\"window\":%d,\"self\":", fw.window);
     lp_fput_json(stdout, fw.self_name);

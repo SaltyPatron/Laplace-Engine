@@ -319,12 +319,16 @@ static int span_matches_ci(const Evidence *e, const int *a, int na, const int *b
 
 static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start, int raw_end,
                               const uint8_t *is_boundary){
-    if (c->predicate >= 0 && possible(e, c->predicate, LP_UPOS_SLOT_AUX)) return c->predicate;
+    if (c->predicate >= 0 &&
+        (tag(e, c->predicate, LP_UPOS_SLOT_AUX) ||
+         (tag(e, c->predicate, LP_UPOS_SLOT_VERB) && possible(e, c->predicate, LP_UPOS_SLOT_AUX))))
+        return c->predicate;
     if (c->predicate >= 0) {
         if (!tag(e, c->predicate, LP_UPOS_SLOT_VERB) &&
             (tag(e, c->predicate, LP_UPOS_SLOT_NOUN) ||
              tag(e, c->predicate, LP_UPOS_SLOT_PROPN) ||
-             tag(e, c->predicate, LP_UPOS_SLOT_ADJ))) {
+             tag(e, c->predicate, LP_UPOS_SLOT_ADJ) ||
+             tag(e, c->predicate, LP_UPOS_SLOT_ADP))) {
             int aux = -1;
             for (int i = raw_start; i < raw_end; i++) {
                 if (!e->words[i].composed || is_boundary[i]) continue;
@@ -1510,11 +1514,30 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     /* One focus test per current occurrence, optional UD Person=1 test per
      * composed word (zero extra DB trips), three arc tests per word, and one
      * voice test per nonempty clause. */
-    lp_id *tests=lp_alloc(((size_t)st->nocc+(has_p1_feat ? input.words.n : 0)+3*input.words.n+(size_t)n)*sizeof *tests);
-    int *candidates=lp_alloc(input.words.n*sizeof *candidates), nt=0, focus=-1;
+    lp_id *tests=lp_alloc((2*(size_t)st->nocc+(has_p1_feat ? input.words.n : 0)+3*input.words.n+(size_t)n)*sizeof *tests);
+    int *candidates=lp_alloc(2*input.words.n*sizeof *candidates), nt=0, focus=-1;
     for (int i=offsets[n-1];i<total;i++) if (e.words[i].composed && !is_boundary[i] && lp_pf_word_ring(&e.words[i]) == LP_RING_USER) {
         candidates[nt]=i;
         tests[nt++]=pair_id(e.words[i].id,feature);
+        /* Also test pre-apostrophe stem of elided interrogative contractions
+         * (e.g. "what's" -> "what", "who's" -> "who", "qu'est" -> "qu"). */
+        const uint8_t *wb = e.words[i].bytes;
+        size_t wl = e.words[i].len;
+        if (wb && wl >= 4) {
+            size_t ap = 0;
+            for (size_t k = 2; k < wl; k++) {
+                if (wb[k] == '\'' || (k + 2 < wl && wb[k] == 0xE2 && wb[k + 1] == 0x80 && wb[k + 2] == 0x99)) {
+                    ap = k; break;
+                }
+            }
+            if (ap >= 2) {
+                lp_id stem = lp_text_decompose(st->c, wb, ap, NULL, NULL).id;
+                if (!missing(stem) && !eq(stem, e.words[i].id)) {
+                    candidates[nt] = i;
+                    tests[nt++] = pair_id(stem, feature);
+                }
+            }
+        }
     }
     int *p1_test = has_p1_feat ? lp_alloc(input.words.n * sizeof *p1_test) : NULL;
     size_t p1_base = (size_t)nt;
@@ -1589,10 +1612,14 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
             tag(&e,o,LP_UPOS_SLOT_PART) || tag(&e,o,LP_UPOS_SLOT_VERB) ||
             tag(&e,o,LP_UPOS_SLOT_NOUN) || tag(&e,o,LP_UPOS_SLOT_PROPN) ||
             (cs[n-1].predicate>=0 && o==cs[n-1].predicate)) continue;
-        if (cs[n-1].predicate>=0 && i>0 && i<cs[n-1].n && cs[n-1].word[i]==o &&
-            seen[at[n-1]+3+3*(size_t)i] && allowed(&e,e.schema[FB_DET])) continue;
-        if (focus>=0) many=1;
-        else { focus=o; e.focus_claim=tests[i]; }
+        int is_det_w = 0;
+        if (cs[n-1].predicate>=0 && allowed(&e,e.schema[FB_DET])) {
+            for (int wi = 1; wi < cs[n-1].n && !is_det_w; wi++)
+                if (cs[n-1].word[wi] == o && seen[at[n-1]+3+3*(size_t)wi]) is_det_w = 1;
+        }
+        if (is_det_w) continue;
+        if (focus>=0 && focus!=o) many=1;
+        else if (focus<0) { focus=o; e.focus_claim=tests[i]; }
     }
     if (st->trace_out) fprintf(st->trace_out,
         "FRAME %zu prior messages, %d prior occurrences, %d clauses, %zu distinct claims, focus=%d, predicate=%d\n",
