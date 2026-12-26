@@ -137,7 +137,8 @@ static void pdf_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
     pthread_mutex_lock(&pdf_lock);
     if (pdf_init() != 0) {
         pthread_mutex_unlock(&pdf_lock);
-        exit(2);
+        f->invalid = 1;
+        return;
     }
     void *doc = api.LoadMemDocument64(src, n, NULL);
     int count = doc ? api.GetPageCount(doc) : 0;
@@ -145,14 +146,16 @@ static void pdf_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
         if (doc) api.CloseDocument(doc);
         pthread_mutex_unlock(&pdf_lock);
         fprintf(stderr, "%s: unreadable or empty PDF\n", f->path);
-        exit(2);
+        f->invalid = 1;
+        return;
     }
     Ref *pages = malloc((size_t)count * sizeof *pages);
     if (!pages) {
         api.CloseDocument(doc);
         pthread_mutex_unlock(&pdf_lock);
         perror("PDF pages");
-        exit(2);
+        f->invalid = 1;
+        return;
     }
     size_t issues = 0;
     int rc = 0;
@@ -163,7 +166,8 @@ static void pdf_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
     pthread_mutex_unlock(&pdf_lock);
     if (rc != 0) {
         free(pages);
-        exit(2);
+        f->invalid = 1;
+        return;
     }
     f->trunk = lp_codec_blocks(pages, (size_t)count);
     free(pages);
@@ -186,7 +190,11 @@ static void pdf_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
     lp_codec_reader_init(&reader, T0, NULL);
     uint8_t *restored = malloc(n);
     if (!restored || !lp_codec_unpack_bytes(&reader, &parts[2].id, n, restored) || memcmp(src, restored, n)) {
-        fprintf(stderr, "%s: PDF packaging did not recompose\n", f->path); exit(2);
+        fprintf(stderr, "%s: PDF packaging did not recompose\n", f->path);
+        free(restored);
+        lp_codec_reader_close(&reader);
+        f->invalid = 1;
+        return;
     }
     free(restored);
     lp_codec_reader_close(&reader);
