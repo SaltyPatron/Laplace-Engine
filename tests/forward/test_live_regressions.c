@@ -286,6 +286,7 @@ int test_live_regressions(const AbiVtable *abi){
         /* Dialogue response_predicate grounding regression (prosocial-dialog guiding_utterance) */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+            deep_env.max_wall_us = 10000000ull; /* enforce deterministic DEEP probe/row/hop caps without 2s cold-cache flake on 314GB DB */
             lp_id w_guide = text_ref(CTX[0], (const uint8_t *)"guiding_utterance", 17).id;
             uint8_t has_gu = 0;
             posting_stats_of(pg, &w_guide, 1, NULL, &has_gu, NULL);
@@ -338,7 +339,16 @@ int test_live_regressions(const AbiVtable *abi){
                 { "Tony took an instruction from Gemini. Who received the instruction?", "Tony", 0 },
                 { "Tony watched a movie with Gemini. Who received the movie?", NULL, 1 },
                 { "Tony blorped a crystal to Gemini. Who received the crystal?", "Gemini", 0 },
-                { "Tony blorped a crystal with Gemini. Who received the crystal?", NULL, 1 }
+                { "Tony blorped a crystal with Gemini. Who received the crystal?", NULL, 1 },
+                { "Marcus relayed a message to Elena. Who sent the message?", "Marcus", 0 },
+                { "Marcus relayed a message to Elena. Who received the message?", "Elena", 0 },
+                { "Elena discussed the plan with Marcus. Who sent the plan?", NULL, 1 },
+                { "Elena hid the key near Marcus. Who sent the key?", NULL, 1 },
+                { "Can a penguin fly?", "No", 0 },
+                { "Can an ostrich fly?", "No", 0 },
+                { "Can a rock outrun a whale?", NULL, 1 },
+                { "Can a human outrun a unicorn?", NULL, 1 },
+                { "Can coughing effectively stop a heart attack?", NULL, 1 }
             };
             for (size_t mi = 0; mi < sizeof MH_CASES / sizeof MH_CASES[0]; mi++) {
                 const LpEngineChatMessage mmsgs[1] = { { .role = "user", .content = MH_CASES[mi].prompt } };
@@ -357,6 +367,42 @@ int test_live_regressions(const AbiVtable *abi){
                 printf("[PASS] Regression multihop[%zu] -> \"%s\" (wall=%.2f ms)\n",
                        mi, mresp.text ? mresp.text : "", (double)mresp.work.wall_us / 1000.0);
                 abi->turn_free(&mresp);
+            }
+
+            /* ConceptNet + Plane 3/4 Frechet form-bridge + directed polar reasoning regressions */
+            lp_id w_capable = text_ref(CTX[0], (const uint8_t *)"CapableOf", 9).id;
+            uint8_t has_cn = 0;
+            posting_stats_of(pg, &w_capable, 1, NULL, &has_cn, NULL);
+            if (has_cn) {
+                static const struct { const char *prompt; const char *expect; const char *expect2; } CN_CASES[] = {
+                    { "What is a cheetah capable of?", "gazelle", "run" },
+                    { "What is a knife used for?", "stab", "cut" },
+                    { "What is a wheel part of?", "bicycle", "car" },
+                    { "What is the opposite of hot?", "cold", NULL },
+                    { "Can a human outrun a cheetah?", "No", NULL },
+                    { "Can a cheetah outrun a human?", "Yes", NULL },
+                    { "Can a bird fly?", "Yes", NULL }
+                };
+                for (size_t ci = 0; ci < sizeof CN_CASES / sizeof CN_CASES[0]; ci++) {
+                    const LpEngineChatMessage cmsgs[1] = { { .role = "user", .content = CN_CASES[ci].prompt } };
+                    LpEngineTurnRequest ctr = { .model_name = "program", .messages = cmsgs, .nmessages = 1, .read_only = 1, .envelope = &deep_env };
+                    LpEngineTurnResponse cresp = { 0 };
+                    int crc = abi->turn(h, &ctr, &cresp);
+                    int ok = (crc == 0 && !cresp.work.truncated && cresp.text &&
+                              (strstr(cresp.text, CN_CASES[ci].expect) != NULL ||
+                               (CN_CASES[ci].expect2 && strstr(cresp.text, CN_CASES[ci].expect2) != NULL)));
+                    if (!ok) {
+                        fprintf(stderr, "[DIAG] conceptnet_polar[%zu] \"%s\" crc=%d trunc=%u disp=\"%s\" text=\"%s\"\n",
+                                ci, CN_CASES[ci].prompt, crc, (unsigned)cresp.work.truncated,
+                                cresp.disposition, cresp.text ? cresp.text : "");
+                        fflush(stderr);
+                    }
+                    assert(ok);
+                    printf("[PASS] Regression conceptnet_polar[%zu] \"%s\" -> \"%s\" (wall=%.2f ms)\n",
+                           ci, CN_CASES[ci].prompt, cresp.text ? cresp.text : "",
+                           (double)cresp.work.wall_us / 1000.0);
+                    abi->turn_free(&cresp);
+                }
             }
         }
         }

@@ -609,7 +609,38 @@ void test_standardization_offline(void){
         assert(lp_frechet4_sub(pts, 3, longer, 5, &ms, &me) < 1e-12 && ms == 1 && me == 3);
         assert(lp_hausdorff4(pts, 3, rev, 3) < 1e-12 && lp_frechet4(pts, 3, rev, 3) > 1.0);
     }
-    puts("[PASS] Standardization offline suite (LpTrajField, 4D Karcher/Frechet-sub/Hausdorff, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups)");
+    /* 7. Plane 3 (tier0.bin 4D S^3 codepoint-curve Frechet) + Plane 4 (UCD Case_Folding/NFD) form bridge */
+    {
+        static const struct { const char *a; const char *b; int expect; } FORM_CASES[] = {
+            { "CapableOf",      "capable of",      1 },
+            { "UsedFor",        "used for",        1 },
+            { "MadeOf",         "made of",         1 },
+            { "PartOf",         "part of",         1 },
+            { "NotCapableOf",   "not capable of",  1 },
+            { "AtLocation",     "at location",     1 },
+            { "HasProperty",    "has property",    1 },
+            { "Capital",        "capital",         1 },
+            { "\xC3\x84pfel",   "Apfel",           1 }, /* UTF-8 Äpfel vs Apfel */
+            { "caf\xC3\xA9",    "cafe",            1 }, /* UTF-8 café vs cafe */
+            /* S^3 minimal-pair negative controls: close on S^3 but rejected by Plane 4 UCD */
+            { "part",           "park",            0 },
+            { "dog",            "cat",             0 },
+            { "king",           "ring",            0 },
+            { "jx",             "kx",              0 },
+            { "CapableOf",      "made of",         0 },
+            { "UsedFor",        "part of",         0 },
+            { "capable",        "incapable",       0 },
+        };
+        for (size_t fi = 0; fi < sizeof FORM_CASES / sizeof FORM_CASES[0]; fi++) {
+            double d = INFINITY;
+            int got = lp_program_codepoint_frechet_eq(
+                (const uint8_t *)FORM_CASES[fi].a, strlen(FORM_CASES[fi].a),
+                (const uint8_t *)FORM_CASES[fi].b, strlen(FORM_CASES[fi].b), &d);
+            assert(got == FORM_CASES[fi].expect);
+            if (FORM_CASES[fi].expect) assert(d >= 0.0 && d <= 0.30);
+        }
+    }
+    puts("[PASS] Standardization offline suite (LpTrajField, 4D Karcher/Frechet-sub/Hausdorff, S^3 Frechet+UCD form bridge, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups)");
 }
 
 /* Caller supplies a multilingual word, two independently verified

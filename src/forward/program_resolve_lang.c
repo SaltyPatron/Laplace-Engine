@@ -563,6 +563,34 @@ void resolve_prompt_langs(State *st, Field *fd){
 
     expand_lang_equivalences(st, &st->lang, &st->lang_cap, &st->nlang);
 
+    /* Mask-guided POS-filtered sense disambiguation (Plane 2 + Plane 4):
+     * Batch-fetch entity.mask for candidate CILI concepts once (~1 ms PK lookup),
+     * cache the masks on the promoted cells, and continuously attenuate cross-POS
+     * homonym senses (e.g. knife:VERB when the prompt resolved knife:NOUN, or
+     * fly:NOUN when the prompt resolved fly:VERB) by st->fw->lambda. */
+    const lp_highway *shw = lp_highway_map(NULL);
+    const lp_bank *upos_bk = shw ? lp_highway_bank(shw, "upos") : NULL;
+    lp_idmap *c_mask_map = NULL;
+    if (!st->witness_scoped && st->pg && upos_bk && lx->concept >= 0 && lx->concept < lx->np &&
+        ns > 0 && require_probes(st, 1)) {
+        c_mask_map = lp_idmap_sized(sizeof(uint64_t));
+        for (int i = 0; i < ns; i++) {
+            size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
+            if (np != (size_t)lx->np || reader_parts(st->rd, &sense_ids[i], parts, np) != np) continue;
+            lp_idmap_put(c_mask_map, &parts[lx->concept], NULL);
+        }
+        size_t ncm = lp_idmap_count(c_mask_map);
+        if (ncm > 0) {
+            lp_mask *cm = lp_zalloc(ncm * sizeof *cm);
+            uint8_t *ch = lp_zalloc(ncm);
+            posting_stats_of(st->pg, lp_idmap_keys(c_mask_map), (int)ncm, cm, ch, NULL);
+            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ncm;
+            for (size_t k = 0; k < ncm; k++)
+                *(uint64_t *)lp_idmap_at(c_mask_map, k) = ch[k] ? cm[k] : 0u;
+            lp_free(ch); lp_free(cm);
+        }
+    }
+
     Bits inlang_occ = {0};
     for (int i = 0; i < ns; i++) {
         size_t np = reader_parts(st->rd, &sense_ids[i], NULL, 0);
@@ -576,9 +604,35 @@ void resolve_prompt_langs(State *st, Field *fd){
             if (scx) scx->lateral_hop = 1;
             continue;
         }
+        if (c_mask_map && upos_bk) {
+            const uint64_t *cmp = lp_idmap_lookup(c_mask_map, &parts[lx->concept]);
+            uint64_t cmask = cmp ? *cmp : 0u;
+            uint64_t cupos = cmask & lp_mask_field(upos_bk);
+            if (cupos != 0u) {
+                int any_resolved = 0, any_match = 0;
+                for (int j = 0; j < st->nocc && !any_match; j++) {
+                    if (!bit_test(&sense[i].occ, j) && !bit_test(&sense[i].nocc, j)) continue;
+                    if (lp_id_eq(&st->role_read[j], &(lp_id){{0}})) { any_match = 1; break; }
+                    any_resolved = 1;
+                    int64_t slot = lp_highway_slot(shw, upos_bk->list, &st->role_read[j]);
+                    if (slot >= 0 && lp_mask_has(cmask, upos_bk, (uint32_t)slot)) any_match = 1;
+                }
+                if (any_resolved && !any_match) {
+                    sense[i].force = lp_cond_series(sense[i].force, st->fw->lambda);
+                    sense[i].cc = lp_cond_series(sense[i].cc, st->fw->lambda);
+                    if (scx) scx->force = lp_cond_series(scx->force, st->fw->lambda);
+                }
+            }
+        }
         bit_union(st->pool, &inlang_occ, &sense[i].occ);
         promote_sense_concept(st, fd, lx, &sense_ids[i], &sense[i], parts, np);
+        if (c_mask_map) {
+            const uint64_t *cmp = lp_idmap_lookup(c_mask_map, &parts[lx->concept]);
+            Cell *cx = cell_find(fd, &parts[lx->concept]);
+            if (cx && cmp && *cmp) { cx->mask = *cmp; cx->has_mask = 1; }
+        }
     }
+    lp_idmap_free(c_mask_map);
 
     Bits tr_occ = {0};
     resolve_target_lang(st, fd, &inlang_occ, &tr_occ);

@@ -1086,6 +1086,20 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         lp_free(counts);
     }
     lp_index_internal_heads(st, h, nh);
+    if (nh > 0 && !envelope_hit(st)) {
+        lp_idmap *lrels = lp_idmap_new();
+        for (int r = 0; r < nh; r++) {
+            if (!h[r].claim || !h[r].stood || !h[r].path || h[r].path_len <= 0) continue;
+            lp_path pp = lp_path_of(h[r].path, (size_t)h[r].path_len);
+            if (pp.n < 3) continue;
+            lp_id rid = lp_path_id(pp, 1);
+            if (!internal_head(st, &rid) && lp_idmap_find(st->occurrence_keys, &rid) < 0)
+                lp_idmap_put(lrels, &rid, NULL);
+        }
+        if (lp_idmap_count(lrels) > 0 && !envelope_hit(st))
+            lp_program_prepare_predicate_bridge(st, lp_idmap_keys(lrels), lp_idmap_count(lrels));
+        lp_idmap_free(lrels);
+    }
     EndpointBatch batch=project_endpoints(st,keys,m,h,nh,NULL,fw->breadth,"layer");
     walk_seed_batch(st,keys,m,h,nh,partial,&batch);
     lp_free(partial);

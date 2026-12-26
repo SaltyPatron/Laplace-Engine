@@ -29,7 +29,6 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
     int added=0;
     for (int e=0;e<nk;e++){
         slot[e]=-1;
-        if (hub && hub[2*e]) continue;
         bool fresh;
         size_t k=lp_idmap_put(st->walk_am,keys+e,&fresh);
         if (fresh){
@@ -39,6 +38,7 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
         }
         if (st->walk_adj[k].complete) continue;
         st->walk_adj[k].complete=1;
+        if (hub && hub[2*e]) continue;
         slot[e]=(int)k;
         added++;
     }
@@ -55,6 +55,7 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
     if (lanes>added) lanes=added ? added : 1;
     const lp_highway *hw=lp_highway_map(NULL);
     const lp_list *languages=hw ? lp_highway_list(hw,"language") : NULL;
+    const double mean_r=lp_mean_composed_role(st);
     #pragma omp parallel for num_threads(lanes) schedule(dynamic,1)
     for (int e=0;e<nk;e++){
         if (slot[e]<0) continue;
@@ -82,10 +83,14 @@ void walk_seed_batch(State *st, const lp_id *keys, int nk, const Hold *h, int nh
                 lp_id_eq(&row->relation,&fw->id.language[0]) && lp_highway_slot(hw,languages,to)>=0) tag=1;
             /* An internal role relates occurrences in this observation.
              * Keep its weighted hop in both directions, but continue from
-             * the active incidences of that slot. A separately named term
-             * or relation still licenses its own full neighborhood. */
+             * the active incidences of that slot. Only an explicit prompt
+             * content anchor (never a sub-anchor function word like "of" or
+             * "What") or named relation licenses an unrestricted neighborhood. */
             if (!tag && row->n>=3 && internal_head(st,&row->relation) &&
-                lp_prompt_first(st,to)<0 && lp_prompt_first(st,&row->relation)<0) tag=1;
+                lp_prompt_first(st,&row->relation)<0) {
+                int po=lp_prompt_first(st,to);
+                if (po<0 || !lp_is_anchor_occ(st,po,mean_r)) tag=1;
+            }
             x->h[x->n++]=(Hop_){.to=*to,.entity=h[r].entity,.w=w,.tag=tag,.property=(uint32_t)row->property,
                 .relation=row->relation,
                 .arity=(uint32_t)row->n,.position=(uint32_t)row->other};
@@ -208,25 +213,57 @@ void lp_program_walk(State *st, int from, int to){
         if (nn && !require_probes(st,1)){ lp_idmap_free(missing); break; }
         if (nn){
             const lp_id *need=lp_idmap_keys(missing);
-            EndpointRows rows=read_endpoints(st,need,nn,false);
-            if (st->path_error){lp_idmap_free(missing);break;}
-            int nh=rows.n;
-            Hold *hh=rows.rows;
-            if (lp_program_cli_times && st->trace_out){
-                int *counts=lp_zalloc((size_t)nn*sizeof *counts);
-                for (int r=0;r<nh;r++) if (hh[r].src>=0 && hh[r].src<nn) counts[hh[r].src]++;
+            lp_id *fetch=NULL;
+            int nfetch=0;
+            if (fw->fan > 0 && st->pg && !st->witness_scoped) {
+                uint8_t *nhas=lp_zalloc((size_t)nn);
+                LpPostingStats *nstats=lp_zalloc((size_t)nn*sizeof *nstats);
+                posting_stats_of(st->pg,need,nn,NULL,nhas,nstats);
+                st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nn;
+                fetch=lp_alloc((size_t)nn*sizeof *fetch);
                 for (int j=0;j<nn;j++){
-                    char id[33]; id_text(need+j,id);
-                    fprintf(st->trace_out,"[TIME] walk[%d] id=%s rows=%d\n",s,id,counts[j]);
+                    if (!nhas[j] || nstats[j].df > fw->fan) {
+                        bool fresh;
+                        size_t k=lp_idmap_put(st->walk_am,need+j,&fresh);
+                        if (fresh){
+                            lp_reserve((void **)&st->walk_adj,&st->walk_acap,k+1,sizeof(Adj));
+                            st->walk_adj[k]=(Adj){0};
+                            st->walk_nadj++;
+                        }
+                        st->walk_adj[k].complete=1;
+                    } else {
+                        fetch[nfetch++]=need[j];
+                    }
                 }
-                lp_free(counts);
+                lp_free(nstats); lp_free(nhas);
+            } else {
+                fetch=lp_alloc((size_t)nn*sizeof *fetch);
+                memcpy(fetch,need,(size_t)nn*sizeof *fetch);
+                nfetch=nn;
             }
-            /* COUPLE and LAYER index their own predicate sets. Do the
-             * same for new paths fetched by later WALK steps, including
-             * compound roles resolved from their ordered children. */
-            lp_index_internal_heads(st,hh,nh);
-            walk_seed_holds(st,need,nn,hh,nh,NULL);
-            release_endpoint_rows(&rows);
+            if (nfetch > 0) {
+                if (!require_probes(st,1)) { lp_free(fetch); lp_idmap_free(missing); break; }
+                EndpointRows rows=read_endpoints(st,fetch,nfetch,false);
+                if (st->path_error){lp_free(fetch);lp_idmap_free(missing);break;}
+                int nh=rows.n;
+                Hold *hh=rows.rows;
+                if (lp_program_cli_times && st->trace_out){
+                    int *counts=lp_zalloc((size_t)nfetch*sizeof *counts);
+                    for (int r=0;r<nh;r++) if (hh[r].src>=0 && hh[r].src<nfetch) counts[hh[r].src]++;
+                    for (int j=0;j<nfetch;j++){
+                        char id[33]; id_text(fetch+j,id);
+                        fprintf(st->trace_out,"[TIME] walk[%d] id=%s rows=%d\n",s,id,counts[j]);
+                    }
+                    lp_free(counts);
+                }
+                /* COUPLE and LAYER index their own predicate sets. Do the
+                 * same for new paths fetched by later WALK steps, including
+                 * compound roles resolved from their ordered children. */
+                lp_index_internal_heads(st,hh,nh);
+                walk_seed_holds(st,fetch,nfetch,hh,nh,NULL);
+                release_endpoint_rows(&rows);
+            }
+            lp_free(fetch);
         }
         lp_idmap_free(missing);
         index_slots(st,&slots);

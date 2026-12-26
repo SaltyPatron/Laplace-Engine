@@ -54,6 +54,7 @@ typedef struct {
     lp_id shared_roles[16];
     const RolePath *shared_rp[16];
     int nshared_roles;
+    uint64_t focus_vnroles;
     uint64_t shared_vnroles;
 } RoleTarget;
 
@@ -147,11 +148,13 @@ static int verb_has_role_overlap(const Evidence *e, const Clause *c, const RoleT
                 if (!eq(e->roles.v[k].label->a, sl)) continue;
                 lp_id lbl = e->roles.v[k].label->b;
                 for (int r = 0; r < rt->nshared_roles; r++) if (eq(lbl, rt->shared_roles[r])) return 1;
+                for (int r = 0; r < rt->nfocus_roles; r++) if (eq(lbl, rt->focus_roles[r])) return 1;
             }
             for (size_t k = 0; k < e->links.n; k++) {
                 if (!eq(e->links.v[k].a, sl)) continue;
                 lp_id lbl = e->links.v[k].b;
                 for (int r = 0; r < rt->nshared_roles; r++) if (eq(lbl, rt->shared_roles[r])) return 1;
+                for (int r = 0; r < rt->nfocus_roles; r++) if (eq(lbl, rt->focus_roles[r])) return 1;
             }
         }
     }
@@ -619,6 +622,7 @@ int lp_pf_try_structural_analogy(Evidence *e, const Clause *cs, int nc, int focu
                 rt.q_frame = q;
                 rt.nfocus_roles = nf;
                 rt.nshared_roles = ns;
+                rt.focus_vnroles = slot_vnrole_mask(e, vnrole_list, fsl);
                 rt.shared_vnroles = slot_vnrole_mask(e, vnrole_list, ssl);
             }
         }
@@ -683,8 +687,9 @@ int lp_pf_try_structural_analogy(Evidence *e, const Clause *cs, int nc, int focu
          * bits or SemLink/alias role labels, e.g. specify.01 = {Agent, theme}). Unseen verbs
          * (prem_vn == 0) remain eligible for pure structural-shape analogy. */
         uint64_t prem_vn = verb_vnrole_mask(e, vnrole_list, c);
-        if (prem_vn != 0 && rt.shared_vnroles != 0 &&
-            (prem_vn & rt.shared_vnroles) == 0 && !verb_has_role_overlap(e, c, &rt))
+        uint64_t q_vn = rt.shared_vnroles | rt.focus_vnroles;
+        if (prem_vn != 0 && q_vn != 0 &&
+            (prem_vn & q_vn) == 0 && !verb_has_role_overlap(e, c, &rt))
             continue;
 
         /* Clean unstripped bare determiners (e.g. "an instruction") using attested UPOS:DET. */

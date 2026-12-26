@@ -24,6 +24,7 @@
 #define LP_UPOS_SLOT_DET   5u
 #define LP_UPOS_SLOT_INTJ  6u
 #define LP_UPOS_SLOT_NOUN  7u
+#define LP_UPOS_SLOT_NUM   8u
 #define LP_UPOS_SLOT_PART  9u
 #define LP_UPOS_SLOT_PRON  10u
 #define LP_UPOS_SLOT_PROPN 11u
@@ -224,7 +225,7 @@ typedef struct {
     lp_idmap *walk_am; struct Adj_ *walk_adj; size_t walk_acap; int walk_nadj;
     lp_vec(lp_idmap *) context_maps;
     lp_idmap **ctx; int *ctx_n, *ctx_hub; lp_idmap *ctx_all; int ctx_total;
-    lp_idmap *heads, *ctx_obs, *internal_heads;
+    lp_idmap *heads, *ctx_obs, *internal_heads, *pred_bridge;
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
     lp_id *lang_witnesses; int nlang_witnesses;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
@@ -828,6 +829,12 @@ static inline int beside(const State *st, int i, const lp_id *id){
     int64_t k = lp_idmap_find(st->ctx[i], id);
     return k < 0 ? 0 : (int)*lp_idmap_value(st->ctx[i], (size_t)k);
 }
+typedef struct {
+    int matched, negated;
+    Bits sup, nsup;
+    double pull, frechet;
+} PredBridgeHit;
+
 static inline int lp_match_predicate_runs(const State *st, TupleRuns tuple, Bits *sup_out, Bits *nsup_out, double *pull_io){
     int hit = 0;
     for (size_t p = 0; p < tuple.count; p++) {
@@ -835,18 +842,27 @@ static inline int lp_match_predicate_runs(const State *st, TupleRuns tuple, Bits
         if (run<=ends) continue;
         lp_id key=tuple_key(tuple,p);
         const Bits *positions=lp_idmap_lookup(st->occurrence_keys,&key);
-        if (!positions) continue;
-        /* Repeated contributions to the pull are order-sensitive. Only
-         * membership tests are idempotent. Preserve every numeric fold. */
-        size_t repeats=pull_io ? run-ends : 1;
-        while (repeats--) for (int w=0; w<position_words(st); w++) {
-            for (uint64_t live=bit_word(positions, w); live; live&=live-1) {
-                int j=64*w+__builtin_ctzll(live);
-                if (!(st->role[j]>0.0)) continue;
-                if (st->polarity[j]<0) { if (nsup_out) bit_set(st->pool, nsup_out,j); }
-                else if (sup_out) bit_set(st->pool, sup_out,j);
-                if (pull_io) *pull_io=lp_cond_parallel(*pull_io,st->role[j]);
-                hit=1;
+        if (positions) {
+            /* Repeated contributions to the pull are order-sensitive. Only
+             * membership tests are idempotent. Preserve every numeric fold. */
+            size_t repeats=pull_io ? run-ends : 1;
+            while (repeats--) for (int w=0; w<position_words(st); w++) {
+                for (uint64_t live=bit_word(positions, w); live; live&=live-1) {
+                    int j=64*w+__builtin_ctzll(live);
+                    if (!(st->role[j]>0.0)) continue;
+                    if (st->polarity[j]<0) { if (nsup_out) bit_set(st->pool, nsup_out,j); }
+                    else if (sup_out) bit_set(st->pool, sup_out,j);
+                    if (pull_io) *pull_io=lp_cond_parallel(*pull_io,st->role[j]);
+                    hit=1;
+                }
+            }
+        } else if (st->pred_bridge) {
+            const PredBridgeHit *bh = lp_idmap_lookup(st->pred_bridge, &key);
+            if (bh && bh->matched) {
+                if (sup_out) bit_union(st->pool, sup_out, &bh->sup);
+                if (nsup_out) bit_union(st->pool, nsup_out, &bh->nsup);
+                if (pull_io && bh->pull > 0.0) *pull_io = lp_cond_parallel(*pull_io, bh->pull);
+                hit = 1;
             }
         }
     }
@@ -971,6 +987,11 @@ int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
 int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw);
+int lp_program_couple_concepts(State *st, Field *fd, const lp_highway *hw);
+void lp_program_prepare_predicate_bridge(State *st, const lp_id *rels, size_t nrels);
+int lp_program_resolve_predicate_rels(State *st, const Field *fd, lp_idmap *out_rels);
+int lp_program_codepoint_frechet_eq(const uint8_t *a, size_t na, const uint8_t *b, size_t nb, double *frechet_out);
+FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out);
 void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);

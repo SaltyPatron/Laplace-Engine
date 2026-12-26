@@ -16,16 +16,24 @@ int lp_stage_realize(StepState *ss){
     lp_id realize_id = sel.id;
     int local_value = sel.kind == P_BOUND || sel.kind == P_COMPUTED;
     if (!local_value) {
-        lp_id rparts[2];
+        lp_id rparts[3];
         size_t rnp = reader_parts(st->rd, &sel.id, NULL, 0);
-        if (rnp == 2) reader_parts(st->rd, &sel.id, rparts, 2);
-        /* A Tier-1 word composed solely of two Unicode scalar codepoints (e.g.
-         * "Au", "Cu", "ox") is never a language/bank-tagged 2-tuple. */
-        int both_cp = (rnp == 2 && lp_tier0_codepoint(T0, &rparts[0]) >= 0 && lp_tier0_codepoint(T0, &rparts[1]) >= 0);
+        if (rnp == 2 || rnp == 3) reader_parts(st->rd, &sel.id, rparts, rnp);
+        /* A Tier-1 word composed solely of Unicode scalar codepoints (e.g.
+         * "Au", "Cu", "ox", "dog") is never a language/bank-tagged tuple. */
+        int all_cp = (rnp == 2 || rnp == 3);
+        for (size_t k = 0; k < rnp && all_cp; k++)
+            if (lp_tier0_codepoint(T0, &rparts[k]) < 0) all_cp = 0;
         int rl0 = 0, rl1 = 0; uint32_t rs0 = 0, rs1 = 0;
-        int tail_is_tag = hw && rnp == 2 && !both_cp && (lp_highway_bank_of(hw, &rparts[1], NULL) || lp_reading_of(hw, &rparts[1], &rl1, &rs1));
-        int head_is_tag = hw && rnp == 2 && !both_cp && (lp_highway_bank_of(hw, &rparts[0], NULL) || lp_reading_of(hw, &rparts[0], &rl0, &rs0));
-        if (rnp == 2 && tail_is_tag && !head_is_tag) realize_id = rparts[0];
+        int head_is_tag = hw && (rnp == 2 || rnp == 3) && !all_cp && (lp_highway_bank_of(hw, &rparts[0], NULL) || lp_reading_of(hw, &rparts[0], &rl0, &rs0));
+        if (rnp == 2 && !all_cp && !head_is_tag) {
+            int tail_is_tag = hw && (lp_highway_bank_of(hw, &rparts[1], NULL) || lp_reading_of(hw, &rparts[1], &rl1, &rs1));
+            if (tail_is_tag) realize_id = rparts[0];
+        } else if (rnp == 3 && !all_cp && !head_is_tag && hw) {
+            int mid_is_lang = lp_reading_of(hw, &rparts[1], &rl1, &rs1) && !strcmp(hw->list[rl1].name, "language");
+            int tail_is_bank = lp_highway_bank_of(hw, &rparts[2], NULL) != NULL;
+            if (mid_is_lang && tail_is_bank) realize_id = rparts[0];
+        }
     }
     char *tx = NULL;
     size_t tl = 0;

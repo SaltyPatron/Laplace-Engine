@@ -116,7 +116,7 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
                 while (extra) {
                     int b = __builtin_ctzll(extra), idx = w * 64 + b;
                     double rw = (idx < st->nocc && st->role[idx] > 0.0) ? st->role[idx] : 0.0;
-                    if (has_reading_op || has_lexical_span || rw >= st->fw->salience_floor) m |= (1ull << b);
+                    if (has_reading_op || has_lexical_span || x->evidence_predicate || rw >= st->fw->salience_floor) m |= (1ull << b);
                     extra &= extra - 1;
                 }
             }

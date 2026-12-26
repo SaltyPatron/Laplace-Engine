@@ -1177,6 +1177,116 @@ void resolve_roles(State *st){
         lp_free(occ_has_lang);
         free(crats); free(chas);
         st->roles_resolved = 1;
+
+        /* Syntactic deprel + UPOS disambiguation for multi-POS homonyms using
+         * attested UD dependency arcs (firmware FB_DET / FB_AUX / FB_PASSIVE_AUX):
+         * e.g. [a, det, human] -> NOUN, [a, det, knife] -> NOUN, [can, aux, fly] -> VERB.
+         * Fires only on ambiguous tokens carrying >= 2 UPOS bits in occ_mask. */
+        if (upos_bank && hw && fw->nframe >= FB_PASSIVE_AUX + 1 && require_probes(st, 1)) {
+            const lp_tier0_record *r_det = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_DET);
+            const lp_tier0_record *r_aux = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_AUX);
+            const lp_tier0_record *r_noun = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_NOUN);
+            const lp_tier0_record *r_propn = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN);
+            const lp_tier0_record *r_verb = lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_VERB);
+            lp_id det_rel = fw->id.frame[FB_DET];
+            lp_id aux_rel = fw->id.frame[FB_AUX];
+            lp_id paux_rel = fw->id.frame[FB_PASSIVE_AUX];
+            int has_det_rel = !lp_id_eq(&det_rel, &(lp_id){{0}});
+            int has_aux_rel = !lp_id_eq(&aux_rel, &(lp_id){{0}});
+            int has_paux_rel = !lp_id_eq(&paux_rel, &(lp_id){{0}});
+
+            typedef struct { int occ; int dep_occ; lp_id target_pos; lp_id dep_pos; lp_id arc_id; } DepDisambig;
+            DepDisambig *dc = NULL;
+            size_t ndc = 0, dcap = 0;
+            for (int i = 0; i < st->nocc; i++) {
+                if (!st->composed[i] || !st->has_occ_mask[i]) continue;
+                uint64_t ubits = (st->occ_mask[i] & lp_mask_field(upos_bank)) >> upos_bank->offset;
+                if (__builtin_popcountll(ubits) < 2) continue;
+                lp_id wi = st->has_occ_lower[i] ? st->occ_lower[i] : st->occ[i];
+                /* Find immediate preceding composed word in same sentence. */
+                int prev = -1;
+                for (int p = i - 1; p >= 0 && st->sentence[p] == st->sentence[i]; p--) {
+                    if (st->composed[p]) { prev = p; break; }
+                }
+                int prev_has_det = (prev >= 0 &&
+                    ((r_det && lp_id_eq(&st->role_read[prev], &r_det->id)) ||
+                     (st->has_occ_mask[prev] && lp_mask_has(st->occ_mask[prev], upos_bank, LP_UPOS_SLOT_DET))));
+                if (prev_has_det && has_det_rel && r_noun &&
+                    lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_NOUN) &&
+                    !lp_id_eq(&st->role_read[i], &r_noun->id) &&
+                    (!r_propn || !lp_id_eq(&st->role_read[i], &r_propn->id))) {
+                    lp_id wp = st->has_occ_lower[prev] ? st->occ_lower[prev] : st->occ[prev];
+                    lp_id t3[3] = { wp, det_rel, wi };
+                    lp_id aid; lp_id_compose(t3, 3, &aid);
+                    lp_reserve((void **)&dc, &dcap, ndc + 1, sizeof *dc);
+                    dc[ndc++] = (DepDisambig){ i, prev, r_noun->id, r_det ? r_det->id : (lp_id){{0}}, aid };
+                }
+                if ((has_aux_rel || has_paux_rel) && r_verb &&
+                    lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_VERB) &&
+                    !lp_id_eq(&st->role_read[i], &r_verb->id)) {
+                    /* Look back up to 3 composed words in the same sentence for an AUX
+                     * (provided the immediate predecessor is not a bare DET). */
+                    int prev_is_det = (prev_has_det &&
+                        !(r_aux && lp_id_eq(&st->role_read[prev], &r_aux->id)) &&
+                        !(st->has_occ_mask[prev] && lp_mask_has(st->occ_mask[prev], upos_bank, LP_UPOS_SLOT_AUX)));
+                    int steps_back = 0;
+                    for (int p = prev; !prev_is_det && p >= 0 && st->sentence[p] == st->sentence[i] && steps_back < 4; p--) {
+                        if (!st->composed[p]) continue;
+                        steps_back++;
+                        int p_has_aux = ((r_aux && lp_id_eq(&st->role_read[p], &r_aux->id)) ||
+                                         (st->has_occ_mask[p] && lp_mask_has(st->occ_mask[p], upos_bank, LP_UPOS_SLOT_AUX)));
+                        if (p_has_aux) {
+                            lp_id wp = st->has_occ_lower[p] ? st->occ_lower[p] : st->occ[p];
+                            if (has_aux_rel) {
+                                lp_id t3[3] = { wp, aux_rel, wi };
+                                lp_id aid; lp_id_compose(t3, 3, &aid);
+                                lp_reserve((void **)&dc, &dcap, ndc + 1, sizeof *dc);
+                                dc[ndc++] = (DepDisambig){ i, p, r_verb->id, r_aux ? r_aux->id : (lp_id){{0}}, aid };
+                            }
+                            if (has_paux_rel) {
+                                lp_id t3[3] = { wp, paux_rel, wi };
+                                lp_id aid; lp_id_compose(t3, 3, &aid);
+                                lp_reserve((void **)&dc, &dcap, ndc + 1, sizeof *dc);
+                                dc[ndc++] = (DepDisambig){ i, p, r_verb->id, r_aux ? r_aux->id : (lp_id){{0}}, aid };
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ndc > 0) {
+                lp_id *aids = lp_alloc(ndc * sizeof *aids);
+                for (size_t k = 0; k < ndc; k++) aids[k] = dc[k].arc_id;
+                lp_rating *ar = lp_alloc(ndc * sizeof *ar);
+                uint8_t *ah = lp_zalloc(ndc);
+                standings_of_ids(st->pg, aids, (int)ndc, rscope, nrscope, is_rscoped, ar, NULL, ah);
+                st->trips++; st->work.db_probes++;
+                double *best_dc = lp_zalloc((size_t)st->nocc * sizeof *best_dc);
+                for (size_t k = 0; k < ndc; k++) {
+                    if (!ah[k] || !(ar[k].rating > LP_GLICKO_RATING)) continue;
+                    st->work.rows_scanned++;
+                    double c = lp_confidence(&ar[k], fw->k);
+                    int occ = dc[k].occ;
+                    if (c > best_dc[occ]) {
+                        best_dc[occ] = c;
+                        st->role_read[occ] = dc[k].target_pos;
+                        lp_id pair[2] = { st->has_occ_lower[occ] ? st->occ_lower[occ] : st->occ[occ], dc[k].target_pos };
+                        lp_id_compose(pair, 2, &st->role_claim[occ]);
+                        if (c > st->role_confidence[occ]) st->role_confidence[occ] = c;
+                        /* An attested [dep, aux/det, head] arc also determines the dependent's
+                         * syntactic role (e.g. "does" -> AUX in [does, aux, work]). */
+                        int docc = dc[k].dep_occ;
+                        if (docc >= 0 && docc < st->nocc && !lp_id_eq(&dc[k].dep_pos, &(lp_id){{0}})) {
+                            st->role_read[docc] = dc[k].dep_pos;
+                            lp_id dpair[2] = { st->has_occ_lower[docc] ? st->occ_lower[docc] : st->occ[docc], dc[k].dep_pos };
+                            lp_id_compose(dpair, 2, &st->role_claim[docc]);
+                        }
+                    }
+                }
+                lp_free(best_dc); lp_free(ah); lp_free(ar); lp_free(aids);
+            }
+            lp_free(dc);
+        }
     }
     lp_free(cids);
     weight_roles(st, mask_score);
@@ -1277,6 +1387,7 @@ void state_free(State *st){
     lp_idmap_free(st->witness_positions);
     lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
+    lp_idmap_free(st->pred_bridge);
     free(st->salience_rows);
     free(st->owned_witness_scope);
     lp_free(st->lang_witnesses);

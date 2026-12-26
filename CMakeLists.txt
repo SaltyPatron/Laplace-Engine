@@ -48,6 +48,8 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_observation.c
     src/forward/program_history.c
     src/forward/program_couple.c
+    src/forward/program_form_bridge.c
+    src/forward/program_polar.c
     src/forward/program_shape.c
     src/forward/program_follows.c
     src/forward/program_joint.c

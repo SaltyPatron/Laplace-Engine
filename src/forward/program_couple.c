@@ -177,6 +177,24 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
 
     const int coordinated = kind == R_CLAIM && lp_program_anchors_coordinated(st, hw);
     lp_index_internal_heads(st, h, nh);
+    /* Prepare Plane 3 (4D S^3 codepoint Fréchet) + Plane 4 (attested relation
+     * definition/synonym) predicate matches once for all distinct claim heads. */
+    if (kind == R_CLAIM && nh > 0 && !envelope_hit(st)) {
+        lp_idmap *rel_set = lp_idmap_new();
+        for (int i = 0; i < nh; i++) {
+            if (!h[i].claim || !h[i].stood || !h[i].path || h[i].path_len <= 0) continue;
+            lp_path pp = lp_path_of(h[i].path, (size_t)h[i].path_len);
+            if (pp.n < 3) continue;
+            lp_id rid = lp_path_id(pp, 1);
+            if (!internal_head(st, &rid) && lp_idmap_find(st->occurrence_keys, &rid) < 0)
+                lp_idmap_put(rel_set, &rid, NULL);
+        }
+        if (lp_idmap_count(rel_set) > 0)
+            lp_program_prepare_predicate_bridge(st, lp_idmap_keys(rel_set), lp_idmap_count(rel_set));
+        lp_idmap_free(rel_set);
+    }
+    const lp_bank *lf_bank = hw ? lp_highway_bank(hw, "lexfile") : NULL;
+    const lp_bank *wf_bank = hw ? lp_highway_bank(hw, "wnframe") : NULL;
     lp_strmap *rel_deg = lp_strmap_sized(sizeof(int));
     for (int i = 0; i < nh; i++) {
         int s = h[i].src; if (s < 0 || s >= nk || !h[i].claim || !h[i].stood) continue;
@@ -271,6 +289,21 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             double lat_mul = (edge_lat_rel && !has_pred_occ) ? fw->lambda : 1.0;
             double step_g = lp_cond_series(conf, lp_cond_series(lat_mul, eff_pull)) / (double)rdeg;
             int before = fd->n; Cell *x = cell(fd, &rn.v[other]);
+            if (h[i].has_mask && h[i].mask && hw) {
+                if (lf_bank) { int lfs = lp_mask_get(h[i].mask, lf_bank); if (lfs >= 0 && lfs < 64) x->lexfile_bits |= (UINT64_C(1) << lfs); }
+                if (wf_bank) { int wfs = lp_mask_get(h[i].mask, wf_bank); if (wfs >= 0 && wfs < 64) x->wnframe_bits |= (UINT64_C(1) << wfs); }
+            }
+            if (hw && (lf_bank || wf_bank)) {
+                int32_t bslot = -1;
+                const lp_bank *tbk = lp_highway_bank_of(hw, &rn.v[other], &bslot);
+                if (tbk && bslot >= 0 && bslot < 64) {
+                    Cell *sc_bank = cell_find(fd, &keys[s]);
+                    if (sc_bank) {
+                        if (tbk == lf_bank) sc_bank->lexfile_bits |= (UINT64_C(1) << bslot);
+                        else if (tbk == wf_bank) sc_bank->wnframe_bits |= (UINT64_C(1) << bslot);
+                    }
+                }
+            }
             int is_new = (fd->n > before);
             int first_claim = (!x->has_r && !x->routes[R_CLAIM] && !x->routes[R_LAYER] && !x->routes[R_SCAN] && !x->routes[R_DISCOURSE]);
             int is_sense_edge = (rn.n >= 3 && is_lexical_sense_rel(st, &rel));
@@ -324,6 +357,11 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                     bit_union(st->pool, &x->support, &pred_sup);
                     bit_union(st->pool, &x->direct_support, &pred_sup);
                     bit_union(st->pool, &x->neg_support, &pred_nsup);
+                    if (!edge_lat && (!prop_edge || has_pred_occ)) {
+                        Bits comb = span_sup;
+                        bit_union(st->pool, &comb, &pred_sup);
+                        retain_tuple_support(st, x, h[i].entity, 1, conf, comb);
+                    }
                 }
             }
             if (eff_pull > 0.0 && !edge_lat) head_note(st, x, &rel, step_g, &span_sup);
@@ -1219,5 +1257,257 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     lp_free(emasks); lp_free(estats);
     lp_idmap_free(emap);
     lp_free(kept);
+    return added;
+}
+
+/* Universal language- and POS-qualified concept coupling inside ATTEND:
+ * Composes local BLAKE3 handles [surface, lang] and [surface, lang, resolved_upos]
+ * for open prompt anchors, verified spans, and attested base lemmas; batch-checks
+ * PK presence + df once (~1 ms), fetches standing claims for live concepts, runs
+ * the Plane 3/4 predicate bridge across their relation heads, unwraps in-language
+ * target tuples [surface, lang[, upos]] onto clean realizable cells, and preserves
+ * directional order (anchor before predicate favors [anchor, rel, ?]).
+ * Zero hardcoded corpus names, relation names, or English words. */
+/* Universal language/POS-qualified concept coupling ([surface, lang] and
+ * [surface, lang, upos]) using REAL POSITIVE GIN INTERSECTION
+ * (WHERE path @> ARRAY[concept, matched_rel]) instead of unfiltered scans or
+ * arbitrary count caps:
+ *   1. Resolve exact substrate relation IDs matching the prompt's predicate spans
+ *      (via Plane 3 4D S^3 Frechet + Plane 4 UCD + attested CILI synset siblings)
+ *      in 1 ms BEFORE touching concept postings.
+ *   2. If no predicate relation matches, return immediately (0 unfiltered rows
+ *      scanned on unrelated prompts like multi-sentence math/QA).
+ *   3. Otherwise batch-check concept PK presence and run read_filtered_endpoints
+ *      (positive GIN intersection [concept, rel]) over ALL live concepts, unwrap
+ *      in-language [surface, lang[, upos]] targets, and preserve directional order. */
+int lp_program_couple_concepts(State *st, Field *fd, const lp_highway *hw){
+    if (!st || !st->pg || !st->rd || !st->fw || !fd || !hw || st->witness_scoped ||
+        st->nlang <= 0 || envelope_hit(st))
+        return 0;
+    const Firmware *fw = st->fw;
+    const lp_list *lang_list = lp_highway_list(hw, "language");
+    const lp_bank *upos_bk = lp_highway_bank(hw, "upos");
+    if (!lang_list) return 0;
+
+    lp_idmap *matched_rels = lp_idmap_new();
+    int nrels = lp_program_resolve_predicate_rels(st, fd, matched_rels);
+    if (nrels <= 0 || envelope_hit(st)) {
+        lp_idmap_free(matched_rels);
+        return 0;
+    }
+
+    typedef struct { lp_id id; Bits sup; int first_occ; double pull; } ConceptKey;
+    ConceptKey *ck = NULL;
+    size_t nck = 0, ccap = 0;
+    lp_idmap *seen = lp_idmap_new();
+
+    double mean_r = lp_mean_composed_role(st);
+    int nlang_use = st->nlang < 2 ? st->nlang : 2;
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0) continue;
+        if (!lp_is_anchor_occ(st, i, mean_r)) continue;
+        Bits sup = {0}; bit_set(st->pool, &sup, i);
+        lp_id surfs[2]; int ns = 0;
+        surfs[ns++] = st->occ[i];
+        if (st->has_occ_lower[i]) surfs[ns++] = st->occ_lower[i];
+        int has_upos = !lp_id_eq(&st->role_read[i], &(lp_id){{0}});
+        for (int s = 0; s < ns; s++) {
+            for (int y = 0; y < nlang_use; y++) {
+                lp_id p2[2] = { surfs[s], st->lang[y] }, c2;
+                lp_id_compose(p2, 2, &c2);
+                bool fresh = false;
+                lp_idmap_put(seen, &c2, &fresh);
+                if (fresh) {
+                    lp_reserve((void **)&ck, &ccap, nck + 1, sizeof *ck);
+                    ck[nck++] = (ConceptKey){ c2, sup, i, st->role[i] };
+                }
+                if (has_upos) {
+                    lp_id p3[3] = { surfs[s], st->lang[y], st->role_read[i] }, c3;
+                    lp_id_compose(p3, 3, &c3);
+                    lp_idmap_put(seen, &c3, &fresh);
+                    if (fresh) {
+                        lp_reserve((void **)&ck, &ccap, nck + 1, sizeof *ck);
+                        ck[nck++] = (ConceptKey){ c3, sup, i, st->role[i] };
+                    }
+                }
+            }
+        }
+    }
+    /* Also include verified multi-word prompt spans covering >= 1 open anchor. */
+    for (int sp = 0; sp < st->nspans; sp++) {
+        if (st->spans[sp].length < 2 || st->spans[sp].length > 9) continue;
+        Bits sup = st->spans[sp].support;
+        bit_intersect(st->pool, &sup, &st->open);
+        if (!bit_any(&sup)) continue;
+        int first_o = -1; double pull = 0.0;
+        for (int i = 0; i < st->nocc; i++) {
+            if (!bit_test(&sup, i)) continue;
+            if (first_o < 0) first_o = i;
+            if (st->role[i] > pull) pull = st->role[i];
+        }
+        if (pull < fw->salience_floor) continue;
+        for (int y = 0; y < nlang_use; y++) {
+            lp_id p2[2] = { st->spans[sp].id, st->lang[y] }, c2;
+            lp_id_compose(p2, 2, &c2);
+            bool fresh = false;
+            lp_idmap_put(seen, &c2, &fresh);
+            if (fresh) {
+                lp_reserve((void **)&ck, &ccap, nck + 1, sizeof *ck);
+                ck[nck++] = (ConceptKey){ c2, sup, first_o, pull };
+            }
+        }
+    }
+    lp_idmap_free(seen);
+    if (!nck || !require_probes(st, 1)) { lp_idmap_free(matched_rels); lp_free(ck); return 0; }
+
+    lp_id *cids = lp_alloc(nck * sizeof *cids);
+    for (size_t k = 0; k < nck; k++) cids[k] = ck[k].id;
+    uint8_t *chas = lp_zalloc(nck);
+    LpPostingStats *cstats = lp_zalloc(nck * sizeof *cstats);
+    posting_stats_of(st->pg, cids, (int)nck, NULL, chas, cstats);
+    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nck;
+
+    ConceptKey *live = lp_alloc(nck * sizeof *live);
+    lp_id *live_ids = lp_alloc(nck * sizeof *live_ids);
+    int nlive = 0;
+    for (size_t k = 0; k < nck; k++) {
+        if (!chas[k] || cstats[k].df <= 0) continue;
+        live[nlive] = ck[k];
+        live_ids[nlive] = ck[k].id;
+        nlive++;
+    }
+    lp_free(cstats); lp_free(chas); lp_free(cids); lp_free(ck);
+    if (!nlive || !require_probes(st, 1)) {
+        lp_idmap_free(matched_rels);
+        lp_free(live); lp_free(live_ids);
+        return 0;
+    }
+
+    /* Positive GIN intersection: fetch ONLY claims matching [concept, matched_rel] */
+    EndpointRows er = read_filtered_endpoints(st, live_ids, nlive,
+        lp_idmap_keys(matched_rels), (int)lp_idmap_count(matched_rels));
+    lp_idmap_free(matched_rels);
+    if (!er.n) {
+        release_endpoint_rows(&er);
+        lp_free(live); lp_free(live_ids);
+        return 0;
+    }
+
+    lp_idmap *tgt_set = lp_idmap_new();
+    for (int i = 0; i < er.n; i++) {
+        if (!er.rows[i].claim || !er.rows[i].stood || !er.rows[i].path || er.rows[i].path_len <= 0) continue;
+        int s = er.rows[i].src;
+        if (s < 0 || s >= nlive) continue;
+        lp_path pp = lp_path_of(er.rows[i].path, (size_t)er.rows[i].path_len);
+        if (pp.n != 3) continue;
+        lp_id p0 = lp_path_id(pp, 0), p2 = lp_path_id(pp, 2);
+        lp_id other_id = lp_id_eq(&p0, &live_ids[s]) ? p2 : (lp_id_eq(&p2, &live_ids[s]) ? p0 : (lp_id){{0}});
+        if (!lp_id_eq(&other_id, &(lp_id){{0}})) lp_idmap_put(tgt_set, &other_id, NULL);
+    }
+    if (lp_idmap_count(tgt_set) > 0 && !envelope_hit(st)) {
+        uint64_t r0 = reader_trips(st->rd);
+        reader_prefetch_direct(st->rd, lp_idmap_keys(tgt_set), lp_idmap_count(tgt_set));
+        uint64_t rt = reader_trips(st->rd) - r0;
+        st->trips += rt; st->work.db_probes += rt;
+    }
+    lp_idmap_free(tgt_set);
+
+    int added = 0;
+    for (int i = 0; i < er.n; i++) {
+        const Hold *row = &er.rows[i];
+        if (!row->claim || !row->stood || !row->path || row->path_len <= 0) continue;
+        if (!hold_passes_fw_filters(fw, row)) continue;
+        if (lp_is_internal_metadata_path(st->c, row->path, (size_t)row->path_len)) continue;
+        int s = row->src;
+        if (s < 0 || s >= nlive) continue;
+        lp_path pp = lp_path_of(row->path, (size_t)row->path_len);
+        if (pp.n != 3) continue;
+        lp_id v[3] = { lp_path_id(pp, 0), lp_path_id(pp, 1), lp_path_id(pp, 2) };
+        if (!head_read(fw, v, 3) || internal_head(st, &v[1])) continue;
+        int other = lp_id_eq(&v[0], &live_ids[s]) ? 2 : (lp_id_eq(&v[2], &live_ids[s]) ? 0 : -1);
+        if (other < 0 || lp_id_eq(&v[other], &st->prompt) || lp_id_eq(&v[other], &st->handle)) continue;
+        if (lp_highway_bank_of(hw, &v[other], NULL)) continue;
+        if (row->matches <= 0 || !(row->r.rating > LP_GLICKO_RATING)) continue;
+
+        double raw_c = lp_confidence(&row->r, fw->k);
+        double sw = strand_weight(fw, fw->id.weigh, v, 3);
+        double conf = lp_cond_series(raw_c, sw);
+        if (!(conf > 0.0)) continue;
+
+        Bits pred_sup = {0}, pred_nsup = {0};
+        double eff_pull = live[s].pull;
+        int has_pred_occ = lp_match_prompt_predicate_occ(st, v, 3, &pred_sup, &pred_nsup, &eff_pull);
+        if (!has_pred_occ) continue;
+        /* When the prompt explicitly asks for the relation (e.g. "opposite" -> Antonym/antonym),
+         * satisfy that obligation positively rather than negating the candidate. */
+        int flip_occ = bit_any(&pred_nsup) ? 1 : 0;
+
+        /* Unwrap language/POS-qualified target tuples [surface, lang[, upos]]
+         * and filter out foreign-language targets cleanly. */
+        lp_id target_id = v[other];
+        int target_inlang = 0;
+        lp_id tparts[4];
+        size_t tnp = reader_parts(st->rd, &target_id, NULL, 0);
+        if ((tnp == 2 || tnp == 3) && reader_parts(st->rd, &target_id, tparts, tnp) == tnp) {
+            int all_cp = 1;
+            for (size_t k = 0; k < tnp && all_cp; k++)
+                if (lp_tier0_codepoint(T0, &tparts[k]) < 0) all_cp = 0;
+            if (!all_cp && lp_highway_slot(hw, lang_list, &tparts[1]) >= 0) {
+                int pos_ok = (tnp == 2) || (upos_bk && lp_highway_slot(hw, upos_bk->list, &tparts[2]) >= 0);
+                if (pos_ok) {
+                    int lang_match = 0;
+                    for (int y = 0; y < st->nlang && !lang_match; y++)
+                        lang_match = lp_id_eq(&tparts[1], &st->lang[y]);
+                    if (!lang_match) continue;
+                    target_id = tparts[0];
+                    target_inlang = 1;
+                }
+            }
+        }
+        if (lp_prompt_first(st, &target_id) >= 0) continue;
+
+        /* Directional coherence (Plane 2): when the anchor precedes the predicate
+         * ("wheel part of", "knife used for", "cheetah capable of"), forward triples
+         * [anchor, rel, X] keep full confidence while reverse triples [X, rel, anchor] attenuate. */
+        if (other == 0) {
+            int pred_after = 0;
+            for (int j = live[s].first_occ + 1; j < st->nocc && !pred_after; j++)
+                if (bit_test(&pred_sup, j)) pred_after = 1;
+            if (pred_after) conf = lp_cond_series(conf, fw->lambda);
+        }
+
+        double step_g = lp_cond_series(conf, eff_pull);
+        int before = fd->n;
+        Cell *x = cell(fd, &target_id);
+        int is_new = (fd->n > before);
+        x->routes[R_CLAIM]++;
+        x->force = lp_cond_parallel(x->force, step_g);
+        if (target_inlang) x->inlang = 1;
+        if (is_new) { x->layer = 0; x->lateral_hop = 0; }
+        else x->lateral_hop = 0;
+        lp_note_onward(x, 0, 0);
+
+        Bits comb = live[s].sup;
+        if (!flip_occ) bit_union(st->pool, &comb, &pred_sup);
+        if (flip_occ) {
+            bit_union(st->pool, &x->neg_support, &comb);
+        } else {
+            bit_union(st->pool, &x->support, &comb);
+            bit_union(st->pool, &x->direct_support, &comb);
+            retain_tuple_support(st, x, row->entity, 1, conf, comb);
+            head_note(st, x, &v[1], step_g, &comb);
+        }
+        if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) {
+            x->r = row->r; x->has_r = 1; x->via = live_ids[s]; x->rel = v[1]; x->claim_id = row->entity;
+        }
+        if (raw_c > x->chain_conf) x->chain_conf = raw_c;
+        added++;
+    }
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out, "[TIME] couple_concepts live=%d rels=%d rows=%d added=%d\n", nlive, nrels, er.n, added);
+
+    release_endpoint_rows(&er);
+    lp_free(live);
+    lp_free(live_ids);
     return added;
 }

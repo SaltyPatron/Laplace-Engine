@@ -71,6 +71,9 @@ void test_chess_search_offline(void);
 void test_ooda_ast_offline(void);
 void test_standardization_offline(void);
 
+/* Plane 3 (4D S^3 codepoint-curve Frechet) + Plane 4 (UCD Case_Folding/NFD) form bridge */
+int lp_program_codepoint_frechet_eq(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen, double *dist_out);
+
 /* Live DB modular suites */
 int test_abi_export_scope(const AbiVtable *abi);
 int test_live_envelopes(const AbiVtable *abi);
