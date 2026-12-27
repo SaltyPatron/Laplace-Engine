@@ -3,11 +3,12 @@
 #include "structure_internal.h"
 #include <omp.h>
 static const SContext *record_context_snapshot(SRecords *records, TSNode node);
-static int records_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length, int tail, int scopes){
+static int records_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length, int tail, int scopes,
+                        const TSRange *ranges, uint32_t range_count){
     *records = (SRecords){0};
     if (!layout->g.compiled || layout->g.unresolved || length > UINT32_MAX) return 0;
     TSParser *parser = lp_tls_parser(layout->g.grammar_id);
-    if (!parser || !ts_parser_set_included_ranges(parser, NULL, 0)) return 0;
+    if (!parser || !ts_parser_set_included_ranges(parser, ranges, range_count)) return 0;
     size_t prefix = length; TSTree *tree;
     /* Top-level AST records need the same grammar-boundary recovery as scope
      * events. Byte-halving a large declaration can repeatedly admit only its
@@ -82,7 +83,16 @@ static int records_parallel_open(SRecords *records, const Layout *layout, const 
 int s_records_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length){
     uint32_t prefix = 0;
     if (records_parallel_open(records, layout, source, length, 1, &prefix)) return 1;
-    return records_open(records, layout, source, length, 0, 1);
+    return records_open(records, layout, source, length, 0, 1, NULL, 0);
+}
+int s_records_ranges(SRecords *records, const Layout *layout, const uint8_t *source, size_t length,
+                     const TSRange *ranges, uint32_t count){
+    if (!count) { *records = (SRecords){.source=source,.layout=layout}; return 1; }
+    if (!records_open(records, layout, source, length, 0, 0, ranges, count)) return 0;
+    if (ts_node_named_child_count(ts_tree_root_node(records->tree)) != count) {
+        s_records_close(records); return 0;
+    }
+    return 1;
 }
 static int record_policy(const SRecords *records, TSNode node){
     const Layout *layout = records->layout;
@@ -292,7 +302,7 @@ int s_records_context_window(SRecords *records, const Layout *layout, const uint
         records->limit = par_prefix;
         return 1;
     }
-    if (!records_open(records, layout, source, length, !final, 1)) return final ? -1 : 0;
+    if (!records_open(records, layout, source, length, !final, 1, NULL, 0)) return final ? -1 : 0;
     records->header_arena = headers;
     records->context_stream = context_stream;
     TSNode root = ts_tree_root_node(records->tree);
@@ -769,7 +779,7 @@ int s_scope_stream_window(SRecords *records, SScopeStream *stream, const Layout 
         stream->offset = offset; stream->final = (uint8_t)final; stream->consumed = 0;
         return 1;
     }
-    if (!records_open(records, layout, source, length, !final, 0)) return final ? -1 : 0;
+    if (!records_open(records, layout, source, length, !final, 0, NULL, 0)) return final ? -1 : 0;
     TSNode root = ts_tree_root_node(records->tree);
     uint32_t last = 0, previous = 0;
     if (ts_tree_cursor_goto_first_child(records->cursor)) do {

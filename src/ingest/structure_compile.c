@@ -164,6 +164,8 @@ static void layout_hash(const Layout *layout, const Layout **ancestors, unsigned
         blake3_hasher_update(&hash, dependency, sizeof dependency);
         blake3_hasher_update(&hash, layout->g.format_hash, sizeof layout->g.format_hash);
         blake3_hasher_update(&hash, &layout->g.scope_multiroot, sizeof layout->g.scope_multiroot);
+        if (layout->g.array_member[0])
+            blake3_hasher_update(&hash, layout->g.array_member, strlen(layout->g.array_member)+1);
         for (unsigned i = 0; i < depth; i++) if (ancestors[i] == layout) {
             uint32_t distance = depth - i;
             uint8_t back[4] = {(uint8_t)distance, (uint8_t)(distance >> 8), (uint8_t)(distance >> 16), (uint8_t)(distance >> 24)};
@@ -256,6 +258,12 @@ int layout_compile_tiers(Layout *layout, char *grammar, size_t capacity){
     return layout_compile_grammar(layout, grammar);
 }
 int layout_compile_recipe(Layout *layout, char *grammar, size_t capacity){
+    if (layout->g.array_member[0] && (strcmp(grammar,"json") || layout->ntier ||
+        layout->g.framing[0] || layout->g.record_count || layout->g.record_name_count ||
+        layout->g.scope_count || layout->g.retain_syntax || layout->nlevels)) {
+        fputs("records array-member requires an independent JSON object array\n", stderr);
+        return 0;
+    }
     if (layout->g.compiled) return !layout->g.unresolved;
     if (!layout->g.n) return layout_compile_tiers(layout, grammar, capacity);
     if (layout->ntier == 3 && !strcmp(grammar, "conllu") && separated_by(&layout->tier[0], "\n\n") &&

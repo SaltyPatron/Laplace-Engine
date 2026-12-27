@@ -35,7 +35,7 @@ PGconn *ingest_pg_try(PGconn **slot, const char *conninfo){
 typedef struct {
     const char *conninfo; int threads; Fold *fold; LoadStats *stats;
     uint64_t budget, flushes, input_bytes, input_limit;
-    int defer_flush, share_files;
+    int defer_flush;
     Ref *roots; size_t nroots, croots;
     Events events;
     File **complete; size_t ncomplete, ccomplete;
@@ -57,8 +57,7 @@ static int stream_window_flush(StreamWindow *window){
     File batch = {.said=window->roots, .nsaid=window->nroots, .ev=window->events};
     finish_window(window);
     if (load_window(window->conninfo, window->threads, &batch, 1, window->complete, window->ncomplete, window->stats, 1)) return 1;
-    /* A composed-file receipt means its Native closure has been committed,
-     * even when other files shared that apply. Never report it early. */
+    /* Report completion only when the publisher has committed the closure. */
     submit_files(window,NULL,window->complete,window->ncomplete);
     window->nroots=window->events.n=window->ncomplete=0;
     window->input_bytes=0;
@@ -85,7 +84,7 @@ static void stream_window_root(StreamWindow *window, const Ref *root){
 static int stream_window_over_budget(const StreamWindow *window){
     uint64_t resident = table_resident_bytes() + window->croots * sizeof *window->roots
         + window->events.cap * sizeof *window->events.e + window->ccomplete * sizeof *window->complete;
-    return (!window->share_files && window->ncomplete) ||
+    return window->ncomplete ||
         resident >= window->budget || window->input_bytes >= window->input_limit;
 }
 static int stream_window_add(StreamWindow *window, File *file){
@@ -193,7 +192,8 @@ typedef struct {
 
 static int stream_input(const InputFlow *flow, const File *file, uint64_t bytes){
     if (file->known || file->skipped || !recipe_record_streamable(file->recipe)) return 0;
-    if (!flow->loading) return flow->preview && (flow->show || bytes > flow->bytes);
+    if (!flow->loading && !flow->preview) return 0;
+    if (flow->preview && flow->show) return 1;
     /* Compressed byte counts cannot bound the number of decoded records. */
     size_t n = strlen(file->path);
     return !flow->parallel_files || file->recipe->native || file->recipe->decoder ||
@@ -641,10 +641,10 @@ int cmd_ingest(int argc, char **argv){
      * SQL merge size and record framing are independent of this bound. */
     window.budget = target / (unsigned)threads;
     if (!window.budget) window.budget = 1;
-    /* Stream a completed file straight to the publisher by default. A
-     * configured working set can explicitly share a commit across files. */
-    window.share_files = os_config()->working_set_bytes || os_config()->stream_budget_bytes;
-    window.input_limit = window.share_files || window.budget < quantum ? window.budget : quantum;
+    /* Working-set settings control checkpoints inside a file. They must
+     * never postpone a completed file until another file has been read. */
+    window.input_limit = os_config()->working_set_bytes || os_config()->stream_budget_bytes ||
+                         window.budget < quantum ? window.budget : quantum;
     if (target > quantum) target = quantum;
     InputFlow flow = {.bytes=target, .readers=threads, .loading=do_load,
         .preview=independent_preview, .show=show_claims,
@@ -677,6 +677,7 @@ int cmd_ingest(int argc, char **argv){
             handed_off=1;
         } else if (streaming) {
             File *file = &files[a0]; file->emit = stream_record_batch; file->emit_context = stream;
+            file->emit_budget = window.budget;
             progress_file("file-start", file);
             file_stream_begin(file); decompose_file(CTX[0], file);
             if (!file->partial) { file->emit = NULL; file->emit_context = NULL; }

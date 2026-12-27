@@ -111,6 +111,7 @@ set(ENGINE_SOURCES
     src/ingest/structure_compile.c
     src/ingest/structure_decode.c
     src/ingest/structure_records.c
+    src/ingest/structure_array.c
     src/ingest/structure.c
     src/ingest/say.c
     src/db/deploy.c

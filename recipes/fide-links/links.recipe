@@ -7,6 +7,7 @@ name fide-player-links
 # and Alias fields are omitted automatically when absent, null, or empty ("").
 match *.json
 format json
+records array-member Links
 
 thing Links literal FIDE FideId
 omit UpdatedAt CuratedBy

@@ -151,6 +151,7 @@ typedef struct {
     const char **field_names;
     uint32_t field_count, *field_lengths;
     int compiled, unresolved;
+    char array_member[48];
     char record_types[16][48], column_types[8][48], column_parent[48], named_columns[S_NAMES][48];
     uint8_t record_count, column_type_count, column_tier, record_children, retain_syntax; uint16_t named_column_count;
     GRule record_fallback;
@@ -267,6 +268,12 @@ typedef struct {
 enum { S_RECORD_VALUE, S_RECORD_RESERVE, S_RECORD_COMPLETE };
 typedef struct { TSNode node; TSRange range; uint64_t ordinal, source_offset;
     uint8_t header, state; const SContext *context, *projection; void **continuation; } SRecord;
+typedef struct SArrayStream SArrayStream;
+int s_array_window(SArrayStream **state, SRecords *records, const Layout *layout,
+                   const uint8_t *source, size_t length, int final, size_t *consumed);
+void s_array_close(SArrayStream *state);
+int s_records_ranges(SRecords *records, const Layout *layout, const uint8_t *source, size_t length,
+                     const TSRange *ranges, uint32_t count);
 int s_records_open(SRecords *records, const Layout *layout, const uint8_t *source, size_t length);
 /* Frame a complete prefix of a packaging window. Returns 1 with an iterable
  * prefix, 0 when more input is needed, or -1 for an invalid final window.

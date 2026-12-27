@@ -356,6 +356,11 @@ static void read_records(RecordPipeline *pipeline){
                          "whole document exceeds the grammar's 32-bit byte range");
         pipeline->failed = 1;
     }
+    SArrayStream *array = NULL;
+    if (layout->g.array_member[0] && !independent) {
+        file_read_failed(pipeline->file, "array records require independent streaming");
+        pipeline->failed = 1;
+    }
     SScopeStream *scopes = independent && layout->g.scope_count ? s_scope_stream_open(layout) : NULL;
     SContextStream *context = independent && !scopes && layout->g.has_context ? s_context_stream_open() : NULL;
     if (independent && layout->g.scope_count && !scopes) { fputs("cannot create packaging scope stream\n", stderr); pipeline->failed = 1; }
@@ -399,7 +404,9 @@ static void read_records(RecordPipeline *pipeline){
         layout->source_row = source_row;
         double tp0 = rprof ? now() : 0;
         for (;;) {
-            status = scopes ? s_scope_stream_window(&records, scopes, layout, buffer.b, buffer.n, byte_at, ended) :
+            status = layout->g.array_member[0] ?
+                s_array_window(&array,&records,layout,buffer.b,buffer.n,ended,&consumed) :
+                scopes ? s_scope_stream_window(&records, scopes, layout, buffer.b, buffer.n, byte_at, ended) :
                 independent ? s_records_context_window(&records, layout, buffer.b, buffer.n, ended, &consumed, &headers, context) :
                 s_records_open(&records, layout, view ? view : buffer.b, view ? view_length : buffer.n);
             if (status || ended) break;
@@ -482,6 +489,7 @@ static void read_records(RecordPipeline *pipeline){
     }
     if (pipeline->failed || !pipeline->deferred.first) deferred_close(&pipeline->deferred);
     record_workers_free(pipeline->evaluators, pipeline->worker_count); pipeline->evaluators = NULL;
+    s_array_close(array);
     s_scope_stream_close(scopes); s_context_stream_close(context); arena_release(&headers); lp_buf_free(&buffer); free(layout);
     pipeline->source = original_source; pipeline->length = original_length;
 }

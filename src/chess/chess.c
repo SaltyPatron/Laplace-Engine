@@ -795,21 +795,6 @@ static int chess_recipe(Recipe *r, const char *path){
     r->curated = 1; return 1;
 }
 
-#define BLOCK 4096
-static Ref blocks(Ref *r, size_t n){
-    if (n == 1) return r[0];
-    if (n <= BLOCK) return compose(r, (uint32_t)n, ref_above(r, n));
-    Ref *up = malloc(sizeof(Ref) * n); size_t m = 0, from = 0;
-    for (size_t i = 0; i < n; i++) {
-        uint64_t b; memcpy(&b, r[i].id.b + 8, 8);
-        if ((b & (BLOCK - 1)) == 0 || i == n - 1) {
-            Ref x = i - from + 1 == 1 ? r[from] : compose(r + from, (uint32_t)(i - from + 1), ref_above(r + from, i - from + 1));
-            if (x.said != LP_SAID_TUPLE && x.said != LP_SAID_CLAIM) x.said = 0;
-            up[m++] = x; from = i + 1;
-        }
-    }
-    Ref out = m == n ? compose(r, (uint32_t)n, ref_above(r, n)) : blocks(up, m); free(up); return out;
-}
 static void member(File *f, Ref rec, Ref *part, int n, uint32_t *pos){
     for (int i = 0; i < n; i++) if (part[i].said != LP_SAID_TUPLE) part[i].said = 0;
     Ref c = n == 1 ? part[0] : compose(part, (uint32_t)n, ref_above(part, (size_t)n)); c = said_claim(c);
@@ -817,14 +802,50 @@ static void member(File *f, Ref rec, Ref *part, int n, uint32_t *pos){
     ev_push(&f->ev, &e);
 }
 
-static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecords *records){
-    size_t mark = chess_arena.used;
+typedef lp_vec(Ref) GameRecords;
+
+static void submit_games(File *f, GameRecords *records, RefCache *cache){
+    if (!records->n) return;
+    if (f->emit) {
+        if (f->emit(f->emit_context, records->v, records->n, NULL, 0, &f->ev)) {
+            fputs("PGN output window failed\n",stderr);
+            exit(2);
+        }
+        f->ev.n = 0;
+        /* The callback can hand off the current node image. A cached Ref
+         * alone must never suppress materialization in its successor. */
+        memset(cache,0,sizeof *cache);
+    } else {
+        file_stream_add(f,records->v,records->n,NULL,0,0);
+    }
+    records->n = 0;
+}
+
+typedef struct {
+    uint64_t games, played, study, puzzle, unread, unfinished, zero, c960, plies, castles, nomarker, mismatch;
+} PgnTotals;
+
+static void report_pgn(const File *f, const PgnTotals *totals){
+    fprintf(stderr, "\n  %s: %llu games: %llu played, %llu studies, %llu puzzles, %llu kept as text; %llu without an outcome (*), %llu of no moves, %llu Chess960; %llu plies, %llu castlings; %llu without a termination marker, %llu whose marker is not their Result\n",
+            f->path, (unsigned long long)totals->games, (unsigned long long)totals->played, (unsigned long long)totals->study, (unsigned long long)totals->puzzle, (unsigned long long)totals->unread, (unsigned long long)totals->unfinished,
+            (unsigned long long)totals->zero, (unsigned long long)totals->c960, (unsigned long long)totals->plies, (unsigned long long)totals->castles, (unsigned long long)totals->nomarker, (unsigned long long)totals->mismatch);
+}
+
+static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecords *records, uint64_t base, PgnTotals *totals){
+    size_t mark = chess_arena.used, stack_mark = chess_arena.stack_used;
     const ChessRecipe *cr = rcp->native_recipe; RefCache *rc = calloc(1, sizeof(RefCache)); Rd rd = { .rc = rc };
-    RV recs = { 0 }; uint64_t games = 0, played = 0, study = 0, puzzle = 0, unread = 0, unfinished = 0, c960 = 0, zero = 0, nomarker = 0, mismatch = 0;
+    GameRecords recs = { 0 }; uint64_t games = 0, played = 0, study = 0, puzzle = 0, unread = 0, unfinished = 0, c960 = 0, zero = 0, nomarker = 0, mismatch = 0;
     Game g; uint32_t ordinal = (uint32_t)f->records; SRecord record;
     while (s_record_next(records, &record)) {
+        /* Only handles and events survive a game. Tags, variations,
+         * annotation vectors and replay scratch all belong to this game. */
+        chess_arena.used = mark;
+        chess_arena.stack_used = stack_mark;
+        rd.nags = rd.fide_claims = (RV){0};
         pgn_game(cr, record.node, (const char *)src, &g);
-        games++; ordinal++;
+        if (ordinal == UINT32_MAX) { fputs("PGN occurrence ordinal overflow\n",stderr); exit(2); }
+        games++; ordinal++; f->records = ordinal;
+        f->framed_bytes = base + ts_node_end_byte(record.node);
         Start st; Ref rec; int held_any = game_content(&rd, &g, cr->records, &st, &rec);
         const char *result = st.result; size_t rl = st.rl; int ok = st.ok; Ref line = st.line;
         int result_mismatch = g.has_result && result && (rl != strlen(g.result) || memcmp(result, g.result, rl));
@@ -833,7 +854,7 @@ static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecor
         /* Annotated played games retain their played status and outcome; NAGs/notes/variations are also preserved. */
         int kind = cr->records;
         if (st.variant && st.rules && st.rules->c960) c960++;
-        if (!ok) { unread++; if (unread <= 5) fprintf(stderr, "\n  %s: game %u is kept as its text and not replayed: %s", f->path, ordinal, rd.err); }
+        if (!ok) { unread++; if (totals->unread + unread <= 5) fprintf(stderr, "\n  %s: game %u is kept as its text and not replayed: %s", f->path, ordinal, rd.err); }
         if (!held_any) continue;
         uint64_t event_begin = f->ev.n;
         Event e = { .claim = rec.id, .witnessed = rec.id, .score = 1.0f, .enter_rating = 1500.0f, .position = ordinal, .kind = EV_RECORD };
@@ -886,7 +907,7 @@ static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecor
             if (!record_claim_vertex(&f->ev.e[event_begin + 1], &claim)) { fputs("chess claim has no product\n", stderr); exit(2); }
             claim.said = LP_SAID_RECORD;
             f->ev.e[event_begin].claim = f->ev.e[event_begin].witnessed = claim.id;
-            rv(&recs, claim);
+            lp_push(&recs, claim);
         } else {
             rv(&provenance, rec);
             for (uint64_t i = event_begin; i < f->ev.n; i++) if (f->ev.e[i].kind == EV_CLAIM) {
@@ -897,44 +918,44 @@ static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecor
             Ref held = comp(provenance.c, provenance.n);
             held.said = LP_SAID_RECORD;
             f->ev.e[event_begin].claim = f->ev.e[event_begin].witnessed = held.id;
-            rv(&recs, held);
+            lp_push(&recs, held);
         }
+        if (f->emit && f->emit_budget &&
+            table_resident_bytes() + recs.cap * sizeof(Ref) + f->ev.cap * sizeof(Event) >= f->emit_budget)
+            submit_games(f,&recs,rc);
     }
-    f->records += games; f->incomplete += unread;
-    if (f->emit) {
-        if (f->emit(f->emit_context, recs.c, recs.n, NULL, 0, &f->ev)) { fputs("PGN output window failed\n", stderr); exit(2); }
-        f->ev.n = 0;
-    } else {
-        if (recs.n) { Ref content = blocks(recs.c, recs.n); content.said = 0; f->trunk = content; }
-        f->laid = 0;
-    }
-    fprintf(stderr, "\n  %s: window of %llu games: %llu played, %llu studies, %llu puzzles, %llu kept as text; %llu without an outcome (*), %llu of no moves, %llu Chess960; %llu plies, %llu castlings; %llu without a termination marker, %llu whose marker is not their Result\n",
-            f->path, (unsigned long long)games, (unsigned long long)played, (unsigned long long)study, (unsigned long long)puzzle, (unsigned long long)unread, (unsigned long long)unfinished,
-            (unsigned long long)zero, (unsigned long long)c960, (unsigned long long)rd.plies, (unsigned long long)rd.castles, (unsigned long long)nomarker, (unsigned long long)mismatch);
-    free(rc); chess_arena.used = mark;
+    f->incomplete += unread;
+    submit_games(f,&recs,rc);
+    lp_vec_free(&recs);
+    totals->games += games;
+    totals->played += played;
+    totals->study += study;
+    totals->puzzle += puzzle;
+    totals->unread += unread;
+    totals->unfinished += unfinished;
+    totals->zero += zero;
+    totals->c960 += c960;
+    totals->plies += rd.plies;
+    totals->castles += rd.castles;
+    totals->nomarker += nomarker;
+    totals->mismatch += mismatch;
+    free(rc); chess_arena.used = mark; chess_arena.stack_used = stack_mark;
 }
 
 static void chess_read(const Recipe *recipe, File *file, const uint8_t *source, size_t length){
     const ChessRecipe *compiled = recipe->native_recipe; SRecords records;
     if (!s_records_open(&records, compiled->layout, source, length)) { fprintf(stderr, "%s: invalid PGN packaging\n", file->path); exit(2); }
-    chess_records(recipe, file, source, &records); s_records_close(&records);
+    file_stream_begin(file);
+    PgnTotals totals = {0};
+    chess_records(recipe, file, source, &records, 0, &totals); s_records_close(&records);
+    file_stream_finish(file);
+    report_pgn(file,&totals);
 }
 static void chess_input(const Recipe *recipe, File *file, const SInput *input){
     const ChessRecipe *compiled = recipe->native_recipe; lp_buf buffer = { 0 }; SayScratch headers = { 0 };
-    size_t quantum = (size_t)8 << 20;
-    const os_config_t *cfg = os_config();
-    if (cfg->explicit_config && cfg->record_window_bytes > 0 && cfg->record_window_bytes <= UINT32_MAX) {
-        quantum = (size_t)cfg->record_window_bytes;
-    } else {
-        const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
-        if (configured && *configured) {
-            char *end; unsigned long long value = strtoull(configured, &end, 10);
-            if (*end || !value || value > UINT32_MAX) { fputs("invalid PGN record window\n", stderr); exit(2); }
-            quantum = (size_t)value;
-        } else if (cfg->record_window_bytes > 0 && cfg->record_window_bytes <= UINT32_MAX) {
-            quantum = (size_t)cfg->record_window_bytes;
-        }
-    }
+    const size_t quantum = lp_record_window_bytes();
+    PgnTotals totals = {0};
+    if (!file->assembly) file_stream_begin(file);
     int ended = 0; uint64_t offset = 0;
     table_pin(&file->witness.id); if (file->has_lineage) table_pin(&file->lineage.id);
     while (!ended || buffer.n) {
@@ -951,12 +972,13 @@ static void chess_input(const Recipe *recipe, File *file, const SInput *input){
             if (status < 0) { fprintf(stderr, "%s: invalid PGN packaging at byte %llu\n", file->path, (unsigned long long)offset); exit(2); }
         }
         if (!status) break;
-        chess_records(recipe, file, buffer.b, &records); s_records_close(&records);
+        chess_records(recipe, file, buffer.b, &records, offset, &totals); s_records_close(&records);
         if (!consumed) { fputs("PGN framing made no progress\n", stderr); exit(2); }
         memmove(buffer.b, buffer.b + consumed, buffer.n - consumed); buffer.n -= consumed; offset += consumed; file->at = offset;
     }
     lp_buf_free(&buffer); arena_release(&headers); arena_release(&chess_arena);
-    if (file->emit) file_stream_finish(file);
+    file_stream_finish(file);
+    report_pgn(file,&totals);
 }
 
 /* ---- bare movetext field (part NAME grammar pgn, e.g. recipes/openings) ---- */

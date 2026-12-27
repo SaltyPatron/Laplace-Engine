@@ -1,15 +1,7 @@
-"""Real grammar admission with physical windows of every size: an ingest that checkpoints after every grammar window
-(LAPLACE_WORKING_SET_BYTES=1) and one whose whole fixture fits one shared working window (1 GiB) record the same
-canonical rows, geometry, masks, witnesses, standings and cumulative testimony; and small files share database applies
-when memory permits.
-
-Scope: one check source (check-stream-working-set-frames, PropBank's recipes copied under the check's witness, eight
-small frame files) is ingested with the one-byte budget, fingerprinted, forgotten, ingested again with the 1 GiB budget
-and fingerprinted again. A fingerprint (check.fingerprint) covers only what the check's trunk reaches: the entity and
-physicality rows of every ID under it, its claims' attestation rows by its trunk, their consensus rows and the
-testimony laplace_contained_series reads under the trunk. Where the original counted laplace_merge_stage calls in
-pg_stat_statements (cluster-wide, shared with the running service), the check reads the ingest's own count of shared
-working windows, each one database apply, from the current child process on stderr.
+"""Round-trip eight PropBank files at two memory budgets.
+Each completed file must reach the publisher independently. A tight budget
+also forces checkpoints inside files. Both runs must produce identical
+canonical rows, geometry, masks, standings and cumulative testimony.
 """
 import re
 import sys
@@ -36,8 +28,7 @@ def main():
             (root / f'frame-{i}.xml').write_text(FRAME.format(i=i), encoding='utf-8', newline='\n')
         fixture.forget()
         prints, windows = {}, {}
-        # One byte forces a checkpoint after every grammar window; one GiB admits this whole small fixture. These are
-        # qualification settings, not defaults.
+        # One byte forces checkpoints inside each file. One GiB admits each complete file in a single apply.
         for lane, budget in (('small', 1), ('shared', 1024 * 1024 * 1024)):
             result = fixture.run('ingest', '-j', '2', name,
                                  env={'LAPLACE_WORKING_SET_BYTES': str(budget), 'LAPLACE_RECORD_WINDOW_BYTES': '97'})
@@ -58,11 +49,11 @@ def main():
         if prints['small'] != prints['shared']:
             raise SystemExit('stream-working-set: the two budgets recorded different rows\n'
                              f'small:\n{prints["small"]}\nshared:\n{prints["shared"]}')
-        if windows['shared'] != 1 or windows['small'] <= windows['shared']:
+        if windows['shared'] != 8 or windows['small'] <= windows['shared']:
             raise SystemExit(f'stream-working-set: windows small={windows["small"]} shared={windows["shared"]}:'
-                             ' the small files did not share one database apply')
+                             ' expected one completed apply per file and extra checkpoints under pressure')
     print('stream-working-set: identical canonical rows, geometry, masks, witnesses, standings and cumulative testimony'
-          ' under the check\'s trunk; small files shared database applies')
+          ' under the check\'s trunk; each file closed independently')
     return 0
 
 

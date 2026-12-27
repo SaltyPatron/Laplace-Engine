@@ -507,7 +507,9 @@ static int cursor_record(const Layout *layout, TSNode root, TSRange range, int h
         }
     } else if (valid) valid = layout->g.scope_count ?
         cursor_scope_project(layout, root, range, &input, header ? header_visit : visit, header ? &visitor : sink) :
-        cursor_project(layout, root, &input, header ? header_visit : visit, header ? &visitor : sink, NULL, 0, 0, 0);
+        cursor_project(layout, root, &input, header ? header_visit : visit, header ? &visitor : sink,
+                       (const uint8_t *)layout->g.array_member, (uint32_t)strlen(layout->g.array_member),
+                       layout->g.array_member[0] != 0, 0);
     while (valid && contexts) valid = (visit(sink, S_CLOSE, &context[--contexts]) & S_VISIT_OK) != 0;
     int retained = 0;
     if (valid) {

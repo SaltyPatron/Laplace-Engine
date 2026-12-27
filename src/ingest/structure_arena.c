@@ -218,6 +218,17 @@ int layout_says(Layout *l, const char *path, char *tok){
     if (!strcmp(tok, "records")) {
         char *name;
         while ((name = strtok(NULL, " \t\r\n"))) {
+            if (!strcmp(name,"array-member")) {
+                char *member = strtok(NULL," \t\r\n");
+                if (!member || strlen(member) >= sizeof l->g.array_member || strtok(NULL," \t\r\n") ||
+                    l->g.record_children || l->g.record_count) {
+                    fprintf(stderr, "%s: records array-member requires one member name and no other record selectors\n",path);
+                    return -1;
+                }
+                str_set(l->g.array_member,sizeof l->g.array_member,member);
+                l->g.record_children = 1;
+                break;
+            }
             if(!strcmp(name,"children")){l->g.record_children=1;continue;}
             if (l->g.record_count == 16) { fprintf(stderr, "%s: too many record symbols\n", path); return -1; }
             str_set(l->g.record_types[l->g.record_count++], 48, name);
