@@ -524,6 +524,11 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     PGconn *pg = req->pg;
     if (!pg && req->conninfo && *req->conninfo) { pg = db_try(req->conninfo); owns_pg = (pg != NULL); }
 
+    if (!pg && (req->witness_scoped || (req->conninfo && *req->conninfo))) {
+        snprintf(out->disposition, sizeof out->disposition, "error: cannot open OODA evidence database");
+        free(cur_src); free(orig_src);
+        return 2;
+    }
     if (pg && max_rounds > 1 &&
         (!req->fw || !req->fw->declaration_relation[0] ||
          firmware_ids_checked(req->fw, out->disposition, sizeof out->disposition))) {

@@ -666,7 +666,9 @@ int cmd_turn(int argc, char **argv){
         fprintf(stderr,"turn: --watch-ids requires a read-only turn with a receipt\n");
         return 2;
     }
-    if (witness_ids && (!read_only || code_file || verify_cmd || write_back)) {
+    /* Repair queries use the same witness selection as ordinary turns.
+     * Scoping testimony never authorizes writing a candidate. */
+    if (witness_ids && (!read_only || write_back)) {
         fprintf(stderr, "turn: --witness-ids selects evidence for --read turns only\n");
         return 2;
     }
