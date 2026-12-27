@@ -1,6 +1,6 @@
 # Tree-sitter declaration kinds and complete declaration bytes are content, not relation verbs.
 name workspace-c
-match *.c *.h
+match *.c *.h *.def
 retain syntax
 format code_c
 content source name referenced_identifier implementation_source parameters parameters_source implementation signature_source members_source
