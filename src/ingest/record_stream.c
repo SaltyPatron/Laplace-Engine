@@ -310,6 +310,29 @@ int say_input_compiled(const Recipe *recipe){
     const Say *say = recipe ? recipe->say : NULL;
     return say && say->lay.g.compiled;
 }
+size_t lp_record_window_bytes(void){
+    const os_config_t *cfg = os_config();
+    uint64_t bytes = cfg->record_window_bytes;
+    const char *override = getenv("LAPLACE_RECORD_WINDOW_BYTES");
+    if (!(cfg->explicit_config && bytes) && override && *override) {
+        char *end;
+        bytes = strtoull(override, &end, 10);
+        if (*end || *override == '-' || !bytes) bytes = UINT64_MAX;
+    }
+    if (!bytes) {
+        /* The input buffer is shared by concurrent readers. The SQL
+         * transaction size is independent of grammar framing. */
+        bytes = (UINT64_C(32) << 20) / (unsigned)omp_get_max_threads();
+        if (cfg->stream_budget_bytes && bytes > cfg->stream_budget_bytes)
+            bytes = cfg->stream_budget_bytes;
+    }
+    if (!bytes || bytes > UINT32_MAX) {
+        fputs("record window must be in 1..UINT32_MAX bytes\n",stderr);
+        exit(2);
+    }
+    return (size_t)bytes;
+}
+
 static void read_records(RecordPipeline *pipeline){
     const uint8_t *original_source = pipeline->source; size_t original_length = pipeline->length;
     MemoryInput memory = {.bytes=original_source, .length=original_length};
@@ -326,20 +349,7 @@ static void read_records(RecordPipeline *pipeline){
     SContextStream *context = independent && !scopes && layout->g.has_context ? s_context_stream_open() : NULL;
     if (independent && layout->g.scope_count && !scopes) { fputs("cannot create packaging scope stream\n", stderr); pipeline->failed = 1; }
     if (independent && !scopes && layout->g.has_context && !context) { fputs("cannot create packaging header stream\n", stderr); pipeline->failed = 1; }
-    size_t quantum = (size_t)32 << 20;
-    const os_config_t *rcfg = os_config();
-    if (rcfg->explicit_config && rcfg->record_window_bytes > 0 && rcfg->record_window_bytes <= UINT32_MAX) {
-        quantum = (size_t)rcfg->record_window_bytes;
-    } else {
-        const char *configured = getenv("LAPLACE_RECORD_WINDOW_BYTES");
-        if (configured && *configured) {
-            char *end; unsigned long long value = strtoull(configured, &end, 10);
-            if (*end || !value || value > UINT32_MAX) { fputs("LAPLACE_RECORD_WINDOW_BYTES must be in 1..UINT32_MAX\n", stderr); exit(2); }
-            quantum = (size_t)value;
-        } else if (rcfg->record_window_bytes > 0 && rcfg->record_window_bytes <= UINT32_MAX) {
-            quantum = (size_t)rcfg->record_window_bytes;
-        }
-    }
+    const size_t quantum = lp_record_window_bytes();
     uint64_t ordinal = 0, source_row = 0, byte_at = 0;
     size_t header_mark = 0; int has_header = 0, first = 1;
     SayScratch headers = {0}; lp_buf buffer = {0};

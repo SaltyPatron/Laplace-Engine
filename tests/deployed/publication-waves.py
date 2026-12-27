@@ -40,9 +40,11 @@ def missing_children(parents):
 def main():
     with Fixture('publication-waves') as fixture:
         name, root = fixture.source('ordered', 'reads text')
-        (root / 'ordered.txt').write_text(' '.join(f'q{i:08x}' for i in range(WORDS)) + '\n',
-                                          encoding='utf-8', newline='\n')
         application = f'laplace-check-publication-waves-{uuid.uuid4().hex[:12]}'
+        # The file name is a parent in the DAG too. Keep its identity private
+        # to this run, with the same path across all four admissions.
+        (root / f'{application}.txt').write_text(' '.join(f'q{i:08x}' for i in range(WORDS)) + '\n',
+                                                encoding='utf-8', newline='\n')
         # LAPLACE_INGEST_ONE: the source runs in the started process, its report in the case's log.
         base = {'LAPLACE_TRUNKS': '1', 'LAPLACE_WORKING_SET_BYTES': str(1 << 30), 'PGAPPNAME': application,
                 'LAPLACE_INGEST_ONE': '1'}
@@ -80,9 +82,9 @@ def main():
         parents = sql('SELECT id::text FROM entity e WHERE id=ANY(' + ids(expected_ids) + ') AND EXISTS(SELECT 1 FROM physicality p WHERE p.entity=e.id AND p.tier>1)').split()
         reports.append(f'serial {time.monotonic() - before:.3f} s, {len(expected_ids)} IDs')
         fixture.forget()
-        left = sql('SELECT count(*) FROM entity WHERE id=ANY(' + ids(parents) + ')')
-        if left != '0':
-            raise SystemExit(f'publication-waves: forget left {left} of the check\'s parents stored: the next case would publish nothing')
+        left = sql('SELECT id::text FROM entity WHERE id=ANY(' + ids(parents) + ') ORDER BY id').split()
+        if left:
+            raise SystemExit(f'publication-waves: forget left {len(left)} parents stored, first ID {left[0]}')
 
         before = time.monotonic()
         process, log = start(8, 'parallel')

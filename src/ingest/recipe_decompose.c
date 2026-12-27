@@ -404,6 +404,23 @@ static void decompose_input(Ctx *c, File *f){
         return;
     }
     const SourceErratum *edit=source_erratum(f);
+    size_t path_len=strlen(f->path);
+    /* A whole-document grammar needs stable offsets, but it need not copy
+     * a plain file into a second, growing heap buffer and then reopen it. */
+    if (!edit && !f->zip && !(r && (r->decoder || r->input_frame.width)) &&
+        !(path_len > 3 && !strcmp(f->path + path_len - 3, ".gz")) &&
+        input_bytes(f) > 0) {
+        size_t length=0;
+        const uint8_t *mapped=lp_map_file(f->path,0,&length);
+        if (!mapped) { file_read_failed(f,"input mapping failed"); return; }
+        f->bytes=length;
+        decompose_bytes(c,f,mapped,length,1);
+        if (!f->read_error)
+            f->exact = r && r->curated ? 1 :
+                file_matches_bytes(f->has_packaging ? &f->packaging.id : &f->trunk.id,mapped,length);
+        lp_unmap_file(mapped,length);
+        return;
+    }
     size_t n; uint8_t *src0 = edit ? source_correct_input(edit,f,&n) : read_recipe_input(r, f->path, &n);
     if (!src0) {
         if (!f->read_error) { perror(f->path); file_read_failed(f,"input read failed"); }
@@ -452,7 +469,7 @@ static int product_text(void *sink, int event, const SField *field){
     }
     return S_VISIT_OK;
 }
-void decompose_bytes(Ctx *c, File *f, uint8_t *src, size_t n, int first){
+void decompose_bytes(Ctx *c, File *f, const uint8_t *src, size_t n, int first){
     const Recipe *r = f->recipe;
     if (r && r->curated) {
         if (!r->retain_syntax && first && n >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF) { src += 3; n -= 3; }

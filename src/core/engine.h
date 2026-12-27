@@ -296,7 +296,7 @@ int  source_files(const Source *, Recipe *rec, int nrec, char ***paths, Recipe *
 void decompose_file(Ctx *, File *);
 const File *table_reading_file(const File *);                          /* thread-local input context for composition diagnostics; returns previous */
 void table_reading_invalid(void);                                    /* prevents a rejected reading becoming a cached file trunk */
-void decompose_bytes(Ctx *, File *, uint8_t *src, size_t n, int first);     /* a stretch of a file that is read a stretch at a time */
+void decompose_bytes(Ctx *, File *, const uint8_t *src, size_t n, int first);
 /* ---- a grammar that is no tree-sitter grammar: a reading the engine holds of its own, found by the name a recipe's
  * grammar line gives (grammars.c lists them). The recipe names it as it names any grammar; recipe.c names none. */
 typedef struct NativeGrammar {
@@ -331,13 +331,15 @@ void table_reset(void);                                                      /* 
 Ref  string_ref(const uint8_t *s, size_t n);                          /* text as its entity, remembered per thread */
 void ev_push(Events *, const Event *);
 
-typedef struct { uint64_t checked, found, rounds, cached, presence_calls, staged, queued_windows, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
+typedef struct { uint64_t checked, found, rounds, cached, presence_calls, staged, queued_windows, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, merge_calls, max_merge_rows, max_merge_bytes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
 typedef struct { uint64_t commands, copy_streams; } DbTraffic;
 DbTraffic db_traffic(void);
 int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
 typedef struct { lp_id id, lineage; double trust; int has_lineage; } LoadWitness;
 void load_begin(const char *conninfo, int npg);
 void load_budget(uint64_t working_bytes);
+uint64_t lp_db_publish_grain(void);
+size_t lp_record_window_bytes(void);
 int load_register(const char *conninfo, int npg, const LoadWitness *, size_t count, const File *, int nfiles);
 int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st, int handoff);
 void load_finish(LoadStats *st);

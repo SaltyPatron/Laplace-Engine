@@ -1,0 +1,66 @@
+"""Prove early persistence from the ingest's own receipts on the deployed substrate."""
+import json
+import re
+
+from check import Fixture, fingerprint
+
+
+def read(fixture, name, workers, grain, **settings):
+    path = fixture.scratch / f'{name}-{workers}.jsonl'
+    env = dict(settings, LAPLACE_INGEST_PROGRESS_PATH=str(path),
+               LAPLACE_PUBLISH_GRAIN_BYTES=str(grain), LAPLACE_INGEST_ONE='1')
+    result = fixture.run('ingest', '-j', str(workers), name, env=env)
+    frames = [json.loads(line) for line in path.read_text(encoding='utf-8-sig').splitlines()]
+    summary = result.stdout + result.stderr
+    peak = re.search(r'(\d+) stage merges, largest (\d+) rows, (\d+) estimated payload bytes \(target (\d+)\)', summary)
+    if not peak:
+        raise AssertionError('missing merge counters\n' + summary)
+    calls, rows, size, target = map(int, peak.groups())
+    if not calls or not rows or target != grain or size > target:
+        raise AssertionError(f'{name}: unexpected merge counts {peak.groups()}')
+    trunks = fixture.trunks(name)
+    if len(trunks) != 1:
+        raise AssertionError(f'{name}: expected a single published trunk, got {trunks}')
+    return frames, fingerprint(trunks)
+
+
+def main():
+    with Fixture('ingest-handoff') as fx:
+        files, root = fx.source('files', 'reads text')
+        for index in range(13):
+            (root / f'part-{index:02d}.txt').write_text(
+                f'heterogeneous input handoff {index} shared shared\n', encoding='utf-8', newline='\n')
+        recipe = (fx.recipes / 'unicode/named-sequences.recipe').read_text(encoding='utf-8')
+        records, directory = fx.source('records', recipes={
+            'sequences.recipe': re.sub(r'^name .*', 'name ingest-handoff-sequences', recipe, count=1)})
+        (directory / 'NamedSequences.txt').write_text(
+            ''.join(f'HANDOFF TEST {i:04d}; E001 {0xE100 + i:04X}\n' for i in range(768)),
+            encoding='utf-8', newline='\n')
+        fx.forget()
+        for name in (files, records):
+            expected = None
+            for workers in (1, 4):
+                frames, actual = read(fx, name, workers, 1 << 16,
+                                      **({'LAPLACE_RECORD_WINDOW_BYTES': '1024',
+                                          'LAPLACE_WORKING_SET_BYTES': '1'} if name == records and workers == 4 else {}))
+                if expected is not None and actual != expected:
+                    raise AssertionError(f'{name}: physical scheduling changed stored content or testimony')
+                expected = actual
+                if name == files:
+                    first = next(i for i, frame in enumerate(frames) if frame['event'] == 'file-composed')
+                    started = sum(frame['event'] == 'file-start' for frame in frames[:first])
+                    if not 0 < started <= 2 * workers or frames[first]['entities'] == 0:
+                        raise AssertionError(f'{started} files started before first durable completion, workers={workers}')
+                    if frames[-1]['files_done'] != 13:
+                        raise AssertionError('the short final group did not finish')
+                elif workers == 4:
+                    commits = {f['entities'] for f in frames if f['entities'] and
+                               f['bytes_done'] < f['bytes_total'] and not f['files_done']}
+                    if len(commits) < 2:
+                        raise AssertionError('no incremental commits while reading the large file')
+                print(f'{name}: {workers} readers, {len(frames)} progress events', flush=True)
+                fx.forget()
+
+
+if __name__ == '__main__':
+    main()

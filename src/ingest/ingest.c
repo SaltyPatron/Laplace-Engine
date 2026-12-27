@@ -17,10 +17,9 @@
 #include "ingest_progress.h"
 
 static int cli_trunks_flag = 0;
-/* A file is a semantic object, not a persistence boundary. Keep the ordinary
- * grammar stream and file assembly, but share their Native working window
- * across files. The caller's resource plan supplies a resident-byte budget;
- * the standalone CLI retains its existing batch budget as a fallback. */
+/* A read team owns the active node table. A publisher may own the previous
+ * table until load_finish joins it. Fold materialized roots and events
+ * before crossing that boundary. */
 PGconn *ingest_pg_ensure(PGconn **slot, const char *conninfo){
     if (*slot && PQstatus(*slot) == CONNECTION_OK) return *slot;
     if (*slot) { PQfinish(*slot); *slot = NULL; }
@@ -35,7 +34,7 @@ PGconn *ingest_pg_try(PGconn **slot, const char *conninfo){
 }
 typedef struct {
     const char *conninfo; int threads; Fold *fold; LoadStats *stats;
-    uint64_t budget, flushes;
+    uint64_t budget, flushes, input_bytes, input_limit;
     int defer_flush;
     Ref *roots; size_t nroots, croots;
     Events events;
@@ -62,6 +61,7 @@ static int stream_window_flush(StreamWindow *window){
      * even when other files shared that apply. Never report it early. */
     submit_files(window,NULL,window->complete,window->ncomplete);
     window->nroots=window->events.n=window->ncomplete=0;
+    window->input_bytes=0;
     uint64_t buffered=window->croots*sizeof *window->roots + window->events.cap*sizeof *window->events.e
         + window->ccomplete*sizeof *window->complete;
     if (buffered >= window->budget) {
@@ -85,7 +85,7 @@ static void stream_window_root(StreamWindow *window, const Ref *root){
 static int stream_window_over_budget(const StreamWindow *window){
     uint64_t resident = table_resident_bytes() + window->croots * sizeof *window->roots
         + window->events.cap * sizeof *window->events.e + window->ccomplete * sizeof *window->complete;
-    return resident >= window->budget;
+    return resident >= window->budget || window->input_bytes >= window->input_limit;
 }
 static int stream_window_add(StreamWindow *window, File *file){
     if (file->known || file->skipped) return 0;
@@ -110,7 +110,7 @@ static int stream_window_add(StreamWindow *window, File *file){
 }
 typedef struct {
     const char *conninfo; int threads, show, loading; File *file; Fold *fold; LoadStats *stats;
-    uint64_t *events; double database_seconds, *source_seconds; StreamWindow *window;
+    uint64_t *events, accounted; double database_seconds, *source_seconds; StreamWindow *window;
 } StreamLoad;
 static int stream_record_batch(void *context, const Ref *things, size_t n, const Ref *metadata, size_t nm, const Events *events){
     StreamLoad *stream = context; File *file = stream->file;
@@ -128,6 +128,12 @@ static int stream_record_batch(void *context, const Ref *things, size_t n, const
     *stream->events += events->n;
     double begin = now(); int result = 0;
     if (stream->loading) {
+        /* Count decoded bytes once, even if several callbacks share a read.
+         * A short grammar frame does not require its own transaction. */
+        if (file->bytes > stream->accounted) {
+            stream->window->input_bytes += file->bytes - stream->accounted;
+            stream->accounted = file->bytes;
+        }
         result = stream_window_add(stream->window, file);
     }
     double elapsed = now() - begin; stream->database_seconds += elapsed;
@@ -167,6 +173,39 @@ static int source_file_ready(void *context, File *file){
     if (!file->partial && (cli_trunks_flag || os_config()->trunks)) { char id[33]; id_text(&file->trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, file->path); }
     return 0;
 }
+typedef struct {
+    uint64_t bytes;
+    int readers, loading, preview, show, parallel_files;
+} InputFlow;
+
+static int stream_input(const InputFlow *flow, const File *file, uint64_t bytes){
+    if (file->known || file->skipped || !recipe_record_streamable(file->recipe)) return 0;
+    if (!flow->loading) return flow->preview && (flow->show || bytes > flow->bytes);
+    /* Compressed byte counts cannot bound the number of decoded records. */
+    size_t n = strlen(file->path);
+    return !flow->parallel_files || file->recipe->native || file->recipe->decoder ||
+        file->zip || (n > 3 && !strcmp(file->path + n - 3, ".gz")) || bytes > flow->bytes;
+}
+
+/* Give each reader at most one active file before the shared table is
+ * sealed. A single indivisible input can exceed the byte target. Recorded
+ * files need neither an input slot nor storage for their original bytes. */
+static int read_team_end(const InputFlow *flow, const File *files, const size_t *depth,
+                         const uint64_t *sizes, int begin, int count, uint64_t *bytes){
+    int end = begin, active = 0;
+    while (end < count && depth[end] == depth[begin]) {
+        const File *file = &files[end];
+        if (!file->known && !file->skipped) {
+            if (active == flow->readers || stream_input(flow,file,sizes[end])) break;
+            if (active && (*bytes >= flow->bytes || sizes[end] > flow->bytes - *bytes)) break;
+            *bytes += sizes[end];
+            active++;
+        }
+        end++;
+    }
+    return end;
+}
+
 static const uint64_t *by_size_of;                                    /* the batch's files, longest first, ties in the order given */
 static int by_size(const void *a, const void *b){ int i = *(const int *)a, j = *(const int *)b; uint64_t x = by_size_of[i], y = by_size_of[j]; return x < y ? 1 : x > y ? -1 : i - j; }
 static size_t file_dependency(const File *file){return lp_say_file_dependency(file->recipe,file->path);}
@@ -505,40 +544,30 @@ int cmd_ingest(int argc, char **argv){
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
     /* What was read of a file is kept for its content; a file read to its end gets its trunk. */
     #define WHOLE(F) do { File *f_ = (F); if (!f_->partial) file_close(f_); } while (0)
-    /* Keep the recorded-key reader and its Native backend caches alive for
-     * this source. Opening a backend for each known file discards those
-     * caches and repeats connection/library initialization on every replay. */
-    uint64_t stream_threshold = (working_bytes > batch ? working_bytes : batch) / 2u;
-    if (stream_threshold < (UINT64_C(64) << 20)) stream_threshold = batch / 4u;
-    int allow_whole_file_parallel = (do_load && nfiles >= 2 &&
-                                     !os_config()->record_window_bytes && !os_config()->stream_budget_bytes);
+    const uint64_t quantum = lp_record_window_bytes();
+    uint64_t target = working_bytes < batch ? working_bytes : batch;
+    if (os_config()->stream_budget_bytes && os_config()->stream_budget_bytes < target)
+        target = os_config()->stream_budget_bytes;
+    /* Aggregate short frames up to a reader's share of the working set.
+     * SQL merge size and record framing are independent of this bound. */
+    window.budget = target / (unsigned)threads;
+    if (!window.budget) window.budget = 1;
+    window.input_limit = window.budget;
+    if (target > quantum) target = quantum;
+    InputFlow flow = {.bytes=target, .readers=threads, .loading=do_load,
+        .preview=independent_preview, .show=show_claims,
+        .parallel_files=threads > 1 && nfiles > 1 &&
+            !os_config()->record_window_bytes && !os_config()->stream_budget_bytes};
     for (int a0 = 0; a0 < nfiles; ) {
         int handed_off=0;
-        int b0 = a0; uint64_t sum = 0;
-        int streamable_a0 = !files[a0].known && !files[a0].skipped && recipe_record_streamable(files[a0].recipe);
-        int whole_file_a0 = (allow_whole_file_parallel && streamable_a0 &&
-                             !(files[a0].recipe && files[a0].recipe->native) && size[a0] <= stream_threshold);
-        int preview_streaming = independent_preview && (show_claims || size[a0] > stream_threshold);
-        int streaming = streamable_a0 && (preview_streaming || (do_load && !whole_file_a0));
-        /* Non-streaming providers retain their existing batch path. Drain any
-         * earlier stream before that path loads or resets the shared table. */
+        uint64_t sum = 0;
+        flow.preview = independent_preview;
+        int streaming = stream_input(&flow, files+a0, size[a0]);
         if (!streaming && do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
         if(do_load && a0 && (depth[a0]!=depth[a0-1] || say_reads_source_keys(files[a0].recipe)))finish_window(&window);
-        if (streaming) {
-            b0 = a0 + 1;
-            sum = os_config()->record_window_bytes ? os_config()->record_window_bytes : (UINT64_C(32) << 20);
-            uint64_t target_slots_bytes = working_bytes / 4u;
-            if (sum < target_slots_bytes) sum = target_slots_bytes;
-        } else {
-            uint64_t batch_cap = (do_load && streamable_a0) ? stream_threshold : batch;
-            while (b0 < nfiles && (b0 == a0 || (sum + size[b0] <= batch_cap && depth[b0] == depth[a0] &&
-                    !((!files[b0].known && !files[b0].skipped && recipe_record_streamable(files[b0].recipe)) &&
-                      ((independent_preview && (show_claims || size[b0] > stream_threshold)) ||
-                       (do_load && !(allow_whole_file_parallel &&
-                                                          !(files[b0].recipe && files[b0].recipe->native) &&
-                                                          size[b0] <= stream_threshold))))))) { sum += size[b0]; b0++; }
-        }
-        table_size(sum);                                                                                                  /* the table is empty here: room for what this batch makes */
+        int b0 = streaming ? a0+1 : read_team_end(&flow,files,depth,size,a0,nfiles,&sum);
+        if (streaming) sum = quantum;
+        table_size(sum);
         double td = now();
         StreamLoad *stream = &streams[a0];
         *stream = (StreamLoad){.conninfo=conninfo, .threads=threads, .show=show_claims, .loading=do_load, .file=&files[a0],
@@ -564,15 +593,14 @@ int cmd_ingest(int argc, char **argv){
             int active_ord = 0;
             for (int i = a0; i < b0; i++)
                 if (!files[i].known && !files[i].skipped) active_ord++;
-            if (active_ord >= 16 && threads > 1) {
+            if (active_ord > 1 && threads > 1) {
                 int n_batch = b0 - a0;
                 int *ord_idx = malloc(sizeof(int) * (size_t)n_batch);
                 for (int i = a0; i < b0; i++) ord_idx[i - a0] = i;
                 by_size_of = size; lp_sort(ord_idx, (size_t)n_batch, sizeof(int), by_size);
                 int ord_threads = active_ord < threads ? active_ord : threads;
-                int ord_chunk = active_ord >= ord_threads * 16 ? 4 : 1;
                 say_source_defer_reads(1);
-                #pragma omp parallel for num_threads(ord_threads) schedule(dynamic, ord_chunk)
+                #pragma omp parallel for num_threads(ord_threads) schedule(dynamic, 1)
                 for (int o = 0; o < n_batch; o++) {
                     int i = ord_idx[o];
                     if (files[i].known || files[i].skipped) continue;
@@ -618,8 +646,7 @@ int cmd_ingest(int argc, char **argv){
             if (files[i].known || files[i].skipped) continue;
             int compiled_laid = say_input_compiled(files[i].recipe) && !(files[i].recipe && files[i].recipe->native);
             if (active_files == 1 ||
-                (compiled_laid && (active_files < threads ||
-                                   (size[i] >= (UINT64_C(2) << 20) && size[i] * (uint64_t)threads > active_bytes)))) {
+                (compiled_laid && size[i] > active_bytes - size[i])) {
                 rec_par[n_rp++] = i;
             } else {
                 file_par[n_fp++] = i;
@@ -844,6 +871,9 @@ int cmd_ingest(int argc, char **argv){
     printf("    %-42s %8.2f s\n", "Native selection and dependency order", st.t_prepare);
     printf("    %-42s %8.2f s   overlaps publication\n", "parallel staging COPY (wave maxima)", st.t_transfer);
     printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication (wave maxima)", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);
+    printf("    %llu stage merges, largest %llu rows, %llu estimated payload bytes (target %llu)\n",
+        (unsigned long long)st.merge_calls, (unsigned long long)st.max_merge_rows,
+        (unsigned long long)st.max_merge_bytes, (unsigned long long)lp_db_publish_grain());
     if (st.t_index > 0.0) printf("    %-42s %8.2f s   included in structure persistence\n", "wave-boundary GIN maintenance", st.t_index);
     printf("  %-44s %8.2f s   %'llu staged rows\n", "private observation windows", st.t_sem,(unsigned long long)st.staged);
     printf("    %llu presence calls, %llu cached roots, %llu handed-off windows, %.3f s before join, %.3f s waiting\n",

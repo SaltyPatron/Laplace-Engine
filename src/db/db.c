@@ -159,6 +159,12 @@ static unsigned publication_lane(const lp_id *id,unsigned lanes){
      * barriers while keeping every lane's advisory locks and PK key ranges disjoint. */
     return id->b[0]*lanes/256u;
 }
+/* A lane can span transactions. Within a lane the transport sorts by
+ * tier, so a saturated or non-increasing edge also needs a commit fence. */
+static size_t publication_distance(const Node *parent,const Node *child,unsigned lanes){
+    return child->tier>=parent->tier ||
+        publication_lane(&parent->id,lanes)!=publication_lane(&child->id,lanes);
+}
 static int publication_child(void *context,size_t parent,size_t *cursor,size_t *out,size_t *distance){
     unsigned lanes=*(const unsigned *)context;
     Node *node=NODE+parent;
@@ -168,7 +174,7 @@ static int publication_child(void *context,size_t parent,size_t *cursor,size_t *
         Node *child=table_find_active(&vertex->id);
         if(child && child->keep==INSERT_NODE){
             *out=(size_t)(child-NODE);
-            *distance=publication_lane(&node->id,lanes)!=publication_lane(&child->id,lanes);
+            *distance=publication_distance(node,child,lanes);
             return 0;
         }
     }
@@ -264,13 +270,12 @@ static int order_publication_rows(Row *rows,size_t count,unsigned lanes){
             while(head<tail){
                 size_t p=queue[head++];
                 const Node *pn=NODE+p;
-                unsigned plane=publication_lane(&pn->id,lanes);
                 size_t pwave=levels[p];
                 for(uint32_t j=0;j<pn->nv;j++){
                     Node *cn=table_find_active(&VTX[pn->voff+j].id);
                     if(!cn || cn->keep!=INSERT_NODE)continue;
                     size_t c=(size_t)(cn-NODE);
-                    size_t dist=(plane!=publication_lane(&cn->id,lanes))?1u:0u;
+                    size_t dist=publication_distance(pn,cn,lanes);
                     size_t bound=pwave-dist;
                     if(levels[c]>bound)levels[c]=bound;
                     if(--indeg[c]==0)queue[tail++]=c;
@@ -304,6 +309,19 @@ static int tail_tier_id_order(const void *a,const void *b){
 static uint64_t row_payload_bytes(const Row *row){
     return row->node->keep==INSERT_NODE ? 176u+(uint64_t)32*row->node->nv
         : 114u+(row->annotations?9u+(uint64_t)32*row->node->nv:0);
+}
+/* An indivisible path may exceed the payload target. Keep its row intact
+ * and give it a transaction of its own. */
+static size_t merge_end(const Row *rows,size_t at,size_t end,uint64_t limit,uint64_t *bytes){
+    size_t first=at;
+    *bytes=0;
+    while(at<end && rows[at].wave==rows[first].wave){
+        uint64_t n=row_payload_bytes(rows+at);
+        if(at!=first && (*bytes>=limit || n>limit-*bytes))break;
+        *bytes+=n;
+        at++;
+    }
+    return at;
 }
 /* Rejected COPY input is retained. Identify the actual violated invariant
  * without weakening validation or dumping the batch/content into the log.
@@ -474,6 +492,9 @@ static void collect_window(LoadStats *st,Publication *job){
     LoadStats *d=&job->delta;
     if(st->publish_lanes<d->publish_lanes)st->publish_lanes=d->publish_lanes;
     st->publish_waves+=d->publish_waves;
+    st->merge_calls+=d->merge_calls;
+    if(st->max_merge_rows<d->max_merge_rows)st->max_merge_rows=d->max_merge_rows;
+    if(st->max_merge_bytes<d->max_merge_bytes)st->max_merge_bytes=d->max_merge_bytes;
     st->ent_rows+=d->ent_rows;st->phy_rows+=d->phy_rows;
     st->t_transfer+=d->t_transfer;st->t_publish+=d->t_publish;
     st->t_copy+=d->t_copy;st->t_sem+=d->t_sem;st->t_index+=d->t_index;
@@ -553,8 +574,14 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     uint64_t grain = lp_db_publish_grain();
     uint64_t wave_grain = grain >= (UINT64_C(512) << 10) ? grain / 8u : grain;
     if (wave_grain < (UINT64_C(64) << 10)) wave_grain = UINT64_C(64) << 10;
+    if (wave_grain > grain) wave_grain = grain;
     uint64_t wanted=(payload + wave_grain - 1u)/wave_grain;
     unsigned lanes=wanted<(uint64_t)writer.ncopy?(unsigned)wanted:(unsigned)writer.ncopy;
+    /* Distinct ID ranges can share a connection pool without sharing a
+     * staging table. Make more ranges than workers for large payloads. */
+    uint64_t ranges=payload/grain+(payload%grain!=0);
+    if(ranges>UINT8_MAX+1u)ranges=UINT8_MAX+1u;
+    if(ranges>lanes)lanes=(unsigned)ranges;
     if(!lanes)lanes=1;
     if(!order_publication_rows(rows,count,lanes)){
         fprintf(stderr,"invalid Native publication DAG: %s\n",strerror(errno));exit(1);
@@ -585,6 +612,8 @@ static int apply_window(void *context){
     const Vtx *vertices=image?image->vertices:VTX;
     LoadStats *st=&job->delta;
     unsigned lanes=job->lanes;
+    unsigned workers=lanes<(unsigned)writer.ncopy?lanes:(unsigned)writer.ncopy;
+    uint64_t merge_bytes=lp_db_publish_grain();
     Row *rows=job->rows;size_t count=job->count;
     uint64_t grain=job->grain;
     /* The private observation partitions have no structural dependency.
@@ -606,7 +635,7 @@ static int apply_window(void *context){
         size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
         uint64_t wave_bytes=0;
         for(size_t i=lo;i<hi;i++) wave_bytes+=row_payload_bytes(rows+i);
-        unsigned team=lanes;
+        unsigned team=workers,ranges=lanes;
         if(lanes>1 && wave_bytes>=grain){
             size_t at=lo;
             for(unsigned lane=0;lane<lanes;lane++){
@@ -624,51 +653,67 @@ static int apply_window(void *context){
                 while(next_hi<count && rows[next_hi].wave==rows[hi].wave)next_hi++;
                 uint64_t next_bytes=0;
                 for(size_t i=hi;i<next_hi;i++) next_bytes+=row_payload_bytes(rows+i);
-                if(lanes>1 && (next_bytes>=grain || merged_bytes+next_bytes>grain)) break;
+                if(next_bytes>grain-merged_bytes) break;
                 hi=next_hi;
                 merged_bytes+=next_bytes;
             }
+            /* The coalesced tail is one atomic merge. Sorting by tier must
+             * not reintroduce transaction boundaries between its old waves. */
+            for(size_t i=lo+1;i<hi;i++)rows[i].wave=rows[lo].wave;
             lp_sort(rows+lo,hi-lo,sizeof *rows,tail_tier_id_order);
-            team=1;bounds[0]=lo;bounds[1]=hi;
+            team=ranges=1;bounds[0]=lo;bounds[1]=hi;
         }
-        /* Only the next dependency wave needs a barrier. Each nonempty lane
-         * may merge immediately after its own paired COPY completes. */
-        uint64_t entities=0,paths=0;
+        /* Dispatch independent ranges to free connections. Keep each
+         * range ordered and drain its COPY pair before reusing the stage. */
+        uint64_t entities=0,paths=0,calls=0,peak_rows=0,peak_bytes=0;
         double transfer=0,publish=0;
         unsigned active=0;
-        #pragma omp parallel num_threads(team) if(team>1) reduction(+:entities,paths,active) reduction(max:transfer,publish)
+        #pragma omp parallel num_threads(team) if(team>1) reduction(+:entities,paths,active,calls) reduction(max:transfer,publish,peak_rows,peak_bytes)
         {
-            unsigned used=0;
-            #pragma omp for schedule(static,1)
-            for(unsigned lane=0;lane<team;lane++)if(bounds[lane]<bounds[lane+1]){
-                used=1;
-                double phase=now();
-                copy_rows(writer.copy[lane],lane,rows,bounds[lane],bounds[lane+1],vertices);
-                double copied=now();
-                if(copied-phase>transfer)transfer=copied-phase;
-                Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
-                if(writer.window_index)arg_bool(&ma,true);
-                char err[512];
-                PGresult *q=db_call_try(writer.copy[lane],
-                    writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
-                args_free(&ma);
-                if(!q){
-                    merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err,image);
-                    exit(1);
+            unsigned used=0,lane=(unsigned)omp_get_thread_num();
+            transfer=publish=0;
+            peak_rows=peak_bytes=0;
+            #pragma omp for schedule(dynamic,1)
+            for(unsigned range=0;range<ranges;range++){
+                size_t at=bounds[range],end=bounds[range+1];
+                while(at<end){
+                    used=1;
+                    uint64_t bytes;
+                    size_t next=merge_end(rows,at,end,merge_bytes,&bytes);
+                    double phase=now();
+                    copy_rows(writer.copy[lane],lane,rows,at,next,vertices);
+                    double copied=now();
+                    transfer+=copied-phase;
+                    Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
+                    if(writer.window_index)arg_bool(&ma,true);
+                    char err[512];
+                    PGresult *q=db_call_try(writer.copy[lane],
+                        writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
+                    args_free(&ma);
+                    if(!q){
+                        merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err,image);
+                        exit(1);
+                    }
+                    if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
+                        || PQgetisnull(q,0,0) || PQgetisnull(q,0,1)){
+                        fputs("publication: invalid Native merge result\n",stderr);PQclear(q);exit(1);
+                    }
+                    entities+=(uint64_t)col_i64(q,0,0);
+                    paths+=(uint64_t)col_i64(q,0,1);
+                    if(writer.window_index)maintenance_partitions(maintenance+lane,q);
+                    PQclear(q);
+                    publish+=now()-copied;
+                    calls++;
+                    if(next-at>peak_rows)peak_rows=next-at;
+                    if(bytes>peak_bytes)peak_bytes=bytes;
+                    at=next;
                 }
-                if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
-                    || PQgetisnull(q,0,0) || PQgetisnull(q,0,1)){
-                    fputs("publication: invalid Native merge result\n",stderr);PQclear(q);exit(1);
-                }
-                entities+=(uint64_t)col_i64(q,0,0);
-                paths+=(uint64_t)col_i64(q,0,1);
-                if(writer.window_index)maintenance_partitions(maintenance+lane,q);
-                PQclear(q);
-                double elapsed=now()-copied;
-                if(elapsed>publish)publish=elapsed;
             }
             active+=used;
         }
+        st->merge_calls+=calls;
+        if(peak_rows>st->max_merge_rows)st->max_merge_rows=peak_rows;
+        if(peak_bytes>st->max_merge_bytes)st->max_merge_bytes=peak_bytes;
         if(st->publish_lanes<active)st->publish_lanes=active;
         st->ent_rows+=entities;st->phy_rows+=paths;
         st->t_transfer+=transfer;st->t_publish+=publish;
@@ -931,7 +976,8 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
             lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;
         }
         for(size_t lo=0;lo<count;){
-            size_t hi=lo+1;while(hi<count && rows[hi].wave==rows[lo].wave)hi++;
+            uint64_t bytes;
+            size_t hi=merge_end(rows,lo,count,lp_db_publish_grain(),&bytes);
             copy_rows(pg,0,rows,lo,hi,VTX);
             Args ma={0};arg_text(&ma,ent_tbl);arg_text(&ma,path_tbl);
             char err[512];PGresult *q=db_call_try(pg,LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);args_free(&ma);
