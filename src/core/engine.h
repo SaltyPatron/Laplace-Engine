@@ -331,7 +331,7 @@ void table_reset(void);                                                      /* 
 Ref  string_ref(const uint8_t *s, size_t n);                          /* text as its entity, remembered per thread */
 void ev_push(Events *, const Event *);
 
-typedef struct { uint64_t checked, found, rounds, cached, presence_calls, staged, queued_windows, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, merge_calls, max_merge_rows, max_merge_bytes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
+typedef struct { uint64_t checked, found, rounds, cached, presence_calls, staged, queued_windows, publisher_starts, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, merge_calls, max_merge_rows, max_merge_bytes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
 typedef struct { uint64_t commands, copy_streams; } DbTraffic;
 DbTraffic db_traffic(void);
 int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
@@ -343,6 +343,7 @@ size_t lp_record_window_bytes(void);
 int load_register(const char *conninfo, int npg, const LoadWitness *, size_t count, const File *, int nfiles);
 int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st, int handoff);
 void load_finish(LoadStats *st);
+void load_stop_publisher(LoadStats *st);
 /* Window-local observations; PostgreSQL retains private cumulative series.
  * Publish authoritative standings atomically with the source witness (db.c). */
 typedef struct Fold Fold;

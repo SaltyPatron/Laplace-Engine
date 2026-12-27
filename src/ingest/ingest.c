@@ -35,7 +35,7 @@ PGconn *ingest_pg_try(PGconn **slot, const char *conninfo){
 typedef struct {
     const char *conninfo; int threads; Fold *fold; LoadStats *stats;
     uint64_t budget, flushes, input_bytes, input_limit;
-    int defer_flush;
+    int defer_flush, share_files;
     Ref *roots; size_t nroots, croots;
     Events events;
     File **complete; size_t ncomplete, ccomplete;
@@ -85,7 +85,8 @@ static void stream_window_root(StreamWindow *window, const Ref *root){
 static int stream_window_over_budget(const StreamWindow *window){
     uint64_t resident = table_resident_bytes() + window->croots * sizeof *window->roots
         + window->events.cap * sizeof *window->events.e + window->ccomplete * sizeof *window->complete;
-    return resident >= window->budget || window->input_bytes >= window->input_limit;
+    return (!window->share_files && window->ncomplete) ||
+        resident >= window->budget || window->input_bytes >= window->input_limit;
 }
 static int stream_window_add(StreamWindow *window, File *file){
     if (file->known || file->skipped) return 0;
@@ -152,10 +153,19 @@ static int stream_record_batch(void *context, const Ref *things, size_t n, const
 typedef struct {
     const char *conninfo; int threads, show, loading; Fold *fold; LoadStats *stats;
     uint64_t *events; double database_seconds; StreamWindow *window;
+    const File *rejected;
+    uint64_t incomplete;
 } SourceCompletion;
 static int source_file_ready(void *context, File *file){
     SourceCompletion *source = context; double start = now();
     if (!file->partial) file_close(file);
+    /* The initial read checks each input once. Only a deferred completion
+     * can change its status later, including during the final drain. */
+    if (!file->partial && (file->invalid || file->incomplete)) {
+        if (!source->rejected) source->rejected = file;
+        source->incomplete += file->incomplete;
+        return 0;
+    }
     int streamed = file->emit != NULL;
     if (file->emit) {
         Events empty = {0};
@@ -538,7 +548,7 @@ int cmd_ingest(int argc, char **argv){
     say_source_begin();
     uint64_t *size = calloc((size_t)nfiles, 8);
     for (int i = 0; i < nfiles; i++) size[i] = input_bytes(&files[i]);
-    #define CLOSE_BATCH_PG() do { finish_window(&window); if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
+    #define CLOSE_BATCH_PG() do { finish_window(&window); load_stop_publisher(&st); if (batch_pg) { PQfinish(batch_pg); batch_pg = NULL; } } while (0)
     if (progress_open(files, nfiles, &st, size, do_load, &batch_pg, conninfo, conninfo != default_conninfo)) { CLOSE_BATCH_PG(); return 1; }
     if(do_load){load_budget(working_bytes);load_begin(conninfo,threads);chess_cache_database(conninfo);math_cache_database(conninfo,db_recorded);}   /* what of the chess/math perf-caches it holds: asked once, when first wanted */
     #define SHOW(F) do { if (show_claims) show_record_events(F); } while (0)
@@ -552,7 +562,10 @@ int cmd_ingest(int argc, char **argv){
      * SQL merge size and record framing are independent of this bound. */
     window.budget = target / (unsigned)threads;
     if (!window.budget) window.budget = 1;
-    window.input_limit = window.budget;
+    /* Stream a completed file straight to the publisher by default. A
+     * configured working set can explicitly share a commit across files. */
+    window.share_files = os_config()->working_set_bytes || os_config()->stream_budget_bytes;
+    window.input_limit = window.share_files || window.budget < quantum ? window.budget : quantum;
     if (target > quantum) target = quantum;
     InputFlow flow = {.bytes=target, .readers=threads, .loading=do_load,
         .preview=independent_preview, .show=show_claims,
@@ -768,6 +781,7 @@ int cmd_ingest(int argc, char **argv){
         int poll_rc = say_source_poll(source_file_ready, &completion);
         window.defer_flush = 0;
         if (poll_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source dependency completion failed"); return 1; }
+        if (completion.rejected) break;
         /* Evict pair-scoped keys once a pair finishes and no upcoming file
          * or pending pipeline references that pair. */
         if (!say_source_has_pending()) {
@@ -788,29 +802,6 @@ int cmd_ingest(int argc, char **argv){
             CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1;
         }
         t_dec += now() - td - (completion.database_seconds - database_before);
-        {
-            uint64_t fail_inc = 0; int fail_inv = 0; int bad_idx = a0;
-            for (int i = 0; i < b0; i++) {
-                if (files[i].known || files[i].skipped || files[i].partial) continue;
-                if (files[i].incomplete || files[i].invalid) {
-                    fail_inc += files[i].incomplete;
-                    if (files[i].invalid) fail_inv = 1;
-                    bad_idx = i;
-                }
-            }
-            if (fail_inc || fail_inv) {
-                uint64_t fail_om = say_obligations(stdout);
-                extern uint64_t records_differ(void), say_unplaced(void), say_refused(void);
-                char errmsg[512];
-                snprintf(errmsg, sizeof errmsg, "ingest rejected: incomplete_parts=%llu semantic_omissions=%llu metadata_conflicts=%llu unplaced_claims=%llu refused_parts=%llu byte_mismatches=%d (stopped after %s)",
-                        (unsigned long long)fail_inc, (unsigned long long)fail_om,
-                        (unsigned long long)records_differ(), (unsigned long long)say_unplaced(),
-                        (unsigned long long)say_refused(), mism, files[bad_idx].path);
-                fprintf(stderr, "%s; source and observation windows were not published\n", errmsg);
-                free(window.roots); free(window.events.e); free(window.complete); free(streams);
-                fold_free(fold); CLOSE_BATCH_PG(); progress_end("failed", NULL, errmsg); return 1;
-            }
-        }
         batches++;
         if (b0 < nfiles) {
             for (int i = a0; i < b0; i++) { free(files[i].ev.e); memset(&files[i].ev, 0, sizeof files[i].ev); }
@@ -827,8 +818,20 @@ int cmd_ingest(int argc, char **argv){
     }
     double source_finish = now(), database_before = completion.database_seconds;
     window.defer_flush = 1;
-    int end_rc = say_source_end(source_file_ready, &completion);
+    int end_rc = completion.rejected ? 0 : say_source_end(source_file_ready, &completion);
     window.defer_flush = 0;
+    if (completion.rejected) {
+        char error[1024];
+        extern uint64_t records_differ(void), say_unplaced(void), say_refused(void);
+        snprintf(error, sizeof error, "ingest rejected: incomplete_parts=%llu semantic_omissions=%llu metadata_conflicts=%llu unplaced_claims=%llu refused_parts=%llu byte_mismatches=%d (deferred file %s)",
+                 (unsigned long long)completion.incomplete, (unsigned long long)say_obligations(stdout),
+                 (unsigned long long)records_differ(), (unsigned long long)say_unplaced(),
+                 (unsigned long long)say_refused(), mism, completion.rejected->path);
+        fprintf(stderr, "%s; source and observation windows were not published\n", error);
+        CLOSE_BATCH_PG(); progress_end("failed", NULL, error);
+        free(window.roots); free(window.events.e); free(window.complete); free(streams);
+        fold_free(fold); return 1;
+    }
     if (end_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source finalization failed"); return 1; }
     t_dec += now() - source_finish - (completion.database_seconds - database_before);
     if (do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "final stream window flush failed"); return 1; }
@@ -876,8 +879,9 @@ int cmd_ingest(int argc, char **argv){
         (unsigned long long)st.max_merge_bytes, (unsigned long long)lp_db_publish_grain());
     if (st.t_index > 0.0) printf("    %-42s %8.2f s   included in structure persistence\n", "wave-boundary GIN maintenance", st.t_index);
     printf("  %-44s %8.2f s   %'llu staged rows\n", "private observation windows", st.t_sem,(unsigned long long)st.staged);
-    printf("    %llu presence calls, %llu cached roots, %llu handed-off windows, %.3f s before join, %.3f s waiting\n",
-        (unsigned long long)st.presence_calls,(unsigned long long)st.cached,(unsigned long long)st.queued_windows,st.t_overlap,st.t_wait);
+    printf("    %llu presence calls, %llu cached roots, %llu handed-off windows, %llu publisher starts, %.3f s before join, %.3f s waiting\n",
+        (unsigned long long)st.presence_calls,(unsigned long long)st.cached,(unsigned long long)st.queued_windows,
+        (unsigned long long)st.publisher_starts,st.t_overlap,st.t_wait);
     fflush(stdout);
     SourceGroup *witness_groups = NULL;
     size_t nwitness_groups = 0;

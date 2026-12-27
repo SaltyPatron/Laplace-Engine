@@ -484,10 +484,56 @@ typedef struct {
     LoadStats delta;
     double started,ended;
 } Publication;
-static int apply_window(void *context);
-static Publication pending;
-static thrd_t publisher;
-static int publishing;
+static int apply_window(Publication *job);
+/* A fresh OS thread per window leaves a separate OpenMP team behind on
+ * some runtimes. Keep one owner of the writer connections for this run.
+ * Only the producer changes started/outstanding. The slot stays occupied
+ * until load_finish has collected the receipt and released its image. */
+static struct {
+    Publication pending;
+    thrd_t thread;
+    mtx_t lock;
+    cnd_t changed;
+    int started, outstanding, ready, stop, status;
+} publisher;
+static void check_publisher(int result){
+    if(result!=thrd_success){
+        fprintf(stderr,"publication worker synchronization failed (%d)\n",result);
+        exit(1);
+    }
+}
+static int publish_loop(void *unused){
+    (void)unused;
+    check_publisher(mtx_lock(&publisher.lock));
+    for(;;){
+        while(!publisher.ready && !publisher.stop)
+            check_publisher(cnd_wait(&publisher.changed,&publisher.lock));
+        if(publisher.stop)break;
+        check_publisher(mtx_unlock(&publisher.lock));
+        int status=apply_window(&publisher.pending);
+        check_publisher(mtx_lock(&publisher.lock));
+        publisher.status=status;
+        publisher.ready=0;
+        check_publisher(cnd_signal(&publisher.changed));
+    }
+    check_publisher(mtx_unlock(&publisher.lock));
+    return 0;
+}
+static void submit_window(Publication job,LoadStats *st){
+    if(!publisher.started){
+        check_publisher(mtx_init(&publisher.lock,mtx_plain));
+        check_publisher(cnd_init(&publisher.changed));
+        check_publisher(thrd_create(&publisher.thread,publish_loop,NULL));
+        publisher.started=1;
+        st->publisher_starts++;
+    }
+    check_publisher(mtx_lock(&publisher.lock));
+    publisher.pending=job;
+    publisher.ready=publisher.outstanding=1;
+    check_publisher(cnd_signal(&publisher.changed));
+    check_publisher(mtx_unlock(&publisher.lock));
+    st->queued_windows++;
+}
 static void collect_window(LoadStats *st,Publication *job){
     LoadStats *d=&job->delta;
     if(st->publish_lanes<d->publish_lanes)st->publish_lanes=d->publish_lanes;
@@ -501,18 +547,36 @@ static void collect_window(LoadStats *st,Publication *job){
     st->staged+=d->staged;
 }
 void load_finish(LoadStats *st){
-    if(!publishing)return;
+    if(!publisher.outstanding)return;
     double wait=now();
-    int status=0;
-    if(thrd_join(publisher,&status)!=thrd_success || status){
+    check_publisher(mtx_lock(&publisher.lock));
+    while(publisher.ready)
+        check_publisher(cnd_wait(&publisher.changed,&publisher.lock));
+    check_publisher(mtx_unlock(&publisher.lock));
+    if(publisher.status){
         fputs("publication worker failed\n",stderr);exit(1);
     }
     st->t_wait+=now()-wait;
-    double end=pending.ended<wait?pending.ended:wait;
-    if(end>pending.started)st->t_overlap+=end-pending.started;
-    collect_window(st,&pending);
-    table_release_image(&pending.image);
-    publishing=0;
+    Publication *job=&publisher.pending;
+    double end=job->ended<wait?job->ended:wait;
+    if(end>job->started)st->t_overlap+=end-job->started;
+    collect_window(st,job);
+    table_release_image(&job->image);
+    publisher.outstanding=0;
+}
+void load_stop_publisher(LoadStats *st){
+    if(!publisher.started)return;
+    load_finish(st);
+    check_publisher(mtx_lock(&publisher.lock));
+    publisher.stop=1;
+    check_publisher(cnd_signal(&publisher.changed));
+    check_publisher(mtx_unlock(&publisher.lock));
+    int status;
+    check_publisher(thrd_join(publisher.thread,&status));
+    if(status){fputs("publication worker failed to stop\n",stderr);exit(1);}
+    cnd_destroy(&publisher.changed);
+    mtx_destroy(&publisher.lock);
+    publisher.started=publisher.stop=0;
 }
 int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     return load_window(conninfo,npg,files,nfiles,NULL,0,st,0);
@@ -594,19 +658,14 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     }
     if(handoff){
         table_handoff(&job.image);
-        pending=job;
-        if(thrd_create(&publisher,apply_window,&pending)!=thrd_success){
-            fputs("unable to start publication worker\n",stderr);exit(1);
-        }
-        publishing=1;st->queued_windows++;
+        submit_window(job,st);
         return 0;
     }
     if(apply_window(&job))return 1;
     collect_window(st,&job);
     return writer.from_ingest?0:merge(conninfo,npg,st);
 }
-static int apply_window(void *context){
-    Publication *job=context;
+static int apply_window(Publication *job){
     job->started=now();
     const TableImage *image=job->image.nodes?&job->image:NULL;
     const Vtx *vertices=image?image->vertices:VTX;
