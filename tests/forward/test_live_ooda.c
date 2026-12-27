@@ -1,4 +1,6 @@
 #include "test_common.h"
+#include "db/pg_plan.h"
+#include "db/walk.h"
 
 int test_live_ooda(void){
     const char *conninfo = laplace_db();
@@ -449,7 +451,7 @@ int test_live_ooda(void){
                        dry_n, pub_n, pub_trust, pub_n * 3);
             }
 
-            /* Live 2-model Round-Table consensus + Fisher attribution (SUM=10000) + exact forget rollback:
+            /* Live two-witness consensus + Fisher attribution (SUM=10000) + exact forget rollback:
              * Two independent witnesses publish onto the same content-addressed claims; verify Glicko-2
              * consensus strengthens and tightens RD without a judge model, Fisher shares sum to 10000 bp,
              * forgetting witness B restores witness A's exact solo standing, and final cleanup leaves 0 rows. */
@@ -460,6 +462,12 @@ int test_live_ooda(void){
                 const char *rseeds[1] = { "cheetah" };
                 lp_id trunk_a = {{0}}, trunk_b = {{0}};
                 int na = 0, nb = 0;
+                /* The novelty gate must see the same evidence for both
+                 * independent derivations. Each publisher ends only its own
+                 * read snapshot before writing its witness. */
+                PGconn *second = db_try(conninfo);
+                assert(second && db_read_begin(pg, NULL));
+                assert(db_read_begin(second, db_read_snapshot(pg)));
                 assert(lp_program_deduce(pg, &pfw, "test-rt-model-a", rseeds, 1,
                                          512, 8, 2, 0.01, 0, 0, 0, NULL, &trunk_a, &na) == 0);
                 assert(na >= 1 && !lp_id_eq(&trunk_a, &(lp_id){{0}}));
@@ -476,9 +484,11 @@ int test_live_ooda(void){
                 standings_of_ids(pg, &shared_claim, 1, &trunk_a, 1, 1, &r_solo, &m_solo, &h_solo);
                 assert(h_solo && m_solo >= 1 && r_solo.rating > LP_GLICKO_RATING);
 
-                assert(lp_program_deduce(pg, &pfw, "test-rt-model-b", rseeds, 1,
+                assert(lp_program_deduce(second, &pfw, "test-rt-model-b", rseeds, 1,
                                          512, 8, 2, 0.01, 0, 0, 0, NULL, &trunk_b, &nb) == 0);
+                PQfinish(second);
                 assert(nb >= 1 && !lp_id_eq(&trunk_b, &(lp_id){{0}}) && !lp_id_eq(&trunk_a, &trunk_b));
+                assert(na == nb);
 
                 lp_id both_w[2] = { trunk_a, trunk_b };
                 lp_rating r_both = {0}; int64_t m_both = 0; uint8_t h_both = 0;
@@ -486,10 +496,17 @@ int test_live_ooda(void){
                 assert(h_both && m_both >= m_solo + 1);
                 assert(r_both.rating > r_solo.rating && r_both.deviation < r_solo.deviation);
 
-                double masses[2] = { 1.0, 1.0 };
-                int32_t shares_bp[2] = { 0, 0 };
-                assert(lp_fisher_shares_bp(masses, both_w, 2, shares_bp));
-                assert(shares_bp[0] > 0 && shares_bp[1] > 0 && (shares_bp[0] + shares_bp[1]) == 10000);
+                int natt = 0;
+                Attested *votes = attested(pg, &shared_claim, 1, &natt, NULL);
+                LpWitnessShare shares[2] = {0};
+                assert(witness_attribution_bp(votes, natt, both_w, 2, 1, shares, 2) == 2);
+                free(votes);
+                assert(!lp_id_eq(&shares[0].witness, &shares[1].witness));
+                for (int i = 0; i < 2; i++) {
+                    assert(lp_id_eq(&shares[i].witness, &trunk_a) || lp_id_eq(&shares[i].witness, &trunk_b));
+                    assert(shares[i].fisher_info > 0.0 && shares[i].share_bp > 0);
+                }
+                assert(shares[0].share_bp + shares[1].share_bp == 10000);
 
                 /* Forget witness B only: standing over both_w must roll back exactly to witness A's solo standing. */
                 static const char *const RT_B[1] = { "test-rt-model-b" };
@@ -497,8 +514,8 @@ int test_live_ooda(void){
                 lp_rating r_after_b = {0}; int64_t m_after_b = 0; uint8_t h_after_b = 0;
                 standings_of_ids(pg, &shared_claim, 1, both_w, 2, 1, &r_after_b, &m_after_b, &h_after_b);
                 assert(h_after_b && m_after_b == m_solo);
-                assert(fabs(r_after_b.rating - r_solo.rating) < 1e-6 &&
-                       fabs(r_after_b.deviation - r_solo.deviation) < 1e-6);
+                assert(r_after_b.rating == r_solo.rating && r_after_b.deviation == r_solo.deviation &&
+                       r_after_b.volatility == r_solo.volatility);
 
                 /* Clean up witness A and verify 0 residual witnesses. */
                 test_cleanup_witnesses(pg, RT_CLEAN, 2);
@@ -508,7 +525,7 @@ int test_live_ooda(void){
                 args_free(&wchk);
                 assert(PQntuples(wres) == 0);
                 PQclear(wres);
-                printf("[PASS] Live 2-model Round-Table consensus + Fisher (sum_bp=10000) + exact forget rollback verified (solo=%.1f/RD=%.1f -> both=%.1f/RD=%.1f -> post-forget=%.1f)\n",
+                printf("[PASS] Live two-witness consensus + Fisher (sum_bp=10000) + exact forget rollback verified (solo=%.1f/RD=%.1f -> both=%.1f/RD=%.1f -> post-forget=%.1f)\n",
                        r_solo.rating, r_solo.deviation, r_both.rating, r_both.deviation, r_after_b.rating);
             }
         }
