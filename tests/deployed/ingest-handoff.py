@@ -55,6 +55,11 @@ def main():
         for index in range(13):
             (pieces / f'part-{index:02d}.txt').write_text(
                 f'HANDOFF PART {index:04d}; E002 {0xE200 + index:04X}\n', encoding='utf-8', newline='\n')
+        # Keep a reader composing while its peers fold their source names.
+        # The same worker-local text context must serve both operations.
+        with (pieces / 'part-00.txt').open('a', encoding='utf-8', newline='\n') as out:
+            for index in range(768):
+                out.write(f'HANDOFF LONG PART {index:04d}; E003 {0xE300 + index:04X}\n')
         records, directory = fx.source('records', recipes={
             'sequences.recipe': re.sub(r'^name .*', 'name ingest-handoff-sequences', recipe, count=1)})
         (directory / 'NamedSequences.txt').write_text(

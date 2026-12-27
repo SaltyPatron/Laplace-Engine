@@ -215,7 +215,9 @@ void fold_events(Fold *f, const File *files, int nfiles){
                 ? (source_named_for(file->source->witness, file->path, wbuf, sizeof wbuf), wbuf)
                 : source_called(file->source);
             if (!name || !*name) { fprintf(stderr,"source %s has no declared source record\n",file->source->name); exit(1); }
-            source = text_ref(CTX[0],(const uint8_t *)name,strlen(name)); trust = file->source->trust;
+            /* The file's own worker folds while lane zero may still be
+             * composing another input with its mutable ICU iterators. */
+            source = string_ref((const uint8_t *)name,strlen(name)); trust = file->source->trust;
         }
         if (!isfinite(trust) || trust < -1 || trust > 1) { fprintf(stderr,"invalid declared witness trust\n"); exit(1); }
         for (uint64_t i=0;i<file->ev.n;i++) {
