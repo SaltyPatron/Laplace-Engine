@@ -34,6 +34,7 @@ def main():
             return re.sub(r'^match .*$', f'match {match}', text, count=1, flags=re.M)
         source, tree = fx.source('tree', 'supersede', recipes={
             'python.recipe': recipe('workspace-code/python.recipe', f'{CHECK}-python', '*.pyi'),
+            'c.recipe': recipe('workspace-code/c.recipe', f'{CHECK}-c', '*.c'),
             'raw.recipe': recipe('python.recipe', f'{CHECK}-raw', '*.py')})
         fx.forget()
 
@@ -57,10 +58,15 @@ def main():
         (tree / 'a.py').write_text(f'def {alpha}():\n    return 1\n', encoding='utf-8', newline='\n')
         (tree / 'b.py').write_text(f'def {kept}():\n    return 0\n', encoding='utf-8', newline='\n')
         (tree / 'gone.py').write_text(f'def {gone}():\n    return 9\n', encoding='utf-8', newline='\n')
+        inside = identifier('embedded', 'call')
+        absent = identifier('embedded', 'other')
+        (tree / 'embedded.c').write_text(f'const char *query = "SELECT {inside}(1), {inside}(2)";\r\n',
+                                         encoding='utf-8', newline='')
         (tree / 'wide.pyi').write_text(''.join(f'def shared_symbol_{i:04d}():\n    return 0\n' for i in range(2800)),
                                        encoding='utf-8', newline='\n')
         ingest()
         assert held(alpha) and held(gone), 'the first reading is not held'
+        assert held(inside) and not held(absent), 'literal identifier coverage is incorrect'
         first = fx.trunks(source)
         assert len(first) == 1 and re.fullmatch('[0-9a-f]{32}', first[0]), f'the first reading did not record one witness: {first}'
         claims = standings(first[0])
@@ -68,11 +74,14 @@ def main():
 
         (tree / 'a.py').write_text(f'def {beta}():\n    return 2\n', encoding='utf-8', newline='\n')
         (tree / 'gone.py').unlink()
+        (tree / 'embedded.c').write_text(f'const char *query = "SELECT {absent}(3)";\r\n',
+                                         encoding='utf-8', newline='')
         ingest()
         second = fx.trunks(source)
         assert len(second) == 1 and second != first, f'the changed reading did not replace the earlier witness: {first} -> {second}'
         assert held(beta), 'the new content is not held'
         assert held(kept), 'a file both readings hold was taken out'
+        assert held(absent) and not held(inside), 'supersession left stale literal identifiers'
         claims = standings(second[0])
         assert claims >= 8200, f'supersession lost the wide source\'s standings: {claims}'
         assert not held(alpha), 'a changed file\'s former content is still held'

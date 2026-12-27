@@ -39,7 +39,7 @@
  *   content, key, refer, type, metadata, omit, thing, value, attest, relate, pair, holds, itself, together,
  *   score, where, when, ...       what each named part of the file's tree is, and what the file attests (say.c)
  *   like RECIPE                   it reads as that recipe does, under its own name, witness, lineage and trust
- *   retain syntax                 retain the parsed file alongside the records extracted from it
+ *   retain syntax [identifiers]   retain the parsed file, optionally keeping code keys inside leaves
  *   witness NAME...               the source's record, named as content: its trunk [record, its files' trunks] is the
  *                                 witness. In a recipe, the name its voices are composed under ({dir}: the directory the
  *                                 file is in; {name}: the file's own name, without what follows its last dot;
@@ -216,10 +216,13 @@ static int recipe_apply_file(const char *path, Recipe *r, int metadata, int is_d
         }
         else if (!strcmp(tok, "retain")) {
             const char *kind = strtok(NULL, " \t\r\n");
-            if (!kind || strcmp(kind, "syntax") || strtok(NULL, " \t\r\n") || r->retain_syntax) {
-                fprintf(stderr, "%s: expected retain syntax once\n", path); fclose(f); return 0;
+            const char *keys = strtok(NULL, " \t\r\n");
+            if (!kind || strcmp(kind, "syntax") || (keys && strcmp(keys,"identifiers")) ||
+                strtok(NULL, " \t\r\n") || r->retain_syntax) {
+                fprintf(stderr, "%s: expected retain syntax [identifiers] once\n", path); fclose(f); return 0;
             }
             r->retain_syntax = 1;
+            r->retain_identifiers = keys != NULL;
         }
         else if (!strcmp(tok, "product-format")) {
             char name[64], *argument = strtok(NULL, " \t\r\n");

@@ -38,11 +38,42 @@ def read(fixture, name, workers, grain, **settings):
     handed, early = map(int, independent.groups())
     if not 0 <= early <= handed <= windows:
         raise AssertionError(f'{name}: inconsistent handoffs {early}/{handed}/{windows}')
-    return frames, fingerprint(trunks), handed, early
+    activity = re.search(r'(\d+) simultaneous readers, (\d+) lane refills', summary)
+    if not activity:
+        raise AssertionError('missing reader activity counters')
+    peak_readers, refills = map(int, activity.groups())
+    if peak_readers > workers or refills > handed:
+        raise AssertionError(f'{name}: unexpected reader activity {activity.groups()}')
+    return frames, fingerprint(trunks), handed, early, refills
+
+
+def check_syntax_team(fx):
+    name, root = fx.source('syntax', 'reads tsv')
+    # One tree, with quoted characters and mixed-script identifier bytes.
+    # Changing the physical descriptor budget cannot introduce a new parent.
+    row = ('данные_1\t"資料"\t' + 'a' * 100 + '\r\n').encode()
+    count = (4 << 20) // len(row) + 1
+    (root / 'rows.tsv').write_bytes(row * count)
+    trunks = []
+    for threads, budget in ((1, 1 << 20), (4, 1 << 16)):
+        result = fx.run('ingest', '--no-load', '--trunks', '-j', str(threads), name,
+                        env={'LAPLACE_INGEST_ONE': '1', 'LAPLACE_RECORD_WINDOW_BYTES': str(budget)})
+        log = result.stdout + result.stderr
+        ids = re.findall(r'\btrunk ([0-9a-f]{32})\s+\S.*rows\.tsv', log)
+        team = re.search(r'syntax composition: (\d+) child subtrees on (\d+) workers', log)
+        if len(ids) != 1 or not team or int(team[1]) < count or not 1 <= int(team[2]) <= threads:
+            raise AssertionError(f'incomplete large syntax traversal: {ids}, {team}')
+        if threads > 1 and int(team[2]) < 2:
+            raise AssertionError('the large document used only one worker')
+        trunks.extend(ids)
+        print(f'syntax: {team[1]} subtrees on {team[2]} workers, trunk {ids[0]}', flush=True)
+    if trunks[0] != trunks[1]:
+        raise AssertionError('syntax identity changed with the reader count or descriptor budget')
 
 
 def main():
     with Fixture('ingest-handoff') as fx:
+        check_syntax_team(fx)
         files, root = fx.source('files', 'reads text')
         for index in range(13):
             (root / f'part-{index:02d}.txt').write_text(
@@ -69,15 +100,15 @@ def main():
         for name in (files, parts, records):
             expected = None
             for workers in (1, 4):
-                frames, actual, handed, early = read(fx, name, workers, 1 << 16,
+                frames, actual, handed, early, refills = read(fx, name, workers, 1 << 16,
                                       **({'LAPLACE_RECORD_WINDOW_BYTES': '1024',
                                           'LAPLACE_WORKING_SET_BYTES': '1'} if name == records and workers == 4 else {}))
                 if expected is not None and actual != expected:
                     raise AssertionError(f'{name}: physical scheduling changed stored content or testimony')
                 expected = actual
                 if name in (files, parts):
-                    if workers > 1 and handed < 12:
-                        raise AssertionError(f'{name}: only {handed} independent handoffs for three full reader teams')
+                    if workers > 1 and (handed != 13 or refills < 13-workers):
+                        raise AssertionError(f'{name}: {handed} handoffs and {refills} refills for 13 files')
                     first = next(i for i, frame in enumerate(frames) if frame['event'] == 'file-composed')
                     started = sum(frame['event'] == 'file-start' for frame in frames[:first])
                     if not 0 < started <= 2 * workers or frames[first]['entities'] == 0:
@@ -90,7 +121,7 @@ def main():
                     if len(commits) < 2:
                         raise AssertionError('no incremental commits while reading the large file')
                 print(f'{name}: {workers} readers, {len(frames)} progress events, '
-                      f'{handed} independent, {early} before the team finished', flush=True)
+                      f'{handed} independent, {early} during composition, {refills} refills', flush=True)
                 fx.forget()
 
 

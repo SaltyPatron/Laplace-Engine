@@ -146,6 +146,7 @@ typedef struct {
     int broken; char file[512];                       /* it did not load: it stops the source it belongs to, and no other */
     int curated;                                      /* it attests by a grammar's record rules */
     int retain_syntax;                                /* also retain the lossless, source-independent AST */
+    int retain_identifiers;                           /* preserve search-key roots inside syntax leaves */
     void *say;                                        /* the file's layout and the disposition of its parts, as the recipe configures them (say.c) */
     void *product;                                    /* compiled format projection, independent of retained packaging */
     const struct NativeGrammar *native;               /* the grammar the recipe names, when it is a reading of the engine's own, not tree-sitter's */
@@ -345,6 +346,7 @@ const NativeGrammar *native_grammar(const char *name);                       /* 
 int  reads_in_stretches(const Recipe *, char *boundary);                    /* whether a file of this recipe can be: 1 at a line's end, 2 at an empty line */
 void table_reset(void);                                                      /* what was decomposed is recorded: the table is emptied for what comes next */
 Ref  string_ref(const uint8_t *s, size_t n);                          /* text as its entity, remembered per thread */
+Ref  syntax_identifiers(const uint8_t *src, size_t length);
 void ev_push(Events *, const Event *);
 
 typedef struct { uint64_t checked, found, rounds, cached, presence_calls, mask_probes, mask_hits, staged, queued_windows, publisher_starts, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, merge_calls, max_merge_rows, max_merge_bytes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;

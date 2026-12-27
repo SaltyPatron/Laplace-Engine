@@ -133,6 +133,26 @@ static void file_block_free(FileBlock *block){
     if (block->up) { file_block_free(block->up); free(block->up); }
     free(block->part);
 }
+/* Source spans and query keys share one Native iterator. The intervening
+ * bytes remain ordinary text. A literal contributes no declaration claims. */
+Ref syntax_identifiers(const uint8_t *src,size_t length){
+    FileBlock parts={0};
+    size_t begin,end=0,at=0;
+    int status;
+    while((status=lp_text_next_code_span(src,length,&begin,&end))>0){
+        if(!begin && end==length)return string_ref(src,length);
+        if(begin>at)file_block_push(&parts,string_ref(src+at,begin-at));
+        file_block_push(&parts,string_ref(src+begin,end-begin));
+        at=end;
+    }
+    if(status<0){fputs("invalid UTF-8 or byte range in retained code leaf\n",stderr);exit(2);}
+    if(!at)return string_ref(src,length);
+    if(at<length)file_block_push(&parts,string_ref(src+at,length-at));
+    Ref result=file_block_finish(&parts);
+    file_block_free(&parts);
+    return result;
+}
+
 void file_stream_begin(File *file){
     file->assembly = calloc(1, sizeof *file->assembly); if (!file->assembly) { perror("file assembly"); exit(1); }
     file->partial = file->laid = 1; Ref os;

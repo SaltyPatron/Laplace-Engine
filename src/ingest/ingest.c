@@ -185,7 +185,7 @@ static int source_file_ready(void *context, File *file){
 }
 typedef struct {
     uint64_t bytes;
-    int readers, loading, preview, show, parallel_files;
+    int readers, loading, preview, show, parallel_files, independent;
 } InputFlow;
 
 static int stream_input(const InputFlow *flow, const File *file, uint64_t bytes){
@@ -197,54 +197,64 @@ static int stream_input(const InputFlow *flow, const File *file, uint64_t bytes)
         file->zip || (n > 3 && !strcmp(file->path + n - 3, ".gz")) || bytes > flow->bytes;
 }
 
-/* Give each reader at most one active file within the combined byte
- * budget. A single indivisible input can exceed the byte target. Recorded
- * files need neither an input slot nor storage for their original bytes. */
+static int independent_file(const File *file){
+    const Recipe *r=file->recipe;
+    PairBinding pair={0};
+    return !say_has_keys(r) && !say_reads_source_keys(r) && !say_refers(r,0) &&
+           !lp_say_pair_binding(r,file->path,&pair);
+}
+
+/* An independent reader can take the next file as soon as it hands off
+ * its arena. Keep the aggregate byte bound and every dependency fence.
+ * Shared tables still admit at most one active file per reader. */
 static int read_team_end(const InputFlow *flow, const File *files, const size_t *depth,
-                         const uint64_t *sizes, int begin, int count, uint64_t *bytes){
+                         const uint64_t *sizes, int begin, int count, uint64_t *bytes,int *readers){
     int end = begin, active = 0;
+    int independent=flow->independent && !say_source_has_pending() && !table_end();
     while (end < count && depth[end] == depth[begin]) {
         const File *file = &files[end];
         if (!file->known && !file->skipped) {
-            if (active == flow->readers || stream_input(flow,file,sizes[end])) break;
+            if (stream_input(flow,file,sizes[end])) break;
             if (active && (*bytes >= flow->bytes || sizes[end] > flow->bytes - *bytes)) break;
+            if(independent && !independent_file(file)){
+                if(active)break;
+                independent=0;
+            }
+            if(!independent && active==flow->readers)break;
             *bytes += sizes[end];
             active++;
         }
         end++;
     }
+    *readers=independent && active>1 ? (active<flow->readers?active:flow->readers) : 0;
     return end;
 }
 
-/* Only files with a closed dependency scope can release their own nodes.
- * Keep the team for a single input's internal record and syntax work. */
-static int independent_readers(const File *files,int first,int end){
-    if(end-first<2 || say_source_has_pending() || table_end())return 0;
-    int count=0;
-    for(int i=first;i<end;i++){
-        if(files[i].known || files[i].skipped)continue;
-        const Recipe *r=files[i].recipe;
-        PairBinding pair={0};
-        if(say_has_keys(r) || say_reads_source_keys(r) || say_refers(r,0) ||
-           lp_say_pair_binding(r,files[i].path,&pair))return 0;
-        count++;
-    }
-    return count>1?count:0;
-}
-
-typedef struct { uint64_t submitted, early; } FileFlow;
+typedef struct { uint64_t submitted, early, refills; int peak; } FileFlow;
 static int read_independent(StreamWindow *window,File *files,const uint64_t *sizes,
-                            int first,int end,int readers,FileFlow *flow,double *elapsed){
+                            int first,int end,int readers,FileFlow *flow,double *elapsed,uint64_t *events){
     table_readers_open((unsigned)window->threads);
-    finish_window(window);
-    for(int i=first;i<end;i++)progress_file("file-start",files+i);
-    int prepared=0, failed=0;
-    double start=now(), latest=0;
+    int active=0, failed=0;
+    double since=0;
     pthread_mutex_t publication=PTHREAD_MUTEX_INITIALIZER;
-    #pragma omp parallel for num_threads(readers) schedule(dynamic,1) reduction(max:latest)
+    pthread_mutex_t timing=PTHREAD_MUTEX_INITIALIZER;
+    int used=0;
+    #pragma omp parallel for num_threads(readers) firstprivate(used) schedule(dynamic,1)
     for(int i=first;i<end;i++){
         File *file=files+i;
         if(file->known || file->skipped)continue;
+        pthread_mutex_lock(&publication);
+        int stop=failed;
+        if(!stop)progress_file("file-start",file);
+        pthread_mutex_unlock(&publication);
+        if(stop)continue;
+        /* Account for the union of reader intervals. Publication wait
+         * between successive inputs on one lane is not decomposing. */
+        pthread_mutex_lock(&timing);
+        if(!active++)since=now();
+        if(active>flow->peak)flow->peak=active;
+        if(used++)flow->refills++;
+        pthread_mutex_unlock(&timing);
         int lane=omp_get_thread_num();
         table_reader_begin((unsigned)lane,sizes[i]);
         decompose_file(CTX[lane],file);
@@ -252,9 +262,9 @@ static int read_independent(StreamWindow *window,File *files,const uint64_t *siz
         if(!file->read_error && file->exact>0)file_close(file);
         int valid=!file->read_error && file->exact>0 && !file->incomplete && !file->invalid;
         if(valid)table_kinds();
-        double ready=now()-start;
-        if(ready>latest)latest=ready;
-        __atomic_add_fetch(&prepared,1,__ATOMIC_RELEASE);
+        pthread_mutex_lock(&timing);
+        if(!--active)*elapsed+=now()-since;
+        pthread_mutex_unlock(&timing);
         /* Only the fold, connections and journal have a single owner.
          * The publisher takes the file arena and its replacement is empty. */
         pthread_mutex_lock(&publication);
@@ -268,14 +278,18 @@ static int read_independent(StreamWindow *window,File *files,const uint64_t *siz
             if(!failed){
                 submit_files(window,file,NULL,1);
                 flow->submitted++;
-                if(__atomic_load_n(&prepared,__ATOMIC_ACQUIRE)<readers)flow->early++;
+                pthread_mutex_lock(&timing);
+                if(active)flow->early++;
+                pthread_mutex_unlock(&timing);
+                *events+=file->ev.n;
+                free(file->ev.e);file->ev=(Events){0};
             }
         }
         pthread_mutex_unlock(&publication);
         table_reader_end();
     }
+    pthread_mutex_destroy(&timing);
     pthread_mutex_destroy(&publication);
-    *elapsed+=latest;
     return failed;
 }
 
@@ -632,6 +646,7 @@ int cmd_ingest(int argc, char **argv){
     if (target > quantum) target = quantum;
     InputFlow flow = {.bytes=target, .readers=threads, .loading=do_load,
         .preview=independent_preview, .show=show_claims,
+        .independent=do_load>0 && threads>1 && !entities && !show_claims,
         .parallel_files=threads > 1 && nfiles > 1 &&
             !os_config()->record_window_bytes && !os_config()->stream_budget_bytes};
     FileFlow file_flow={0};
@@ -642,16 +657,16 @@ int cmd_ingest(int argc, char **argv){
         int streaming = stream_input(&flow, files+a0, size[a0]);
         if (!streaming && do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
         if(do_load && a0 && (depth[a0]!=depth[a0-1] || say_reads_source_keys(files[a0].recipe)))finish_window(&window);
-        int b0 = streaming ? a0+1 : read_team_end(&flow,files,depth,size,a0,nfiles,&sum);
+        int readers=0;
+        int b0 = streaming ? a0+1 : read_team_end(&flow,files,depth,size,a0,nfiles,&sum,&readers);
         if (streaming) sum = quantum;
         table_size(sum);
         double td = now();
         StreamLoad *stream = &streams[a0];
         *stream = (StreamLoad){.conninfo=conninfo, .threads=threads, .show=show_claims, .loading=do_load, .file=&files[a0],
             .fold=fold, .stats=&st, .events=&nev, .source_seconds=&completion.database_seconds, .window=&window};
-        int readers=do_load>0 && !streaming && !entities && !show_claims ? independent_readers(files,a0,b0) : 0;
         if(readers){
-            if(read_independent(&window,files,size,a0,b0,readers,&file_flow,&t_dec)){
+            if(read_independent(&window,files,size,a0,b0,readers,&file_flow,&t_dec,&nev)){
                 CLOSE_BATCH_PG();progress_end("failed",NULL,"file publication failed");return 1;
             }
             /* file_frontier sets known after the reader has consumed and
@@ -911,6 +926,8 @@ int cmd_ingest(int argc, char **argv){
         (unsigned long long)window.flushes, (unsigned long long)window.budget);
     if (do_load) printf("  file persistence: %llu independent handoffs, %llu while other files still composing\n",
         (unsigned long long)file_flow.submitted,(unsigned long long)file_flow.early);
+    if (do_load) printf("  reader activity: %d simultaneous readers, %llu lane refills\n",
+        file_flow.peak,(unsigned long long)file_flow.refills);
     fflush(stdout);
     CLOSE_BATCH_PG();
     free(window.roots); free(window.events.e); free(window.complete);
