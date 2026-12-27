@@ -8,7 +8,12 @@
 #include <stdatomic.h>
 
 static _Atomic uint64_t commands,copy_streams;
+/* A file can share its wall interval with other readers' SQL. Its own
+ * connection is used synchronously on just one thread. */
+static __thread DbTraffic local_traffic;
+DbTraffic db_thread_traffic(void){return local_traffic;}
 void db_traffic_count_command(void){
+    local_traffic.commands++;
     atomic_fetch_add_explicit(&commands,1,memory_order_relaxed);
 }
 DbTraffic db_traffic(void){
@@ -42,7 +47,8 @@ void copy_open(lp_copy *c, PGconn *pg, const char *sql){
     atomic_fetch_add_explicit(&commands,1,memory_order_relaxed);
     PGresult *r = PQexec(pg, sql);
     if (PQresultStatus(r) != PGRES_COPY_IN) { fprintf(stderr, "%s: %s", sql, PQerrorMessage(pg)); exit(1); }
-    PQclear(r);atomic_fetch_add_explicit(&copy_streams,1,memory_order_relaxed);
+    PQclear(r);local_traffic.copy_streams++;
+    atomic_fetch_add_explicit(&copy_streams,1,memory_order_relaxed);
     lp_copy_start(c, DB_TRANSPORT_BYTES, put, pg);
 }
 static PGresult *copy_finish(lp_copy *c){
@@ -59,6 +65,7 @@ void copy_next(lp_copy *c){
     PGconn *pg=c->ctx;PGresult *r=copy_finish(c);
     if(!r){fputs("COPY: expected the next stream in the batch\n",stderr);exit(1);}
     PQclear(r);lp_buf_free(&c->buf);*c=(lp_copy){0};
+    local_traffic.copy_streams++;
     atomic_fetch_add_explicit(&copy_streams,1,memory_order_relaxed);
     lp_copy_start(c,DB_TRANSPORT_BYTES,put,pg);
 }

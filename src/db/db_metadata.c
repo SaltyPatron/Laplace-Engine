@@ -26,11 +26,19 @@ void start_loader(const char *conninfo, int requested){
     int cores = omp_get_max_threads();
     if (requested <= 0 || requested > cores) requested = cores;
     int pool_cfg = os_config()->db_pool_size;
-    /* At most one writer per canonical claim shard without a pool override. */
-    int cap = pool_cfg > 0 ? pool_cfg : (int)(sizeof writer.pending_part / sizeof writer.pending_part[0]);
-    if (requested > cap) requested = cap;
-    writer.ncopy = requested < available ? requested : available;
-    if (writer.ncopy < 1) writer.ncopy = 1;
+    /* The existing control becomes COPY lane zero. For n lanes we open
+     * n-1 more COPY connections and one independent series connection.
+     * The number of claim partitions constrains only the partition pass. */
+    if (requested < 1 || available < 1) {
+        PQfinish(control);
+        fputs("ingest pool: no ordinary connection available for the series transaction\n", stderr);
+        exit(1);
+    }
+    writer.ncopy = requested;
+    if (pool_cfg > 0 && writer.ncopy > pool_cfg) writer.ncopy = pool_cfg;
+    if (writer.ncopy > available) writer.ncopy = available;
+    fprintf(stderr, "ingest pool: %d readers, %d configured limit (0 automatic), %d available, %d COPY slots on demand, 1 series connection\n",
+            requested, pool_cfg, available, writer.ncopy);
     writer.copy = calloc((size_t)writer.ncopy, sizeof *writer.copy);
     writer.entity = calloc((size_t)writer.ncopy, sizeof *writer.entity);
     writer.path = calloc((size_t)writer.ncopy, sizeof *writer.path);
@@ -53,12 +61,7 @@ void start_loader(const char *conninfo, int requested){
         if (kb > 0 && bsz > 0) writer.gin_pending_limit_pages = ((uint64_t)kb * 1024u) / (uint64_t)bsz;
     }
     PQclear(gl);
-    for (int i = 1; i < writer.ncopy; i++) {
-        writer.copy[i] = db_connect(conninfo);
-        db_exec_contract(writer.copy[i], LP_SQL_SET_SYNC_COMMIT_OFF, NULL);
-        gl = db_call(writer.copy[i], LP_SQL_SET_INGEST_GIN_LIMIT, NULL);
-        PQclear(gl);
-    }
+    writer.conninfo = conninfo;
     db_exec_contract(control, LP_SQL_ENSURE_STAGE, NULL);
     db_exec_contract(control, LP_SQL_STAGE_RETIRE, NULL);
     q = db_call(control, LP_SQL_CURRENT_XACT, NULL);
@@ -104,6 +107,19 @@ void start_loader(const char *conninfo, int requested){
     writer.known = lp_idmap_sized(sizeof(Published));
     writer.series = db_connect(conninfo);
 }
+/* Only the current owner of a stage pair may obtain its connection.
+ * A new lane is opened on first use and remains with the pair for reuse.
+ * Unlike db_connect, db_try_err never updates the process-wide caller DSN. */
+PGconn *lp_db_lane(Loader *pool,int lane){
+    if(pool->copy[lane])return pool->copy[lane];
+    char err[512]={0};
+    PGconn *pg=db_try_err(pool->conninfo,err,sizeof err);
+    if(!pg){fprintf(stderr,"ingest pool: PostgreSQL refused a writer connection: %s\n",err);exit(1);}
+    db_exec_contract(pg,LP_SQL_SET_SYNC_COMMIT_OFF,NULL);
+    PQclear(db_call(pg,LP_SQL_SET_INGEST_GIN_LIMIT,NULL));
+    pool->copy[lane]=pg;
+    return pg;
+}
 void load_begin(const char *conninfo,int npg){start_loader(conninfo,npg);writer.from_ingest=1;}
 void load_budget(uint64_t working_bytes){
     uint64_t half = working_bytes / 2u;
@@ -127,7 +143,7 @@ static size_t probe_array_capacity(void){
     const size_t bytes=(1u<<30)-1;
     return (bytes-header)/element;
 }
-static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,LpSqlId qid,int16_t tier){
+static uint8_t *recorded_impl(Loader *pool,PGconn **pg,int npg,const lp_id *ids,uint64_t n,LpSqlId qid,int16_t tier){
     uint8_t *hit=calloc(n?(size_t)n:1,1);
     if(!hit){perror("presence bitmap");exit(1);}
     if(!n)return hit;
@@ -155,7 +171,7 @@ static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,Lp
             if(sorted)for(size_t i=0;i<len;i++)chunk[i]=sorted[lo+i].id;
             Args input={0};arg_ids(&input,sorted?chunk:ids+lo,len);
             if(qid==LP_SQL_PRESENT_IDS_TIER)arg_i16(&input,tier);
-            PGresult *result=db_call(pg[w],qid,&input);
+            PGresult *result=db_call(pool?lp_db_lane(pool,w):pg[w],qid,&input);
             for(int row=0;row<PQntuples(result);row++){
                 int64_t ordinal=PQgetlength(result,row,0)==8?col_i64(result,row,0):0;
                 if(ordinal<1 || (size_t)ordinal>len){
@@ -173,10 +189,10 @@ static uint8_t *recorded_impl(PGconn **pg,int npg,const lp_id *ids,uint64_t n,Lp
     return hit;
 }
 uint8_t *recorded(PGconn **pg,int npg,const lp_id *ids,uint64_t n){
-    return recorded_impl(pg,npg,ids,n,LP_SQL_PRESENT_IDS,-1);
+    return recorded_impl(NULL,pg,npg,ids,n,LP_SQL_PRESENT_IDS,-1);
 }
-uint8_t *recorded_tier(PGconn **pg,int npg,const lp_id *ids,uint64_t n,int16_t tier){
-    return recorded_impl(pg,npg,ids,n,tier>=0?LP_SQL_PRESENT_IDS_TIER:LP_SQL_PRESENT_IDS,tier);
+uint8_t *recorded_tier(Loader *pool,const lp_id *ids,uint64_t n,int16_t tier){
+    return recorded_impl(pool,NULL,pool->ncopy,ids,n,tier>=0?LP_SQL_PRESENT_IDS_TIER:LP_SQL_PRESENT_IDS,tier);
 }
 uint8_t *db_recorded(const char *conninfo, const lp_id *ids, uint64_t n){
     PGconn *pg = db_connect(conninfo); uint8_t *hit = recorded(&pg, 1, ids, n); PQfinish(pg); return hit;
@@ -187,8 +203,8 @@ int db_all_recorded(const char *conninfo, const lp_id *ids, const uint8_t *tiers
     free(hit); return all;
 }
 
-uint8_t *recorded_files(const lp_id *ids, size_t count){
-    return recorded_impl(writer.copy,writer.ncopy,ids,count,LP_SQL_FILES_KNOWN,-1);
+uint8_t *recorded_files(Loader *pool, const lp_id *ids, size_t count){
+    return recorded_impl(pool,NULL,pool->ncopy,ids,count,LP_SQL_FILES_KNOWN,-1);
 }
 
 
@@ -279,9 +295,9 @@ static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const s
     }
     copy_close(&copy); lp_buf_free(&copy.buf);
 }
-void flush_series(Fold *f){
+void flush_series(Loader *pool,Fold *f){
     if (!f || !f->dirty.n) return;
-    if (writer.direct_pending && writer.ncopy > 0) {
+    if (pool->direct_pending && pool->ncopy > 0) {
         /* Count every destination, even when sending a single binary
          * stream to the partitioned parent. A small file should not open
          * a COPY on every leaf. Larger closures use disjoint writers. */
@@ -293,7 +309,7 @@ void flush_series(Fold *f){
         const size_t row_bytes=2*sizeof(int16_t)+11*sizeof(int32_t)+3*sizeof(lp_id)
                               +2*sizeof(int64_t)+3*sizeof(double);
         if(f->dirty.n<=lp_db_publish_grain()/row_bytes){
-            copy_series_rows(writer.copy[0],writer.pending,f,f->dirty.v,f->dirty.n,1);
+            copy_series_rows(lp_db_lane(pool,0),pool->pending,f,f->dirty.v,f->dirty.n,1);
         }else{
             size_t *bidx[16] = {0};
             size_t bpos[16] = {0};
@@ -308,24 +324,24 @@ void flush_series(Fold *f){
                 int b = s->claim.b[0] >> 4;
                 bidx[b][bpos[b]++] = f->dirty.v[i];
             }
-            int lanes = writer.ncopy < 16 ? writer.ncopy : 16;
+            int lanes = pool->ncopy < 16 ? pool->ncopy : 16;
             #pragma omp parallel for num_threads(lanes) schedule(static,1)
             for (int lane = 0; lane < lanes; lane++) {
                 int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
                 for (int b = b_lo; b < b_hi; b++) {
-                    if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b], 1);
+                    if (counts[b]) copy_series_rows(lp_db_lane(pool,lane), pool->pending_part[b], f, bidx[b], counts[b], 1);
                 }
             }
             for (int b = 0; b < 16; b++) free(bidx[b]);
         }
-        for (int b = 0; b < 16; b++) writer.pending_bucket_rows[b] += counts[b];
-        writer.series_changed = 1;
+        for (int b = 0; b < 16; b++) pool->pending_bucket_rows[b] += counts[b];
+        pool->series_changed = 1;
         lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
         f->dirty.n = 0;
         return;
     }
-    copy_series_rows(writer.series, writer.delta, f, f->dirty.v, f->dirty.n, 0);
-    series_delta_apply(); db_tx(writer.series, LP_SQL_TX_COMMIT);
+    copy_series_rows(pool->series, pool->delta, f, f->dirty.v, f->dirty.n, 0);
+    series_delta_apply(); db_tx(pool->series, LP_SQL_TX_COMMIT);
     lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
     f->dirty.n = 0;
 }

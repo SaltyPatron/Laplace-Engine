@@ -233,7 +233,9 @@ static int read_team_end(const InputFlow *flow, const File *files, const size_t 
 typedef struct { uint64_t submitted, early, refills; int peak; } FileFlow;
 static int read_independent(StreamWindow *window,File *files,const uint64_t *sizes,
                             int first,int end,int readers,FileFlow *flow,double *elapsed,uint64_t *events){
+    finish_window(window);
     table_readers_open((unsigned)window->threads);
+    FileLoaders *team=file_loaders_begin(readers);
     int active=0, failed=0;
     double since=0;
     pthread_mutex_t publication=PTHREAD_MUTEX_INITIALIZER;
@@ -265,29 +267,26 @@ static int read_independent(StreamWindow *window,File *files,const uint64_t *siz
         pthread_mutex_lock(&timing);
         if(!--active)*elapsed+=now()-since;
         pthread_mutex_unlock(&timing);
-        /* Only the fold, connections and journal have a single owner.
-         * The publisher takes the file arena and its replacement is empty. */
+        LoadStats delta={0};
+        int status=valid?load_reader_file(team,file,&delta):0;
+        /* Publish progress after commit. No database wait while holding
+         * the journal mutex, and no recycling another worker's arena. */
         pthread_mutex_lock(&publication);
-        if(valid && !failed){
-            finish_window(window);
-            fold_events(window->fold,file,1);
-            int levels=omp_get_max_active_levels();
-            omp_set_max_active_levels(2);
-            failed=load_window(window->conninfo,window->threads,file,1,NULL,1,window->stats,1);
-            omp_set_max_active_levels(levels);
-            if(!failed){
-                submit_files(window,file,NULL,1);
-                flow->submitted++;
-                pthread_mutex_lock(&timing);
-                if(active)flow->early++;
-                pthread_mutex_unlock(&timing);
-                *events+=file->ev.n;
-                free(file->ev.e);file->ev=(Events){0};
-            }
+        if(status)failed=1;
+        else if(valid){
+            load_collect_file(window->stats,&delta);
+            progress_file("file-composed",file);
+            flow->submitted++;
+            pthread_mutex_lock(&timing);
+            if(active)flow->early++;
+            pthread_mutex_unlock(&timing);
+            *events+=file->ev.n;
+            free(file->ev.e);file->ev=(Events){0};
         }
         pthread_mutex_unlock(&publication);
         table_reader_end();
     }
+    file_loaders_end(team,window->stats);
     pthread_mutex_destroy(&timing);
     pthread_mutex_destroy(&publication);
     return failed;
@@ -926,6 +925,8 @@ int cmd_ingest(int argc, char **argv){
         (unsigned long long)window.flushes, (unsigned long long)window.budget);
     if (do_load) printf("  file persistence: %llu independent handoffs, %llu while other files still composing\n",
         (unsigned long long)file_flow.submitted,(unsigned long long)file_flow.early);
+    if (do_load) printf("  file writers: %llu direct windows, %llu simultaneous merges, %.3f s waiting for a connection\n",
+        (unsigned long long)st.inline_files,(unsigned long long)st.file_merge_peak,st.t_pool_wait);
     if (do_load) printf("  reader activity: %d simultaneous readers, %llu lane refills\n",
         file_flow.peak,(unsigned long long)file_flow.refills);
     fflush(stdout);

@@ -103,6 +103,7 @@ set(ENGINE_SOURCES
     src/ingest/ingest_probe.c
     src/ingest/ingest.c
     src/db/db_metadata.c
+    src/db/db_files.c
     src/db/db_publish.c
     src/db/db.c
     src/ingest/file.c

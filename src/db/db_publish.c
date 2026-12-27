@@ -114,7 +114,7 @@ void lp_db_drain_hot_gin(LoadStats *load){
     #pragma omp parallel num_threads(lanes) reduction(+:cleaners,pages)
     {
         int lane = omp_get_thread_num(), cleaned = 0;
-        PGconn *pg = writer.copy[lane];
+        PGconn *pg = lp_db_lane(&writer,lane);
         #pragma omp for schedule(dynamic,1)
         for (size_t j = 0; j < hot.n; j++) {
             pages += clean_gin_index(pg, hot.v[j]);
@@ -230,7 +230,7 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
     #pragma omp parallel num_threads(lanes) reduction(+:workers,cleaners,pages) reduction(min:first_clean) reduction(max:last_clean)
     {
         int lane=omp_get_thread_num(), used=0, cleaned=0;
-        PGconn *pg=writer.copy[lane];
+        PGconn *pg=lp_db_lane(&writer,lane);
         #pragma omp for schedule(dynamic,1)
         for (size_t j = 0; j < njobs; j++) {
             if (queue[j].kind == 1 || queue[j].kind == 2) {

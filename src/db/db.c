@@ -55,7 +55,7 @@ static inline void pmask_or(lp_mask256 *dst, const lp_mask256 *src){
 /* File trunks commit after their structural closure. A hit covers that
  * closure only. The current reading still supplies events and annotations.
  * Streams pass the completed files separately from their shared roots. */
-static void file_frontier(Nodes *frontier,Nodes *todo,File *files,File *const *completed,size_t n,LoadStats *st){
+static void file_frontier(Loader *pool,Nodes *frontier,Nodes *todo,File *files,File *const *completed,size_t n,LoadStats *st){
     lp_id *ids=malloc(n*sizeof *ids);
     File **of=malloc(n*sizeof *of);
     if(!ids || !of){perror("file presence");exit(1);}
@@ -65,7 +65,7 @@ static void file_frontier(Nodes *frontier,Nodes *todo,File *files,File *const *c
         if(f->skipped || !f->has_file)continue;
         ids[count]=f->file.id;of[count++]=f;
     }
-    uint8_t *hit=recorded_files(ids,count);
+    uint8_t *hit=recorded_files(pool,ids,count);
     st->checked+=count;st->rounds+=count!=0;
     for(size_t i=0;i<count;i++){
         Node *x=table_find_active(ids+i);
@@ -81,13 +81,13 @@ static void file_frontier(Nodes *frontier,Nodes *todo,File *files,File *const *c
     }
     free(hit);free(ids);free(of);
 }
-static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st){
+static void prune(Loader *pool,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st){
     /* Tiers are uint8_t. Queue a selected node once, in its actual tier,
      * instead of scanning the complete working table at every altitude. */
     Nodes frontier[UINT8_MAX+1]={0};
     Nodes todo={0};
     TABLE_EACH(x) x->keep=0;
-    if(ncomplete)file_frontier(frontier,&todo,files,completed,ncomplete,st);
+    if(ncomplete)file_frontier(pool,frontier,&todo,files,completed,ncomplete,st);
     TABLE_EACH(x) if(x->pin || pmask_any(&x->mask) || path_annotations(x))queue_node(frontier,x);
     for(int i=0;i<nfiles;i++){
         File *f=&files[i]; if(f->skipped) continue;
@@ -107,7 +107,7 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
         size_t count=0;
         for(size_t i=0;i<candidates->n;i++){
             Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
-            const Published *seen=lp_idmap_lookup(writer.known,&x->id);
+            const Published *seen=lp_idmap_lookup(pool->known,&x->id);
             if((seen && seen->metadata && seen->tier<=x->tier) ||
                 lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) || math_cache_admitted(&x->id)){
                 known_tree(&todo,x,record_root(x)?COVERED:STORED);
@@ -128,7 +128,7 @@ static void prune(File *files,int nfiles,File *const *completed,size_t ncomplete
             for(size_t i=0;i<count;i++)ids[i]=candidates->item[i]->id;
             /* physicality(entity,tier) has a foreign key to entity. Its
              * composite index proves both for records and ordinary nodes. */
-            uint8_t *hit=recorded_tier(writer.copy,writer.ncopy,ids,count,(int16_t)tier);
+            uint8_t *hit=recorded_tier(pool,ids,count,(int16_t)tier);
             st->rounds++;st->checked+=count;
             for(size_t i=0;i<count;i++){
                 Node *x=candidates->item[i];
@@ -212,8 +212,8 @@ static lp_mask256 projected_mask(const PublicationMasks *p,const Node *node,lp_m
     if (node->kind & (1u<<LP_KIND_CLAIM)) out.w[0]|=node->mask.w[0]&p->claim_flags;
     return out;
 }
-static void remember_publication(const Row *row){
-    Published *seen=lp_idmap_get(writer.known,&row->node->id,NULL);
+static void remember_publication(Loader *pool,const Row *row){
+    Published *seen=lp_idmap_get(pool->known,&row->node->id,NULL);
     if(!seen->metadata || row->node->tier<seen->tier)seen->tier=row->node->tier;
     if(row->lexical)seen->lexical|=row->lexical;
     if(pmask_any(&row->pmask))pmask_or(&seen->pmask,&row->pmask);
@@ -225,7 +225,7 @@ static void remember_publication(const Row *row){
  * and merging a mask-only closure, read just the tier and low mask word
  * by exact ID. Higher words, lexical updates, annotations and new paths
  * always take the full merge path. Never infer coverage from a trunk. */
-static size_t prune_stored_masks(Row *rows,size_t count,const PublicationMasks *masks,LoadStats *st){
+static size_t prune_stored_masks(Loader *pool,Row *rows,size_t count,const PublicationMasks *masks,LoadStats *st){
     if(!count || count>DB_ID_WINDOW)return count;
     for(size_t i=0;i<count;i++){
         const Row *r=rows+i;
@@ -237,7 +237,7 @@ static size_t prune_stored_masks(Row *rows,size_t count,const PublicationMasks *
     if(!covered){perror("stored path masks");exit(1);}
     for(size_t i=0;i<count;i++)ids[i]=rows[i].node->id;
     Args args={0};arg_ids(&args,ids,count);
-    PGresult *q=db_call(writer.copy[0],LP_SQL_STORED_PATH_MASKS,&args);
+    PGresult *q=db_call(lp_db_lane(pool,0),LP_SQL_STORED_PATH_MASKS,&args);
     args_free(&args);free(ids);
     for(int k=0;k<PQntuples(q);k++){
         if(PQnfields(q)!=3 || PQgetlength(q,k,0)!=8 || PQgetlength(q,k,1)!=2 || PQgetlength(q,k,2)!=8){
@@ -254,7 +254,7 @@ static size_t prune_stored_masks(Row *rows,size_t count,const PublicationMasks *
     size_t n=0;
     for(size_t i=0;i<count;i++){
         if(!covered[i]){if(n!=i)rows[n]=rows[i];n++;continue;}
-        remember_publication(rows+i);
+        remember_publication(pool,rows+i);
     }
     free(covered);
     st->mask_probes+=count;st->mask_hits+=count-n;
@@ -463,9 +463,9 @@ static size_t encode_node_path(const Node *x,PathEncoding *path,const Vtx *verti
     if(lp_ewkb_runs_spare(path->ids,path->runs,path->spare,x->nv,path->bytes,size)!=size){fputs("native path size changed during COPY\n",stderr);exit(1);}
     return size;
 }
-static void copy_rows(PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi,const Vtx *vertices){
+static void copy_rows(Loader *pool,PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi,const Vtx *vertices){
     lp_copy copy={0}; uint8_t geometry[128];
-    db_copy_open_stage_pair(&copy,pg,writer.entity[lane],writer.path[lane]);
+    db_copy_open_stage_pair(&copy,pg,pool->entity[lane],pool->path[lane]);
     for(size_t i=lo;i<hi;i++){
         const Node *x=rows[i].node;uint8_t present=x->keep==STORED;
         lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);
@@ -532,7 +532,7 @@ typedef struct {
     LoadStats delta;
     double started,ended;
 } Publication;
-static int apply_window(Publication *job);
+static int apply_window(Loader *pool,Publication *job);
 /* A fresh OS thread per window leaves a separate OpenMP team behind on
  * some runtimes. Keep one owner of the writer connections for this run.
  * Only the producer changes started/outstanding. The slot stays occupied
@@ -558,7 +558,7 @@ static int publish_loop(void *unused){
             check_publisher(cnd_wait(&publisher.changed,&publisher.lock));
         if(publisher.stop)break;
         check_publisher(mtx_unlock(&publisher.lock));
-        int status=apply_window(&publisher.pending);
+        int status=apply_window(&writer,&publisher.pending);
         check_publisher(mtx_lock(&publisher.lock));
         publisher.status=status;
         publisher.ready=0;
@@ -629,26 +629,27 @@ void load_stop_publisher(LoadStats *st){
 int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     return load_window(conninfo,npg,files,nfiles,NULL,0,st,0);
 }
-int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st,int handoff){
-    load_finish(st);
+static int write_window(Loader *pool,Fold *fold,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st,int handoff){
     if(!table_masks_valid())return 1;
-    start_loader(conninfo,npg);
-    if(!file_table)table_kinds(); /* Private readers classified their nodes before joining the writer. */
-    DbTraffic before=db_traffic();uint64_t tier_rounds=st->rounds;
+    if(!file_table)table_kinds(); /* Private readers classified their nodes before joining the pool-> */
+    DbTraffic before=pool->team?db_thread_traffic():db_traffic();uint64_t tier_rounds=st->rounds;
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
         const Event *event=&files[i].ev.e[j];Node *node=table_find_active(&event->claim);
         if(node)node->kind|=(uint8_t)(1u<<(event->kind==EV_RECORD?LP_KIND_RECORD:node->len>=2?LP_KIND_CLAIM:LP_KIND_TUPLE));
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
     double begin=now();uint64_t cached_before=st->cached, ids_before=st->checked;
-    prune(files,nfiles,completed,ncomplete,st);
-    uint64_t queries=db_traffic().commands-before.commands;
+    file_phase(pool->team,FILE_DEDUP,1);
+    prune(pool,files,nfiles,completed,ncomplete,st);
+    file_phase(pool->team,FILE_DEDUP,0);
+    uint64_t queries=(pool->team?db_thread_traffic():db_traffic()).commands-before.commands;
     st->presence_calls+=queries;
     fprintf(stderr,"presence: %llu rounds, %llu SQL commands, %llu IDs sent, %llu cached roots\n",
         (unsigned long long)(st->rounds-tier_rounds),(unsigned long long)queries,
         (unsigned long long)(st->checked-ids_before),(unsigned long long)(st->cached-cached_before));
     fflush(stderr);
     st->t_dedup+=now()-begin;begin=now();
+    file_phase(pool->team,FILE_PREPARE,1);
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==INSERT_NODE || x->keep==STORED){
@@ -659,12 +660,12 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
             if(!pmask_any(&pmask) && !lexical && !annotations){
                 /* The pruning pass proved this ID present. Remember the
                  * hit now, without a second traversal after publication. */
-                Published *known=lp_idmap_get(writer.known,&x->id,NULL);
+                Published *known=lp_idmap_get(pool->known,&x->id,NULL);
                 if(!known->metadata || x->tier<known->tier)known->tier=x->tier;
                 known->metadata=1;
                 continue;
             }
-            const Published *seen=lp_idmap_lookup(writer.known,&x->id);
+            const Published *seen=lp_idmap_lookup(pool->known,&x->id);
             if(seen && seen->metadata && seen->tier<=x->tier
                 && publication_covers(&masks,seen->lexical,&seen->pmask,lexical,&pmask)
                 && (!annotations || (seen->ann_valid && seen->ann_lo==ann_lo && seen->ann_hi==ann_hi)))continue;
@@ -674,7 +675,7 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.ann_lo=ann_lo,.ann_hi=ann_hi,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
-    if(ncomplete && !load_whole)count=prune_stored_masks(rows,count,&masks,st);
+    if(ncomplete && !load_whole)count=prune_stored_masks(pool,rows,count,&masks,st);
     size_t complete=0,metadata=0,overlays=0;
     for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
         else{metadata++;overlays+=rows[i].annotations!=0;}
@@ -690,7 +691,7 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     if (wave_grain < (UINT64_C(64) << 10)) wave_grain = UINT64_C(64) << 10;
     if (wave_grain > grain) wave_grain = grain;
     uint64_t wanted=(payload + wave_grain - 1u)/wave_grain;
-    unsigned lanes=wanted<(uint64_t)writer.ncopy?(unsigned)wanted:(unsigned)writer.ncopy;
+    unsigned lanes=wanted<(uint64_t)pool->ncopy?(unsigned)wanted:(unsigned)pool->ncopy;
     /* Distinct ID ranges can share a connection pool without sharing a
      * staging table. Make more ranges than workers for large payloads. */
     uint64_t ranges=payload/grain+(payload%grain!=0);
@@ -700,28 +701,42 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
     if(!order_publication_rows(rows,count,lanes)){
         fprintf(stderr,"invalid Native publication DAG: %s\n",strerror(errno));exit(1);
     }
+    file_phase(pool->team,FILE_PREPARE,0);
     st->t_prepare+=now()-begin;
     Publication job={.rows=rows,.count=count,.lanes=lanes,.grain=wave_grain,.before=before,.rounds=st->rounds-tier_rounds};
-    if(active_fold && active_fold->dirty.n){
-        job.observations=*active_fold;
-        *active_fold=(Fold){.series=lp_strmap_sized(sizeof(Series))};
+    if(fold && fold->dirty.n){
+        job.observations=*fold;
+        *fold=(Fold){.series=lp_strmap_sized(sizeof(Series))};
     }
     if(handoff){
         table_handoff(&job.image);
         submit_window(job,st);
         return 0;
     }
-    if(apply_window(&job))return 1;
+    if(apply_window(pool,&job))return 1;
     collect_window(st,&job);
-    return writer.from_ingest?0:merge(conninfo,npg,st);
+    return 0;
 }
-static int apply_window(Publication *job){
+int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st,int handoff){
+    load_finish(st);
+    start_loader(conninfo,npg);
+    if(write_window(&writer,active_fold,files,nfiles,completed,ncomplete,st,handoff))return 1;
+    return handoff||writer.from_ingest?0:merge(conninfo,npg,st);
+}
+int db_write_file(Loader *pool,Fold *fold,File *file,LoadStats *delta){
+    return write_window(pool,fold,file,1,NULL,1,delta,0);
+}
+void lp_db_collect_indexes(IndexPartitions *parts){
+    for(size_t i=0;i<parts->n;i++)lp_push(&writer.touched_partitions,parts->v[i]);
+    deduplicate_partitions(&writer.touched_partitions);
+}
+static int apply_window(Loader *pool,Publication *job){
     job->started=now();
     const TableImage *image=job->image.nodes?&job->image:NULL;
     const Vtx *vertices=image?image->vertices:VTX;
     LoadStats *st=&job->delta;
     unsigned lanes=job->lanes;
-    unsigned workers=lanes<(unsigned)writer.ncopy?lanes:(unsigned)writer.ncopy;
+    unsigned workers=lanes<(unsigned)pool->ncopy?lanes:(unsigned)pool->ncopy;
     uint64_t merge_bytes=lp_db_publish_grain();
     Row *rows=job->rows;size_t count=job->count;
     uint64_t grain=job->grain;
@@ -730,10 +745,13 @@ static int apply_window(Publication *job){
      * witness and all underlying structural commits. */
     if(job->observations.series){
         st->staged=job->observations.dirty.n;
-        flush_series(&job->observations);
+        file_phase(pool->team,FILE_OBSERVE,1);
+        flush_series(pool,&job->observations);
+        file_phase(pool->team,FILE_OBSERVE,0);
         lp_strmap_free(job->observations.series);
         lp_vec_free(&job->observations.dirty);
     }
+    file_phase(pool->team,FILE_PERSIST,1);
     double persistence_begin=now();st->t_sem=persistence_begin-job->started;
     size_t *bounds=malloc(((size_t)lanes+1)*sizeof *bounds);
     if(!bounds){perror("publication lane bounds");exit(1);}
@@ -790,26 +808,31 @@ static int apply_window(Publication *job){
                     uint64_t bytes;
                     size_t next=merge_end(rows,at,end,merge_bytes,&bytes);
                     double phase=now();
-                    copy_rows(writer.copy[lane],lane,rows,at,next,vertices);
+                    PGconn *pg=lp_db_lane(pool,(int)lane);
+                    file_phase(pool->team,FILE_TRANSFER,1);
+                    copy_rows(pool,pg,lane,rows,at,next,vertices);
+                    file_phase(pool->team,FILE_TRANSFER,0);
                     double copied=now();
                     transfer+=copied-phase;
-                    Args ma={0};arg_text(&ma,writer.entity[lane]);arg_text(&ma,writer.path[lane]);
-                    if(writer.window_index)arg_bool(&ma,true);
+                    Args ma={0};arg_text(&ma,pool->entity[lane]);arg_text(&ma,pool->path[lane]);
+                    if(pool->window_index)arg_bool(&ma,true);
                     char err[512];
-                    PGresult *q=db_call_try(writer.copy[lane],
-                        writer.window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
+                    file_phase(pool->team,FILE_MERGE,1);
+                    PGresult *q=db_call_try(pg,
+                        pool->window_index?LP_SQL_MERGE_STAGE:LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);
+                    file_phase(pool->team,FILE_MERGE,0);
                     args_free(&ma);
                     if(!q){
-                        merge_failure(writer.copy[lane],writer.entity[lane],writer.path[lane],err,image);
+                        merge_failure(pool->copy[lane],pool->entity[lane],pool->path[lane],err,image);
                         exit(1);
                     }
-                    if(PQntuples(q)!=1 || PQnfields(q)!=(writer.window_index?4:3)
+                    if(PQntuples(q)!=1 || PQnfields(q)!=(pool->window_index?4:3)
                         || PQgetisnull(q,0,0) || PQgetisnull(q,0,1)){
                         fputs("publication: invalid Native merge result\n",stderr);PQclear(q);exit(1);
                     }
                     entities+=(uint64_t)col_i64(q,0,0);
                     paths+=(uint64_t)col_i64(q,0,1);
-                    if(writer.window_index)maintenance_partitions(maintenance+lane,q);
+                    if(pool->window_index)maintenance_partitions(maintenance+lane,q);
                     PQclear(q);
                     publish+=now()-copied;
                     calls++;
@@ -826,46 +849,47 @@ static int apply_window(Publication *job){
         if(st->publish_lanes<active)st->publish_lanes=active;
         st->ent_rows+=entities;st->phy_rows+=paths;
         st->t_transfer+=transfer;st->t_publish+=publish;
-        if(writer.window_index){
+        if(pool->window_index){
             for(unsigned lane=0;lane<team;lane++){
                 for(size_t k=0;k<maintenance[lane].n;k++)
-                    lp_push(&writer.touched_partitions,maintenance[lane].v[k]);
+                    lp_push(&pool->touched_partitions,maintenance[lane].v[k]);
                 maintenance[lane].n=0;
             }
-            deduplicate_partitions(&writer.touched_partitions);
-            lp_db_drain_hot_gin(st);
+            deduplicate_partitions(&pool->touched_partitions);
+            if(!pool->team)lp_db_drain_hot_gin(st);
         }
         waves++;lo=hi;
     }
     free(bounds);st->publish_waves+=waves;
     for(unsigned lane=0;lane<lanes;lane++)lp_vec_free(maintenance+lane);
     free(maintenance);
-    for(size_t i=0;i<count;i++)remember_publication(rows+i);
+    for(size_t i=0;i<count;i++)remember_publication(pool,rows+i);
     /* Bound the client-side committed-ID memo cache proportionally to the
      * working-set budget so multi-gigabyte streaming corpora never exhaust host
      * RAM or push PostgreSQL page cache into swap. Retain low-tier reusable
      * entries (tier <= 2) that actually recur across streaming windows. */
     {
-        uint64_t known_budget = writer.known_budget ? writer.known_budget : (UINT64_C(512) << 20);
+        uint64_t known_budget = pool->known_budget ? pool->known_budget : (UINT64_C(512) << 20);
         size_t entry_bytes = sizeof(lp_id) + sizeof(Published) + 32u;
-        size_t nknown = lp_idmap_count(writer.known);
+        size_t nknown = lp_idmap_count(pool->known);
         if ((uint64_t)nknown * (uint64_t)entry_bytes * 2u > known_budget) {
             lp_idmap *compact = lp_idmap_sized(sizeof(Published));
             size_t keep_cap = (size_t)(known_budget / ((uint64_t)entry_bytes * 4u));
             for (size_t k = 0; k < nknown && lp_idmap_count(compact) < keep_cap; k++) {
-                const Published *p = lp_idmap_at(writer.known, k);
+                const Published *p = lp_idmap_at(pool->known, k);
                 if (p->tier <= 2) {
-                    Published *dst = lp_idmap_get(compact, lp_idmap_key(writer.known, k), NULL);
+                    Published *dst = lp_idmap_get(compact, lp_idmap_key(pool->known, k), NULL);
                     *dst = *p;
                 }
             }
-            lp_idmap_free(writer.known);
-            writer.known = compact;
+            lp_idmap_free(pool->known);
+            pool->known = compact;
         }
     }
     lp_free(rows);
     job->ended=now();st->t_copy=job->ended-persistence_begin;
-    DbTraffic after=db_traffic();
+    file_phase(pool->team,FILE_PERSIST,0);
+    DbTraffic after=pool->team?db_thread_traffic():db_traffic();
     double batch_s = job->ended - job->started;
     double batch_rps = batch_s > 0.0 ? (double)(st->ent_rows + st->phy_rows) / batch_s : 0.0;
     fprintf(stderr,"batch database: %llu tier rounds, %llu SQL commands, %llu COPY streams, %.2f s (%.0f rows/s); startup and source registration separate\n",
@@ -1002,7 +1026,7 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
                 for(int j=0;j<njobs;j++){
                     int lane=omp_get_thread_num();
                     char analyze_err[256];
-                    if(db_exec_contract_try(writer.copy[lane],jobs[j],NULL,analyze_err,sizeof analyze_err)){
+                    if(db_exec_contract_try(lp_db_lane(&writer,lane),jobs[j],NULL,analyze_err,sizeof analyze_err)){
                         fprintf(stderr,"publication committed, %s failed: %s\n",lp_sql_name(jobs[j]),analyze_err);
                         maintenance_failed=1;
                     }
@@ -1011,7 +1035,10 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
         }
     }
     if(stats){stats->attestations+=admitted;stats->attestations_measured=1;}
-    PQfinish(writer.series);for(int i=0;i<writer.ncopy;i++)PQfinish(writer.copy[i]);
+    PQfinish(writer.series);
+    int opened=0;
+    for(int i=0;i<writer.ncopy;i++)if(writer.copy[i]){PQfinish(writer.copy[i]);opened++;}
+    fprintf(stderr,"ingest pool: used %d of %d COPY connections\n",opened,writer.ncopy);
     free(writer.copy);free(writer.entity);free(writer.path);lp_idmap_free(writer.known);
     lp_idmap_free(writer.registered);lp_idmap_free(writer.new_witnesses);
     lp_vec_free(&writer.touched_partitions);writer=(Loader){0};return maintenance_failed;
@@ -1062,7 +1089,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
     LoadStats local={0};if(!st)st=&local;
-    prune(files,nfiles,NULL,0,st);
+    prune(&writer,files,nfiles,NULL,0,st);
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==INSERT_NODE || x->keep==STORED){
@@ -1080,7 +1107,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         for(size_t lo=0;lo<count;){
             uint64_t bytes;
             size_t hi=merge_end(rows,lo,count,lp_db_publish_grain(),&bytes);
-            copy_rows(pg,0,rows,lo,hi,VTX);
+            copy_rows(&writer,pg,0,rows,lo,hi,VTX);
             Args ma={0};arg_text(&ma,ent_tbl);arg_text(&ma,path_tbl);
             char err[512];PGresult *q=db_call_try(pg,LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);args_free(&ma);
             if(!q){merge_failure(pg,ent_tbl,path_tbl,err,NULL);lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;}
@@ -1089,7 +1116,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         }
     }
     lp_vec_free(&selected);
-    flush_series(f);
+    flush_series(&writer,f);
 
     uint64_t admitted=0;
     if(nroots>0 && roots){

@@ -91,7 +91,6 @@ uint64_t table_end(void);
  * reading composes against the same source keys and ROMs. */
 typedef struct {
     Node *nodes; Vtx *vertices; uint64_t *slots, mask, node_count, vertex_count;
-    int independent;
 } TableImage;
 void table_handoff(TableImage *image);
 void table_release_image(TableImage *image);
@@ -349,9 +348,15 @@ Ref  string_ref(const uint8_t *s, size_t n);                          /* text as
 Ref  syntax_identifiers(const uint8_t *src, size_t length);
 void ev_push(Events *, const Event *);
 
-typedef struct { uint64_t checked, found, rounds, cached, presence_calls, mask_probes, mask_hits, staged, queued_windows, publisher_starts, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, merge_calls, max_merge_rows, max_merge_bytes, attestations; int attestations_measured; double t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
+typedef struct { uint64_t inline_files, file_merge_peak, checked, found, rounds, cached, presence_calls, mask_probes, mask_hits, staged, queued_windows, publisher_starts, new_nodes, ent_rows, phy_rows, std_new, std_upd, known, publish_waves, publish_lanes, merge_calls, max_merge_rows, max_merge_bytes, attestations; int attestations_measured; double t_pool_wait, t_wait, t_overlap, t_prepare, t_transfer, t_publish, t_index, t_dedup, t_copy, t_sem, t_read, t_play, t_led; } LoadStats;
 typedef struct { uint64_t commands, copy_streams; } DbTraffic;
 DbTraffic db_traffic(void);
+DbTraffic db_thread_traffic(void);
+typedef struct FileLoaders FileLoaders;
+FileLoaders *file_loaders_begin(int readers);
+int load_reader_file(FileLoaders *team,File *file,LoadStats *delta);
+void load_collect_file(LoadStats *total,const LoadStats *delta);
+void file_loaders_end(FileLoaders *team,LoadStats *total);
 int load(const char *conninfo, int npg, File *files, int nfiles, LoadStats *st);
 typedef struct { lp_id id, lineage; double trust; int has_lineage; } LoadWitness;
 void load_begin(const char *conninfo, int npg);

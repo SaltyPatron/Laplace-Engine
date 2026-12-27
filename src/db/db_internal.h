@@ -29,7 +29,18 @@ typedef struct {
     lp_idmap *registered, *new_witnesses;
     IndexPartitions touched_partitions;
     int counts_unknown;
+    FileLoaders *team;
+    const char *conninfo;
 } Loader;
+PGconn *lp_db_lane(Loader *pool,int lane);
+void lp_db_collect_indexes(IndexPartitions *parts);
+
+typedef enum {
+    FILE_WAIT, FILE_DEDUP, FILE_PREPARE, FILE_OBSERVE, FILE_PERSIST,
+    FILE_TRANSFER, FILE_MERGE, FILE_PHASE_COUNT
+} FilePhase;
+void file_phase(FileLoaders *team, FilePhase phase, int entering);
+int db_write_file(Loader *pool, Fold *fold, File *file, LoadStats *delta);
 
 static inline bool binding_point(void *context, const lp_ewkb_span *span){
     double point[4]; if (span->count != 1 || !lp_ewkb_vertex(span, 0, point)) return false;
@@ -54,9 +65,9 @@ extern int load_whole;
 
 void start_loader(const char *conninfo, int requested);
 uint8_t *recorded(PGconn **pg, int npg, const lp_id *ids, uint64_t n);
-uint8_t *recorded_tier(PGconn **pg, int npg, const lp_id *ids, uint64_t n, int16_t tier);
-uint8_t *recorded_files(const lp_id *ids, size_t count);
-void flush_series(Fold *f);
+uint8_t *recorded_tier(Loader *pool, const lp_id *ids, uint64_t n, int16_t tier);
+uint8_t *recorded_files(Loader *pool, const lp_id *ids, size_t count);
+void flush_series(Loader *pool,Fold *f);
 uint64_t lp_db_publish_pending(int publish, LoadStats *load);
 void lp_db_drain_hot_gin(LoadStats *load);
 void series_delta_apply(void);                 /* fold writer.delta into writer.pending (laplace_accumulate_series) */

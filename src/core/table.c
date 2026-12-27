@@ -22,7 +22,7 @@
 NodeTable shared_table;
 __thread NodeTable *file_table;
 static NodeTable *readers;
-static TableImage file_spare;
+static uint64_t nodes_before, hits_before;
 static unsigned reader_count;
 const lp_tier0_record *T0;
 
@@ -283,18 +283,17 @@ static uint64_t epoch = 1; static Seen *seen_all; static pthread_mutex_t seen_mu
 static __thread Seen *seen_here, *file_seen;
 static void discard_image(const TableImage *image);
 
-/* Partition one virtual reservation across the readers and an in-flight
- * publication. Physical pages are committed on touch, discarded at join.
- * Only the coordinator exchanges the spare. No per-file reservations. */
+/* A private file stays in its lane through commit. Only shared streaming
+ * windows exchange arenas with the asynchronous publisher. */
 void table_readers_open(unsigned count){
     if(readers){
         if(count>reader_count){fputs("file reader pool size changed\n",stderr);exit(1);}
         return;
     }
     uint64_t capacity=SLOTS_MAX;
-    while(capacity>SLOTS_MAX/(count+1))capacity/=2;
+    while(capacity>SLOTS_MAX/count)capacity/=2;
     if(capacity<4*NCHUNK){fputs("too many file readers\n",stderr);exit(1);}
-    size_t total=(size_t)capacity*(count+1);
+    size_t total=(size_t)capacity*count;
     readers=calloc(count,sizeof *readers);
     if(!readers){perror("file tables");exit(1);}
     reader_count=count;
@@ -306,8 +305,6 @@ void table_readers_open(unsigned count){
         readers[i]=(NodeTable){.nodes=nodes+at,.vertices=vertices+at*4,
             .slot=slots+at,.area={slots+at,slots+total+at},.slots_max=capacity,.vtx_cap=capacity*4};
     }
-    size_t at=(size_t)count*capacity;
-    file_spare=(TableImage){.nodes=nodes+at,.vertices=vertices+at*4,.slots=slots+at,.independent=1};
 }
 void table_reader_begin(unsigned lane,uint64_t bytes){
     if(file_table || lane>=reader_count){fputs("invalid file reader lane\n",stderr);exit(1);}
@@ -319,8 +316,10 @@ void table_reader_begin(unsigned lane,uint64_t bytes){
     table_size(bytes);
 }
 void table_reader_end(void){
+    __atomic_fetch_add(&nodes_before,file_seen->added,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&hits_before,file_seen->hits,__ATOMIC_RELAXED);
     if(file_table->node_top || file_table->vtx_top){
-        TableImage image={NODE,VTX,file_table->slot,file_table->smask,table_end(),file_table->vtx_top,1};
+        TableImage image={NODE,VTX,file_table->slot,file_table->smask,table_end(),file_table->vtx_top};
         discard_image(&image);
         file_table->node_top=file_table->vtx_top=0;
     }
@@ -612,7 +611,6 @@ Ref text_ref(Ctx *c, const uint8_t *s, size_t n){
     return text_occurrences(c, s, n, NULL, 0, NULL);
 }
 
-static uint64_t nodes_before, hits_before;
 static uint64_t seen_sum(int forget){
     uint64_t n = 0; pthread_mutex_lock(&seen_mu);
     for (Seen *c = seen_all; c; c = c->next) { n += forget == 2 ? c->added : c->hits; if (forget == 1) c->hits = 0; if (forget == 3) c->added = 0; }
@@ -635,29 +633,18 @@ static void discard_image(const TableImage *image){
 }
 void table_release_image(TableImage *image){
     discard_image(image);
-    if(image->independent)file_spare=*image;
-    else spare=*image;
+    spare=*image;
     *image=(TableImage){0};
 }
 void table_handoff(TableImage *image){
     NodeTable *tbl=active_table();
     __atomic_store_n(&tbl->mask_error,0,__ATOMIC_RELEASE);
-    if(file_table){
-        nodes_before+=file_seen->added; hits_before+=file_seen->hits;
-    }else{
-        strings_forget();
-        nodes_before += seen_sum(2); seen_sum(3); hits_before += seen_sum(0); seen_sum(1);
-    }
+    if(file_table){fputs("cannot hand off an active private file reader\n",stderr);exit(1);}
+    strings_forget();
+    nodes_before += seen_sum(2); seen_sum(3); hits_before += seen_sum(0); seen_sum(1);
     uint64_t nv=__atomic_load_n(&tbl->vtx_top,__ATOMIC_ACQUIRE);
-    TableImage old={NODE,VTX,tbl->slot,tbl->smask,table_end(),nv<tbl->vtx_cap?nv:tbl->vtx_cap,0};
-    if(image && file_table){
-        if(!file_spare.nodes){fputs("file publication slot not released\n",stderr);exit(1);}
-        old.independent=1;
-        *image=old;
-        NODE=file_spare.nodes; VTX=file_spare.vertices;
-        file_table->area[file_table->side]=file_table->slot=file_spare.slots;
-        file_spare=(TableImage){0};
-    }else if(image){
+    TableImage old={NODE,VTX,tbl->slot,tbl->smask,table_end(),nv<tbl->vtx_cap?nv:tbl->vtx_cap};
+    if(image){
         if(!spare.nodes){
             spare.nodes=reserve(SLOTS_MAX*sizeof(Node));
             spare.vertices=reserve(tbl->vtx_cap*sizeof(Vtx));
@@ -669,7 +656,7 @@ void table_handoff(TableImage *image){
         spare=(TableImage){0};
     }else discard_image(&old);
     tbl->node_top=tbl->vtx_top=0;
-    if(!file_table)__atomic_fetch_add(&epoch,1,__ATOMIC_RELEASE);
+    __atomic_fetch_add(&epoch,1,__ATOMIC_RELEASE);
 }
 void table_reset(void){ table_handoff(NULL); }
 uint64_t table_total(void){ return nodes_before + table_count(); }

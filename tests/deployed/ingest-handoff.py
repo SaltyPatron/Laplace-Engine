@@ -6,7 +6,10 @@ from check import Fixture, fingerprint
 
 
 def read(fixture, name, workers, grain, **settings):
-    path = fixture.scratch / f'{name}-{workers}.jsonl'
+    pool_setting = settings.get('LAPLACE_DB_POOL_SIZE', 'auto')
+    path = fixture.scratch / f'{name}-{workers}-{pool_setting}.jsonl'
+    if path.exists():
+        raise AssertionError(f'progress path already exists: {path}')
     env = dict(settings, LAPLACE_INGEST_PROGRESS_PATH=str(path),
                LAPLACE_PUBLISH_GRAIN_BYTES=str(grain), LAPLACE_INGEST_ONE='1')
     result = fixture.run('ingest', '-j', str(workers), name, env=env)
@@ -21,7 +24,16 @@ def read(fixture, name, workers, grain, **settings):
         raise AssertionError('missing publication worker counters')
     windows, starts = map(int, handoffs.groups())
     files = sum(f['event'] == 'file-start' for f in frames)
-    if starts != int(windows > 0) or (files > workers * 2 and windows < 2):
+    direct = re.search(r'(\d+) direct windows, (\d+) simultaneous merges', summary)
+    slots = re.search(r'(\d+) COPY slots on demand', summary)
+    used = re.search(r'used (\d+) of (\d+) COPY connections', summary)
+    if not direct or not slots or not used:
+        raise AssertionError(f'{name}: missing pool receipt')
+    commits, concurrent = map(int, direct.groups())
+    pool = min(workers, int(settings.get('LAPLACE_DB_POOL_SIZE', workers)))
+    if int(slots[1]) != pool or int(used[2]) != pool or not 1 <= int(used[1]) <= pool or concurrent > int(used[1]):
+        raise AssertionError(f'{name}: expected {pool} slots, got {slots[0]}, {used[0]}, peak {concurrent}')
+    if starts != int(windows > 0) or (files > workers * 2 and windows + commits < 2):
         raise AssertionError(f'{name}: {starts} publisher starts for {windows} windows')
     peak = re.search(r'(\d+) stage merges, largest (\d+) rows, (\d+) estimated payload bytes \(target (\d+)\)', summary)
     if not peak:
@@ -36,7 +48,7 @@ def read(fixture, name, workers, grain, **settings):
     if not independent:
         raise AssertionError('missing per-file publication counters')
     handed, early = map(int, independent.groups())
-    if not 0 <= early <= handed <= windows:
+    if not 0 <= early <= handed == commits:
         raise AssertionError(f'{name}: inconsistent handoffs {early}/{handed}/{windows}')
     activity = re.search(r'(\d+) simultaneous readers, (\d+) lane refills', summary)
     if not activity:
@@ -44,6 +56,9 @@ def read(fixture, name, workers, grain, **settings):
     peak_readers, refills = map(int, activity.groups())
     if peak_readers > workers or refills > handed:
         raise AssertionError(f'{name}: unexpected reader activity {activity.groups()}')
+    if handed and (concurrent < 1 or (pool > 1 and concurrent < 2)):
+        raise AssertionError(f'{name}: {pool} slots only reached {concurrent} overlapping merges')
+    print(f'{name}: {used[0]}, {concurrent} concurrent file merges', flush=True)
     return frames, fingerprint(trunks), handed, early, refills
 
 
@@ -99,8 +114,9 @@ def main():
         fx.forget()
         for name in (files, parts, records):
             expected = None
-            for workers in (1, 4):
+            for workers, pool in ([(1, 1), (4, 1), (4, 4)] if name != records else [(1, 1), (4, 4)]):
                 frames, actual, handed, early, refills = read(fx, name, workers, 1 << 16,
+                                      LAPLACE_DB_POOL_SIZE=str(pool),
                                       **({'LAPLACE_RECORD_WINDOW_BYTES': '1024',
                                           'LAPLACE_WORKING_SET_BYTES': '1'} if name == records and workers == 4 else {}))
                 if expected is not None and actual != expected:
