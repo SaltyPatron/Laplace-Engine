@@ -345,6 +345,17 @@ static void read_records(RecordPipeline *pipeline){
     *layout = pipeline->say->lay;
     layout->g.retain_syntax = pipeline->recipe->retain_syntax && !pipeline->result->hw;
     int independent = say_record_streamable(pipeline->recipe), ended = 0;
+    const uint8_t *view = input->view;
+    size_t view_length = input->length;
+    if (!pipeline->input && !independent) {
+        view = original_source;
+        view_length = original_length;
+    }
+    if (view && (independent || view_length > UINT32_MAX)) {
+        file_read_failed(pipeline->file, independent ? "record stream requires a reader" :
+                         "whole document exceeds the grammar's 32-bit byte range");
+        pipeline->failed = 1;
+    }
     SScopeStream *scopes = independent && layout->g.scope_count ? s_scope_stream_open(layout) : NULL;
     SContextStream *context = independent && !scopes && layout->g.has_context ? s_context_stream_open() : NULL;
     if (independent && layout->g.scope_count && !scopes) { fputs("cannot create packaging scope stream\n", stderr); pipeline->failed = 1; }
@@ -353,9 +364,17 @@ static void read_records(RecordPipeline *pipeline){
     uint64_t ordinal = 0, source_row = 0, byte_at = 0;
     size_t header_mark = 0; int has_header = 0, first = 1;
     SayScratch headers = {0}; lp_buf buffer = {0};
+    if (view) {
+        ended = 1;
+        if (pipeline->input && !pipeline->recipe->retain_syntax && view_length >= 3 &&
+            !memcmp(view,"\xef\xbb\xbf",3)) {
+            view += 3; view_length -= 3; byte_at = 3;
+        }
+    }
     int rprof = os_config()->profile_ingest;
     double rt_fill = 0, rt_parse = 0, rt_win = 0, rt_eof_dfin = 0;
     do {
+        if (pipeline->failed) break;
         size_t target = independent ? quantum : UINT32_MAX;
         if (scopes && buffer.n >= target) {
             if (buffer.n > UINT32_MAX - quantum) { pipeline->failed = 1; break; }
@@ -363,7 +382,15 @@ static void read_records(RecordPipeline *pipeline){
         }
         if (first && target < 3) target = 3;
         double tf0 = rprof ? now() : 0;
-        if (!input_fill(input, &buffer, target, quantum, &ended)) { pipeline->failed = 1; break; }
+        if (!view && !input_fill(input, &buffer, target, quantum, &ended)) { pipeline->failed = 1; break; }
+        if (!independent && !ended) {
+            uint8_t extra;
+            if (input->read(input->context,&extra,1) || (input->error && input->error(input->context))) {
+                file_read_failed(pipeline->file,"whole document read failed or exceeds the grammar's 32-bit byte range");
+                pipeline->failed = 1; break;
+            }
+            ended = 1;
+        }
         if (rprof) rt_fill += now() - tf0;
         if (!pipeline->recipe->retain_syntax && first && pipeline->input && buffer.n >= 3 && buffer.b[0] == 0xef && buffer.b[1] == 0xbb && buffer.b[2] == 0xbf) {
             memmove(buffer.b, buffer.b + 3, buffer.n - 3); buffer.n -= 3; byte_at = 3;
@@ -374,7 +401,7 @@ static void read_records(RecordPipeline *pipeline){
         for (;;) {
             status = scopes ? s_scope_stream_window(&records, scopes, layout, buffer.b, buffer.n, byte_at, ended) :
                 independent ? s_records_context_window(&records, layout, buffer.b, buffer.n, ended, &consumed, &headers, context) :
-                s_records_open(&records, layout, buffer.b, buffer.n);
+                s_records_open(&records, layout, view ? view : buffer.b, view ? view_length : buffer.n);
             if (status || ended) break;
             if (buffer.n > UINT32_MAX - quantum) { status = -1; break; }
             if (!input_fill(input, &buffer, buffer.n + quantum, quantum, &ended)) { status = -1; break; }
@@ -386,18 +413,20 @@ static void read_records(RecordPipeline *pipeline){
             file_read_failed(pipeline->file, "compiled packaging grammar rejected input");
             pipeline->failed = 1; break;
         }
-        if (!independent) consumed = buffer.n;
+        const uint8_t *bytes = view ? view : buffer.b;
+        size_t length = view ? view_length : buffer.n;
+        if (!independent) consumed = length;
         if (layout->g.retain_syntax) pipeline->captures = lp_strmap_sized(sizeof(Ref));
         if (layout->g.retain_syntax &&
-            !file_retain_syntax(pipeline->file, records.tree, buffer.b, buffer.n, layout, pipeline->captures)) {
+            !file_retain_syntax(pipeline->file, records.tree, bytes, length, layout, pipeline->captures)) {
             fprintf(stderr, "%s: lossless syntax verification failed\n", pipeline->file->path);
             lp_strmap_free(pipeline->captures); pipeline->captures = NULL;
             s_records_close(&records); pipeline->failed = 1; break;
         }
-        pipeline->source = buffer.b; pipeline->length = buffer.n;
+        pipeline->source = bytes; pipeline->length = length;
         records.ordinal = ordinal; page_about(pipeline, &records);
         double tw0 = rprof ? now() : 0;
-        int tiny_window = ended && consumed == buffer.n && buffer.n < (64u << 10);
+        int tiny_window = ended && consumed == length && length < (64u << 10);
         if (omp_in_parallel() || pipeline->worker_count <= 1 || tiny_window) {
             uint32_t saved_workers = pipeline->worker_count;
             if (tiny_window && !omp_in_parallel()) pipeline->worker_count = 1;
@@ -429,7 +458,7 @@ static void read_records(RecordPipeline *pipeline){
         }
         s_records_close(&records);
         double td0 = rprof ? now() : 0;
-        if (!pipeline->failed && ended && consumed == buffer.n &&
+        if (!pipeline->failed && ended && consumed == length &&
             !__atomic_load_n(&source_defer_reads, __ATOMIC_ACQUIRE))
             deferred_finish(pipeline, !source_active || !has_cross_record_keys(pipeline->say) || pipeline->result->hw != NULL);
         if (rprof) rt_eof_dfin += now() - td0;
@@ -439,6 +468,7 @@ static void read_records(RecordPipeline *pipeline){
                     result->meta.c, result->meta.n, &result->ev)) pipeline->failed = 1;
             result->things.n = result->meta.n = result->ev.n = 0;
         }
+        if (ended && consumed == length) break;
         for (size_t i = 0; i < consumed; i++) source_row += buffer.b[i] == '\n';
         byte_at += consumed;
         memmove(buffer.b, buffer.b + consumed, buffer.n - consumed); buffer.n -= consumed;

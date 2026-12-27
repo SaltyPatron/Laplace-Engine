@@ -44,6 +44,8 @@ typedef struct SInput {
     void *context;
     size_t (*read)(void *context, uint8_t *out, size_t capacity);
     int (*error)(void *context);
+    const uint8_t *view; /* Immutable whole document, valid for the synchronous read. */
+    size_t length;
 } SInput;
 void   *scratch_alloc(size_t bytes);
 size_t  scratch_mark(void);

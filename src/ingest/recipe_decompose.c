@@ -378,17 +378,15 @@ static int is_path_only_template(const char *tpl){
 }
 static void decompose_input(Ctx *c, File *f){
     const Recipe *r = f->recipe;
+    const SourceErratum *edit=source_erratum(f);
+    size_t path_len=strlen(f->path);
+    int plain=!edit && !f->zip && !(r && (r->decoder || r->input_frame.width)) &&
+        !(path_len > 3 && !strcmp(f->path + path_len - 3, ".gz"));
     const char *witness_tpl = r ? (f->source ? (f->source->witness[0] ? f->source->witness : source_called(f->source)) : r->witness[0] ? r->witness : r->name) : NULL;
     const char *lineage_tpl = r ? (f->source ? f->source->lineage : r->lineage) : NULL;
     if (recipe_accepts_stream(r) && witness_tpl && !strstr(witness_tpl, "{first ") && (!lineage_tpl || !strstr(lineage_tpl, "{first "))) {
         if (recipe_record_streamable(r) && (!is_path_only_template(witness_tpl) || (lineage_tpl && strchr(lineage_tpl, '{')))) {
             file_read_failed(f,"streaming records require declared source and lineage without content witness templates"); return;
-        }
-        RecipeInput reader;
-        f->bytes=0;
-        if (!open_recipe_reader(r, f->path, f, &reader)) {
-            if (!f->read_error) { perror(f->path); file_read_failed(f,"input open failed"); }
-            return;
         }
         char w[512], l[512];
         named_for(witness_tpl, f->path, NULL, 0, w, sizeof w);
@@ -397,19 +395,34 @@ static void decompose_input(Ctx *c, File *f){
             named_for(lineage_tpl, f->path, NULL, 0, l, sizeof l);
             if (l[0]) { f->lineage = text_ref(c, (const uint8_t *)l, strlen(l)); f->has_lineage = 1; }
         }
+        /* A compiled whole-document grammar needs stable original offsets.
+         * Retain the source's witness and lineage even on the mapped path. */
+        if (plain && !r->native && !recipe_record_streamable(r) && input_bytes(f)>0) {
+            size_t length=0;
+            const uint8_t *mapped=lp_map_file(f->path,0,&length);
+            if (!mapped) { file_read_failed(f,"input mapping failed"); return; }
+            f->bytes=length;
+            SInput view={.view=mapped, .length=length};
+            attest_input(r,f,&view);
+            lp_unmap_file(mapped,length);
+            if (!f->read_error) f->exact=1;
+            return;
+        }
+        RecipeInput reader;
+        f->bytes=0;
+        if (!open_recipe_reader(r, f->path, f, &reader)) {
+            if (!f->read_error) { perror(f->path); file_read_failed(f,"input open failed"); }
+            return;
+        }
         SInput input = {.context=&reader, .read=recipe_input_read, .error=recipe_input_error};
         if (r->native) r->native->input(r, f, &input); else attest_input(r, f, &input);
         if (!close_recipe_reader(&reader)) file_read_failed(f,"input did not close cleanly");
         if (!f->read_error) f->exact = 1;
         return;
     }
-    const SourceErratum *edit=source_erratum(f);
-    size_t path_len=strlen(f->path);
     /* A whole-document grammar needs stable offsets, but it need not copy
      * a plain file into a second, growing heap buffer and then reopen it. */
-    if (!edit && !f->zip && !(r && (r->decoder || r->input_frame.width)) &&
-        !(path_len > 3 && !strcmp(f->path + path_len - 3, ".gz")) &&
-        input_bytes(f) > 0) {
+    if (plain && input_bytes(f) > 0) {
         size_t length=0;
         const uint8_t *mapped=lp_map_file(f->path,0,&length);
         if (!mapped) { file_read_failed(f,"input mapping failed"); return; }
@@ -432,16 +445,9 @@ static void decompose_input(Ctx *c, File *f){
     if (f->recipe && f->recipe->curated) {
         if (!f->read_error) f->exact = 1;
         free(src0);
-    } else if (r && r->input_frame.width) {
+    } else {
         f->exact = file_matches_bytes(f->has_packaging ? &f->packaging.id : &f->trunk.id, src0, n);
         free(src0);
-    } else {
-        free(src0);
-        RecipeInput vreader;
-        if (!open_recipe_reader(r, f->path, NULL, &vreader)) { perror(f->path); file_read_failed(f,"verification input open failed"); return; }
-        SInput vinput = {.context=&vreader, .read=recipe_input_read, .error=recipe_input_error};
-        f->exact = file_matches_input(f->has_packaging ? &f->packaging.id : &f->trunk.id, &vinput);
-        if (!close_recipe_reader(&vreader)) f->exact = 0;
     }
 }
 void decompose_file(Ctx *c, File *f){
