@@ -382,7 +382,8 @@ static void mw_relax_invoke(MiddlewareRun *run, const PlannerDeficits *d, const 
     PlanState *ps = run->ps;
     int before_fd = ps->fd->n;
     ps->relax_done = 1;
-    if (lp_program_shape_relax(ps->st, ps->fd, ps->distances, &slice->target_occ) > 0 || ps->fd->n > before_fd)
+    if (lp_program_shape_relax(ps->st, ps->fd, ps->distances, &slice->target_occ,
+                               ps->form_rows, ps->nform_rows) > 0 || ps->fd->n > before_fd)
         run->dirty_orient = 1;
 }
 

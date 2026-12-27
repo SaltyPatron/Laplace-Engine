@@ -54,9 +54,9 @@ LP_SQL(HOLDERS_WITH_STANDINGS, 8,
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::boolean, $4::smallint, $5::bigint, $6::smallint, $7::smallint[], $8::smallint)")
 /* Single-pass forward holders: unbounded claims (bit 0) with standings
  * plus fan-capped observations (bit 1) without standings. */
-LP_SQL(FORWARD_HOLDERS, 3,
+LP_SQL(FORWARD_HOLDERS, 8,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
-    " FROM @extschema@.laplace_forward_holders($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
+    " FROM @extschema@.laplace_forward_holders($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::smallint, $6::smallint[], $7::smallint[], $8::smallint)")
 LP_SQL(JOINT_HOLDERS, 3,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], false,"
@@ -124,12 +124,12 @@ LP_SQL(KNN4D, 4,
 LP_SQL(KNN4D_TIER, 5,
     "SELECT ordinal, id, tier, coord, distance"
     " FROM @extschema@.laplace_knn4d(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, $3::boolean, $4::smallint, $5::smallint)")
-LP_SQL(COUPLE, 9,
+LP_SQL(COUPLE, 13,
     "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
-    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[], $8::float8, $9::@extschema@.blake3)")
-LP_SQL(COUPLE_SCAN, 9,
+    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[], $8::float8, $9::@extschema@.blake3, $10::smallint, $11::smallint, $12::smallint[], $13::smallint[])")
+LP_SQL(COUPLE_SCAN, 13,
     "SELECT entity, occ, route, rating, deviation, volatility, via, rel, tier, distance, vertices"
-    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[], $8::float8, $9::@extschema@.blake3)"
+    " FROM @extschema@.laplace_couple($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::float8, $6::integer, $7::@extschema@.blake3[], $8::float8, $9::@extschema@.blake3, $10::smallint, $11::smallint, $12::smallint[], $13::smallint[])"
     " WHERE route = 2")
 
 /* Ingest, staging, diagnostics, maintenance, deployment, benchmarking */
@@ -714,27 +714,27 @@ LP_SQL(INGEST_GENERATION, 0,
 /* At the depth boundary, only a strand terminating at the named goal
  * can finish. Probe both directed endpoint postings in one call. No
  * local rank is requested, so do not fetch its siblings for ranking. */
-LP_SQL(CLAIMS_GOAL_EDGES, 9,
-    "SELECT i, entity, path, rating, deviation, volatility"
+LP_SQL(PROGRAM_ENDPOINTS, 12,
+    "SELECT i, entity, path, rating, deviation, volatility, matches, tier, mask"
     " FROM @extschema@.laplace_claims_each("
     " $1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
-    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])")
+    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[])")
 /* On the last hop a source without a qualified connection to the goal
  * cannot finish. Use native endpoint=3 in one pass to qualify surviving
  * origins before ranking their competing strands. */
-LP_SQL(CLAIMS_EACH_TO_GOAL, 9,
+LP_SQL(CLAIMS_EACH_TO_GOAL, 12,
     "WITH hits AS ("
     " SELECT DISTINCT i FROM @extschema@.laplace_claims_each("
     " $1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
-    " 3::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
+    " 3::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[])"
     "), origins AS ("
     " SELECT array_agg(i ORDER BY i) AS ord,"
     " array_agg(($1::@extschema@.blake3[])[i::int] ORDER BY i) AS ids FROM hits"
     " HAVING count(*) > 0"
-    ") SELECT o.ord[c.i::int] AS i, c.entity, c.path, c.rating, c.deviation, c.volatility"
+    ") SELECT o.ord[c.i::int] AS i, c.entity, c.path, c.rating, c.deviation, c.volatility, c.matches, c.tier, c.mask"
     " FROM origins o CROSS JOIN LATERAL @extschema@.laplace_claims_each("
     " o.ids, $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint,"
-    " $6::@extschema@.blake3[], $7::bigint, NULL::@extschema@.blake3[], $9::@extschema@.blake3[]) c")
+    " $6::@extschema@.blake3[], $7::bigint, NULL::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[]) c")
 /* The fact decision consumes witness standing only. Attribution resolves
  * lineages separately if it needs them. Never fetch a discarded lineage. */
 LP_SQL(FACT_TESTIMONY, 2,
@@ -762,13 +762,13 @@ LP_SQL(LEXICAL_HOLDERS, 5,
     " AND ($5::bigint<>$4 OR @extschema@.laplace_path_ends(h.path, ($1::@extschema@.blake3[])[h.ordinal::int]))")
 /* The two operand sets share the layer snapshot and scope. Offset the
  * second set's ordinals so unpacking never depends on execution order. */
-LP_SQL(LAYER_ENDPOINTS, 11,
-    "SELECT i, entity, path, rating, deviation, volatility, matches"
+LP_SQL(LAYER_ENDPOINTS, 14,
+    "SELECT i, entity, path, rating, deviation, volatility, matches, tier, mask"
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
-    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])"
-    " UNION ALL SELECT i+cardinality($1), entity, path, rating, deviation, volatility, matches"
-    " FROM @extschema@.laplace_claims_each($10::@extschema@.blake3[], $2, $3, $4, 2::smallint,"
-    " $11::@extschema@.blake3[], 3::bigint, $8, $9)")
+    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[])"
+    " UNION ALL SELECT i+cardinality($1), entity, path, rating, deviation, volatility, matches, tier, mask"
+    " FROM @extschema@.laplace_claims_each($13::@extschema@.blake3[], $2, $3, $4, 2::smallint,"
+    " $14::@extschema@.blake3[], 3::bigint, $8, $9, $10, $11, $12)")
 /* A bridge may lack either a rating or a physicality. Keep the two sets
  * independent, in one snapshot, without multiplying the paths by joins. */
 LP_SQL(BRIDGE_EVIDENCE, 3,
@@ -795,8 +795,8 @@ LP_SQL(CHESS_COMPARE_CURVES4D, 2,
     "SELECT frechet, dtw, hausdorff FROM @extschema@.laplace_compare_curves4d($1::bytea, $2::bytea) LIMIT 1")
 LP_SQL(SHAPE_NEAREST_MASKED, 6,
     "SELECT id FROM @extschema@.laplace_knn4d_masked(@postgis@.ST_GeomFromEWKB($1::bytea), $2::integer, false, $3::smallint, $4::smallint, $5::smallint[], $6::smallint[])")
-LP_SQL(SHAPE_HILBERT_NEIGHBORS, 4,
-    "SELECT id FROM @extschema@.laplace_hilbert_neighbors(@postgis@.ST_GeomFromEWKB($1::bytea), $2::@extschema@.blake3, $3::integer, $4::smallint)")
+LP_SQL(SHAPE_HILBERT_NEIGHBORS, 6,
+    "SELECT id FROM @extschema@.laplace_hilbert_neighbors(@postgis@.ST_GeomFromEWKB($1::bytea), $2::@extschema@.blake3, $3::integer, $4::smallint, $5::smallint[], $6::smallint[])")
 LP_SQL(ABOVE, 3,
     "SELECT entity, tier, hops FROM @extschema@.laplace_above($1::@extschema@.blake3[], $2::integer, $3::bigint)")
 LP_SQL(BELOW, 2,

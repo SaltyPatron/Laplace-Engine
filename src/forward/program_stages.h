@@ -24,6 +24,8 @@ struct PlanState {
     const FrameProjection *projection;
     const JointPlan *plan;
     lp_idmap *skipped, *distances;
+    const Hold *form_rows;
+    int nform_rows;
     Bind *bind;
     Readings R;
     lp_id *centre;

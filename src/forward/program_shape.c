@@ -3,6 +3,18 @@
 #include "laplace/geometry.h"
 #include <omp.h>
 
+static PGresult *shape_nearest(State *st, Args *a, int16_t lower, int16_t upper){
+    LpFormFilter form=program_form(st->fw);
+    if (!form.min_tier && !form.max_tier && !form.required && !form.forbidden)
+        return call_st(st,upper==1 ? LP_SQL_SHAPE_NEAREST_WORDS : LP_SQL_SHAPE_NEAREST_ENTITIES,a);
+    if (!form.min_tier && !form.max_tier) {
+        form.min_tier=lower;
+        form.max_tier=upper;
+    }
+    arg_form_bounds(a,form,true);
+    return call_st(st,LP_SQL_SHAPE_NEAREST_MASKED,a);
+}
+
 static int curve_order(const void *a, const void *b){
     const Curve *x = a, *y = b;
     return x->d < y->d ? -1 : x->d > y->d ? 1 : memcmp(&x->id, &y->id, 16);
@@ -90,14 +102,6 @@ static int shape_karcher_centroid4(const double *pc, const uint8_t *hc, const do
     return raw_m;
 }
 
-static size_t mask256_to_bits(const lp_mask256 *m, int16_t *bits, size_t cap){
-    size_t n = 0;
-    for (uint32_t b = 0; b < LP_MASK256_BITS && n < cap; b++) {
-        if (lp_mask256_has_bit(m, b)) bits[n++] = (int16_t)b;
-    }
-    return n;
-}
-
 static int shape_measured_mode(State *st, const lp_id *ids, int n, const int *occ_of,
                                const Hold *h0, int nh0, int sub_align, Curve **result){
     *result = NULL;
@@ -132,7 +136,7 @@ static int shape_measured_mode(State *st, const lp_id *ids, int n, const int *oc
         if (m >= 2 && require_probes(st, 1)) {
             uint8_t pt[64]; size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
             Args a = { 0 }; arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
-            PGresult *q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
+            PGresult *q = shape_nearest(st,&a,3,0);
             int nq = PQntuples(q);
             lp_id *gid = malloc(sizeof(lp_id) * (size_t)(nq ? nq : 1));
             for (int r = 0; r < nq; r++) memcpy(gid[r].b, PQgetvalue(q, r, 0), 16);
@@ -159,8 +163,6 @@ static int shape_measured_mode(State *st, const lp_id *ids, int n, const int *oc
     for (int i = 0; i < nh; i++) {
         if (h[i].claim || lp_id_eq(&h[i].entity, &st->prompt) ||
             lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len))
-            continue;
-        if (sub_align && (h[i].tier > 4 || lp_path_ids(h[i].path, (size_t)h[i].path_len, NULL, 0) > 64u))
             continue;
         bool f; lp_idmap_put(seen, &h[i].entity, &f);
         if (f) pick[np_++] = i;
@@ -337,11 +339,13 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
         for (int i = 0; i < n; i++) if (lp_tier0_codepoint(T0, &ids[i]) < 0) keys[nk++] = ids[i];
         if (nk && !require_probes(st,1)) { free(keys); return 0; }
         int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;
-        Hold *h = nk ? holds_capped_scoped(st->pg, keys, nk, fw->fan, 0, 2,
-            st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh) : NULL;
+        ForwardHolders batch=forward_holders(st->pg,keys,nk,fw->fan,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,2,program_form(fw));
+        Hold *h=batch.rows;
+        nh=batch.n;
         if (nk) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
         int k = lp_program_shape_measured(st, ids, n, NULL, h, nh, result);
-        holds_free(h, nh); free(hub); free(keys);
+        forward_holders_free(&batch); free(hub); free(keys);
         return k;
     }
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
@@ -364,13 +368,66 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
     return nn;
 }
 
-/* Spatial 4D relaxation (planner RELAX operator): query 4D Hilbert B-tree /
- * masked GiST kNN around the intrinsic S^3 Karcher centroid of the active
- * deficit slice, measure exact Fréchet / sub-trajectory Fréchet / DTW / EDR /
- * Hausdorff distances, and ingest grounded neighbor trajectories into the field. */
-int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ){
+static int record_form_distances(lp_idmap *distances,Curve *curves,int ncv){
+    int changed=0;
+    for (int i=0; i<ncv; i++) {
+        bool fresh;
+        double *d=lp_idmap_get(distances,&curves[i].id,&fresh);
+        if (fresh || curves[i].d < *d) {
+            *d=curves[i].d;
+            changed++;
+        }
+        free(curves[i].v);
+    }
+    free(curves);
+    return changed;
+}
+
+/* Measure only trajectories already admitted by the scoped holder read.
+ * A single composite anchor denotes its own ordered child trajectory. */
+static int relax_direct(State *st, lp_idmap *distances, const lp_id *anc, int nanc,
+                        const Hold *rows, int nr){
+    if (!distances || !nr) return 0;
+    lp_idmap *anchors=lp_idmap_new();
+    for (int i=0; i<nanc; ++i) lp_idmap_put(anchors,anc+i,NULL);
+    Hold *eligible=lp_alloc((size_t)nr*sizeof *eligible);
+    int ne=0;
+    for (int i=0; i<nr; ++i) {
+        if (rows[i].claim) continue;
+        lp_path path=lp_path_of(rows[i].path,(size_t)rows[i].path_len);
+        for (size_t j=0; j<path.n; ++j) {
+            lp_id id=lp_path_id(path,j);
+            if (lp_idmap_find(anchors,&id)<0) continue;
+            eligible[ne++]=rows[i];
+            break;
+        }
+    }
+    lp_idmap_free(anchors);
+    lp_id *children=NULL;
+    if (ne && nanc==1 && require_probes(st,1)) {
+        int np=0;
+        Hold *parent=paths_of(st->pg,anc,1,&np);
+        ++st->trips; ++st->work.db_probes; st->work.rows_scanned+=(uint64_t)np;
+        if (np) {
+            size_t count=lp_path_ids(parent->path,(size_t)parent->path_len,NULL,0);
+            children=lp_alloc(count*sizeof *children);
+            nanc=(int)lp_path_ids(parent->path,(size_t)parent->path_len,children,count);
+            anc=children;
+        }
+        holds_free(parent,np);
+    }
+    Curve *curves=NULL;
+    int nc=ne ? shape_measured_mode(st,anc,nanc,NULL,eligible,ne,1,&curves) : 0;
+    lp_free(children);
+    lp_free(eligible);
+    return record_form_distances(distances,curves,nc);
+}
+
+int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ,
+                           const Hold *form_rows, int nform_rows){
     if (!st || !fd || envelope_hit(st) || (st->witness_scoped && !st->nwitness_scope)) return 0;
     const Firmware *fw = st->fw;
+    if (!fw->nearest) return 0;
     lp_id *anc = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *anc);
     int *occ_of = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *occ_of);
     int nanc = 0;
@@ -387,6 +444,11 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
         if (!sliced) break;
     }
     if (nanc <= 0) { lp_free(anc); lp_free(occ_of); return 0; }
+    if (fw->nearest<0) {
+        int changed=relax_direct(st,distances,anc,nanc,form_rows,nform_rows);
+        lp_free(anc); lp_free(occ_of);
+        return changed;
+    }
 
     double *pc = lp_alloc((size_t)nanc * 4 * sizeof *pc);
     uint8_t *hc = lp_alloc((size_t)nanc);
@@ -402,24 +464,21 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
     lp_free(ws); lp_free(pc); lp_free(hc);
     if (m <= 0 || !require_probes(st, 1)) { lp_free(anc); lp_free(occ_of); return 0; }
 
-    int knn_k = (fw->nearest > 0) ? fw->nearest : (fw->breadth > 0 ? fw->breadth / 2 : 16);
-    if (knn_k < 4) knn_k = 4;
-    if (knn_k > 32) knn_k = 32;
+    const int knn_k = fw->nearest;
     uint8_t pt[64];
     size_t pl = lp_ewkb_point4(cen, pt, sizeof pt);
 
     lp_idmap *cand_map = lp_idmap_new();
-    int16_t req_bits[32], forbid_bits[32];
-    size_t nreq = fw->nrequire_mask ? mask256_to_bits(&fw->id.require_mask_bits, req_bits, 32) : 0;
-    size_t nforbid = fw->nforbid_mask ? mask256_to_bits(&fw->id.forbid_mask_bits, forbid_bits, 32) : 0;
-
+    LpFormFilter form=program_form(fw);
     if (nanc == 1) {
         /* 1. Fast index-only B-tree Hilbert neighborhood on tier-1 word forms. */
         Args ha = {0};
         arg_raw(&ha, pt, pl);
         arg_raw(&ha, anc[0].b, sizeof(lp_id));
-        arg_i32(&ha, (int32_t)(knn_k < 16 ? knn_k : 16));
-        arg_i16(&ha, 1);
+        arg_i32(&ha, knn_k);
+        arg_i16(&ha, form.min_tier>0 ? (int16_t)form.min_tier : 1);
+        arg_form_mask(&ha,form.required);
+        arg_form_mask(&ha,form.forbidden);
         PGresult *hq = call_st(st, LP_SQL_SHAPE_HILBERT_NEIGHBORS, &ha);
         int nhq = PQntuples(hq);
         for (int r = 0; r < nhq; r++) {
@@ -433,15 +492,7 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
         if (require_probes(st, 1)) {
             Args a = {0};
             arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
-            PGresult *q = NULL;
-            if (nreq > 0 || nforbid > 0) {
-                arg_i16(&a, 1); arg_i16(&a, 1);
-                if (nreq > 0) arg_i16_array(&a, req_bits, nreq); else arg_null(&a);
-                if (nforbid > 0) arg_i16_array(&a, forbid_bits, nforbid); else arg_null(&a);
-                q = call_st(st, LP_SQL_SHAPE_NEAREST_MASKED, &a);
-            } else {
-                q = call_st(st, LP_SQL_SHAPE_NEAREST_WORDS, &a);
-            }
+            PGresult *q = shape_nearest(st,&a,1,1);
             int nq = PQntuples(q);
             for (int r = 0; r < nq; r++) {
                 lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
@@ -457,15 +508,7 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
          * forcing heap mask fetches across 300M+ rows. */
         Args a = {0};
         arg_raw(&a, pt, pl); arg_i32(&a, (int32_t)knn_k);
-        PGresult *q = NULL;
-        if (nreq > 0 || nforbid > 0) {
-            arg_i16(&a, 3); arg_i16(&a, 4);
-            if (nreq > 0) arg_i16_array(&a, req_bits, nreq); else arg_null(&a);
-            if (nforbid > 0) arg_i16_array(&a, forbid_bits, nforbid); else arg_null(&a);
-            q = call_st(st, LP_SQL_SHAPE_NEAREST_MASKED, &a);
-        } else {
-            q = call_st(st, LP_SQL_SHAPE_NEAREST_ENTITIES, &a);
-        }
+        PGresult *q = shape_nearest(st,&a,3,0);
         int nq = PQntuples(q);
         for (int r = 0; r < nq; r++) {
             lp_id id; memcpy(id.b, PQgetvalue(q, r, 0), 16);
@@ -503,9 +546,9 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
                 Curve *wc = NULL;
                 int nwc = lp_program_shape_measured(st, av, (int)nav, NULL, wp, np_w, &wc);
                 if (nwc > 0) {
-                    int keep = nwc < 8 ? nwc : 8;
+                    gid = lp_realloc(gid,(size_t)nwc * sizeof *gid);
                     nk = 0;
-                    for (int i = 0; i < keep; i++) {
+                    for (int i = 0; i < nwc; i++) {
                         gid[nk++] = wc[i].id;
                         if (distances) {
                             bool fresh;
@@ -525,8 +568,10 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
 
     int *hub = lp_zalloc((size_t)nk * 2 * sizeof *hub);
     int nh = 0;
-    Hold *h = holds_capped_scoped(st->pg, gid, nk, fw->fan, 0, nanc == 1 ? 1 : 2,
-                                  st->witness_scope, st->nwitness_scope, st->witness_scoped, hub, &nh);
+    ForwardHolders batch=forward_holders(st->pg,gid,nk,fw->fan,
+        st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,nanc==1 ? 1 : 2,form);
+    Hold *h=batch.rows;
+    nh=batch.n;
     st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
     int added = 0;
     if (nh > 0) {
@@ -540,16 +585,10 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
         if (distances && nanc >= 2) {
             Curve *curves = NULL;
             int ncv = shape_measured_mode(st, anc, nanc, occ_of, h, nh, 1, &curves);
-            for (int i = 0; i < ncv; i++) {
-                bool fresh;
-                double *d = lp_idmap_get(distances, &curves[i].id, &fresh);
-                if (fresh || curves[i].d < *d) *d = curves[i].d;
-                free(curves[i].v);
-            }
-            free(curves);
+            record_form_distances(distances,curves,ncv);
         }
     }
-    holds_free(h, nh);
+    forward_holders_free(&batch);
     lp_free(hub); lp_free(gid); lp_free(anc); lp_free(occ_of);
     return added;
 }

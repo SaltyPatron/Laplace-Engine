@@ -786,6 +786,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                 arg_ids(&fha, bkeys, batch_n);
                 arg_i64(&fha, 96);
                 if (scoped) arg_ids(&fha, wscope, (size_t)nwscope); else arg_null(&fha);
+                arg_form_bounds(&fha,(LpFormFilter){0},true);
+                arg_i16(&fha,2); /* observation trajectories */
                 PGresult *fhq = db_call_try(pg, LP_SQL_FORWARD_HOLDERS, &fha, NULL, 0);
                 args_free(&fha);
                 if (fhq) {

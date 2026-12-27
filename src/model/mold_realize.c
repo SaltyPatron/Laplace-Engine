@@ -335,7 +335,7 @@ int cmd_realize(int argc, char **argv){
         /* Strict witness-scoped authorization: only rows attested by or structurally
          * held within scoped_wits grant access (never treat unscoped hub flags as auth). */
         int *hub = calloc(nh * 2u, sizeof(int));
-        ForwardHolders fh = forward_holders(pg, handles.v, (int)nh, 16, scoped_wits, (int)n_wit_args, 1, hub);
+        ForwardHolders fh = forward_holders(pg, handles.v, (int)nh, 16, scoped_wits, (int)n_wit_args, 1, hub, 3, (LpFormFilter){0});
         for (int r = 0; r < fh.n; r++) {
             if (fh.rows[r].src >= 0 && (size_t)fh.rows[r].src < nh) auth_ok[fh.rows[r].src] = 1;
         }

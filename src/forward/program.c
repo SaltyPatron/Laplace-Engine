@@ -419,13 +419,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         lp_free(disc_stats);
         int *phub = lp_zalloc((size_t)(nprobe ? nprobe * 2 : 2) * sizeof(int));
-        int eff_fan = fw.fan;
-        if (!st->witness_scoped && nprobe > 12 && fw.fan > 1024) {
-            int scaled = (fw.fan * 12) / nprobe;
-            eff_fan = scaled > 1024 ? scaled : 1024;
-        }
-        initial=forward_holders(st->pg,probe_keys,nprobe,eff_fan,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,phub);
+        initial=forward_holders(st->pg,probe_keys,nprobe,fw.fan,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,phub,3,program_form(&fw));
         for (int p = 0; p < nprobe; p++) {
             hub[2 * probe_map[p]] = phub[2 * p];
             hub[2 * probe_map[p] + 1] = phub[2 * p + 1];
@@ -465,7 +460,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             for (int k=0;k<nb;k++) if (bocc[k]<=-old_base) bocc[k]-=added;
             for (int k=0;k<added;k++) bocc[nb+k]=-3-first_span-k;
             phrases=forward_holders(st->pg,bkeys+nb,added,fw.fan,
-                st->witness_scope,st->nwitness_scope,st->witness_scoped,hub+2*nb);
+                st->witness_scope,st->nwitness_scope,st->witness_scoped,hub+2*nb,3,program_form(&fw));
             if (phrases.owner) {
                 st->trips++; st->work.db_probes++;
                 st->work.rows_scanned+=(uint64_t)PQntuples(phrases.owner);
@@ -612,6 +607,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     const lp_highway *hw = lp_highway_map(NULL);
     PlanState ps = {
         .st = st, .req = req, .fd = &fd, .hw = hw,
+        .form_rows=initial.rows, .nform_rows=initial.n+phrases.n,
         .projection = &projection, .plan = &plan, .skipped = skipped, .distances = distances,
         .bind = bind, .centre = lp_alloc((size_t)st->nocc * sizeof(lp_id)),
         .ungrounded_oov = ungrounded_oov, .scan_coverage = scan_coverage,

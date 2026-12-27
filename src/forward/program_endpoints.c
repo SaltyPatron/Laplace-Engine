@@ -72,19 +72,13 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     if ((!nk && !nd) || (st->witness_scoped && !st->nwitness_scope)) return result;
     if (!require_probes(st,1)) return result;
     const Firmware *fw=st->fw;
-    int16_t bits_buf[65];
-    int nbits = 0;
-    bits_buf[nbits++] = LP_KIND_CLAIM;
-    if (fw->nrequire_mask > 0) {
-        uint64_t rw = fw->id.require_mask_bits.w[0];
-        for (int b = 1; b < 64 && nbits < 65; b++)
-            if ((rw >> b) & 1ull) bits_buf[nbits++] = (int16_t)b;
-    }
+    lp_mask256 required=fw->id.require_mask_bits;
+    lp_mask256_set_bit(&required,LP_KIND_CLAIM);
     Args args={0};
     arg_ids(&args,keys,(size_t)nk);
     if (fw->fan > 0) arg_i64(&args,fw->fan);
     else arg_null(&args);
-    arg_i16_array(&args,bits_buf,(size_t)nbits);
+    arg_form_mask(&args,&required);
     const bool equiv=mode==EQUIVALENCES;
     arg_ids(&args,fw->id.refuse,equiv ? 0 : (size_t)fw->nrefuse_predicate);
     int16_t dir = mode==INCOMING ? 2 : (mode==GENERALIZE_OUT || mode==OPPOSITE_OUT) ? 1 : 3;
@@ -98,12 +92,9 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     else if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
-    else if (goal || need_matches || (nd && mode==LAYER) || mode==OPPOSITE_OUT) arg_null(&args);
-    /* Witness filtering always requires the scoped overload. LAYER also
-     * checks positive testimony on activity and lexical projection edges. */
-    LpSqlId sql=mode==OPPOSITE_OUT ? LP_SQL_CLAIMS_GOAL_EDGES :
-        goal ? (fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_CLAIMS_GOAL_EDGES) :
-        (st->witness_scoped || need_matches) ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL;
+    else arg_null(&args);
+    arg_form_bounds(&args,program_form(fw),false);
+    LpSqlId sql=goal && fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_PROGRAM_ENDPOINTS;
     if (nd && mode==LAYER) {
         lp_idmap *middle=lp_idmap_new();
         if (st->lexical.has_gloss) lp_idmap_put(middle,&st->lexical.gloss,NULL);
@@ -129,12 +120,14 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     #pragma omp parallel for schedule(static) reduction(|:invalid)
     for (int r=0;r<result.n;r++){
         int64_t ordinal=col_i64(q,r,0);
-        if (ordinal<1 || ordinal>max_ord || PQgetisnull(q,r,2) || PQgetisnull(q,r,3)){
+        if (ordinal<1 || ordinal>max_ord || PQgetisnull(q,r,2) || PQgetisnull(q,r,3) ||
+            PQgetisnull(q,r,7) || PQgetlength(q,r,8)!=sizeof(lp_mask256)){
             invalid=1; continue;
         }
-        result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=-1,.claim=1,.stood=1,
+        result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=col_i16(q,r,7),.claim=1,.stood=1,.has_mask=1,
             .path=(uint8_t *)PQgetvalue(q,r,2),.path_len=PQgetlength(q,r,2),
             .r=col_rating(q,r,3),.matches=need_matches?col_i64(q,r,6):0};
+        memcpy(&result.rows[r].form,PQgetvalue(q,r,8),sizeof(lp_mask256));
     }
     if (invalid){
         st->path_error=1;
@@ -232,12 +225,7 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
         for (int r=0;r<nh;r++){
             int s=h[r].src;
             if (s<0 || s>=nk || (hub && hub[2*s]) || !h[r].claim || !h[r].stood) continue;
-            if (fw->min_tier > 0 && h[r].tier >= 0 && h[r].tier < fw->min_tier) continue;
-            if (fw->max_tier > 0 && h[r].tier >= 0 && h[r].tier > fw->max_tier) continue;
-            if (h[r].has_mask) {
-                if (fw->nrequire_mask > 0 && (h[r].mask & fw->id.require_mask_bits.w[0]) != fw->id.require_mask_bits.w[0]) continue;
-                if (fw->nforbid_mask > 0 && (h[r].mask & fw->id.forbid_mask_bits.w[0]) != 0) continue;
-            }
+            if (!hold_passes_fw_filters(fw,h+r)) continue;
             active=1;
             if (lp_is_metadata_path(&tag,h[r].path,(size_t)h[r].path_len)) continue;
             lp_path path=endpoint_path(h+r);

@@ -1001,6 +1001,23 @@ void lp_program_join_claims(State *, Field *, const Hold *, int, const lp_idmap 
 int lp_program_case_key(State *, int, int, lp_id *);
 
 /* program_couple.c / program_shape.c / program_follows.c */
+static inline LpFormFilter program_form(const Firmware *fw){
+    return (LpFormFilter){fw->min_tier,fw->max_tier,
+        fw->nrequire_mask ? &fw->id.require_mask_bits : NULL,
+        fw->nforbid_mask ? &fw->id.forbid_mask_bits : NULL};
+}
+
+static inline bool hold_passes_fw_filters(const Firmware *fw,const Hold *h){
+    if (fw->min_tier>0 && h->tier<fw->min_tier) return false;
+    if (fw->max_tier>0 && (h->tier<0 || h->tier>fw->max_tier)) return false;
+    if (!fw->nrequire_mask && !fw->nforbid_mask) return true;
+    if (!h->has_mask) return false;
+    for(int w=0; w<LP_MASK256_WORDS; w++){
+        uint64_t required=fw->id.require_mask_bits.w[w];
+        if ((h->form.w[w]&required)!=required || (h->form.w[w]&fw->id.forbid_mask_bits.w[w])) return false;
+    }
+    return true;
+}
 void lp_program_couple_scope_args(Args *args, const State *st);
 int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result);
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
@@ -1023,7 +1040,8 @@ int lp_program_suffix_counts(lp_idmap *,lp_path,lp_id,int,const lp_id *,const ui
 int follows(State *st, Next **result, int first);
 void lp_program_shape_proposals(State *,Prop *,int);
 int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
-int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ);
+int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ,
+                           const Hold *form_rows, int nform_rows);
 void context(State *st, int from, int to);
 int beside_grounds(const State *st, int i, const lp_id *id);
 

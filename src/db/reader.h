@@ -38,7 +38,7 @@ Run run_of(const uint8_t *ewkb, size_t len);                            /* ... f
  * floor < 0 reads every tier. The caller frees the paths. */
 typedef struct {
     lp_id entity; int src; int16_t tier; uint8_t claim, stood, has_mask;
-    uint64_t mask;
+    union { uint64_t mask; lp_mask256 form; };
     uint8_t *path; int path_len; lp_rating r; int64_t matches;
 } Hold;
 Hold *holds_above(PGconn *pg,const lp_id *keys, int nkeys, int floor, int each, int standing, int *nout);
@@ -63,7 +63,11 @@ Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,
                               const lp_id *,int,int,int *);
 /* Paths are owned by the result and live until forward_holders_free. */
 typedef struct { PGresult *owner; Hold *rows; int n; } ForwardHolders;
-ForwardHolders forward_holders(PGconn *,const lp_id *,int,int,const lp_id *,int,int,int *);
+typedef struct {
+    int min_tier, max_tier;
+    const lp_mask256 *required, *forbidden;
+} LpFormFilter;
+ForwardHolders forward_holders(PGconn *,const lp_id *,int,int,const lp_id *,int,int,int *,int,LpFormFilter);
 void forward_holders_free(ForwardHolders *);
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout);
@@ -153,6 +157,8 @@ void copy_open(lp_copy *, PGconn *, const char *sql);
 void copy_next(lp_copy *);                                          /* finish this stream and enter the next COPY in the same command */
 void copy_close(lp_copy *);                                           /* the trailer, the last flush, the server's answer: exits on a failure */
 #include "pg_contract.h"
+void arg_form_mask(Args *args, const lp_mask256 *mask);
+void arg_form_bounds(Args *args, LpFormFilter filter, bool include_required);
 
 /* ---- a command's options: each its flag, what it holds ('s' a string, 'i' an int, 'u' unsigned, 'l' long long, 'd' a
  * double, 'b' a flag that is there or not, 'v' an int set to val) and where; the list ends with { NULL }. Returns where

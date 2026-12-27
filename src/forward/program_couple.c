@@ -130,16 +130,6 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
     free(km); free(kn); lp_vec_free(&ids); (void)keys;
 }
 
-static inline int hold_passes_fw_filters(const Firmware *fw, const Hold *h){
-    if (fw->min_tier > 0 && h->tier >= 0 && h->tier < fw->min_tier) return 0;
-    if (fw->max_tier > 0 && h->tier >= 0 && h->tier > fw->max_tier) return 0;
-    if (h->has_mask) {
-        if (fw->nrequire_mask > 0 && (h->mask & fw->id.require_mask_bits.w[0]) != fw->id.require_mask_bits.w[0]) return 0;
-        if (fw->nforbid_mask > 0 && (h->mask & fw->id.forbid_mask_bits.w[0]) != 0) return 0;
-    }
-    return 1;
-}
-
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
@@ -627,6 +617,7 @@ void lp_program_couple_scope_args(Args *args, const State *st){
     else arg_null(args);
     arg_f64_bin(args,st->fw->k);
     arg_id(args,&st->prompt);
+    arg_form_bounds(args,program_form(st->fw),true);
 }
 
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep){
@@ -642,7 +633,7 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
         if (nk && !require_probes(st,1)) { free(of); free(keys); return 0; }
         int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1));
         ForwardHolders batch=forward_holders(st->pg,keys,nk,fw->fan,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub);
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,3,program_form(fw));
         Hold *h=batch.rows;
         int nh=batch.n;
         if (batch.owner) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)PQntuples(batch.owner); }

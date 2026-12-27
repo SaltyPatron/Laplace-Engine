@@ -165,6 +165,51 @@ def check_file(path: Path, violations: list[str]) -> None:
                     break
 
 
+# Active catalog calls must carry scope all the way to the operator.
+# PostgreSQL also serves clients from the preceding release during rollout.
+def check_forward_contracts(path: Path, violations: list[str]) -> None:
+    contracts = {
+        "COUPLE": (13, "laplace_couple", 13),
+        "COUPLE_SCAN": (13, "laplace_couple", 13),
+        "PROGRAM_ENDPOINTS": (12, "laplace_claims_each", 12),
+        "CLAIMS_EACH_TO_GOAL": (12, "laplace_claims_each", 12),
+        "LAYER_ENDPOINTS": (14, "laplace_claims_each", 12),
+        "FORWARD_HOLDERS": (8, "laplace_forward_holders", 8),
+        "SHAPE_HILBERT_NEIGHBORS": (6, "laplace_hilbert_neighbors", 6),
+    }
+    entries = re.split(r"(?m)^LP_SQL\(", path.read_text(encoding="utf-8"))[1:]
+    seen = set()
+    for entry in entries:
+        name, count, body = entry.split(",", 2)
+        name = name.strip()
+        if name not in contracts:
+            if re.search(r"\blaplace_(?:couple|forward_holders)\s*\(", body):
+                violations.append(f"{path}: unregistered forward caller {name}")
+            continue
+        seen.add(name)
+        argc, op, arity = contracts[name]
+        sql = "".join(re.findall(r'"([^"]*)"', body))
+        args = {int(i) for i in re.findall(r"\$(\d+)", sql)}
+        calls = list(re.finditer(rf"\b{op}\s*\(", sql))
+        if int(count) != argc or args != set(range(1, argc+1)) or not calls:
+            violations.append(f"{path}: {name} must bind all {argc} arguments for {op}")
+        for call in calls:
+            depth, supplied = 1, 1
+            for char in sql[call.end():]:
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if not depth:
+                        break
+                elif char == "," and depth == 1:
+                    supplied += 1
+            if depth or supplied != arity:
+                violations.append(f"{path}: {name} must use {op} with {arity} arguments")
+    for name in sorted(contracts.keys() - seen):
+        violations.append(f"{path}: missing {name}")
+
+
 def main() -> int:
     roots = [ROOT / "src", ROOT / "tests"]
     if not all(r.is_dir() for r in roots):
@@ -174,6 +219,7 @@ def main() -> int:
         roots.append(MCP_NATIVE)
 
     violations: list[str] = []
+    check_forward_contracts(ROOT / "src/db/sql_catalog.def", violations)
     for base in roots:
         for path in sorted(base.rglob("*")):
             if path.is_file() and path.suffix in {".c", ".h", ".def"}:

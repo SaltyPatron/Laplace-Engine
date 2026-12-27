@@ -101,7 +101,10 @@ static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int sta
         }
         Hold hold={.src=each==1?ordinal-1:each==2?-1:0,.entity=*col_id(rows,row,col_base),
             .tier=col_i16(rows,row,col_base+2),.claim=(uint8_t)claim,.path_len=PQgetlength(rows,row,col_base+1)};
-        if(!PQgetisnull(rows,row,col_base+3) && PQgetlength(rows,row,col_base+3)==8){
+        if(!PQgetisnull(rows,row,col_base+3) && PQgetlength(rows,row,col_base+3)==sizeof(lp_mask256)){
+            memcpy(&hold.form,PQgetvalue(rows,row,col_base+3),sizeof(hold.form));
+            hold.has_mask=1;
+        }else if(!PQgetisnull(rows,row,col_base+3) && PQgetlength(rows,row,col_base+3)==8){
             hold.mask=(uint64_t)col_i64(rows,row,col_base+3);
             hold.has_mask=1;
         }
@@ -164,8 +167,24 @@ Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int n,int cap,int standin
     if(hub)memset(hub,0,sizeof(int)*2*(size_t)n);
     return holders_scoped(pg,keys,n,-1,1,standing,NULL,cap,kinds,0,witnesses,nwitnesses,scoped,hub,nout);
 }
+void arg_form_mask(Args *args,const lp_mask256 *mask){
+    int16_t bits[LP_MASK256_BITS];
+    size_t n=0;
+    if(mask)for(int bit=0;bit<LP_MASK256_BITS;bit++)
+        if(mask->w[bit/LP_MASK_BITS] & (UINT64_C(1)<<(bit%LP_MASK_BITS))) bits[n++]=(int16_t)bit;
+    if(n)arg_i16_array(args,bits,n);
+    else arg_null(args);
+}
+
+void arg_form_bounds(Args *args,LpFormFilter filter,bool include_required){
+    if(filter.min_tier>0)arg_i16(args,(int16_t)filter.min_tier);else arg_null(args);
+    if(filter.max_tier>0)arg_i16(args,(int16_t)filter.max_tier);else arg_null(args);
+    if(include_required)arg_form_mask(args,filter.required);
+    arg_form_mask(args,filter.forbidden);
+}
+
 ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int observation_fan,
-                               const lp_id *scope,int nscope,int scoped,int *hub){
+                               const lp_id *scope,int nscope,int scoped,int *hub,int kinds,LpFormFilter filter){
     ForwardHolders out={0};
     if(n<=0)return out;
     memset(hub,0,sizeof(int)*2*(size_t)n);
@@ -175,6 +194,8 @@ ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int observatio
     arg_i64(&args,observation_fan);
     if(scoped)arg_ids(&args,scope,(size_t)nscope);
     else arg_null(&args);
+    arg_form_bounds(&args,filter,true);
+    arg_i16(&args,(int16_t)kinds);
     PGresult *rows=db_call(pg,LP_SQL_FORWARD_HOLDERS,&args);
     args_free(&args);
     out.rows=unpack_holders(pg,rows,n,1,1,hub,&out.n,&out.owner);
