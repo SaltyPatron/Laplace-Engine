@@ -1,4 +1,5 @@
 #include "test_common.h"
+#include "chess/syzygy_position.h"
 
 void test_firmware_suite(void){
     InternalFirmware image;
@@ -198,7 +199,43 @@ void test_witness_attribution(void){
     printf("[PASS] Fisher witness attribution (lineage dedup, fail-closed scope, sum_bp == 10000)\n");
 }
 
+static void test_flat_chess_positions(void){
+    static const char *fen[] = {
+        "8/4P3/8/3k4/8/8/8/4K3 w - - 0 1",
+        "8/8/8/3k4/8/8/2R5/K3N3 b - - 0 1",
+        "4k3/8/8/2Pp4/8/8/8/3RK3 w - d6 0 1",
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    };
+    SyzygyDecoder d;
+    syzygy_decoder_init(&d);
+    for (size_t i=0; i<sizeof fen/sizeof *fen; i++) {
+        Bd b, decoded;
+        assert(lp_chess_board_fen(&b,fen[i],strlen(fen[i]),0));
+        lp_id id, k[67];
+        lp_chess_id_position(&b,&id);
+        size_t n=0;
+        for (int s=0; s<64; s++) if (b.sq[s]) lp_chess_id_piece_square(b.sq[s],s,&k[n++]);
+        lp_id_codepoint(b.side?'b':'w',&k[n++]);
+        lp_chess_id_castling(lp_chess_castle_mask(&b,0),lp_chess_castle_mask(&b,1),&k[n++]);
+        lp_chess_id_en_passant(b.ep,&k[n++]);
+        assert(syzygy_position(&d,&id,k,n,0,NULL));
+        if (b.rights[0]) {
+            assert(!syzygy_position(&d,&id,k,n,32,&decoded));
+            continue;
+        }
+        assert(syzygy_position(&d,&id,k,n,5,&decoded));
+        assert(decoded.side==b.side && decoded.ep==b.ep && !memcmp(b.sq,decoded.sq,sizeof b.sq));
+        assert(!syzygy_position(&d,&id,k,n,(int)n-4,&decoded));
+        assert(!syzygy_position(&d,&id,k,4,5,&decoded));
+        assert(!syzygy_position(&d,&k[0],k,n,5,&decoded));
+        k[0]=k[1];
+        assert(!syzygy_position(&d,&id,k,n,5,&decoded));
+    }
+    syzygy_decoder_free(&d);
+}
+
 void test_chess_search_offline(void){
+    test_flat_chess_positions();
     LpChessSearchPolicy pol = {
         .max_depth = 3, .quiesce_depth = 2, .max_nodes = 50000,
         .max_wall_us = 200000, .syzygy_pieces = 0, .book_weight = 0, .eval_scale = 1.0

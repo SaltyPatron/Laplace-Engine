@@ -1,21 +1,11 @@
-/* Syzygy endgame tablebases as a source: the endgame trajectories the tables give from where recorded games stand
- * (input decode syzygy, recipes/syzygy). Sequence 27.1-27.2: a game is P0 -> M0 -> P1 ...; tablebases are endings,
- * trajectories that converge with the games' and with each other's.
- *
- * A table's verdicts are not its content to record: a verdict is a deterministic read of the tables
- * (chess_tablebase.c: laplace tablebase, and Laplace-MCP's tablebase read), so no position is recorded for being in a
- * table. What the source records is what the tables add to what the database holds: for every position of the tables'
- * material that a recorded line reaches (a game, an opening, any record whose content holds a line), the best-play
- * line from it to its end, a mate, through each zeroing move into the smaller table and on; written as the PGN a game
- * of that line is ([FEN "P0"], its SAN, the result under the 50-move rule), so chess.c composes it as it composes every
- * game: the line [P0, M0, P1, ..., Pn], and for each move the [P, M, P'] a game that plays it claims, scored for the
- * side that moves as a game's result scores it, attested by the source's witness. A line another reached position's
- * line already holds from that position on, with the same result, is not written again: it is that line's tail.
+/* Syzygy supplies continuations from positions reached by witnessed chess lines.
+ * A line is a trajectory [P0, ..., Pn]. The PGN reader composes the resulting
+ * game and its game-level testimony exactly as for other played lines.
  *
  * The reached positions are read from the database the ingest loads into (ingest_database), through the Engine's
  * reader, a level a round trip: the trunks of the sources whose recipes read chess (grammar pgn, or a part read by
- * it), down to their records (said RECORD); from each record to the line it holds (a composition of an odd number of
- * constituents, at least three, whose first and last are positions), its ends alone read (ends_of); the line's last
+ * it), down to their records (said RECORD); from each record to the line it holds (a composition of at least two
+ * constituents, whose first and last are positions), its ends alone read (ends_of); the line's last
  * position decoded, and for a line that ends within the tables' pieces every position of it. Positions are decoded from
  * their constituents by the IDs chess_rules composes ([piece, square], the side, the castling masks, the en passant
  * square), each checked by composing its ID again. Positions with castling rights are in no table.
@@ -25,6 +15,7 @@
  * written out from it. */
 #include "engine.h"
 #include "chess_tablebase.h"
+#include "syzygy_position.h"
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,30 +25,60 @@
 #define LEVEL_CHUNK 262144
 
 /* ---- a position's constituents, decoded by the IDs chess_rules gives them */
-typedef struct { lp_idmap *pair, *square; lp_id white, black, none, castle_none; } Decode;
-static void decode_init(Decode *d){
-    d->pair = lp_idmap_sized(sizeof(int)); d->square = lp_idmap_sized(sizeof(int));
-    for (int s = 0; s < 64; s++) { lp_id k[2]; lp_id_codepoint((uint32_t)('a' + (s & 7)), &k[0]); lp_id_codepoint((uint32_t)('1' + (s >> 3)), &k[1]);
-        lp_id sq; lp_id_compose(k, 2, &sq); *(int *)lp_idmap_get(d->square, &sq, NULL) = s;
-        for (int p = -KING; p <= KING; p++) { if (!p) continue; lp_id two[2]; lp_id_codepoint(piece_cp((int8_t)p), &two[0]); two[1] = sq;
-            lp_id pr; lp_id_compose(two, 2, &pr); *(int *)lp_idmap_get(d->pair, &pr, NULL) = (p + 6) * 64 + s; } }
-    lp_id_codepoint('w', &d->white); lp_id_codepoint('b', &d->black); lp_id_codepoint('-', &d->none);
-    lp_id z[2]; lp_id_codepoint('0', &z[0]); z[1] = z[0]; lp_id_compose(z, 2, &d->castle_none);
+void syzygy_decoder_init(SyzygyDecoder *d){
+    d->pair = lp_idmap_sized(sizeof(int));
+    d->square = lp_idmap_sized(sizeof(int));
+    for (int s = 0; s < 64; s++) {
+        lp_id sq;
+        lp_chess_id_square(s, &sq);
+        *(int *)lp_idmap_get(d->square, &sq, NULL) = s;
+        for (int p = -KING; p <= KING; p++) if (p) {
+            lp_id pr;
+            lp_chess_id_piece_square((int8_t)p, s, &pr);
+            *(int *)lp_idmap_get(d->pair, &pr, NULL) = (p + KING) * 64 + s;
+        }
+    }
+    lp_id_codepoint('w', &d->white);
+    lp_id_codepoint('b', &d->black);
+    lp_chess_id_en_passant(-1, &d->none);
+    lp_chess_id_castling(0, 0, &d->castle_none);
 }
-static void decode_free(Decode *d){ lp_idmap_free(d->pair); lp_idmap_free(d->square); }
-/* A position's four parts: 1 where they are a position the tables can hold (no castling); its board's ID in board. */
-static int position_parts(const Decode *d, const lp_id *k, size_t n, Bd *b, lp_id *board){
-    if (n != 4) return 0;
-    memset(b, 0, sizeof *b); b->ep = -1;
-    if (lp_id_eq(&k[1], &d->white)) b->side = 0; else if (lp_id_eq(&k[1], &d->black)) b->side = 1; else return 0;
-    if (!lp_id_eq(&k[2], &d->castle_none)) return 0;
-    if (!lp_id_eq(&k[3], &d->none)) { int64_t s = lp_idmap_find(d->square, &k[3]); if (s < 0) return 0; b->ep = (int8_t)*(int *)lp_idmap_at(d->square, (size_t)s); }
-    *board = k[0]; return 1;
+void syzygy_decoder_free(SyzygyDecoder *d){
+    lp_idmap_free(d->pair);
+    lp_idmap_free(d->square);
 }
-static int board_parts(const Decode *d, const lp_id *k, size_t n, Bd *b){
-    for (size_t i = 0; i < n; i++) { int64_t at = lp_idmap_find(d->pair, &k[i]); if (at < 0) return 0;
-        int v = *(int *)lp_idmap_at(d->pair, (size_t)at); b->sq[v % 64] = (int8_t)(v / 64 - 6); }
-    return king_sq(b, 0) >= 0 && king_sq(b, 1) >= 0;
+
+int syzygy_position(const SyzygyDecoder *d, const lp_id *id, const lp_id *k,
+                    size_t n, int pieces, Bd *out){
+    /* The last three children follow the ordered piece-square pairs. */
+    Bd b = {0};
+    if (n < 5 || n > 3 + sizeof b.sq || (out && (pieces < 2 || n - 3 > (size_t)pieces))) return 0;
+    if (lp_id_eq(&k[n-3], &d->black)) b.side = 1;
+    else if (!lp_id_eq(&k[n-3], &d->white)) return 0;
+    if (out && !lp_id_eq(&k[n-2], &d->castle_none)) return 0;
+    b.ep = -1;
+    if (!lp_id_eq(&k[n-1], &d->none)) {
+        const int *sq = lp_idmap_lookup(d->square, &k[n-1]);
+        if (!sq) return 0;
+        b.ep = (int8_t)*sq;
+    }
+    int last = -1, kings[2] = {0};
+    for (size_t i = 0; i < n - 3; i++) {
+        const int *pair = lp_idmap_lookup(d->pair, &k[i]);
+        if (!pair || *pair % 64 <= last) return 0;
+        last = *pair % 64;
+        int piece = *pair / 64 - KING;
+        b.sq[last] = (int8_t)piece;
+        if (abs(piece) == KING) kings[piece < 0]++;
+    }
+    if (kings[0] != 1 || kings[1] != 1) return 0;
+    if (out) {
+        lp_id again;
+        id_position(&b, &again);
+        if (!lp_id_eq(&again, id)) return 0;
+        *out = b;
+    }
+    return 1;
 }
 
 /* ---- the reached positions */
@@ -74,48 +95,29 @@ static void ids_unique(IdList *v){                                           /* 
     for (size_t i = 0; i < v->n; i++) { bool fresh; lp_idmap_put(m, &v->v[i], &fresh); if (fresh) v->v[k++] = v->v[i]; }
     v->n = k; lp_idmap_free(m);
 }
-/* Positions decoded: each ID's position where it is one the tables can hold, at most r->pieces pieces, checked by its
- * ID composed again. out[i] set and ok[i] 1 where it is. Two round trips: the positions' parts, then their boards'. */
-static void positions_decode(PGconn *pg, const Decode *d, int pieces, const lp_id *ids, size_t n, Bd *out, uint8_t *ok){
+/* One path fetch per batch. No nested board exists to look up. */
+static void positions_decode(PGconn *pg, const SyzygyDecoder *d, int pieces, const lp_id *ids,
+                             size_t n, Bd *out, uint8_t *ok){
     memset(ok, 0, n);
+    Ids parts = {0};
     for (size_t at = 0; at < n; at += LEVEL_CHUNK) {
-        size_t k = n - at < LEVEL_CHUNK ? n - at : LEVEL_CHUNK; int nh = 0;
+        size_t k = n - at < LEVEL_CHUNK ? n - at : LEVEL_CHUNK;
+        int nh = 0;
         Hold *h = paths_of(pg, ids + at, (int)k, &nh);
-        lp_id *board = calloc(k, sizeof(lp_id)); uint8_t *has = calloc(k, 1); Ids parts = { 0 };
-        for (int j = 0; j < nh; j++) { size_t i = (size_t)h[j].src; if (i >= k) continue;
-            path_into(&parts, lp_path_of(h[j].path, (size_t)h[j].path_len));
-            if (position_parts(d, parts.v, parts.n, &out[at + i], &board[i])) has[i] = 1; }
+        for (int j = 0; j < nh; j++) {
+            size_t i = (size_t)h[j].src;
+            if (i >= k) continue;
+            lp_path path = lp_path_of(h[j].path, (size_t)h[j].path_len);
+            if (path.n < 5 || path.n > 3 + sizeof(((Bd *)0)->sq)) continue;
+            path_into(&parts, path);
+            ok[at+i] = (uint8_t)syzygy_position(d, &ids[at+i], parts.v, parts.n,
+                                                pieces, out ? &out[at+i] : NULL);
+        }
         holds_free(h, nh);
-        /* the boards: their lengths first (a board is its pieces), then the paths of those within the tables */
-        IdList want = { 0 }; for (size_t i = 0; i < k; i++) if (has[i]) lp_push(&want, board[i]);
-        size_t ne = 0; Ends *e = ends_of(pg, want.v, want.n, &ne); lp_idmap *small = lp_idmap_new();
-        for (size_t j = 0; j < ne; j++) if (e[j].length <= pieces) lp_idmap_put(small, &e[j].entity, NULL);
-        free(e); want.n = 0;
-        for (size_t j = 0; j < lp_idmap_count(small); j++) lp_push(&want, lp_idmap_keys(small)[j]);
-        int nb = 0; Hold *bh = paths_of(pg, want.v, (int)want.n, &nb);
-        lp_idmap *bset = lp_idmap_sized(sizeof(int));
-        for (int j = 0; j < nb; j++) *(int *)lp_idmap_get(bset, &bh[j].entity, NULL) = j;
-        for (size_t i = 0; i < k; i++) { if (!has[i]) continue; int64_t at2 = lp_idmap_find(bset, &board[i]); if (at2 < 0) continue;
-            const Hold *x = &bh[*(int *)lp_idmap_at(bset, (size_t)at2)];
-            path_into(&parts, lp_path_of(x->path, (size_t)x->path_len));
-            Bd *b = &out[at + i]; if (!board_parts(d, parts.v, parts.n, b)) continue;
-            lp_id again; id_position(b, &again); ok[at + i] = lp_id_eq(&again, &ids[at + i]); }
-        holds_free(bh, nb); lp_idmap_free(bset); lp_idmap_free(small); lp_vec_free(&want); lp_vec_free(&parts); free(board); free(has); }
+    }
+    lp_vec_free(&parts);
 }
-/* Whether each ID is a position at all (its parts are four, the side w or b): for telling a line from other content. */
-static void positions_are(PGconn *pg, const Decode *d, const lp_id *ids, size_t n, uint8_t *ok){
-    memset(ok, 0, n);
-    for (size_t at = 0; at < n; at += LEVEL_CHUNK) {
-        size_t k = n - at < LEVEL_CHUNK ? n - at : LEVEL_CHUNK; size_t ne = 0;
-        Ends *e = ends_of(pg, ids + at, k, &ne); IdList want = { 0 }; lp_idmap *four = lp_idmap_new();
-        for (size_t j = 0; j < ne; j++) if (e[j].length == 4) lp_idmap_put(four, &e[j].entity, NULL);
-        for (size_t j = 0; j < lp_idmap_count(four); j++) lp_push(&want, lp_idmap_keys(four)[j]);
-        int nh = 0; Hold *h = paths_of(pg, want.v, (int)want.n, &nh); lp_idmap *pos = lp_idmap_new(); Ids parts = { 0 };
-        for (int j = 0; j < nh; j++) { path_into(&parts, lp_path_of(h[j].path, (size_t)h[j].path_len));
-            if (parts.n == 4 && (lp_id_eq(&parts.v[1], &d->white) || lp_id_eq(&parts.v[1], &d->black))) lp_idmap_put(pos, &h[j].entity, NULL); }
-        for (size_t i = 0; i < k; i++) ok[at + i] = lp_idmap_find(pos, &ids[at + i]) >= 0;
-        holds_free(h, nh); lp_idmap_free(pos); lp_idmap_free(four); lp_vec_free(&want); lp_vec_free(&parts); free(e); }
-}
+
 /* The witnesses' trunks of the sources whose recipes read chess, but this one (whose recipe decodes its input). */
 static void chess_trunks(PGconn *pg, IdList *trunks){
     int nsrc; Recipe *rec=NULL;
@@ -168,14 +170,14 @@ static void records_under(PGconn *pg, const IdList *trunks, IdList *records){
  * constituent is looked at, and its last where it has at most three (a row's last field); a record whose line of more
  * than one move is found is looked at no further. */
 typedef struct { lp_id id; size_t rec; } Cand;
-static void lines_of(PGconn *pg, const Decode *d, const lp_id *records, size_t n, IdList *lines, IdList *ends){
+static void lines_of(PGconn *pg, const SyzygyDecoder *d, const lp_id *records, size_t n, IdList *lines, IdList *ends){
     lp_vec(Cand) cand = { 0 }; for (size_t i = 0; i < n; i++) { Cand c = { records[i], i }; lp_push(&cand, c); }
     uint8_t *done = calloc(n ? n : 1, 1); IdList ids = { 0 };
     for (int depth = 0; depth < 4 && cand.n; depth++) {
         ids.n = 0; for (size_t i = 0; i < cand.n; i++) lp_push(&ids, cand.v[i].id);
         size_t ne = 0; Ends *e = ends_of(pg, ids.v, ids.n, &ne);
         IdList check = { 0 }; for (size_t j = 0; j < ne; j++) if (e[j].length >= 2) { lp_push(&check, e[j].first); lp_push(&check, e[j].last); }
-        uint8_t *pos = malloc(check.n ? check.n : 1), *line = calloc(ne ? ne : 1, 1); positions_are(pg, d, check.v, check.n, pos);
+        uint8_t *pos = malloc(check.n ? check.n : 1), *line = calloc(ne ? ne : 1, 1); positions_decode(pg, d, 0, check.v, check.n, NULL, pos);
         for (size_t j = 0, c = 0; j < ne; j++) if (e[j].length >= 2) { line[j] = pos[c] && pos[c + 1]; c += 2;
             if (!line[j]) continue;
             lp_push(lines, e[j].entity); lp_push(ends, e[j].last);
@@ -189,7 +191,7 @@ static void lines_of(PGconn *pg, const Decode *d, const lp_id *records, size_t n
 }
 /* Every reached position: the lines under the chess sources' records whose last position is within the tables' pieces,
  * each of their positions that is. */
-static void reach_read(PGconn *pg, const Decode *d, Reach *r){
+static void reach_read(PGconn *pg, const SyzygyDecoder *d, Reach *r){
     IdList trunks = { 0 }, records = { 0 }; double t = now();
     chess_trunks(pg, &trunks); records_under(pg, &trunks, &records); r->records = records.n;
     fprintf(stderr, "  syzygy: %zu trunks, %zu records (%.1f s)\n", trunks.n, records.n, now() - t);
@@ -253,8 +255,8 @@ static int reach_once(const char *table_path){
         else if (TB) {
             LpTablebaseStats st; lp_tablebase_stats(TB, &st); int pieces = st.pieces;          /* the most the tables hold: 5 of the 3-4-5 set */
             fprintf(stderr, "\n  syzygy: %d tables under %s; positions of up to %d pieces\n", st.tables, root, pieces);
-            Decode d; decode_init(&d); REACH.at = lp_idmap_new(); REACH.pieces = pieces;
-            reach_read(pg, &d, &REACH); decode_free(&d);
+            SyzygyDecoder d; syzygy_decoder_init(&d); REACH.at = lp_idmap_new(); REACH.pieces = pieces;
+            reach_read(pg, &d, &REACH); syzygy_decoder_free(&d);
             reach_lines(TB, &REACH);
             lp_tablebase_stats(TB, &st);
             fprintf(stderr, "  syzygy: tables mapped %llu times, unmapped %llu, %d at once at most (bound %d)\n", (unsigned long long)st.maps, (unsigned long long)st.unmaps, st.peak, st.max_open);
