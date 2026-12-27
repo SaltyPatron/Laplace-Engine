@@ -1,6 +1,9 @@
 # Coding firmware: closed-loop OODA verification & AST/Delta repair (InternalMonologue + ToolchainVerification).
 k 2.5
 lambda 0.03
+domain_penalty 0.60
+witness_decay 0.03
+confidence_floor 0.001
 hops 8
 top always
 order witness

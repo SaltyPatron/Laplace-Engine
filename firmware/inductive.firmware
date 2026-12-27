@@ -1,6 +1,9 @@
 # Inductive firmware: broad empirical generalization via DTW curve analogy and random-walk cooccurrence.
 k 1.5
 lambda 0.06
+domain_penalty 0.40
+witness_decay 0.06
+confidence_floor 0.0005
 hops 6
 top within 25
 order witness

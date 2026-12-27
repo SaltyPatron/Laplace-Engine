@@ -1,6 +1,9 @@
 # Abductive firmware: causal diagnostic localization over salience/loss-contrast and multi-round coupling.
 k 1.8
 lambda 0.04
+domain_penalty 0.45
+witness_decay 0.04
+confidence_floor 0.0005
 hops 10
 top within 15
 order standing

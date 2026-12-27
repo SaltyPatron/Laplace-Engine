@@ -53,6 +53,31 @@ for pull
   specialize hyponym "instance hyponym" instance_hyponym "part meronym" mero_part "member meronym" mero_member "substance meronym" mero_substance
   generalize hypernym "instance hypernym" instance_hypernym "part holonym" holo_part "member holonym" holo_member "substance holonym" holo_substance
   attribute_predicate HasProperty MadeUpOf MadeOf attribute
+  # Governed consensus slot-rivalry & 4-way pairwise taxonomic competition (compiled into laplace.routes):
+  # rivalry_prominence separates dominant vs minor senses/readings while keeping all attested readings > 1500;
+  # rivalry_exclusive enforces single-valued functional competition so corroborated truth refutes noisy rivals;
+  # taxonomic_{equiv,isa,sub} + negate_relation form a 4-way pairwise exclusive arena on (A, B) where converse
+  # hypernym/hyponym allies corroborate each other while refuting antonym, synonym, and cyclic inversions.
+  rivalry_prominence "lexical sense" @wn-lmf/Sense reference "words in the synset" lemma synonym
+  rivalry_exclusive capital country @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition" "ISO 639-1 code" "ISO 639-2/B code" "ISO 639-2/T code" "ISO 639-3 code" "FIDE ID" "atomic number" "birth date" "death date" currency
+  taxonomic_equiv synonym equivalent "exact match" "same as"
+  taxonomic_isa hypernym "instance hypernym" instance_hypernym
+  taxonomic_sub hyponym "instance hyponym" instance_hyponym troponym
+  # Ordered epistemic & taxonomic relation priority sequence (1.00 -> 0.30):
+  #   1.00: Identity, equivalence, sense & standards code binding
+  #   0.96: Polarity opposition, antonymy & taxonomic exclusion
+  #   0.93: Upward taxonomic generalization & partonomic holonymy
+  #   0.86: Predicate-argument frames, roles & intrinsic attributes
+  #   0.72: Downward specialization & meronymy (subordinate unless multi-anchor constrained)
+  #   0.45: Derivational, morphological & loose associative neighborhood
+  #   0.30: Explanatory glosses & examples (for display/REALIZE, discounted as traversal bridges)
+  weigh 1.00 synonym equivalent "exact match" "same as" "lexical sense" @wn-lmf/Sense lemma reference "words in the synset" "ISO 639-1 code" "ISO 639-2/B code" "ISO 639-2/T code" "ISO 639-3 code"
+  weigh 0.96 antonym excludes contradicts disjoint "distinct from"
+  weigh 0.93 "instance hypernym" instance_hypernym hypernym "part holonym" holo_part "member holonym" holo_member "substance holonym" holo_substance holonym capital "capital of" country
+  weigh 0.86 predicate sense "argument slot" "thematic role" HasProperty CapableOf UsedFor MadeOf MadeUpOf attribute "has property" "capable of" "used for"
+  weigh 0.72 "instance hyponym" instance_hyponym hyponym troponym "part meronym" mero_part "member meronym" mero_member "substance meronym" mero_substance meronym
+  weigh 0.45 similar "similar to" pertainym derivation "derivationally related form" "derived word" also "also see" "related word" "related to" RelatedTo HasContext "has context" DerivedFrom "derived from" etymology
+  weigh 0.30 @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition" example "example usage" "a description of the tag or subtag in the record"
   # Activity, frame, and agreement vocabularies.
   activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"

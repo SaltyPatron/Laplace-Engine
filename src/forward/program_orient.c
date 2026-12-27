@@ -147,7 +147,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
         const Cell *cc = cell_find(fd, &centre[i]);
         uint32_t base_h = cc ? (uint32_t)(cc->layer + 1) : 0u;
         double base_c = (fw->order_witness && cc && cc->best_pos > 1)
-            ? fw->lambda * log((double)cc->best_pos) : 0.0;
+            ? fw->witness_decay * log((double)cc->best_pos) : 0.0;
         lp_frontier_reach(fr, &centre[i], NULL, NULL, base_c, 0.0, base_h);
     }
     int rounds = 0; const lp_reached *x;
@@ -235,60 +235,69 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             for (int e = 0; e < m; e++) {
                 const lp_reached *at = &batch[who[e]]; int list; uint32_t slot;
                 if (!lp_reading_of(hw, &at->id, &list, &slot)) continue;
-                for (size_t b = 0; b < hw->nlists; b++) {
-                    if ((int)b == list) continue;
-                    int bank = 0; for (size_t k = 0; k < hw->nbanks; k++) bank |= hw->bank[k].list == &hw->list[b];
-                    if (bank) continue;
-                    const lp_edge *edges; size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
-                    for (size_t k = 0; k < ne; k++) {
-                        const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[k].to);
-                        if (!rec) continue;
-                        double cost = at->cost + fw->lambda;
-                        if (cost > best_bound) continue;
-                        if (!goal_checked && st->nocc > 0) {
-                            goal_checked = 1;
-                            double *pc = lp_alloc((size_t)st->nocc * 4 * sizeof *pc);
-                            uint8_t *hc = lp_alloc((size_t)st->nocc);
-                            if (program_coords(st, st->occ, st->nocc, pc, hc)) {
-                                double wsum = 0.0;
-                                for (int qi = 0; qi < st->nocc; qi++) {
-                                    if (!hc[qi] || !st->composed[qi]) continue;
-                                    double qw = st->salience[qi] > 0.0 ? st->salience[qi] : st->role[qi];
-                                    if (qw > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] += qw * pc[4 * qi + d]; wsum += qw; }
+                /* Expand semantic highway strata in strict authority order
+                 * (INTERLINGUAL ili/language -> FRAME -> SYNSET) and never
+                 * traverse crosswalk-only legacy tagsets or sentence templates. */
+                static const int32_t STRATA_ORDER[3] = {
+                    LP_STRATUM_INTERLINGUAL, LP_STRATUM_FRAME, LP_STRATUM_SYNSET
+                };
+                for (int si = 0; si < 3; si++) {
+                    int32_t want_stratum = STRATA_ORDER[si];
+                    double stratum_tax = fw->lambda * (1.0 + 0.10 * (double)si);
+                    for (size_t b = 0; b < hw->nlists; b++) {
+                        if ((int)b == list) continue;
+                        if (lp_highway_list_stratum(hw->list[b].name) != want_stratum) continue;
+                        const lp_edge *edges; size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
+                        for (size_t k = 0; k < ne; k++) {
+                            const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[k].to);
+                            if (!rec) continue;
+                            double cost = at->cost + stratum_tax;
+                            if (cost > best_bound) continue;
+                            if (!goal_checked && st->nocc > 0) {
+                                goal_checked = 1;
+                                double *pc = lp_alloc((size_t)st->nocc * 4 * sizeof *pc);
+                                uint8_t *hc = lp_alloc((size_t)st->nocc);
+                                if (program_coords(st, st->occ, st->nocc, pc, hc)) {
+                                    double wsum = 0.0;
+                                    for (int qi = 0; qi < st->nocc; qi++) {
+                                        if (!hc[qi] || !st->composed[qi]) continue;
+                                        double qw = st->salience[qi] > 0.0 ? st->salience[qi] : st->role[qi];
+                                        if (qw > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] += qw * pc[4 * qi + d]; wsum += qw; }
+                                    }
+                                    if (wsum > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] /= wsum; has_goal = 1; }
                                 }
-                                if (wsum > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] /= wsum; has_goal = 1; }
+                                lp_free(pc); lp_free(hc);
                             }
-                            lp_free(pc); lp_free(hc);
-                        }
-                        double ang_keep = 1.0;
-                        if (has_goal) {
-                            lp_coord coord; double pt[4];
-                            memcpy(coord.m, rec->m, sizeof coord.m);
-                            lp_coord_xyzm(&coord, pt);
-                            double ang = lp_angle4(pt, goal_c);
-                            if (isfinite(ang) && ang > 0.0) {
-                                if (ang > 3.14159265358979323846) ang = 3.14159265358979323846;
-                                ang_keep = lp_clamp01(1.0 - (ang / 3.14159265358979323846));
+                            double ang_keep = 1.0;
+                            if (has_goal) {
+                                lp_coord coord; double pt[4];
+                                memcpy(coord.m, rec->m, sizeof coord.m);
+                                lp_coord_xyzm(&coord, pt);
+                                double ang = lp_angle4(pt, goal_c);
+                                if (isfinite(ang) && ang > 0.0) {
+                                    if (ang > 3.14159265358979323846) ang = 3.14159265358979323846;
+                                    ang_keep = lp_clamp01(1.0 - (ang / 3.14159265358979323846));
+                                }
                             }
+                            double c_ct = lp_spectral_commute_cond(&st->spectral, &at->id, &rec->id);
+                            double prox = lp_cond_parallel(ang_keep, c_ct);
+                            double h_est = fw->lambda * lp_clamp01(1.0 - prox);
+                            int can_expand = (at->hops + 1 < (uint32_t)fw->hops) && (cost + fw->lambda <= best_bound);
+                            if (can_expand && !lp_frontier_reach(fr, &rec->id, &at->id, &at->id, cost, h_est, at->hops + 1)) continue;
+                            const Cell *ca = cell_find(fd, &at->id);
+                            Bits sup = ca ? ca->support : (Bits){ 0 };
+                            Bits dsup = ca ? ca->direct_support : (Bits){ 0 };
+                            double ca_force = ca ? ca->force : lp_clamp01(1.0 - stratum_tax);
+                            int had_r = ca ? ca->has_r : 0; lp_rating cr = ca ? ca->r : lp_rating_stock();
+                            lp_id ca_cid = ca ? ca->claim_id : (lp_id){{0}};
+                            Cell *cx = cell(fd, &rec->id); cx->routes[R_SCAN]++;
+                            double cw_g = lp_cond_series(ca_force, lp_clamp01(1.0 - stratum_tax));
+                            cx->force = lp_cond_parallel(cx->force, cw_g);
+                            bit_union(st->pool, &cx->support, &sup);
+                            bit_union(st->pool, &cx->direct_support, &dsup);
+                            if (cost < cx->cost) { cx->cost = cost; if (had_r) { cx->r = cr; cx->has_r = 1; cx->via = at->id; cx->rel = at->id; cx->claim_id = ca_cid; } }
+                            scan_update_bound(st, hw, &req_mask, need, multi_joint, anchor_best, &best_bound, cx, cost);
                         }
-                        double c_ct = lp_spectral_commute_cond(&st->spectral, &at->id, &rec->id);
-                        double prox = lp_cond_parallel(ang_keep, c_ct);
-                        double h_est = fw->lambda * lp_clamp01(1.0 - prox);
-                        int can_expand = (at->hops + 1 < (uint32_t)fw->hops) && (cost + fw->lambda <= best_bound);
-                        if (can_expand && !lp_frontier_reach(fr, &rec->id, &at->id, &at->id, cost, h_est, at->hops + 1)) continue;
-                        const Cell *ca = cell_find(fd, &at->id);
-                        Bits sup = ca ? ca->support : (Bits){ 0 };
-                        Bits dsup = ca ? ca->direct_support : (Bits){ 0 };
-                        double ca_force = ca ? ca->force : lp_clamp01(1.0 - fw->lambda);
-                        int had_r = ca ? ca->has_r : 0; lp_rating cr = ca ? ca->r : lp_rating_stock();
-                        lp_id ca_cid = ca ? ca->claim_id : (lp_id){{0}};
-                        Cell *cx = cell(fd, &rec->id); cx->routes[R_SCAN]++;
-                        double cw_g = lp_cond_series(ca_force, lp_clamp01(1.0 - fw->lambda));
-                        cx->force = lp_cond_parallel(cx->force, cw_g);
-                        bit_union(st->pool, &cx->support, &sup);
-                        bit_union(st->pool, &cx->direct_support, &dsup);
-                        if (cost < cx->cost) { cx->cost = cost; if (had_r) { cx->r = cr; cx->has_r = 1; cx->via = at->id; cx->rel = at->id; cx->claim_id = ca_cid; } }
-                        scan_update_bound(st, hw, &req_mask, need, multi_joint, anchor_best, &best_bound, cx, cost);
                     }
                 }
             }

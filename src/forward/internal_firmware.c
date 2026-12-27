@@ -2,6 +2,9 @@
  * personality cannot replace it or issue its instructions. */
 #include "internal_firmware.h"
 #include "program_evidence.h"
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -22,6 +25,64 @@ static const char *word(char **line){
     return p;
 }
 
+static int parse_env_int(const char *s, int lo, int *dst){
+    if (!s || !*s) return 0;
+    char *e=NULL; errno=0;
+    long v=strtol(s,&e,10);
+    if (errno || *e || v<lo || v>INT_MAX) return 0;
+    *dst=(int)v;
+    return 1;
+}
+
+static int parse_env_num(const char *s, double lo, double hi, double *dst){
+    if (!s || !*s) return 0;
+    char *e=NULL; errno=0;
+    double v=strtod(s,&e);
+    if (errno || *e || !isfinite(v) || v<lo || v>hi) return 0;
+    *dst=v;
+    return 1;
+}
+
+static const char *parse_envelope_line(const char *key, char **p, InternalCostEnvelope *env, unsigned *mask){
+    if (!strcmp(key,"planner")) {
+        const char *k; int any=0;
+        while ((k=word(p))!=NULL) {
+            const char *vs=word(p);
+            double val=0.0;
+            if (!vs) return "missing planner weight";
+            if (!strcmp(k,"relax")) { if (!parse_env_num(vs,0.0,1e9,&val)) return "invalid planner relax"; env->planner_w_relax=val; *mask|=1u<<14; }
+            else if (!strcmp(k,"intersect")) { if (!parse_env_num(vs,0.0,1e9,&val)) return "invalid planner intersect"; env->planner_w_intersect=val; *mask|=1u<<15; }
+            else if (!strcmp(k,"extend")) { if (!parse_env_num(vs,0.0,1e9,&val)) return "invalid planner extend"; env->planner_w_extend=val; *mask|=1u<<16; }
+            else if (!strcmp(k,"discriminate")) { if (!parse_env_num(vs,0.0,1e9,&val)) return "invalid planner discriminate"; env->planner_w_discriminate=val; *mask|=1u<<17; }
+            else if (!strcmp(k,"emit")) { if (!parse_env_num(vs,0.0,1.0,&val)) return "invalid planner emit"; env->planner_emit_floor=val; *mask|=1u<<18; }
+            else return "unknown planner envelope key";
+            any=1;
+        }
+        return any ? NULL : "empty planner envelope";
+    }
+    const char *vs=word(p);
+    if (!vs) return "missing envelope value";
+    if (word(p)) return "unexpected envelope operand";
+    if (!strcmp(key,"fan"))           { if (!parse_env_int(vs,1,&env->fan_pull))      return "invalid envelope fan";           *mask|=1u<<0; }
+    else if (!strcmp(key,"hops"))     { if (!parse_env_int(vs,0,&env->hops))          return "invalid envelope hops";          *mask|=1u<<1; }
+    else if (!strcmp(key,"emit"))     { if (!parse_env_int(vs,1,&env->emit))          return "invalid envelope emit";          *mask|=1u<<2; }
+    else if (!strcmp(key,"rounds"))   { if (!parse_env_int(vs,1,&env->rounds))        return "invalid envelope rounds";        *mask|=1u<<3; }
+    else if (!strcmp(key,"breadth"))  { if (!parse_env_int(vs,1,&env->breadth))       return "invalid envelope breadth";       *mask|=1u<<4; }
+    else if (!strcmp(key,"walks"))    { if (!parse_env_int(vs,0,&env->walks))         return "invalid envelope walks";         *mask|=1u<<5; }
+    else if (!strcmp(key,"steps"))    { if (!parse_env_int(vs,0,&env->steps))         return "invalid envelope steps";         *mask|=1u<<6; }
+    else if (!strcmp(key,"restart"))  { if (!parse_env_num(vs,0.0,1.0,&env->restart)) return "invalid envelope restart";       *mask|=1u<<7; }
+    else if (!strcmp(key,"window"))   { if (!parse_env_int(vs,1,&env->window))        return "invalid envelope window";        *mask|=1u<<8; }
+    else if (!strcmp(key,"ooda"))     { if (!parse_env_int(vs,0,&env->ooda_rounds))   return "invalid envelope ooda";          *mask|=1u<<9; }
+    else if (!strcmp(key,"hop_tax"))  { if (!parse_env_num(vs,0.0,1.0,&env->hop_tax)) return "invalid envelope hop_tax";       *mask|=1u<<10; }
+    else if (!strcmp(key,"deduce_pivot"))  { if (!parse_env_int(vs,1,&env->deduce_pivot))  return "invalid envelope deduce_pivot";  *mask|=1u<<11; }
+    else if (!strcmp(key,"deduce_anchor")) { if (!parse_env_int(vs,1,&env->deduce_anchor)) return "invalid envelope deduce_anchor"; *mask|=1u<<12; }
+    else if (!strcmp(key,"deduce_limit"))  { if (!parse_env_int(vs,1,&env->deduce_limit))  return "invalid envelope deduce_limit";  *mask|=1u<<13; }
+    else return "unknown envelope key";
+    return NULL;
+}
+
+#define LP_ENV_COMPLETE_MASK ((1u<<19)-1u)
+
 int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *err,size_t cap){
     *out=(InternalFirmware){0};
     if (!src || !n || n==SIZE_MAX || memchr(src,0,n)) {
@@ -29,7 +90,7 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
     }
     char *bytes=lp_alloc(n+1);
     memcpy(bytes,src,n); bytes[n]=0;
-    unsigned seen=0;
+    unsigned seen=0, env_mask=0;
     size_t line=0;
     int version=0;
     const char *why=NULL;
@@ -41,6 +102,12 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
         if (!op) continue;
         const char *arg=word(&p);
         if (!arg) { why="missing operand"; break; }
+        if (version && !strcmp(op,"envelope")) {
+            if (seen) { why="envelope declarations must precede instructions"; break; }
+            why=parse_envelope_line(arg,&p,&out->env,&env_mask);
+            if (why) break;
+            continue;
+        }
         if (version && !strcmp(op,spec[LP_OP_APPLY].name)) {
             const char *notation=word(&p);
             if (notation) {
@@ -83,6 +150,8 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
         if (k==LP_OP_WITNESS) out->step_end=out->count-1;
     }
     lp_free(bytes);
+    if (!why && env_mask && env_mask!=LP_ENV_COMPLETE_MASK) why="incomplete operational cost envelope";
+    if (!why && env_mask==LP_ENV_COMPLETE_MASK) out->has_envelope=1;
     if (!why && !out->split) why="missing ATTEND";
     if (!why && out->expand_end<out->split) out->expand_end=out->split;
     if (!why && !out->step_start) out->step_start=out->count;
@@ -93,13 +162,35 @@ int lp_internal_decode(const uint8_t *src,size_t n,InternalFirmware *out,char *e
     return 2;
 }
 
-int lp_internal_load(lp_text *text,InternalFirmware *out,char *err,size_t cap){
-    static const uint8_t src[]={
+static const uint8_t lp_shipped_internal_src[]={
 #include "internal_image.inc"
-    };
-    int rc=lp_internal_decode(src,sizeof src,out,err,cap);
-    if (!rc) out->image=lp_text_decompose(text,src,sizeof src,NULL,NULL).id;
+};
+
+int lp_internal_load(lp_text *text,InternalFirmware *out,char *err,size_t cap){
+    int rc=lp_internal_decode(lp_shipped_internal_src,sizeof lp_shipped_internal_src,out,err,cap);
+    if (!rc && !out->has_envelope) {
+        snprintf(err,cap,"internal firmware: missing operational cost envelope");
+        *out=(InternalFirmware){0};
+        return 2;
+    }
+    if (!rc) out->image=lp_text_decompose(text,lp_shipped_internal_src,sizeof lp_shipped_internal_src,NULL,NULL).id;
     return rc;
+}
+
+const InternalCostEnvelope *lp_internal_envelope(void){
+    static _Thread_local int ready = 0;
+    static _Thread_local InternalCostEnvelope cached;
+    if (!ready) {
+        InternalFirmware img;
+        char err[192]="";
+        if (lp_internal_decode(lp_shipped_internal_src,sizeof lp_shipped_internal_src,&img,err,sizeof err)!=0 || !img.has_envelope) {
+            fprintf(stderr,"laplace: invalid embedded internal firmware: %s\n",err[0]?err:"missing envelope");
+            abort();
+        }
+        cached=img.env;
+        ready=1;
+    }
+    return &cached;
 }
 
 static int enabled(const InternalFirmware *image,int pc,int pending,int reachable,FILE *r){

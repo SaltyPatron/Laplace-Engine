@@ -254,9 +254,10 @@ static int lexicalize_cili_concept(Evidence *e, lp_id concept_id, lp_id *out_wor
         if (better) { best = i; best_u = u; best_r = rv; best_len = tlen; }
     }
     if (best < 0) return 0;
+    double c = ok[best] ? lp_confidence(&rs[best], st->fw->k) : 0.0;
+    if (!(c > 0.0)) return 0;
     *out_word = wids[best];
-    double c = (ok[best] && rs[best].rating > LP_GLICKO_RATING) ? lp_confidence(&rs[best], st->fw->k) : 0.75;
-    *out_conf = c > 0.0 ? c : 0.75;
+    *out_conf = c;
     return 1;
 }
 

@@ -1,7 +1,23 @@
 # Engine instruction set, version 1. Operands are predicates on the turn.
 # All reads use the same authorized postings and signed standings.
-# Governs every stage of the forward pass (Sequence/Forward.md 20.1-20.12).
+# Governs every stage of the forward pass (Sequence/Forward.md 20.1-20.12)
+# and the internal operational work-unit envelope (zero magic cost constants in C).
 internal 1
+envelope fan 4096
+envelope hops 8
+envelope emit 32
+envelope rounds 2
+envelope breadth 64
+envelope walks 64
+envelope steps 4
+envelope restart 0.25
+envelope window 5
+envelope ooda 0
+envelope hop_tax 0.05
+envelope deduce_pivot 512
+envelope deduce_anchor 16
+envelope deduce_limit 256
+envelope planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
 RESOLVE always
 APPLY unresolved
 COUPLE always

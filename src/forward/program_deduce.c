@@ -8,6 +8,7 @@
  * so `laplace forget` cleanly rolls back every derived claim with zero residual rows. */
 #include "engine.h"
 #include "query.h"
+#include "internal_firmware.h"
 #include "program_internal.h"
 #include "laplace/json.h"
 #include <math.h>
@@ -140,10 +141,14 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
         fprintf(stderr, "laplace deduce: firmware resolution failed: %s\n", ferr);
         return 1;
     }
-    if (max_pivot_degree <= 0) max_pivot_degree = 512;
-    if (max_per_anchor <= 0) max_per_anchor = 16;
-    if (limit <= 0) limit = 256;
-    if (min_conf < 0.0) min_conf = 0.0;
+    const InternalCostEnvelope *env = lp_internal_envelope();
+    if (max_pivot_degree < 0 || max_per_anchor < 0 || limit < 0 || min_conf < 0.0) {
+        fprintf(stderr, "laplace deduce: negative work bound or min_conf rejected\n");
+        return 2;
+    }
+    if (max_pivot_degree == 0) max_pivot_degree = env->deduce_pivot;
+    if (max_per_anchor == 0) max_per_anchor = env->deduce_anchor;
+    if (limit == 0) limit = env->deduce_limit;
     if (!witness_name || !*witness_name) witness_name = "laplace.derived.closure";
     const char *derive_pred = fw.nprovenance_predicate > 0
         ? fw.provenance_predicate[fw.nprovenance_predicate - 1] : NULL;
@@ -234,8 +239,12 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
     const lp_id *anc_keys = lp_idmap_keys(anchor_set);
 
     /* 2. Hop-1: read positive attested 3-part outgoing taxonomic edges [A, R1, B]. */
-    int fan = fw.fan > 0 ? fw.fan : 1024;
-    if (fan > 2048) fan = 2048;
+    if (fw.fan <= 0) {
+        fprintf(stderr, "laplace deduce: firmware declares non-positive fan (%d)\n", fw.fan);
+        free(wst.owned_witness_scope); lp_idmap_free(anchor_set); lp_text_free(tc); reader_free(rd);
+        return 2;
+    }
+    int fan = fw.fan;
     int *hub1 = lp_zalloc(nanc * 2 * sizeof *hub1);
     int nh1 = 0;
     Hold *h1 = holds_capped_scoped(pg, anc_keys, (int)nanc, fan, 1, 1, wscope, nwscope, wscoped, hub1, &nh1);
@@ -730,7 +739,8 @@ int cmd_deduce(int argc, char **argv){
     const char *conninfo = laplace_db();
     const char *fw_path = NULL;
     const char *witness = "laplace.derived.closure";
-    int limit = 256, max_pivot_degree = 512, max_per_anchor = 16;
+    const InternalCostEnvelope *env = lp_internal_envelope();
+    int limit = env->deduce_limit, max_pivot_degree = env->deduce_pivot, max_per_anchor = env->deduce_anchor;
     double min_conf = 0.01;
     int dry = 0, cross_only = 0, as_json = 0;
     int a = opts(argc, argv, (const Opt[]){

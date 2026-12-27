@@ -2,6 +2,9 @@
 # Metamath, OpenMath, and Wikidata Mathematics using shared LpTrajField 4D curves + Glicko-2 witness standing.
 k 3
 lambda 0.02
+domain_penalty 0.75
+witness_decay 0.02
+confidence_floor 0.002
 hops 12
 top always
 order standing

@@ -712,9 +712,13 @@ int cmd_turn(int argc, char **argv){
         const lp_work_counters *w = &res.work;
         /* Keep the reproducible file receipt independent of elapsed time. */
         printf("{\"event\":\"work\",\"wall_us\":%llu,\"db_probes\":%llu,\"rows_scanned\":%llu,"
+               "\"pg_gin_scans\":%llu,\"pg_postings\":%llu,\"pg_heap_visited\":%llu,\"pg_lossy_pages\":%llu,"
                "\"bytes_alloc\":%llu,\"hops\":%u,\"tokens_out\":%u,\"truncated\":%s,\"exhausted_reason\":%d}\n",
                (unsigned long long)w->wall_us, (unsigned long long)w->db_probes,
-               (unsigned long long)w->rows_scanned, (unsigned long long)w->bytes_alloc,
+               (unsigned long long)w->rows_scanned,
+               (unsigned long long)res.pg_gin_scans, (unsigned long long)res.pg_postings_nominated,
+               (unsigned long long)res.pg_heap_visited, (unsigned long long)res.pg_lossy_pages,
+               (unsigned long long)w->bytes_alloc,
                w->hops, w->tokens_out, w->truncated ? "true" : "false", w->exhausted_reason);
         if (fflush(stdout) || ferror(stdout)) rc = 1;
     } else if (code_file || verify_cmd) {

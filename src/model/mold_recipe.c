@@ -365,7 +365,7 @@ double lp_mold_firmware_strand_weight(const Firmware *fw, int has_fw, const lp_i
     if (n >= 3) {
         for (int i = 0; i < fw->nlateral_relation; i++) {
             if (lp_id_eq(&tuple[1], &fw->id.lateral[i])) {
-                w = lp_cond_series(w, fw->lambda > 0.0 ? fw->lambda : 0.05);
+                w = lp_cond_series(w, fw->lambda);
                 break;
             }
         }

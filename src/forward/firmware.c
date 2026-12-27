@@ -4,6 +4,7 @@
  *
  *   $LAPLACE_FIRMWARE, or --firmware FILE on a command: the firmware a pull runs under */
 #include "query.h"
+#include "internal_firmware.h"
 #include "laplace/os.h"
 #include "laplace/highway.h"
 #include <stdarg.h>
@@ -202,7 +203,32 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             (dst)=(int)nv; \
         } while (0)
         if (!strcmp(tok, "k")) NUM(fw.k);
-        else if (!strcmp(tok, "lambda")) NUM(fw.lambda);
+        else if (!strcmp(tok, "lambda") || !strcmp(tok, "hop_tax")) {
+            NUM(fw.lambda);
+            if (fw.lambda < 0 || fw.lambda > 1)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: %s must be in [0, 1]\n", file_path, line, tok);
+            else {
+                if (!fw.has_domain_penalty) fw.domain_penalty = fw.lambda;
+                if (!fw.has_witness_decay) fw.witness_decay = fw.lambda;
+            }
+        }
+        else if (!strcmp(tok, "domain_penalty")) {
+            NUM(fw.domain_penalty);
+            if (fw.domain_penalty < 0 || fw.domain_penalty > 1)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: domain_penalty must be in [0, 1]\n", file_path, line);
+            else fw.has_domain_penalty = 1;
+        }
+        else if (!strcmp(tok, "witness_decay")) {
+            NUM(fw.witness_decay);
+            if (fw.witness_decay < 0)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: witness_decay must be >= 0\n", file_path, line);
+            else fw.has_witness_decay = 1;
+        }
+        else if (!strcmp(tok, "confidence_floor")) {
+            NUM(fw.confidence_floor);
+            if (fw.confidence_floor < 0 || fw.confidence_floor > 1)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: confidence_floor must be in [0, 1]\n", file_path, line);
+        }
         else if (!strcmp(tok, "fan")) COUNT(fw.fan,1);
         else if (!strcmp(tok, "hops")) COUNT(fw.hops,0);
         else if (!strcmp(tok, "fact")) NUM(fw.fact);
@@ -304,17 +330,22 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         else if (!strcmp(tok, "specialize")) rc = names_chk(fw.specialize_relation, &fw.nspecialize_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "generalize")) rc = names_chk(fw.generalize_relation, &fw.ngeneralize_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "attribute_predicate")) rc = names_chk(fw.attribute_predicate, &fw.nattribute_predicate, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "rivalry_prominence")) rc = names_chk(fw.rivalry_prominence, &fw.nrivalry_prominence, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "rivalry_exclusive")) rc = names_chk(fw.rivalry_exclusive, &fw.nrivalry_exclusive, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "taxonomic_equiv")) rc = names_chk(fw.taxonomic_equiv, &fw.ntaxonomic_equiv, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "taxonomic_isa")) rc = names_chk(fw.taxonomic_isa, &fw.ntaxonomic_isa, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok, "taxonomic_sub")) rc = names_chk(fw.taxonomic_sub, &fw.ntaxonomic_sub, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "negate")) rc = names_chk(fw.negate, &fw.nnegate, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "negate_relation")) rc = names_chk(fw.negate_relation, &fw.nnegate_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "scope_stop")) rc = names_chk(fw.scope_stop, &fw.nscope_stop, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "weigh")) {
-            double w; NUM(w); char *nm; int any = 0;
+            double w; NUM(w);
             if (w < 0 || w > 1) { rc = fw_fail(err, err_cap, 2, "%s:%d: a weight is between 0 and 1\n", file_path, line); goto done; }
-            while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
-                if (fw.nweigh >= FW_WEIGHS) { rc = fw_fail(err, err_cap, 2, "%s:%d: more weights than a firmware holds (%d)\n", file_path, line, FW_WEIGHS); goto done; }
-                FIELD(fw.weigh_name[fw.nweigh],nm); fw.weigh[fw.nweigh++] = w; any = 1;
+            int before = fw.nweigh;
+            rc = names_chk(fw.weigh_name, &fw.nweigh, FW_WEIGHS, file_path, line, err, err_cap);
+            if (!rc) {
+                for (int wi = before; wi < fw.nweigh; wi++) fw.weigh[wi] = w;
             }
-            if (!any) rc = fw_fail(err, err_cap, 2, "%s:%d: weigh N KIND...\n", file_path, line);
         } else if (!strcmp(tok, "role")) {
             v = strtok(NULL, " \t\r\n");
             if (v && !strcmp(v, "by")) {
@@ -602,20 +633,26 @@ done:
 static int firmware_parse(const char *path, int op, Firmware *out, char *err, size_t err_cap){
     Firmware *fw_heap = calloc(1, sizeof *fw_heap);
     if (!fw_heap) return fw_fail(err, err_cap, 1, "out of memory loading firmware\n");
-    fw_heap->k = 2.0; fw_heap->lambda = 0.05;
+    const InternalCostEnvelope *env = lp_internal_envelope();
+    fw_heap->k = 2.0;
+    fw_heap->lambda = env->hop_tax;
+    fw_heap->domain_penalty = env->hop_tax;
+    fw_heap->witness_decay = env->hop_tax;
+    fw_heap->confidence_floor = 0.0;
     /* Hop and translation rank complete sets. Only an explicit positive fan
-     * projects a page. Pull and follows use a separate observation protocol. */
-    fw_heap->fan = (op == FW_PULL || op == FW_FOLLOWS) ? 4096 : 0;
-    fw_heap->hops = 8; fw_heap->emit = 32;
+     * projects a page. Pull and follows seed operational bounds from internal.firmware. */
+    fw_heap->fan = (op == FW_PULL || op == FW_FOLLOWS) ? env->fan_pull : 0;
+    fw_heap->hops = env->hops; fw_heap->emit = env->emit;
     fw_heap->top_within = 0; fw_heap->fact = 2.0; fw_heap->order_witness = 1; fw_heap->shape = FW_FRECHET;
-    fw_heap->walks = 64; fw_heap->steps = 4; fw_heap->walk_fan = 0; fw_heap->nearest = -1; fw_heap->rounds = 2; fw_heap->breadth = 64;
-    fw_heap->restart = 0.25; fw_heap->sure = 2.0; fw_heap->lift = 2.0; fw_heap->tie = FW_TIE_FIRST;
-    fw_heap->ooda_rounds = 0; fw_heap->salience_floor = 0.0; fw_heap->multi_tier = 1; fw_heap->combine_clauses = 1;
-    fw_heap->window = 5;
+    fw_heap->walks = env->walks; fw_heap->steps = env->steps; fw_heap->walk_fan = 0; fw_heap->nearest = -1;
+    fw_heap->rounds = env->rounds; fw_heap->breadth = env->breadth;
+    fw_heap->restart = env->restart; fw_heap->sure = 2.0; fw_heap->lift = 2.0; fw_heap->tie = FW_TIE_FIRST;
+    fw_heap->ooda_rounds = env->ooda_rounds; fw_heap->salience_floor = 0.0; fw_heap->multi_tier = 1; fw_heap->combine_clauses = 1;
+    fw_heap->window = env->window;
     fw_heap->novelty_anchor = 0.25; fw_heap->novelty_floor = 1e-4;
-    fw_heap->planner_w_relax = 1.0; fw_heap->planner_w_intersect = 1.15;
-    fw_heap->planner_w_extend = 0.95; fw_heap->planner_w_discriminate = 1.0;
-    fw_heap->planner_emit_floor = 0.18;
+    fw_heap->planner_w_relax = env->planner_w_relax; fw_heap->planner_w_intersect = env->planner_w_intersect;
+    fw_heap->planner_w_extend = env->planner_w_extend; fw_heap->planner_w_discriminate = env->planner_w_discriminate;
+    fw_heap->planner_emit_floor = env->planner_emit_floor;
     snprintf(fw_heap->ask_ambiguous, sizeof fw_heap->ask_ambiguous,
              "Multiple interpretations match the prompt; please specify the intended sense.");
     snprintf(fw_heap->ask_tie, sizeof fw_heap->ask_tie,
@@ -669,5 +706,14 @@ int firmware_load_checked(const char *path, int op, Firmware *out, char *err, si
     rc = firmware_ids_checked(out, err, err_cap);
     if (rc) return rc;
     return 0;
+}
+
+int firmware_take_count(const Firmware *fw, int what, int fallback){
+    if (!fw) return fallback;
+    int found = -1;
+    for (int i = 0; i < fw->ntake; i++) {
+        if (fw->take[i].what == what) found = fw->take[i].n;
+    }
+    return found >= 0 ? found : fallback;
 }
 

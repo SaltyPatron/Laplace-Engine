@@ -16,13 +16,15 @@ extern const char *const lp_election_key[FW_E_KEYS];
 #define FW_NAMES 128
 #define FW_PROP_NAMES 256
 #define FW_TAKES 16
-#define FW_WEIGHS 128
+#define FW_WEIGHS 256
 enum { FB_PREDICATE, FB_LEMMA, FB_SENSE, FB_SLOT, FB_ALIAS, FB_PRON_TYPE, FB_INTERROGATIVE,
        FB_AUX, FB_PASSIVE_AUX, FB_DET, FB_VOICE, FB_PASSIVE, FB_AGENT, FB_CASE, FB_ARG_PREFIX, FB_NULL_ARGUMENT,
        FB_OCCURRENCE, FB_SURFACE, FB_COUNT };
 typedef struct {
     char path[4200];
-    double k, lambda;                                 /* how far below its rating a standing must hold; the tax on a hop */
+    double k, lambda;                                 /* how far below its rating a standing must hold; operational hop tax */
+    double domain_penalty, witness_decay, confidence_floor; /* user relevance: cross-domain sense mismatch penalty, witness-order decay, min standing confidence */
+    int has_domain_penalty, has_witness_decay;
     int fan, hops;
     int emit;                                         /* how many constituents a turn may emit (the emission budget STEER is given) */
     double enough;                                    /* a turn is complete when no more than this of what its obligations owed is still owed (0: all of it answered) */
@@ -55,6 +57,11 @@ typedef struct {
     char specialize_relation[FW_NAMES][96]; int nspecialize_relation;
     char generalize_relation[FW_NAMES][96]; int ngeneralize_relation;
     char attribute_predicate[FW_NAMES][96]; int nattribute_predicate;
+    char rivalry_prominence[FW_NAMES][96]; int nrivalry_prominence;
+    char rivalry_exclusive[FW_NAMES][96]; int nrivalry_exclusive;
+    char taxonomic_equiv[FW_NAMES][96]; int ntaxonomic_equiv;
+    char taxonomic_isa[FW_NAMES][96]; int ntaxonomic_isa;
+    char taxonomic_sub[FW_NAMES][96]; int ntaxonomic_sub;
     char negate[FW_NAMES][96], negate_relation[FW_NAMES][96], scope_stop[FW_NAMES][96]; int nnegate, nnegate_relation, nscope_stop;
     char only_predicate[FW_NAMES][96]; int nonly_predicate;
     char frame[FB_COUNT][96]; int nframe;
@@ -117,7 +124,7 @@ typedef struct {
     char label_predicate[FW_CHAIN][96]; int nlabel_predicate;
     char response_predicate[FW_CHAIN][96]; int nresponse_predicate;
     struct { const lp_list *subjects, *axis; size_t position; int binary, any_subject; lp_id predicate; } slot[FW_PROP_NAMES/2];
-    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id self_entity, perspective_addressee, perspective_speaker; lp_id provenance_pred[FW_CHAIN]; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], attribute[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN], label_rel[FW_CHAIN], response_rel[FW_CHAIN]; } id;
+    struct { int ready; lp_id image_id; lp_mask256 require_mask_bits, forbid_mask_bits; lp_id self_entity, perspective_addressee, perspective_speaker; lp_id provenance_pred[FW_CHAIN]; lp_id activity[FW_CHAIN]; lp_id frame[FB_COUNT]; lp_id prevalence; lp_id only[FW_NAMES], refuse[FW_NAMES], refuse_witness[FW_NAMES], lateral[FW_NAMES], specialize[FW_NAMES], generalize[FW_NAMES], attribute[FW_NAMES], rivalry_prominence[FW_NAMES], rivalry_exclusive[FW_NAMES], taxonomic_equiv[FW_NAMES], taxonomic_isa[FW_NAMES], taxonomic_sub[FW_NAMES], negate[FW_NAMES], negate_relation[FW_NAMES], scope_stop[FW_NAMES], weigh[FW_WEIGHS], role_by, role[FW_WEIGHS], chain[FW_ALTS][FW_CHAIN], up[FW_CHAIN], language[2], gloss_rel[FW_CHAIN * 2], sense_rel[FW_CHAIN], label_rel[FW_CHAIN], response_rel[FW_CHAIN]; } id;
 } Firmware;                                           /* id: every name above as the entity it is, computed once a pass (firmware_ids) */
 /* ---- the lookups the forward pass is made of (pull.c) */
 typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t matches; double conf; int position; } Claim;   /* a claim is a tuple: a pair, three parts, or a longer path */
@@ -126,6 +133,7 @@ const char *firmware_path(void);                     /* LAPLACE_FIRMWARE, or fir
 Firmware firmware_for(const char *path, int op);
 int firmware_routes(const Firmware *fw, const char *path);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
+int firmware_take_count(const Firmware *fw, int what, int fallback);
 const Firmware *firmware_ids(Firmware *);            /* the firmware's names as entities: computed the first time they are asked, once a pass */
 int firmware_relation_id(lp_text *,const char *,const char *,lp_id *,char *,size_t);
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap);
@@ -151,6 +159,8 @@ int    claim_by_position(const void *, const void *);
 int    claim_by_conf(const void *, const void *);
 int    refused(PGconn *, lp_text *, const Firmware *, Claim *, int n);
 void   weights_named(lp_text *, const Firmware *, lp_id *ids);                           /* the kinds a firmware weighs, as entities */
+double firmware_relation_weight(const Firmware *fw, const lp_id *rel);
+double firmware_claim_weight(const Firmware *fw, const lp_highway *hw, const lp_id *subj, const lp_id *rel, const lp_id *obj);
 double strand_weight(const Firmware *, const lp_id *ids, const lp_id *part, int np);     /* how hard a claim of these parts is allowed to pull */
 void   weighed(lp_text *, const Firmware *, Claim *, int n);
 void   roles_of(PGconn *, Firmware *, const lp_id *seq, const uint8_t *word, int n, double *out, lp_id *reading, int *votes, int *seen, uint64_t *trips);   /* how hard each word pulls by what the observations of its run say it is where it stands; -1: nothing does */
@@ -253,6 +263,10 @@ typedef struct LpForwardResult {
     Ids              operation_claims;
     int              n_emitted;
     lp_work_counters work;
+    uint64_t         pg_gin_scans;
+    uint64_t         pg_postings_nominated;
+    uint64_t         pg_heap_visited;
+    uint64_t         pg_lossy_pages;
     double           top_salience;
     lp_id            top_salience_id;
     double           mean_confidence;

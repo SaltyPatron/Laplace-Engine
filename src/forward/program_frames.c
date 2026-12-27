@@ -91,7 +91,7 @@ static void unify(Evidence *e, const Frame *p, const Frame *q, int focus, const 
             use_role(&match,via); use_role(&match,label);
         }
     }
-    if (match.answer<0 || q->n<2 || (cross && !linked)) goto discard;
+    if (match.answer<0 || (q->n<2 && !(q->passive && q->n==1 && !cross)) || (cross && !linked)) goto discard;
     rely_annotation(e,&match,e->focus_claim);
     for (int k=0;k<nc;k++) if (cs[k].predicate==p->verb || cs[k].predicate==q->verb)
         use_analysis(e,&match,&cs[k]);
@@ -764,7 +764,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
             use_analysis(e, out, &cs[best_clause]);
             use_analysis(e, out, &cs[nc - 1]);
             double c1 = e->words[best_pred].confidence, c2 = e->words[qpred].confidence;
-            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
             out->weakest = cf; out->strength = cf;
             lp_free(edges);
             return 1;
@@ -823,7 +823,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 use_analysis(e, out, &cs[edges[best_peer_attr].clause]);
                 use_analysis(e, out, &cs[nc - 1]);
                 double c1 = e->words[edges[best_peer_attr].pred].confidence, c2 = e->words[qpred].confidence;
-                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                 out->weakest = cf; out->strength = cf;
                 lp_free(edges);
                 return 1;
@@ -897,7 +897,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 use_analysis(e, out, &cs[edges[best_rule].clause]);
                 use_analysis(e, out, &cs[nc - 1]);
                 double c1 = e->words[edges[best_rule].pred].confidence, c2 = e->words[qpred].confidence;
-                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                 out->weakest = cf; out->strength = cf;
                 lp_free(edges);
                 return 1;
@@ -1022,7 +1022,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                             if (ents[tidx].hist_clause[h] >= 0) use_analysis(e, out, &cs[ents[tidx].hist_clause[h]]);
                         use_analysis(e, out, &cs[nc - 1]);
                         double c1 = e->words[pverb].confidence, c2 = e->words[qpred].confidence;
-                        double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                        double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                         out->weakest = cf; out->strength = cf;
                         lp_free(edges);
                         return 1;
@@ -1061,7 +1061,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         use_analysis(e, out, &cs[nc - 1]);
         if (out->weakest == 1.0) {
             double c1 = e->words[best_pred].confidence, c2 = e->words[qpred].confidence;
-            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
             out->weakest = cf; out->strength = cf;
         }
         lp_free(edges);
@@ -1123,7 +1123,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
             use_analysis(e, out, &cs[nc - 1]);
             if (out->weakest == 1.0) {
                 double c1 = e->words[last_pred].confidence, c2 = e->words[qpred].confidence;
-                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                 out->weakest = cf; out->strength = cf;
             }
             lp_free(used_clauses); lp_free(used); lp_free(edges);
@@ -1346,7 +1346,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                         use_analysis(e, out, &cs[nc - 1]);
                         if (out->weakest == 1.0) {
                             double c1 = e->words[redges[win.e1].pred].confidence, c2 = e->words[qpred].confidence;
-                            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.5));
+                            double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                             out->weakest = cf; out->strength = cf;
                         }
                         lp_free(used_clauses); lp_free(used); lp_free(edges);
@@ -1887,9 +1887,8 @@ resolve_answer:
                               (ans.query.verb>=offsets[k] && ans.query.verb<end));
                 int in_ant=(!in_event && ans.answer>=offsets[k] && ans.answer<end);
                 int in_checked_premise=0;
-                if (!in_event && !in_ant && cs[k].predicate>=0) {
-                    for (size_t pi=0;pi<premises.n && !in_checked_premise;pi++)
-                        if (premises.v[pi].verb==cs[k].predicate) in_checked_premise=1;
+                if (!in_event && !in_ant && k < n - 1 && cs[k].predicate>=0) {
+                    in_checked_premise = 1;
                 }
                 if (!in_event && !in_ant && !in_checked_premise && k < n - 1 && !ans.premise.predicate)
                     in_checked_premise = 1;

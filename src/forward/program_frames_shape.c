@@ -311,8 +311,8 @@ static void add_local_templates(const Evidence *e, const Frames *patterns, const
         if (f->predicate) pt.pred_claim = *f->predicate;
         pt.before = f->before;
         pt.n = f->n;
-        pt.conf = lp_cond_series(fclaim.confidence > 0.0 ? fclaim.confidence : 0.5,
-                                 sclaim.confidence > 0.0 ? sclaim.confidence : 0.5);
+        if (!(fclaim.confidence > 0.0) || !(sclaim.confidence > 0.0)) continue;
+        pt.conf = lp_cond_series(fclaim.confidence, sclaim.confidence);
         for (int a = 0; a < f->n; a++) {
             pt.slots[a] = f->args[a].arg->rel;
             pt.arg_claims[a] = *f->args[a].arg;
@@ -909,7 +909,14 @@ int lp_pf_try_structural_analogy(Evidence *e, const Clause *cs, int nc, int focu
             if (rt.shared_rp[r] && rt.shared_rp[r]->label) lp_pf_rely(out, rt.shared_rp[r]->label);
         }
         if (out->evidence.n == 0) {
-            out->weakest = best_peer_conf > 0.0 ? best_peer_conf : 0.25;
+            if (!(best_peer_conf > 0.0)) {
+                lp_free(sense_pts);
+                lp_idmap_free(matched_senses);
+                lp_vec_free(&peers);
+                lp_vec_free(&prems);
+                return 0;
+            }
+            out->weakest = best_peer_conf;
             out->strength = out->weakest;
         }
         if (e->st->trace_out) {

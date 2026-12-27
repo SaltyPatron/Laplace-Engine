@@ -241,7 +241,7 @@ static int find_epistemic_occ(State *st, const Field *fd, int *ep_occ_out, lp_id
 static FrameProjection make_epistemic_answer(State *st, const char *text, double conf,
                                              const lp_id *claims, size_t nclaims){
     FrameProjection out = { .ordinal = -1 };
-    if (!text || !*text) return out;
+    if (!text || !*text || !(conf > 0.0)) return out;
     size_t len = strlen(text);
     lp_id tid;
     if (!lp_text_id(st->c, text, len, &tid)) return out;
@@ -251,7 +251,7 @@ static FrameProjection make_epistemic_answer(State *st, const char *text, double
     out.attested_surface = 1;
     out.prior_answer = copy;
     out.prior_length = len;
-    out.proposal = (Prop){ .id = tid, .kind = P_COMPUTED, .occ = -1, .agree = 1, .conf = conf > 0.0 ? conf : 0.5 };
+    out.proposal = (Prop){ .id = tid, .kind = P_COMPUTED, .occ = -1, .agree = 1, .conf = conf };
     bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
     for (size_t i = 0; i < nclaims; i++) lp_push(&out.operation_claims, claims[i]);
     return out;

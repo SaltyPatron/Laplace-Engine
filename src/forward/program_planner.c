@@ -184,12 +184,16 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
             bit_intersect(st->pool, &rsup, &x->evidence_support);
             bit_intersect(st->pool, &rsup, &anc);
             if (bit_any(&rsup) && !lp_program_is_lexical_tuple_id(st, hw, &x->id)) {
-                double jm = anchor_mask_mass(st, &rsup, &anc);
-                if (jm > best_joint_mass) best_joint_mass = jm;
-                double cell_trust = lp_confidence(&x->r, fw->k);
+                double conf_floor = lp_clamp01(fw->confidence_floor);
+                double cell_trust = multi_joint ? x->evidence_conf : lp_confidence(&x->r, fw->k);
                 if (x->evidence_conf > cell_trust) cell_trust = x->evidence_conf;
+                double trust_scale = (conf_floor > 0.0 && cell_trust < conf_floor)
+                    ? lp_clamp01(cell_trust / conf_floor) : 1.0;
+                double jm = anchor_mask_mass(st, &rsup, &anc) * trust_scale;
+                if (jm > best_joint_mass) best_joint_mass = jm;
                 if (cell_trust > best_any_trust) best_any_trust = cell_trust;
-                int eligible_cov = !multi_joint || bit_count_and(&rsup, &anc) >= d.n_anchors;
+                int eligible_cov = (!multi_joint || bit_count_and(&rsup, &anc) >= d.n_anchors) &&
+                                   (conf_floor <= 0.0 || cell_trust >= conf_floor);
                 if (eligible_cov) {
                     bit_union(st->pool, &cov_real, &rsup);
                     if (cell_trust > best_real_conf) best_real_conf = cell_trust;
@@ -315,14 +319,13 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
      * concept origins and cover missing anchors before discriminating incomplete sets. */
     d.entropy = lp_clamp01(d.entropy * (1.0 - d.uncovered) * (1.0 - d.dead_end));
 
-    /* 5. Insufficient mass / trust: calibrated against Glicko-2 stock lower confidence
-     *    of returned grounded evidence (orthogonal to multi-anchor disconnectedness). */
-    double k_scale = fw->k > 1.0 ? (2.0 / fw->k) : 1.0;
-    double conf_floor = lp_clamp01((fw->lambda > 0.0 ? 2.0 * fw->lambda : 0.10) * k_scale);
-    if (conf_floor < 0.02) conf_floor = 0.02;
+    /* 5. Insufficient mass / trust: calibrated against user-firmware confidence_floor
+     *    (orthogonal to multi-anchor disconnectedness and hop tax). */
+    double conf_floor = lp_clamp01(fw->confidence_floor);
     double trust_mass = best_real_conf > best_any_trust ? best_real_conf : best_any_trust;
     if (cov_mass <= 0.0 && real_mass <= 0.0) d.low_mass = 1.0;
-    else d.low_mass = lp_clamp01(1.0 - trust_mass / conf_floor);
+    else if (conf_floor > 0.0) d.low_mass = lp_clamp01(1.0 - trust_mass / conf_floor);
+    else d.low_mass = trust_mass > 0.0 ? 0.0 : 1.0;
 
     return d;
 }
@@ -551,6 +554,13 @@ static void emit_planner_receipt(const PlanState *ps, int step, int reentry, con
 static void run_middleware_loop(MiddlewareRun *run, int max_steps, int reentry){
     PlanState *ps = run->ps;
     State *st = ps->st;
+    uint8_t stalled_op[PLAN_OP_COUNT] = {0};
+    int prev_op = -1;
+    int prev_fd_n = -1;
+    int prev_flags = -1;
+    Bits prev_slice = {0};
+    PlannerDeficits prev_d = {0};
+
     for (int step = 0; step < max_steps && !envelope_hit(st); step++) {
         if (run->dirty_orient) {
             lp_stage_orient(ps);
@@ -558,9 +568,23 @@ static void run_middleware_loop(MiddlewareRun *run, int max_steps, int reentry){
             run->dirty_orient = 0;
         }
         PlannerDeficits d = measure_deficits(ps, ps->spec_done || ps->disc_done, ps->layer_round_next > 1);
+        int cur_flags = (ps->walk_done ? 1 : 0) | (ps->ctx_done ? 2 : 0) |
+                        (ps->spec_done ? 4 : 0) | (ps->scan_done ? 8 : 0) |
+                        (ps->relax_done ? 16 : 0) | (ps->disc_done ? 32 : 0);
+        if (prev_op > PLAN_OP_EMIT && prev_op < PLAN_OP_COUNT &&
+            ps->fd->n == prev_fd_n && cur_flags == prev_flags &&
+            bit_equal(&prev_slice, &d.anchor_occ) &&
+            fabs(d.uncovered - prev_d.uncovered) <= 1e-9 &&
+            fabs(d.disconnected - prev_d.disconnected) <= 1e-9 &&
+            fabs(d.entropy - prev_d.entropy) <= 1e-9 &&
+            fabs(d.dead_end - prev_d.dead_end) <= 1e-9 &&
+            fabs(d.low_mass - prev_d.low_mass) <= 1e-9) {
+            stalled_op[prev_op] = 1;
+        }
         double scores[PLAN_OP_COUNT];
         for (int op = 0; op < PLAN_OP_COUNT; op++) {
-            scores[op] = MIDDLEWARE[op].can_run(ps, &d) ? MIDDLEWARE[op].score(ps, &d) : 0.0;
+            scores[op] = (!stalled_op[op] && MIDDLEWARE[op].can_run(ps, &d))
+                ? MIDDLEWARE[op].score(ps, &d) : 0.0;
         }
         int chosen = PLAN_OP_EMIT;
         for (int op = 1; op < PLAN_OP_COUNT; op++) {
@@ -572,6 +596,11 @@ static void run_middleware_loop(MiddlewareRun *run, int max_steps, int reentry){
         };
         emit_planner_receipt(ps, step, reentry, &d, scores, &slice);
         if (chosen == PLAN_OP_EMIT) break;
+        prev_op = chosen;
+        prev_fd_n = ps->fd->n;
+        prev_flags = cur_flags;
+        prev_slice = d.anchor_occ;
+        prev_d = d;
         MIDDLEWARE[chosen].invoke(run, &d, &slice);
     }
     if (run->dirty_orient && !envelope_hit(st)) {

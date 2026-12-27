@@ -177,6 +177,8 @@ LP_SQL(STAGE_PUBLISH_ATTESTATIONS, 3,
 LP_SQL(STAGE_PUBLISH_ATTESTATIONS_RANGE, 7,
     "SELECT admitted, consensus_rows, staged_rows"
     " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[], $4::integer, $5::@extschema@.blake3, $6::@extschema@.blake3, $7::@extschema@.blake3)")
+LP_SQL(ATTEST_RIVALRY_STAGE, 1,
+    "SELECT @extschema@.laplace_attest_rivalry_stage($1::text::regclass)")
 LP_SQL(MERGE_STAGE, 3,
     "SELECT * FROM @extschema@.laplace_merge_stage($1::text::regclass, $2::text::regclass, $3::boolean)")
 LP_SQL(MERGE_STAGE_DEFAULT, 2,
@@ -801,3 +803,7 @@ LP_SQL(BELOW, 2,
     "SELECT parent, ordinal, child, run_length, flags, depth FROM @extschema@.laplace_below($1::@extschema@.blake3[], $2::integer)")
 LP_SQL(STORED_PATH_MASKS, 1,
     "SELECT ordinal, tier, mask FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
+LP_SQL(HAS_SCAN_COUNTERS, 0,
+    "SELECT pg_catalog.to_regprocedure('@extschema@.laplace_scan_counters(boolean)') IS NOT NULL")
+LP_SQL(SCAN_COUNTERS, 0,
+    "SELECT gin_scans, postings_nominated, heap_visited, exact_pages, lossy_pages FROM @extschema@.laplace_scan_counters(false)")

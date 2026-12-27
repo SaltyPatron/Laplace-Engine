@@ -448,6 +448,69 @@ int test_live_ooda(void){
                 printf("[PASS] Bounded deductive closure verified (dry=%d, pub=%d, trust=%.2f, claims=%d, forget=0)\n",
                        dry_n, pub_n, pub_trust, pub_n * 3);
             }
+
+            /* Live 2-model Round-Table consensus + Fisher attribution (SUM=10000) + exact forget rollback:
+             * Two independent witnesses publish onto the same content-addressed claims; verify Glicko-2
+             * consensus strengthens and tightens RD without a judge model, Fisher shares sum to 10000 bp,
+             * forgetting witness B restores witness A's exact solo standing, and final cleanup leaves 0 rows. */
+            {
+                static const char *const RT_CLEAN[2] = { "test-rt-model-a", "test-rt-model-b" };
+                test_cleanup_witnesses(pg, RT_CLEAN, 2);
+
+                const char *rseeds[1] = { "cheetah" };
+                lp_id trunk_a = {{0}}, trunk_b = {{0}};
+                int na = 0, nb = 0;
+                assert(lp_program_deduce(pg, &pfw, "test-rt-model-a", rseeds, 1,
+                                         512, 8, 2, 0.01, 0, 0, 0, NULL, &trunk_a, &na) == 0);
+                assert(na >= 1 && !lp_id_eq(&trunk_a, &(lp_id){{0}}));
+
+                int ntp = 0;
+                Hold *tp = paths_of(pg, &trunk_a, 1, &ntp);
+                assert(ntp >= 1);
+                lp_path tpath = lp_path_of(tp[0].path, (size_t)tp[0].path_len);
+                assert(tpath.n >= 2);
+                lp_id shared_claim = lp_path_id(tpath, 1);
+                holds_free(tp, ntp);
+
+                lp_rating r_solo = {0}; int64_t m_solo = 0; uint8_t h_solo = 0;
+                standings_of_ids(pg, &shared_claim, 1, &trunk_a, 1, 1, &r_solo, &m_solo, &h_solo);
+                assert(h_solo && m_solo >= 1 && r_solo.rating > LP_GLICKO_RATING);
+
+                assert(lp_program_deduce(pg, &pfw, "test-rt-model-b", rseeds, 1,
+                                         512, 8, 2, 0.01, 0, 0, 0, NULL, &trunk_b, &nb) == 0);
+                assert(nb >= 1 && !lp_id_eq(&trunk_b, &(lp_id){{0}}) && !lp_id_eq(&trunk_a, &trunk_b));
+
+                lp_id both_w[2] = { trunk_a, trunk_b };
+                lp_rating r_both = {0}; int64_t m_both = 0; uint8_t h_both = 0;
+                standings_of_ids(pg, &shared_claim, 1, both_w, 2, 1, &r_both, &m_both, &h_both);
+                assert(h_both && m_both >= m_solo + 1);
+                assert(r_both.rating > r_solo.rating && r_both.deviation < r_solo.deviation);
+
+                double masses[2] = { 1.0, 1.0 };
+                int32_t shares_bp[2] = { 0, 0 };
+                assert(lp_fisher_shares_bp(masses, both_w, 2, shares_bp));
+                assert(shares_bp[0] > 0 && shares_bp[1] > 0 && (shares_bp[0] + shares_bp[1]) == 10000);
+
+                /* Forget witness B only: standing over both_w must roll back exactly to witness A's solo standing. */
+                static const char *const RT_B[1] = { "test-rt-model-b" };
+                test_cleanup_witnesses(pg, RT_B, 1);
+                lp_rating r_after_b = {0}; int64_t m_after_b = 0; uint8_t h_after_b = 0;
+                standings_of_ids(pg, &shared_claim, 1, both_w, 2, 1, &r_after_b, &m_after_b, &h_after_b);
+                assert(h_after_b && m_after_b == m_solo);
+                assert(fabs(r_after_b.rating - r_solo.rating) < 1e-6 &&
+                       fabs(r_after_b.deviation - r_solo.deviation) < 1e-6);
+
+                /* Clean up witness A and verify 0 residual witnesses. */
+                test_cleanup_witnesses(pg, RT_CLEAN, 2);
+                Args wchk = {0};
+                arg_ids(&wchk, both_w, 2);
+                PGresult *wres = db_call(pg, LP_SQL_WITNESS_TRUST, &wchk);
+                args_free(&wchk);
+                assert(PQntuples(wres) == 0);
+                PQclear(wres);
+                printf("[PASS] Live 2-model Round-Table consensus + Fisher (sum_bp=10000) + exact forget rollback verified (solo=%.1f/RD=%.1f -> both=%.1f/RD=%.1f -> post-forget=%.1f)\n",
+                       r_solo.rating, r_solo.deviation, r_both.rating, r_both.deviation, r_after_b.rating);
+            }
         }
         test_cleanup_witnesses(pg, TURN_CLEAN, 3);
     }

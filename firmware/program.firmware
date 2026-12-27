@@ -105,6 +105,9 @@
 # declaration. A renamed or missing declaration fails before any database access.
 k 2
 lambda 0.05
+domain_penalty 0.60
+witness_decay 0.05
+confidence_floor 0.001
 hops 8
 top always
 order witness
@@ -156,5 +159,5 @@ for pull
   # are. A default to be ruled on; the firmware is the inventor's.
   enough 0.5
   take segment
-  take attestations 3
-  take constituents 1
+  take attestations 8
+  take constituents 3

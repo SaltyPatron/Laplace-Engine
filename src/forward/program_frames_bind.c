@@ -737,7 +737,7 @@ int lp_pf_analyze(Evidence *e, Clause *c, int question, const lp_id *ids, const 
         memmove(c->word,c->word+1,(size_t)(c->n-1)*sizeof(int));
         c->word[c->n-1]=c->focus;
     }
-    return !c->passive || (c->n >= 4 && c->word[1] == pred);
+    return !c->passive || (c->n >= 2 && c->word[1] == pred);
 }
 
 /* Restrict to the set of passive predicates first. Join the returned
@@ -746,7 +746,7 @@ void lp_pf_bind_passives(Evidence *e, Clause *cs, int nc){
     const lp_id *v = e->schema;
     lp_idmap *predicates = lp_idmap_new();
     for (int i=0; i<nc; i++)
-        if (cs[i].predicate >= 0 && cs[i].passive)
+        if (cs[i].predicate >= 0 && cs[i].passive && cs[i].n >= 4)
             lp_idmap_put(predicates, &e->words[cs[i].predicate].id, NULL);
     Strands agents = {0};
     if (lp_idmap_count(predicates) && allowed(e,v[FB_CASE]))
@@ -757,7 +757,7 @@ void lp_pf_bind_passives(Evidence *e, Clause *cs, int nc){
     Ids cases = {0};
     for (int i=0; i<nc; i++) {
         Clause *c = cs+i;
-        if (c->predicate<0 || !c->passive) continue;
+        if (c->predicate<0 || !c->passive || c->n < 4) continue;
         lp_id prep = e->words[c->word[c->n-2]].id;
         for (size_t k=0;k<agents.n;k++) {
             if (!eq(agents.v[k].b,e->words[c->predicate].id)) continue;
@@ -786,7 +786,10 @@ void lp_pf_bind_passives(Evidence *e, Clause *cs, int nc){
     for (int i=0; i<nc; i++) {
         Clause *c=cs+i;
         if (c->predicate<0 || !c->passive) continue;
-        if (missing(c->agent_claim)) { c->predicate=-1; continue; }
+        /* Agentless passives (e.g. "Who was given the book?", "What was bought?")
+         * retain c->passive == 1 with missing(c->agent_claim) and bind their
+         * promoted subject directly to an unmarked internal frame slot in lp_pf_bind_frame. */
+        if (missing(c->agent_claim)) continue;
         int promoted=c->word[0];
         c->word[0]=c->word[c->n-1];
         memmove(c->word+3,c->word+2,(size_t)(c->n-4)*sizeof(int));
@@ -825,6 +828,90 @@ int lp_pf_bind_frame(Evidence *e, const Clause *c, const Frame *pattern, Frame *
     }
     int vi=0;
     while (vi<c->n && c->word[vi]!=f.verb) vi++;
+    /* Agentless passive voice (e.g. "Who was given the book?", "What was given to Mary?",
+     * "What was bought?"): the external active subject f.args[0] (f.before == 1) is
+     * suppressed, an unmarked post-verbal internal argument promotes to c->word[0]
+     * (before f.verb at vi == 1), and remaining internal slots bind c->word[2..c->n-1]. */
+    if (c->passive && missing(c->agent_claim)) {
+        if (vi != 1 || f.before != 1 || f.n < 2) return 0;
+        int sub_o = c->word[0];
+        if (sub_o != c->focus && (tag(e,sub_o,LP_UPOS_SLOT_ADP) || tag(e,sub_o,LP_UPOS_SLOT_CCONJ) ||
+            tag(e,sub_o,LP_UPOS_SLOT_PUNCT) || tag(e,sub_o,LP_UPOS_SLOT_VERB))) return 0;
+        for (int prom = 1; prom < f.n; prom++) {
+            Frame pf = f;
+            if (!missing(pf.args[prom].marker_claim)) continue;
+            Argument out_args[FW_CHAIN];
+            int nout = 0;
+            out_args[nout] = pf.args[prom];
+            out_args[nout++].occ = sub_o;
+            int j = 2, ok_p = 1;
+            for (int i = 1; i < pf.n && ok_p; i++) {
+                if (i == prom) continue;
+                Argument a = pf.args[i];
+                if (j >= c->n) {
+                    if (missing(a.marker_claim)) {
+                        int omitted = 0;
+                        for (size_t ex = 0; ex < e->predicates.n && !omitted; ex++) {
+                            lp_id example = e->predicates.v[ex].a;
+                            int nslot = 0, shared = 0;
+                            for (size_t b = 0; b < e->links.n; b++) {
+                                const Strand *x = &e->links.v[b];
+                                if (!eq(x->a, example) || !lp_pf_slot_of(e, pf.sense, x->rel)) continue;
+                                nslot++;
+                                for (int l = 0; l < i; l++) if (eq(x->rel, pf.args[l].arg->rel)) shared++;
+                            }
+                            if (nslot == i && shared == i) omitted = 1;
+                        }
+                        if (!omitted) ok_p = 0;
+                    }
+                    break;
+                }
+                int o = c->word[j];
+                if (!missing(a.marker_claim)) {
+                    if (j + 1 < c->n && eq(a.first, e->words[o].id)) {
+                        a.marker_occ = o;
+                        o = c->word[++j];
+                    } else if (j + 1 < c->n && tag(e, o, LP_UPOS_SLOT_ADP) &&
+                               slot_accepts_word(e, a.arg->rel, e->words[o].id)) {
+                        const lp_tier0_record *adp = lp_highway_at(e->hw, e->upos->list, LP_UPOS_SLOT_ADP);
+                        lp_id adp_tag = adp ? pair_id(e->words[o].id, adp->id) : (lp_id){{0}};
+                        lp_id dep = triple_id(e->words[o].id, e->schema[FB_CASE], e->words[c->word[j + 1]].id);
+                        if (!has_annotation(e, dep) && !missing(a.last))
+                            dep = triple_id(e->words[o].id, e->schema[FB_CASE], a.last);
+                        if (!has_annotation(e, adp_tag) || !has_annotation(e, dep)) { ok_p = 0; break; }
+                        a.marker_claim = dep;
+                        a.marker_tag = adp_tag;
+                        a.marker_occ = o;
+                        o = c->word[++j];
+                    } else if (o == c->focus && tag(e, o, LP_UPOS_SLOT_ADV) &&
+                               slot_accepts_word(e, a.arg->rel, e->words[o].id)) {
+                        a.marker_claim = (lp_id){{0}};
+                        a.marker_tag = (lp_id){{0}};
+                        a.marker_source = (lp_id){{0}};
+                        a.marker_occ = -1;
+                    } else { ok_p = 0; break; }
+                } else if (o != c->focus && possible(e, o, LP_UPOS_SLOT_ADP) &&
+                           !missing(a.first) && eq(a.first, e->words[o].id)) {
+                    ok_p = 0; break;
+                }
+                if (o != c->focus && (tag(e, o, LP_UPOS_SLOT_ADP) || tag(e, o, LP_UPOS_SLOT_CCONJ) ||
+                    tag(e, o, LP_UPOS_SLOT_PUNCT) || tag(e, o, LP_UPOS_SLOT_VERB))) {
+                    ok_p = 0; break;
+                }
+                a.occ = o;
+                out_args[nout++] = a;
+                j++;
+            }
+            if (ok_p && j == c->n && nout >= 1) {
+                memcpy(pf.args, out_args, (size_t)nout * sizeof *out_args);
+                pf.n = nout;
+                pf.before = 1;
+                *bound = pf;
+                return 1;
+            }
+        }
+        return 0;
+    }
     /* Verb-final (SOV) postpositional binding when all overt arguments precede the predicate
      * and carry attested ADP postpositions (e.g. [arg0, ADP, arg1, ADP, arg2, ADP, verb]),
      * or a post-verbal SOV subject cleft ([arg1, ADP, ..., verb, particles*, FOCUS, particles*]). */

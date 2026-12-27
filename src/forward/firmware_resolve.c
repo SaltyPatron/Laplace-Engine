@@ -135,10 +135,15 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     for (int i = 0; !rc && i < fw->nspecialize_relation; i++) rc = firmware_name_chk(c, fw, fw->specialize_relation[i], &fw->id.specialize[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngeneralize_relation; i++) rc = firmware_name_chk(c, fw, fw->generalize_relation[i], &fw->id.generalize[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nattribute_predicate; i++) rc = firmware_name_chk(c, fw, fw->attribute_predicate[i], &fw->id.attribute[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nrivalry_prominence; i++) rc = firmware_name_chk(c, fw, fw->rivalry_prominence[i], &fw->id.rivalry_prominence[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nrivalry_exclusive; i++) rc = firmware_name_chk(c, fw, fw->rivalry_exclusive[i], &fw->id.rivalry_exclusive[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ntaxonomic_equiv; i++) rc = firmware_name_chk(c, fw, fw->taxonomic_equiv[i], &fw->id.taxonomic_equiv[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ntaxonomic_isa; i++) rc = firmware_name_chk(c, fw, fw->taxonomic_isa[i], &fw->id.taxonomic_isa[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ntaxonomic_sub; i++) rc = firmware_name_chk(c, fw, fw->taxonomic_sub[i], &fw->id.taxonomic_sub[i], err, err_cap);
     for (int i = 0; i < fw->nnegate; i++) fw->id.negate[i] = NAMED(fw->negate[i]);
     for (int i = 0; !rc && i < fw->nnegate_relation; i++) rc = firmware_name_chk(c, fw, fw->negate_relation[i], &fw->id.negate_relation[i], err, err_cap);
     for (int i = 0; i < fw->nscope_stop; i++) fw->id.scope_stop[i] = NAMED(fw->scope_stop[i]);
-    for (int i = 0; i < fw->nweigh; i++) fw->id.weigh[i] = NAMED(fw->weigh_name[i]);
+    for (int i = 0; !rc && i < fw->nweigh; i++) rc = firmware_name_chk(c, fw, fw->weigh_name[i], &fw->id.weigh[i], err, err_cap);
     if (fw->role_by[0]) fw->id.role_by = NAMED(fw->role_by);
     for (int i = 0; i < fw->nrole; i++) fw->id.role[i] = NAMED(fw->role_name[i]);
     for (int a = 0; !rc && a < fw->nalt; a++)
@@ -237,6 +242,38 @@ const Firmware *firmware_ids(Firmware *fw){
     return fw;
 }
 
+double firmware_relation_weight(const Firmware *fw, const lp_id *rel){
+    if (!fw || !rel || !fw->id.ready || fw->nweigh <= 0) return 1.0;
+    double w = 1.0;
+    int matched = 0;
+    /* Later declarations in personality profiles override shared substrate defaults. */
+    for (int i = 0; i < fw->nweigh; i++) {
+        if (lp_id_eq(rel, &fw->id.weigh[i])) {
+            w = fw->weigh[i];
+            matched = 1;
+        }
+    }
+    return matched ? w : 1.0;
+}
+
+double firmware_claim_weight(const Firmware *fw, const lp_highway *hw,
+                             const lp_id *subj, const lp_id *rel, const lp_id *obj){
+    double wr = rel ? firmware_relation_weight(fw, rel) : 1.0;
+    if (!hw) return wr;
+    int32_t ss = subj ? lp_highway_id_stratum(hw, subj) : LP_STRATUM_UNCLASSIFIED;
+    int32_t so = obj  ? lp_highway_id_stratum(hw, obj)  : LP_STRATUM_UNCLASSIFIED;
+    double ws = lp_highway_stratum_weight(ss);
+    double wo = lp_highway_stratum_weight(so);
+    double endpoint_factor = ws > wo ? (0.5 * ws + 0.5 * wo) : (0.5 * wo + 0.5 * ws);
+    /* Normalize around ordinary content endpoints (0.85) so top highway strata
+     * (ili/language = 1.0, frame = 0.96, Synset = 0.93) earn priority without
+     * exceeding 1.0, while legacy tags / syntax roles attenuate sharply. */
+    double norm = endpoint_factor / 0.85;
+    if (norm > 1.0) norm = 0.92 + 0.08 * ((endpoint_factor - 0.85) / 0.15);
+    double out = wr * norm;
+    return out > 1.0 ? 1.0 : (out < 0.0 ? 0.0 : out);
+}
+
 
 static void binding_json(const char *name, const lp_id *id){
     char hex[33]; lp_id_hex(id, hex); fputs("{\"name\":", stdout); lp_fput_json(stdout, name);
@@ -271,7 +308,8 @@ int cmd_firmware(int argc, char **argv){
     printf("{\"firmware_id\":\"%s\"", fid);
     if (want_json) { fputs(",\"path\":", stdout); lp_fput_json(stdout, fw.path); }
     fputs(",\"operation\":", stdout); lp_fput_json(stdout, operation);
-    printf(",\"k\":%.17g,\"lambda\":%.17g,\"fan\":",fw.k,fw.lambda);
+    printf(",\"k\":%.17g,\"lambda\":%.17g,\"domain_penalty\":%.17g,\"witness_decay\":%.17g,\"confidence_floor\":%.17g,\"fan\":",
+           fw.k,fw.lambda,fw.domain_penalty,fw.witness_decay,fw.confidence_floor);
     if (!fw.fan) fputs("null",stdout);
     else printf("%d",fw.fan);
     printf(",\"hops\":%d,\"fact\":%.17g,\"emit\":%d,\"enough\":%.17g",fw.hops,fw.fact,fw.emit,fw.enough);

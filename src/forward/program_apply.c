@@ -1086,6 +1086,7 @@ FrameProjection lp_program_apply_from_field(const InternalFirmware *image, State
     if (alen <= 0 || (size_t)alen >= sizeof ans) { lp_vec_free(&op_claims); return out; }
 
     double final_conf = lp_cond_series(best_pair_conf, op_conf);
+    if (!(final_conf > 0.0)) { lp_vec_free(&op_claims); return out; }
     out.active = 1;
     out.ordinal = 0;
     out.prior_length = (size_t)alen;
@@ -1093,7 +1094,7 @@ FrameProjection lp_program_apply_from_field(const InternalFirmware *image, State
     out.proposal = (Prop){
         .id = st->occ[win_occ], .chain_claim = best_a.c->claim_id,
         .kind = P_COMPUTED, .occ = win_occ, .agree = 1, .shape = INFINITY,
-        .conf = final_conf > 0.0 ? final_conf : 0.5, .force = final_conf > 0.0 ? final_conf : 0.5
+        .conf = final_conf, .force = final_conf
     };
     bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
     out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);

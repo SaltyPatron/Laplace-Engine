@@ -560,6 +560,7 @@ if(PROJECT_IS_TOP_LEVEL)
   if(Python3_Interpreter_FOUND)
     enable_testing()
     add_test(NAME sql_contract_gate COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/sql-contract-gate.py")
+    add_test(NAME anti_drift_gate COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/anti-drift-gate.py")
     add_test(NAME turn_cli_options COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/turn-cli-options.py" $<TARGET_FILE:laplace_engine>)
     add_test(NAME math_inputs COMMAND Python3::Interpreter

@@ -44,10 +44,18 @@ enum { LP_INTERNAL_COUNT=0 LP_INTERNAL_OPS(LP_COUNT) };
 
 typedef struct { uint8_t op, guard; } InternalInstruction;
 typedef struct {
+    int    fan_pull, hops, emit, rounds, breadth, walks, steps, window, ooda_rounds;
+    int    deduce_pivot, deduce_anchor, deduce_limit;
+    double restart, hop_tax;
+    double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor;
+} InternalCostEnvelope;
+typedef struct {
     lp_id image;
     char notation[96], definition[96];
     InternalInstruction code[LP_INTERNAL_COUNT];
     int count, split, expand_end, step_start, step_end;
+    int has_envelope;
+    InternalCostEnvelope env;
 } InternalFirmware;
 
 typedef struct Retrieval {
@@ -83,6 +91,7 @@ int  lp_stage_witness(WitnessState *);
 
 int lp_internal_decode(const uint8_t *,size_t,InternalFirmware *,char *,size_t);
 int lp_internal_load(lp_text *,InternalFirmware *,char *,size_t);
+const InternalCostEnvelope *lp_internal_envelope(void);
 FrameProjection lp_internal_prepare(const InternalFirmware *,State *,const LpForwardRequest *);
 FrameProjection lp_program_apply(const InternalFirmware *,State *,const LpForwardRequest *);
 int lp_program_apply_eval_expr(const InternalFirmware *, State *, const LpForwardRequest *,

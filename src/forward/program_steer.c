@@ -43,7 +43,7 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     memset(p->by, 0, sizeof p->by); p->cooc = p->walk = 0; p->heads = x ? x->nheads : 0;
     p->force = x ? x->force : 0.0;
     p->inlang = x && x->inlang;
-    int atom = lp_tier0_codepoint(T0, &p->id) >= 0;
+    int atom = !lp_is_uax29_word_atom_id(&p->id);
     int is_neg_word = 0;
     for (int ni = 0; ni < st->fw->nnegate && !is_neg_word; ni++) is_neg_word = lp_id_eq(&p->id, &st->fw->id.negate[ni]);
     Bits contra; memset(&contra, 0, sizeof contra);
@@ -162,15 +162,18 @@ static int key_cmp(const Prop *x, const Prop *y, int k){
     case FW_E_HEADS:      return x->heads != y->heads ? (x->heads > y->heads ? -1 : 1) : 0;
     case FW_E_CONFIDENCE: return x->conf != y->conf ? (x->conf > y->conf ? -1 : 1) : 0;
     case FW_E_SHARED:
-        /* Least-shared meeting first (Firmware 18.9). The exact posting
-         * count has the inverse order of self-information at common N.
-         * When two lexical realizations meet at the exact same concept,
-         * prefer the more prevalent attested surface form over rarer or
-         * taxonomic synonyms before falling through to form geometry. */
-        if (x->meeting_df != y->meeting_df)
-            return (x->meeting_df > y->meeting_df) - (x->meeting_df < y->meeting_df);
+        /* Least-shared intermediate meeting concept first (Firmware 18.9),
+         * only when both proposals actually traversed an intermediate concept.
+         * When two realizations share the same meeting concept — or when neither
+         * traversed a meeting hub (e.g. direct claim or catalog-labeled entities
+         * satisfying the exact same relation) — prefer the more prevalent
+         * attested surface entity over obscure single-posting entities. */
         if (!lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) &&
-            lp_id_eq(&x->lexical_concept, &y->lexical_concept) &&
+            !lp_id_eq(&y->lexical_concept, &(lp_id){{0}}) &&
+            x->meeting_df != y->meeting_df)
+            return (x->meeting_df > y->meeting_df) - (x->meeting_df < y->meeting_df);
+        if ((lp_id_eq(&x->lexical_concept, &y->lexical_concept) ||
+             (lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) && lp_id_eq(&y->lexical_concept, &(lp_id){{0}}))) &&
             x->target_df != y->target_df)
             return (x->target_df < y->target_df) - (x->target_df > y->target_df);
         return 0;
@@ -489,6 +492,8 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
         }
         np=kept;
     }
+    double cfloor = (!st->witness_scoped && st->pg && st->fw && st->fw->confidence_floor > 0.0)
+        ? st->fw->confidence_floor : 0.0;
     int need = bit_count_and(&anchors, &anchors);
     if (need < 2 && !multiple) {
         /* A single anchor still needs answer evidence. Walks, geometry
@@ -499,7 +504,8 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
             if (p.kind == P_FOLLOW && (required > 0 || (first>=0 && p.cont<st->ntraj-first))) continue;
             if (p.kind == P_CHAIN && lp_id_eq(&p.chain_claim, &(lp_id){{0}})) {
                 const Cell *x = fd->m ? cell_find(fd, &p.id) : NULL;
-                if (!x || !(x->evidence_conf > 0.0) || lp_id_eq(&x->evidence, &(lp_id){{0}}) ||
+                if (!x || !(x->evidence_conf > 0.0) || x->evidence_conf < cfloor ||
+                    lp_id_eq(&x->evidence, &(lp_id){{0}}) ||
                     (need && !bit_count_and(&x->evidence_support, &anchors))) continue;
                 p.conf = x->evidence_conf;
                 p.lexical = prop_lexical_tier(x);
@@ -524,7 +530,7 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
          * ObjectUse, cause fire] does not answer "what causes lightning". */
         Bits eff_sup = x->evidence_support;
         bit_intersect(st->pool, &eff_sup, &x->direct_support);
-        if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
+        if (p.kind == P_CHAIN && x->evidence_conf > 0.0 && x->evidence_conf >= cfloor &&
             bit_count_and(&eff_sup, &anchors) == need &&
             (!multiple || covers_open_sentences(st, &eff_sup))) {
             p.conf = x->evidence_conf;

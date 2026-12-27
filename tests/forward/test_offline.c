@@ -8,6 +8,7 @@ void test_firmware_suite(void){
     assert(image.code[0].op==LP_OP_RESOLVE && image.code[1].op==LP_OP_APPLY);
     assert(image.code[image.count-1].op==LP_OP_WITNESS);
     assert(image.notation[0]==0 && image.definition[0]==0);
+    assert(image.has_envelope==1 && image.env.fan_pull==4096 && image.env.hops==8 && image.env.deduce_pivot==512);
     const char *cases[]={
         "internal 1\nCOUPLE always\nBIND always\nCOVER always\nATTEND always\nCONTEXT unresolved\nWALK unresolved\n",
         "internal 1\nATTEND always\n",

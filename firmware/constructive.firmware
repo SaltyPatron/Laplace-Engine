@@ -1,6 +1,9 @@
 # Constructive firmware: multi-clause compositional assembly across obligations and session trajectory.
 k 2
 lambda 0.05
+domain_penalty 0.50
+witness_decay 0.05
+confidence_floor 0.0005
 hops 8
 top within 20
 order witness

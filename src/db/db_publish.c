@@ -296,5 +296,20 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
                 (unsigned long long)expected);
         exit(1);
     }
+    if (use_affected && total.rows > 0) {
+        if (PQtransactionStatus(writer.series) == PQTRANS_IDLE)
+            db_tx(writer.series, LP_SQL_TX_BEGIN_RC);
+        Args ra = {0};
+        arg_text(&ra, writer.pending);
+        PGresult *rq = db_call(writer.series, LP_SQL_ATTEST_RIVALRY_STAGE, &ra);
+        args_free(&ra);
+        if (!rq || PQntuples(rq) != 1 || PQgetisnull(rq, 0, 0)) {
+            if (rq) PQclear(rq);
+            fputs("attestation publication: rivalry slot reconciliation failed\n", stderr);
+            exit(1);
+        }
+        PQclear(rq);
+        db_tx(writer.series, LP_SQL_TX_COMMIT);
+    }
     return total.admitted;
 }

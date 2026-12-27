@@ -3,6 +3,9 @@
 # the program's own firmware keeps these strands, and this one does not.
 k 2
 lambda 0.05
+domain_penalty 0.60
+witness_decay 0.05
+confidence_floor 0.001
 hops 8
 top always
 order witness

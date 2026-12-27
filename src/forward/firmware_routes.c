@@ -24,15 +24,27 @@ int firmware_routes(const Firmware *fw, const char *path)
 {
     const lp_highway *hw=lp_highway_map(NULL);
     if (!hw || !fw->id.ready) { fputs("routes require resolved firmware and highway\n",stderr); return 1; }
-    RouteSet sets[FW_PROP_NAMES/2+4]={0};
+    RouteSet sets[FW_PROP_NAMES/2+11]={0};
     size_t n=0;
     lp_idmap *local=section(sets,&n,"local");
     lp_idmap *only=section(sets,&n,"only");
     lp_idmap *internal=section(sets,&n,"internal");
     lp_idmap *refused=section(sets,&n,"refused");
+    lp_idmap *riv_prom=section(sets,&n,"riv_prom");
+    lp_idmap *riv_excl=section(sets,&n,"riv_excl");
+    lp_idmap *tax_eq=section(sets,&n,"tax_eq");
+    lp_idmap *tax_ant=section(sets,&n,"tax_ant");
+    lp_idmap *tax_isa=section(sets,&n,"tax_isa");
+    lp_idmap *tax_sub=section(sets,&n,"tax_sub");
     for (int i=0;i<fw->nrefuse_predicate;i++) lp_idmap_put(refused,&fw->id.refuse[i],NULL);
     for (int i=0;i<fw->nlateral_relation;i++) lp_idmap_put(local,&fw->id.lateral[i],NULL);
     for (int i=0;i<fw->nonly_predicate;i++) lp_idmap_put(only,&fw->id.only[i],NULL);
+    for (int i=0;i<fw->nrivalry_prominence;i++) lp_idmap_put(riv_prom,&fw->id.rivalry_prominence[i],NULL);
+    for (int i=0;i<fw->nrivalry_exclusive;i++) lp_idmap_put(riv_excl,&fw->id.rivalry_exclusive[i],NULL);
+    for (int i=0;i<fw->ntaxonomic_equiv;i++) lp_idmap_put(tax_eq,&fw->id.taxonomic_equiv[i],NULL);
+    for (int i=0;i<fw->nnegate_relation;i++) lp_idmap_put(tax_ant,&fw->id.negate_relation[i],NULL);
+    for (int i=0;i<fw->ntaxonomic_isa;i++) lp_idmap_put(tax_isa,&fw->id.taxonomic_isa[i],NULL);
+    for (int i=0;i<fw->ntaxonomic_sub;i++) lp_idmap_put(tax_sub,&fw->id.taxonomic_sub[i],NULL);
     for (int i=0;i<fw->ninternal_bank;i++) {
         const lp_bank *bank=lp_highway_bank(hw,fw->internal_bank[i]);
         if (!bank) goto invalid;
@@ -51,8 +63,17 @@ int firmware_routes(const Firmware *fw, const char *path)
         else for (uint32_t j=0;j<axis->count;j++)
             lp_idmap_put(ids,&lp_highway_at(hw,axis,j)->id,NULL);
     }
-    lp_section sections[FW_PROP_NAMES/2+5]={0};
-    size_t count=1;
+
+    /* Deduplicate firmware relation weights (later declarations override earlier ones). */
+    lp_idmap *wmap=lp_idmap_sized(sizeof(uint32_t));
+    for (int i=0;i<fw->nweigh;i++) {
+        double raw = fw->weigh[i] < 0.0 ? 0.0 : (fw->weigh[i] > 1.0 ? 1.0 : fw->weigh[i]);
+        uint32_t bp = (uint32_t)(raw * 10000.0 + 0.5);
+        *(uint32_t *)lp_idmap_get(wmap,&fw->id.weigh[i],NULL) = bp;
+    }
+
+    lp_section sections[FW_PROP_NAMES/2+13]={0};
+    size_t count=1+lp_idmap_count(wmap);
     for (size_t k=0;k<n;k++) count+=lp_idmap_count(sets[k].ids);
     lp_pair *pairs=lp_alloc(count*sizeof(*pairs));
     size_t at=0;
@@ -67,6 +88,24 @@ int firmware_routes(const Firmware *fw, const char *path)
         lp_sort(pairs+start,at-start,sizeof(lp_pair),compare_pair);
         lp_idmap_free(sets[k].ids);
     }
+    sections[n]=(lp_section){"weights",LP_PERFCACHE_PAIRS,0,0,0};
+    {
+        size_t start=at;
+        for (size_t j=0;j<lp_idmap_count(wmap);j++) {
+            lp_id id=*lp_idmap_key(wmap,j);
+            uint32_t bp=*(const uint32_t *)lp_idmap_at(wmap,j);
+            lp_id payload={{0}};
+            payload.b[0]=(uint8_t)(bp & 0xFFu);
+            payload.b[1]=(uint8_t)((bp >> 8) & 0xFFu);
+            payload.b[2]=(uint8_t)((bp >> 16) & 0xFFu);
+            payload.b[3]=(uint8_t)((bp >> 24) & 0xFFu);
+            pairs[at++]=(lp_pair){id,fw->id.image_id,payload};
+        }
+        sections[n].count=(uint32_t)(at-start);
+        lp_sort(pairs+start,at-start,sizeof(lp_pair),compare_pair);
+        lp_idmap_free(wmap);
+    }
+    n++;
     uint8_t depends[32],fingerprint[32];
     lp_tier0_fingerprint(T0,depends);
     lp_highway_fingerprint(hw,fingerprint);

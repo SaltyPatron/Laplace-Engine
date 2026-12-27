@@ -196,19 +196,66 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
     st->target_lang_conf = 0.0;
     Bits tr_occ = {0};
     if (tr_occ_out) *tr_occ_out = tr_occ;
-    if (!st->fw->ntranslate_reading) return;
     for (int j = 0; j < st->fw->ntranslate_reading; j++) {
         const Cell *tr = cell_find(fd, &st->fw->translate_reading_id[j]);
         if (!tr || !tr->inlang || tr->activity_origin || !(tr->lexical_conf > 0.0)) continue;
         if (bit_count_and(&tr->lexical_support, &st->open) > 0)
             bit_union(st->pool, &tr_occ, &tr->lexical_support);
     }
-    if (tr_occ_out) *tr_occ_out = tr_occ;
-    if (!bit_any(&tr_occ)) return;
 
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_list *lang_list = hw ? lp_highway_list(hw, "language") : NULL;
     if (!lang_list) return;
+
+    int adp_framed = 0;
+    Bits adp_for_occ[64];
+    memset(adp_for_occ, 0, sizeof adp_for_occ);
+    if (!bit_any(&tr_occ)) {
+        /* Structural ADP + Foreign Language target detection (Plane 2 UPOS:ADP +
+         * Plane 4 ISO-639 `property language <pred>`, zero hardcoded words):
+         * handles cross-lingual lexicalization constructions without an explicit
+         * "translate" verb (e.g. "How do you say dog in Japanese?"). */
+        const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
+        const lp_tier0_record *r_adp = (upos_bk && hw) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_ADP) : NULL;
+        const lp_tier0_record *r_det = (upos_bk && hw) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_DET) : NULL;
+        const lp_tier0_record *r_verb = (upos_bk && hw) ? lp_highway_at(hw, upos_bk->list, LP_UPOS_SLOT_VERB) : NULL;
+        double fl = st->fw->salience_floor > 0.0 ? st->fw->salience_floor : 0.0;
+        if (upos_bk && r_adp) {
+            for (int i = 0; i < st->nocc && i < 64; i++) {
+                if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0) continue;
+                int p = i - 1;
+                while (p >= 0 && st->sentence[p] == st->sentence[i]) {
+                    if (!st->composed[p]) { p--; continue; }
+                    if (r_det && lp_id_eq(&st->role_read[p], &r_det->id)) { p--; continue; }
+                    break;
+                }
+                if (p < 0 || st->sentence[p] != st->sentence[i]) continue;
+                int is_adp = lp_id_eq(&st->role_read[p], &r_adp->id) ||
+                             (lp_id_eq(&st->role_read[p], &(lp_id){{0}}) &&
+                              st->has_occ_mask[p] && lp_mask_has(st->occ_mask[p], upos_bk, LP_UPOS_SLOT_ADP));
+                if (!is_adp) continue;
+                int has_other_operand = 0;
+                int framing_verb = -1;
+                for (int k = 0; k < st->nocc; k++) {
+                    if (k == i || k == p || !st->composed[k] || !bit_test(&st->open, k) ||
+                        st->polarity[k] < 0 || st->sentence[k] != st->sentence[i]) continue;
+                    if (k < p && framing_verb < 0 && r_verb && lp_id_eq(&st->role_read[k], &r_verb->id) &&
+                        st->fw->fan > 0 && st->df_exact[k] > (int64_t)st->fw->fan) {
+                        framing_verb = k;
+                        continue;
+                    }
+                    if (st->role[k] >= fl) has_other_operand = 1;
+                }
+                if (!has_other_operand) continue;
+                bit_set(st->pool, &tr_occ, p);
+                bit_set(st->pool, &adp_for_occ[i], p);
+                if (framing_verb >= 0) bit_set(st->pool, &adp_for_occ[i], framing_verb);
+                adp_framed = 1;
+            }
+        }
+    }
+    if (tr_occ_out) *tr_occ_out = tr_occ;
+    if (!bit_any(&tr_occ)) return;
 
     typedef struct {
         int qual, last, direct;
@@ -223,6 +270,7 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || !bit_test(&st->open, i) || st->polarity[i] < 0) continue;
         if (bit_test(&tr_occ, i)) continue;
+        if (adp_framed) continue;
         if (lp_highway_slot(hw, lang_list, &st->occ[i]) < 0) continue;
         Bits lsup = {0};
         bit_set(st->pool, &lsup, i);
@@ -271,9 +319,17 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
                 if (pts.n != 3 || lp_highway_slot(hw, lang_list, &pts.v[0]) < 0) continue;
                 if (!lp_id_eq(&pts.v[2], lp_idmap_key(lkeys, (size_t)s))) continue;
                 int occ_i = *(const int *)lp_idmap_at(lkeys, (size_t)s);
+                if (adp_framed && (occ_i >= 64 || !bit_any(&adp_for_occ[occ_i]))) continue;
+                if (adp_framed) {
+                    int same_prompt_lang = 0;
+                    for (int y = 0; y < st->nlang && !same_prompt_lang; y++)
+                        same_prompt_lang = lp_id_eq(&pts.v[0], &st->lang[y]);
+                    if (same_prompt_lang) continue;
+                }
                 Bits lsup = {0}; bit_set(st->pool, &lsup, occ_i);
                 int last = -1;
                 if (!bits_share_sentence_with(st, &lsup, &tr_occ, &last)) continue;
+                if (adp_framed && occ_i < 64) bit_union(st->pool, &lsup, &adp_for_occ[occ_i]);
                 double conf = lp_confidence(&lr.rows[r].r, st->fw->k);
                 if (!(conf > 0.0)) continue;
                 double sup_w = st->role[occ_i];
@@ -309,7 +365,7 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
         lp_vec_free(&lclaims);
     }
 
-    for (int z = 0; z < fd->n; z++) {
+    for (int z = 0; !adp_framed && z < fd->n; z++) {
         const Cell *lc = &fd->c[z];
         if (lp_highway_slot(hw, lang_list, &lc->id) < 0) continue;
         if (!lc->has_r || !(lc->r.rating > LP_GLICKO_RATING)) continue;
@@ -371,9 +427,14 @@ static void resolve_target_lang(State *st, Field *fd, const Bits *inlang_occ, Bi
                (c->conf == b->conf && memcmp(c->code.b, b->code.b, sizeof c->code.b) < 0))))))))
             ti = (int)k;
     }
-    if (ti < 0) { lp_vec_free(&refs); return; }
+    if (ti < 0) {
+        if (adp_framed && tr_occ_out) memset(tr_occ_out, 0, sizeof *tr_occ_out);
+        lp_vec_free(&refs);
+        return;
+    }
 
     LangRef tgt = refs.v[ti];
+    if (adp_framed && tr_occ_out) *tr_occ_out = tgt.sup;
     lp_reserve((void **)&st->target_lang, &st->target_lang_cap, 1, sizeof *st->target_lang);
     st->target_lang[0] = tgt.code;
     st->ntarget_lang = 1;

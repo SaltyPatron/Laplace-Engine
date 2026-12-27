@@ -71,7 +71,7 @@ static void nbr_put_max(lp_idmap *m, const lp_id *id, double w){
 static void build_single_anchor_neighborhood(State *st, const Field *fd, const lp_highway *hw,
                                              int occ, int is_propn_occ, lp_idmap *rel_nbr){
     const Firmware *fw = st->fw;
-    double hop_keep = lp_clamp01(1.0 - (fw->lambda > 0.0 ? fw->lambda : 0.05));
+    double hop_keep = lp_clamp01(1.0 - fw->lambda);
     double max_bits = st->substrate_total > 1 ? log2((double)st->substrate_total + 1.0) : 28.0;
     double total_n = (double)(st->substrate_total > 1 ? st->substrate_total : 300000000LL);
 
@@ -382,11 +382,9 @@ static void score_sentence_window(const State *st, lp_path path, const lp_id *co
     if ((matched_mask & all_mask) != all_mask || ntrig == 0) return;
 
     const Firmware *fw = st->fw;
-    double hop_keep = lp_clamp01(1.0 - (fw->lambda > 0.0 ? fw->lambda : 0.05));
+    double hop_keep = lp_clamp01(1.0 - fw->lambda);
     double tree_decay = pow(hop_keep, (double)sent_dist + (sent_dist > 0 ? 1.0 : 0.0));
-    int max_gap = fw->window > 0 ? fw->window : 4;
-    if (max_gap < 3) max_gap = 3;
-    if (max_gap > 5) max_gap = 5;
+    int max_gap = fw->window;
 
     for (size_t j = 0; j < wbuf->n; j++) {
         const lp_id *vid = &wbuf->v[j];
@@ -583,7 +581,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     double max_piv_bits = st->substrate_total > 1 ? log2((double)st->substrate_total + 1.0) : 28.0;
     int piv_idx = -1;
     int64_t best_df = INT64_MAX;
-    int64_t fan_lim = fw->fan > 0 ? (int64_t)fw->fan : 4096LL;
+    int64_t fan_lim = (int64_t)fw->fan;
     int64_t max_piv_df = (int64_t)DB_ID_WINDOW;
     for (int k = 0; k < n_anc; k++) {
         if (!anc_is_propn[k]) continue;
@@ -791,31 +789,33 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     }
 
     /* Stage B: Asymmetric Merkle DAG upward climb strictly from pivot's Tier-2 sentences
-     * via zero-SPI `laplace_above` to Tier 3..4 parent paragraphs/sections. */
+     * via zero-SPI `laplace_above` across user-firmware `take constituents` depth. */
     size_t n_above_parents = 0, n_sibs = 0;
-    if (dag_can_spend(st, 3)) {
+    int constituent_depth = firmware_take_count(fw, FW_TAKE_CONSTITUENTS, 2);
+    if (constituent_depth > 0 && dag_can_spend(st, 3)) {
         size_t n_seed_t2 = lp_idmap_count(piv_t2_set);
         if (n_seed_t2 > 512u) n_seed_t2 = 512u;
-        int64_t above_cap = 2048LL;
+        int64_t above_cap = (int64_t)fw->fan;
 
         Args a = {0};
         arg_ids(&a, lp_idmap_keys(piv_t2_set), n_seed_t2);
-        arg_i32(&a, 1);
+        arg_i32(&a, constituent_depth);
         arg_i64(&a, above_cap);
         PGresult *q_up = call_st(st, LP_SQL_ABOVE, &a);
         args_free(&a);
 
+        int max_climb_tier = 2 + constituent_depth + 1;
         lp_idmap *par_ids = lp_idmap_new();
         for (int r = 0; r < PQntuples(q_up); r++) {
             int tier = col_i16(q_up, r, 1);
-            if (tier < 3 || tier > 4) continue;
+            if (tier < 3 || tier > max_climb_tier) continue;
             if (lp_idmap_count(par_ids) < 512u)
                 lp_idmap_put(par_ids, col_id(q_up, r, 0), NULL);
         }
         PQclear(q_up);
         n_above_parents = lp_idmap_count(par_ids);
 
-        /* Stage C: Batch-unpack Tier 3..4 parent paths, discarding claim/tuple wrappers,
+        /* Stage C: Batch-unpack parent paths, discarding claim/tuple wrappers,
          * and collect bounded sibling sentences (ordinal ± window). */
         lp_idmap *sib_map = lp_idmap_sized(sizeof(SibInfo));
         if (n_above_parents > 0 && dag_can_spend(st, 2)) {
@@ -823,8 +823,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
             arg_ids(&pa, lp_idmap_keys(par_ids), n_above_parents);
             PGresult *q_par = call_st(st, LP_SQL_PHYSICALITY_BATCH, &pa);
             args_free(&pa);
-            int win = fw->window > 0 ? fw->window : 3;
-            if (win > 4) win = 4;
+            int win = fw->window;
 
             for (int r = 0; r < PQntuples(q_par); r++) {
                 if (PQgetisnull(q_par, r, 1) || PQgetisnull(q_par, r, 2)) continue;
@@ -973,7 +972,9 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                 top_id = ranked[0].id;
                 top_hits = ranked[0].hits;
                 top_score = ranked[0].final_score;
-                size_t emit_n = nranked < 4u ? nranked : 4u;
+                int take_att = firmware_take_count(fw, FW_TAKE_ATTESTATIONS, 4);
+                size_t max_emit = take_att > 0 ? (size_t)take_att : 0u;
+                size_t emit_n = nranked < max_emit ? nranked : max_emit;
                 for (size_t i = 0; i < emit_n; i++) {
                     if (ranked[i].final_score < 0.12) break;
                     if (i > 0 && ranked[i].final_score < 0.80 * top_score) break;

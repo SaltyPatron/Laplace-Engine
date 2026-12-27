@@ -264,6 +264,641 @@ static int phrase_has_attested_comparative(State *st, const lp_id *words, size_t
     return found;
 }
 
+/* Copular taxonomic & attributive polar evaluation ([AUX] [Subj NP] [Pred NP/ADJ]?,
+ * e.g. "Is a whale a fish?", "Is a whale a mammal?", "Is a dog an animal?").
+ * Queries POS-matched CILI/Synset senses directly via positive GIN intersection
+ * (immune to single-key claim saturation on frequent nouns like "fish"), walks
+ * upward firmware-declared taxonomic_isa/generalize chains across ili <-> Synset,
+ * and proves taxonomic inclusion (Yes), direct negation/antonymy or proper
+ * sub-domain taxonomic sibling disjointness (No), or fail-closed abstention. */
+typedef struct {
+    lp_id id;
+    uint64_t mask;
+    int64_t uses;
+    double conf;
+    int lexfile;
+} CopConcept;
+
+static void add_ili_synset_equivalents(const lp_highway *hw, lp_idmap *set, const lp_id *cid){
+    if (!hw || !set || !cid) return;
+    int list = -1; uint32_t slot = 0;
+    if (!lp_reading_of(hw, cid, &list, &slot)) return;
+    const char *lname = hw->list[list].name;
+    const char *other = !strcmp(lname, "ili") ? "Synset" : (!strcmp(lname, "Synset") ? "ili" : NULL);
+    if (!other) return;
+    const lp_list *olist = lp_highway_list(hw, other);
+    if (!olist) return;
+    const lp_edge *edges = NULL;
+    size_t ne = lp_highway_edges(hw, lname, slot, other, &edges);
+    for (size_t k = 0; k < ne; k++) {
+        const lp_tier0_record *rec = lp_highway_at(hw, olist, edges[k].to);
+        if (rec) lp_idmap_put(set, &rec->id, NULL);
+    }
+}
+
+static void fill_concept_lexfiles_from_claims(State *st, const lp_highway *hw, const lp_bank *lf_bk,
+                                              const lp_id *cids, size_t nc, int *lf_out){
+    if (!st || !st->pg || !hw || !lf_bk || !lf_bk->list || !cids || !nc || !lf_out || !require_probes(st, 1))
+        return;
+    uint32_t nlf = lf_bk->list->count;
+    if (!nlf || nlf > 128) return;
+    size_t need = 0;
+    for (size_t i = 0; i < nc; i++) if (lf_out[i] <= 0) need++;
+    if (!need) return;
+
+    size_t ntests = need * (size_t)nlf;
+    lp_id *tests = lp_alloc(ntests * sizeof *tests);
+    uint32_t *owner_idx = lp_alloc(ntests * sizeof *owner_idx);
+    uint32_t *slot_idx = lp_alloc(ntests * sizeof *slot_idx);
+    size_t nt = 0;
+    for (size_t i = 0; i < nc; i++) {
+        if (lf_out[i] > 0) continue;
+        for (uint32_t s = 0; s < nlf; s++) {
+            const lp_tier0_record *rec = lp_highway_at(hw, lf_bk->list, s);
+            if (!rec) continue;
+            lp_id pair[2] = { cids[i], rec->id };
+            lp_id_compose(pair, 2, &tests[nt]);
+            owner_idx[nt] = (uint32_t)i;
+            slot_idx[nt] = s;
+            nt++;
+        }
+    }
+    if (!nt) { lp_free(slot_idx); lp_free(owner_idx); lp_free(tests); return; }
+
+    lp_rating *rs = lp_alloc(nt * sizeof *rs);
+    uint8_t *has = lp_zalloc(nt);
+    standings_of_ids(st->pg, tests, (int)nt, st->witness_scope, st->nwitness_scope,
+                     st->witness_scoped, rs, NULL, has);
+    st->trips++; st->work.db_probes++;
+
+    double *best_r = lp_alloc(nc * sizeof *best_r);
+    for (size_t i = 0; i < nc; i++) best_r[i] = LP_GLICKO_RATING;
+    for (size_t t = 0; t < nt; t++) {
+        if (!has[t]) continue;
+        uint32_t i = owner_idx[t];
+        if (rs[t].rating > best_r[i]) {
+            best_r[i] = rs[t].rating;
+            lf_out[i] = (int)(slot_idx[t] + 1);
+        }
+    }
+    lp_free(best_r);
+    lp_free(has);
+    lp_free(rs);
+    lp_free(slot_idx);
+    lp_free(owner_idx);
+    lp_free(tests);
+}
+
+static size_t collect_copular_concepts(State *st, const lp_highway *hw, int occ, uint32_t want_upos,
+                                       CopConcept *out, size_t cap){
+    if (!st || !st->pg || !st->rd || !hw || occ < 0 || occ >= st->nocc || !cap) return 0;
+    const lp_bank *upos_bk = lp_highway_bank(hw, "upos");
+    const lp_bank *lf_bk = lp_highway_bank(hw, "lexfile");
+    if (st->lexical.np != 3 || lp_id_eq(&st->lexical.sense, &(lp_id){{0}}) || !require_probes(st, 1)) return 0;
+
+    lp_id keys[2]; int nk = 0;
+    keys[nk++] = st->occ[occ];
+    if (st->has_occ_lower[occ] && !lp_id_eq(&st->occ_lower[occ], &st->occ[occ]))
+        keys[nk++] = st->occ_lower[occ];
+
+    EndpointRows sr = read_filtered_endpoints(st, keys, nk, &st->lexical.sense, 1);
+    typedef struct { lp_id tuple; double conf; int64_t matches; } SenseHit;
+    lp_vec(SenseHit) hits = {0};
+    Ids pts = {0}, tpre = {0};
+    for (int r = 0; r < sr.n; r++) {
+        if (!sr.rows[r].claim || !sr.rows[r].stood || !(sr.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+        path_into(&pts, endpoint_path(&sr.rows[r]));
+        if (pts.n != 3 || !lp_id_eq(&pts.v[1], &st->lexical.sense)) continue;
+        int match_w = 0;
+        for (int k = 0; k < nk && !match_w; k++) match_w = lp_id_eq(&pts.v[0], &keys[k]);
+        if (!match_w) continue;
+        double c = lp_confidence(&sr.rows[r].r, st->fw->k);
+        if (!(c > 0.0)) continue;
+        lp_push(&hits, ((SenseHit){ pts.v[2], c, sr.rows[r].matches }));
+        lp_push(&tpre, pts.v[2]);
+    }
+    release_endpoint_rows(&sr);
+    lp_vec_free(&pts);
+    if (!hits.n) { lp_vec_free(&tpre); return 0; }
+
+    {
+        uint64_t r0 = reader_trips(st->rd);
+        reader_prefetch_direct(st->rd, tpre.v, tpre.n);
+        uint64_t rt = reader_trips(st->rd) - r0;
+        st->trips += rt; st->work.db_probes += rt;
+    }
+
+    /* Also query standing/matches on the [word, lang, concept] tuple itself for usage counts. */
+    lp_rating *trat = lp_alloc(tpre.n * sizeof *trat);
+    int64_t *tmat = lp_zalloc(tpre.n * sizeof *tmat);
+    uint8_t *thas = lp_zalloc(tpre.n);
+    if (require_probes(st, 1)) {
+        standings_of_ids(st->pg, tpre.v, (int)tpre.n, st->witness_scope, st->nwitness_scope,
+                         st->witness_scoped, trat, tmat, thas);
+        st->trips++; st->work.db_probes++;
+    }
+    lp_vec_free(&tpre);
+
+    lp_idmap *cmap = lp_idmap_sized(sizeof(CopConcept));
+    for (size_t i = 0; i < hits.n; i++) {
+        lp_id sp[3];
+        if (reader_parts(st->rd, &hits.v[i].tuple, sp, 3) != 3) continue;
+        int lang_ok = (st->nlang == 0);
+        for (int y = 0; y < st->nlang && !lang_ok; y++)
+            lang_ok = lp_id_eq(&sp[st->lexical.lang], &st->lang[y]);
+        if (!lang_ok) continue;
+        lp_id cid = sp[st->lexical.concept];
+        int64_t uses = thas[i] ? tmat[i] : 0;
+        bool fresh = false;
+        CopConcept *cc = lp_idmap_get(cmap, &cid, &fresh);
+        if (fresh) {
+            *cc = (CopConcept){ .id = cid, .uses = uses, .conf = hits.v[i].conf, .lexfile = -1 };
+        } else {
+            if (uses > cc->uses) cc->uses = uses;
+            if (hits.v[i].conf > cc->conf) cc->conf = hits.v[i].conf;
+        }
+    }
+    lp_free(thas); lp_free(tmat); lp_free(trat);
+    lp_vec_free(&hits);
+
+    size_t nc = lp_idmap_count(cmap);
+    if (!nc) { lp_idmap_free(cmap); return 0; }
+    lp_mask *cmasks = lp_zalloc(nc * sizeof *cmasks);
+    uint8_t *chas = lp_zalloc(nc);
+    if (require_probes(st, 1)) {
+        posting_stats_of(st->pg, lp_idmap_keys(cmap), (int)nc, cmasks, chas, NULL);
+        st->trips++; st->work.db_probes++;
+    }
+    size_t nout = 0;
+    for (size_t i = 0; i < nc && nout < cap; i++) {
+        CopConcept cc = *(const CopConcept *)lp_idmap_at(cmap, i);
+        if (chas[i]) {
+            cc.mask = cmasks[i];
+            if (upos_bk && (cc.mask & lp_mask_field(upos_bk)) && !lp_mask_has(cc.mask, upos_bk, want_upos))
+                continue;
+            if (lf_bk) {
+                int ms = lp_mask_get(cc.mask, lf_bk);
+                if (ms >= 0) cc.lexfile = ms + 1;
+            }
+        }
+        out[nout++] = cc;
+    }
+    lp_free(chas); lp_free(cmasks);
+    lp_idmap_free(cmap);
+
+    if (lf_bk && nout > 0) {
+        lp_id cids[16]; int lfs[16];
+        size_t nb = nout < 16 ? nout : 16;
+        for (size_t i = 0; i < nb; i++) { cids[i] = out[i].id; lfs[i] = out[i].lexfile; }
+        fill_concept_lexfiles_from_claims(st, hw, lf_bk, cids, nb, lfs);
+        for (size_t i = 0; i < nb; i++) out[i].lexfile = lfs[i];
+    }
+
+    for (size_t a = 1; a < nout; a++) {
+        CopConcept cur = out[a];
+        size_t p = a;
+        while (p > 0) {
+            int better = (cur.uses != out[p - 1].uses) ? (cur.uses > out[p - 1].uses)
+                       : (cur.conf != out[p - 1].conf) ? (cur.conf > out[p - 1].conf)
+                       : (memcmp(cur.id.b, out[p - 1].id.b, 16) < 0);
+            if (!better) break;
+            out[p] = out[p - 1];
+            p--;
+        }
+        out[p] = cur;
+    }
+    return nout;
+}
+
+typedef struct {
+    int depth;
+    double conf;
+    lp_id first_claim;
+    int lexfile;
+    int seed_idx;
+} TaxAncInfo;
+
+static void walk_taxonomic_ancestors(State *st, const lp_highway *hw, const CopConcept *seeds, size_t nseeds,
+                                     const lp_id *isa_rels, int nisa, const lp_id *sub_rels, int nsub,
+                                     int max_hops, lp_idmap *anc_out){
+    const lp_bank *lf_bk = hw ? lp_highway_bank(hw, "lexfile") : NULL;
+    lp_idmap *frontier = lp_idmap_new();
+    for (size_t i = 0; i < nseeds; i++) {
+        bool fresh = false;
+        TaxAncInfo *ti = lp_idmap_get(anc_out, &seeds[i].id, &fresh);
+        if (fresh) *ti = (TaxAncInfo){ 0, seeds[i].conf > 0.0 ? seeds[i].conf : 1.0, {{0}}, seeds[i].lexfile, (int)i };
+        lp_idmap_put(frontier, &seeds[i].id, NULL);
+        lp_idmap *eqs = lp_idmap_new();
+        add_ili_synset_equivalents(hw, eqs, &seeds[i].id);
+        for (size_t e = 0; e < lp_idmap_count(eqs); e++) {
+            const lp_id *eid = lp_idmap_key(eqs, e);
+            bool ef = false;
+            TaxAncInfo *eti = lp_idmap_get(anc_out, eid, &ef);
+            if (ef) *eti = *ti;
+            lp_idmap_put(frontier, eid, NULL);
+        }
+        lp_idmap_free(eqs);
+    }
+
+    lp_idmap *all_rels = lp_idmap_new();
+    for (int i = 0; i < nisa; i++) lp_idmap_put(all_rels, &isa_rels[i], NULL);
+    for (int i = 0; i < nsub; i++) lp_idmap_put(all_rels, &sub_rels[i], NULL);
+    if (!lp_idmap_count(all_rels)) { lp_idmap_free(all_rels); lp_idmap_free(frontier); return; }
+
+    for (int hop = 1; hop <= max_hops && lp_idmap_count(frontier) > 0 && require_probes(st, 1); hop++) {
+        int nf = (int)lp_idmap_count(frontier);
+        EndpointRows er = read_filtered_endpoints(st, lp_idmap_keys(frontier), nf,
+            lp_idmap_keys(all_rels), (int)lp_idmap_count(all_rels));
+        lp_idmap *next_f = lp_idmap_new();
+        Ids pts = {0};
+        for (int r = 0; r < er.n; r++) {
+            int s = er.rows[r].src;
+            if (s < 0 || s >= nf || !er.rows[r].claim || !er.rows[r].stood ||
+                !(er.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+            path_into(&pts, endpoint_path(&er.rows[r]));
+            if (pts.n != 3) continue;
+            const lp_id *src_id = lp_idmap_key(frontier, (size_t)s);
+            int is_isa = 0, is_sub = 0;
+            for (int k = 0; k < nisa && !is_isa; k++) is_isa = lp_id_eq(&pts.v[1], &isa_rels[k]);
+            for (int k = 0; k < nsub && !is_sub; k++) is_sub = lp_id_eq(&pts.v[1], &sub_rels[k]);
+            lp_id parent = {{0}};
+            if (is_isa && lp_id_eq(&pts.v[0], src_id)) parent = pts.v[2];
+            else if (is_sub && lp_id_eq(&pts.v[2], src_id)) parent = pts.v[0];
+            else continue;
+
+            const TaxAncInfo *src_ti = lp_idmap_lookup(anc_out, src_id);
+            double ec = lp_confidence(&er.rows[r].r, st->fw->k);
+            if (!src_ti || !(ec > 0.0)) continue;
+            double pconf = sqrt(lp_clamp01(src_ti->conf) * lp_clamp01(ec));
+            lp_id fclaim = !lp_id_eq(&src_ti->first_claim, &(lp_id){{0}}) ? src_ti->first_claim : er.rows[r].entity;
+
+            bool fresh = false;
+            TaxAncInfo *pti = lp_idmap_get(anc_out, &parent, &fresh);
+            if (fresh || hop < pti->depth || (hop == pti->depth && pconf > pti->conf)) {
+                *pti = (TaxAncInfo){ hop, pconf, fclaim, -1, src_ti->seed_idx };
+                if (fresh) {
+                    lp_idmap_put(next_f, &parent, NULL);
+                    lp_idmap *eqs = lp_idmap_new();
+                    add_ili_synset_equivalents(hw, eqs, &parent);
+                    for (size_t e = 0; e < lp_idmap_count(eqs); e++) {
+                        const lp_id *eid = lp_idmap_key(eqs, e);
+                        bool ef = false;
+                        TaxAncInfo *eti = lp_idmap_get(anc_out, eid, &ef);
+                        if (ef) { *eti = *pti; lp_idmap_put(next_f, eid, NULL); }
+                    }
+                    lp_idmap_free(eqs);
+                }
+            }
+        }
+        lp_vec_free(&pts);
+        release_endpoint_rows(&er);
+        if (lf_bk && lp_idmap_count(next_f) > 0 && require_probes(st, 1)) {
+            size_t nn = lp_idmap_count(next_f);
+            lp_mask *nm = lp_zalloc(nn * sizeof *nm);
+            uint8_t *nh = lp_zalloc(nn);
+            int *lfs = lp_alloc(nn * sizeof *lfs);
+            for (size_t i = 0; i < nn; i++) lfs[i] = -1;
+            posting_stats_of(st->pg, lp_idmap_keys(next_f), (int)nn, nm, nh, NULL);
+            st->trips++; st->work.db_probes++;
+            for (size_t i = 0; i < nn; i++) {
+                if (!nh[i]) continue;
+                int ms = lp_mask_get(nm[i], lf_bk);
+                if (ms >= 0) lfs[i] = ms + 1;
+            }
+            fill_concept_lexfiles_from_claims(st, hw, lf_bk, lp_idmap_keys(next_f), nn, lfs);
+            for (size_t i = 0; i < nn; i++) {
+                TaxAncInfo *ti = lp_idmap_lookup(anc_out, lp_idmap_key(next_f, i));
+                if (ti && lfs[i] > 0) ti->lexfile = lfs[i];
+            }
+            lp_free(lfs); lp_free(nh); lp_free(nm);
+        }
+        lp_idmap_free(frontier);
+        frontier = next_f;
+    }
+    lp_idmap_free(all_rels);
+    lp_idmap_free(frontier);
+}
+
+static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highway *hw,
+                                           int subj_occ, int cop_occ, uint32_t cop_upos,
+                                           int prompt_pol, FILE *receipt_out){
+    (void)fd;
+    FrameProjection out = { .active = 1, .ordinal = -1,
+        .reason = "abstained: no attested polar evidence confirms or refutes the predication" };
+    if (st->oov_occ[subj_occ] || st->oov_occ[cop_occ]) {
+        out.reason = "abstained: unknown entity in polar question has no grounding in substrate";
+        return out;
+    }
+
+    int pos_votes = 0, neg_votes = 0;
+    double best_pos_conf = 0.0, best_neg_conf = 0.0;
+    lp_id best_pos_claim = {{0}}, best_neg_claim = {{0}};
+    lp_id best_pos_ev_text = {{0}}, best_neg_ev_text = {{0}};
+
+    /* 1. Direct surface / language-qualified taxonomic & negation claims
+     *    (e.g. [dog, IsA, pet], [whale, NotIsA, fish], [hot, antonym, cold]). */
+    lp_id s_base = st->has_occ_lower[subj_occ] ? st->occ_lower[subj_occ] : st->occ[subj_occ];
+    lp_id p_base = st->has_occ_lower[cop_occ]  ? st->occ_lower[cop_occ]  : st->occ[cop_occ];
+    lp_idmap *s_forms = lp_idmap_new(), *p_forms = lp_idmap_new();
+    lp_idmap_put(s_forms, &s_base, NULL);
+    lp_idmap_put(s_forms, &st->occ[subj_occ], NULL);
+    lp_idmap_put(p_forms, &p_base, NULL);
+    lp_idmap_put(p_forms, &st->occ[cop_occ], NULL);
+    for (int y = 0; y < st->nlang && y < 2; y++) {
+        lp_id s2[2] = { s_base, st->lang[y] }, p2[2] = { p_base, st->lang[y] }, sc, pc;
+        lp_id_compose(s2, 2, &sc); lp_id_compose(p2, 2, &pc);
+        lp_idmap_put(s_forms, &sc, NULL);
+        lp_idmap_put(p_forms, &pc, NULL);
+    }
+
+    lp_idmap *isa_rels = lp_idmap_new();
+    for (int i = 0; i < st->fw->ntaxonomic_isa; i++) lp_idmap_put(isa_rels, &st->fw->id.taxonomic_isa[i], NULL);
+    for (int i = 0; i < st->fw->ngeneralize_relation; i++) lp_idmap_put(isa_rels, &st->fw->id.generalize[i], NULL);
+    for (int i = 0; i < st->fw->ntaxonomic_equiv; i++) lp_idmap_put(isa_rels, &st->fw->id.taxonomic_equiv[i], NULL);
+    if (cop_upos == LP_UPOS_SLOT_ADJ) {
+        for (int i = 0; i < st->fw->nattribute_predicate; i++) lp_idmap_put(isa_rels, &st->fw->id.attribute[i], NULL);
+    }
+    lp_idmap *sub_rels = lp_idmap_new();
+    for (int i = 0; i < st->fw->ntaxonomic_sub; i++) lp_idmap_put(sub_rels, &st->fw->id.taxonomic_sub[i], NULL);
+    for (int i = 0; i < st->fw->nspecialize_relation; i++) lp_idmap_put(sub_rels, &st->fw->id.specialize[i], NULL);
+
+    lp_idmap *dir_rels = lp_idmap_new();
+    for (size_t i = 0; i < lp_idmap_count(isa_rels); i++) lp_idmap_put(dir_rels, lp_idmap_key(isa_rels, i), NULL);
+    for (int i = 0; i < st->fw->nnegate_relation; i++) lp_idmap_put(dir_rels, &st->fw->id.negate_relation[i], NULL);
+
+    if (lp_idmap_count(dir_rels) > 0 && require_probes(st, 1)) {
+        EndpointRows dr = read_filtered_endpoints(st, lp_idmap_keys(s_forms), (int)lp_idmap_count(s_forms),
+            lp_idmap_keys(dir_rels), (int)lp_idmap_count(dir_rels));
+        Ids pts = {0};
+        for (int r = 0; r < dr.n; r++) {
+            if (!dr.rows[r].claim || !dr.rows[r].stood || !(dr.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+            path_into(&pts, endpoint_path(&dr.rows[r]));
+            if (pts.n != 3) continue;
+            if (lp_idmap_find(s_forms, &pts.v[0]) < 0 || lp_idmap_find(p_forms, &pts.v[2]) < 0) continue;
+            double c = lp_confidence(&dr.rows[r].r, st->fw->k);
+            if (!(c > 0.0)) continue;
+            int is_neg = is_neg_rel(st, &pts.v[1]);
+            int vote = (is_neg ? -1 : 1) * prompt_pol;
+            if (vote > 0) {
+                pos_votes++;
+                if (c > best_pos_conf) { best_pos_conf = c; best_pos_claim = dr.rows[r].entity; }
+            } else {
+                neg_votes++;
+                if (c > best_neg_conf) { best_neg_conf = c; best_neg_claim = dr.rows[r].entity; }
+            }
+        }
+        lp_vec_free(&pts);
+        release_endpoint_rows(&dr);
+    }
+    lp_idmap_free(dir_rels);
+    lp_idmap_free(s_forms);
+    lp_idmap_free(p_forms);
+
+    /* 1b. Catalog entity classification check (e.g. "Is France a country?" ->
+     *     [Q142, P31, Q6256] -> Yes, using label_origin == 1 cells in fd). */
+    if (fd && pos_votes == 0 && neg_votes == 0 && require_probes(st, 1)) {
+        lp_id s_cat[6], p_cat[6];
+        double s_cc[6], p_cc[6];
+        int nscat = 0, npcat = 0;
+        for (int z = 0; z < fd->n; z++) {
+            const Cell *cx = &fd->c[z];
+            if (cx->label_origin != 1 || cx->label_indirect || !(cx->label_conf > 0.0)) continue;
+            if (nscat < 6 && bit_test(&cx->label_support, subj_occ) && !bit_test(&cx->label_support, cop_occ)) {
+                s_cat[nscat] = cx->id; s_cc[nscat++] = cx->label_conf;
+            }
+            if (npcat < 6 && bit_test(&cx->label_support, cop_occ) && !bit_test(&cx->label_support, subj_occ)) {
+                p_cat[npcat] = cx->id; p_cc[npcat++] = cx->label_conf;
+            }
+        }
+        if (nscat > 0 && npcat > 0) {
+            EndpointRows cr = read_opposite_endpoints(st, s_cat, nscat, p_cat, npcat);
+            Ids cpts = {0};
+            for (int r = 0; r < cr.n; r++) {
+                int s = cr.rows[r].src;
+                if (s < 0 || s >= nscat || !cr.rows[r].claim || !cr.rows[r].stood ||
+                    !(cr.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+                path_into(&cpts, endpoint_path(&cr.rows[r]));
+                if (cpts.n != 3 || !lp_id_eq(&cpts.v[0], &s_cat[s])) continue;
+                int g = -1;
+                for (int k = 0; k < npcat; k++) if (lp_id_eq(&cpts.v[2], &p_cat[k])) { g = k; break; }
+                if (g < 0) continue;
+                int is_isa = 0, is_neg = is_neg_rel(st, &cpts.v[1]);
+                for (size_t k = 0; k < lp_idmap_count(isa_rels) && !is_isa; k++)
+                    is_isa = lp_id_eq(&cpts.v[1], lp_idmap_key(isa_rels, k));
+                if (!is_isa && !is_neg) continue;
+                double ec = lp_confidence(&cr.rows[r].r, st->fw->k);
+                if (!(ec > 0.0)) continue;
+                double jc = cbrt(lp_clamp01(s_cc[s]) * lp_clamp01(p_cc[g]) * lp_clamp01(ec));
+                int vote = (is_neg ? -1 : 1) * prompt_pol;
+                if (vote > 0) {
+                    pos_votes++;
+                    if (jc > best_pos_conf) { best_pos_conf = jc; best_pos_claim = cr.rows[r].entity; }
+                } else {
+                    neg_votes++;
+                    if (jc > best_neg_conf) { best_neg_conf = jc; best_neg_claim = cr.rows[r].entity; }
+                }
+            }
+            lp_vec_free(&cpts);
+            release_endpoint_rows(&cr);
+        }
+    }
+
+    /* 2. POS-matched CILI/Synset taxonomic tree evaluation. */
+    CopConcept s_con[8], p_con[8];
+    size_t nsc = collect_copular_concepts(st, hw, subj_occ, LP_UPOS_SLOT_NOUN, s_con, 8);
+    size_t npc = collect_copular_concepts(st, hw, cop_occ, cop_upos, p_con, 8);
+
+    if (nsc > 0 && npc > 0) {
+        /* Align on shared concrete lexfile domain when available (e.g. whale:noun.animal
+         * vs fish:noun.animal) so non-domain metaphorical senses (whale:noun.person)
+         * do not mask the shared taxonomic domain. */
+        int shared_lf = -1;
+        for (size_t pi = 0; pi < npc && shared_lf < 0; pi++) {
+            if (p_con[pi].lexfile <= 0) continue;
+            for (size_t si = 0; si < nsc && shared_lf < 0; si++) {
+                if (s_con[si].lexfile == p_con[pi].lexfile) shared_lf = p_con[pi].lexfile;
+            }
+        }
+        CopConcept s_sel[4], p_sel[4];
+        size_t ns_sel = 0, np_sel = 0;
+        for (size_t si = 0; si < nsc && ns_sel < 3; si++) {
+            if (shared_lf > 0 && s_con[si].lexfile > 0 && s_con[si].lexfile != shared_lf) continue;
+            s_sel[ns_sel++] = s_con[si];
+        }
+        if (!ns_sel) s_sel[ns_sel++] = s_con[0];
+        for (size_t pi = 0; pi < npc && np_sel < 3; pi++) {
+            if (shared_lf > 0 && p_con[pi].lexfile > 0 && p_con[pi].lexfile != shared_lf) continue;
+            p_sel[np_sel++] = p_con[pi];
+        }
+        if (!np_sel) p_sel[np_sel++] = p_con[0];
+
+        int max_hops = (st->fw->hops > 0 && st->fw->hops <= 8) ? st->fw->hops : 6;
+        lp_idmap *s_anc = lp_idmap_sized(sizeof(TaxAncInfo));
+        lp_idmap *p_anc = lp_idmap_sized(sizeof(TaxAncInfo));
+        walk_taxonomic_ancestors(st, hw, s_sel, ns_sel,
+            lp_idmap_keys(isa_rels), (int)lp_idmap_count(isa_rels),
+            lp_idmap_keys(sub_rels), (int)lp_idmap_count(sub_rels), max_hops, s_anc);
+        walk_taxonomic_ancestors(st, hw, p_sel, np_sel,
+            lp_idmap_keys(isa_rels), (int)lp_idmap_count(isa_rels),
+            lp_idmap_keys(sub_rels), (int)lp_idmap_count(sub_rels), max_hops, p_anc);
+
+        /* Check taxonomic inclusion: is any selected Pred concept an ancestor of Subj? */
+        int included = 0;
+        int matched_seed = 0;
+        for (size_t pi = 0; pi < np_sel; pi++) {
+            const TaxAncInfo *hit = lp_idmap_lookup(s_anc, &p_sel[pi].id);
+            if (!hit) continue;
+            included = 1;
+            int vote = 1 * prompt_pol;
+            lp_id evc = !lp_id_eq(&hit->first_claim, &(lp_id){{0}}) ? hit->first_claim : p_sel[pi].id;
+            if (vote > 0) {
+                pos_votes++;
+                if (hit->conf > best_pos_conf) {
+                    best_pos_conf = hit->conf;
+                    best_pos_claim = evc;
+                    if (hit->seed_idx >= 0 && (size_t)hit->seed_idx < ns_sel) matched_seed = hit->seed_idx;
+                }
+            } else {
+                neg_votes++;
+                if (hit->conf > best_neg_conf) {
+                    best_neg_conf = hit->conf;
+                    best_neg_claim = evc;
+                    if (hit->seed_idx >= 0 && (size_t)hit->seed_idx < ns_sel) matched_seed = hit->seed_idx;
+                }
+            }
+        }
+
+        /* Check proper sub-domain taxonomic sibling disjointness when not included
+         * (e.g. whale -> mammal -> vertebrate vs fish -> aquatic vertebrate -> vertebrate):
+         * neither is an ancestor of the other, and they meet at a non-root sub-domain
+         * LCA (within shared_lf) that itself still has at least one hypernym in the
+         * same lexfile domain (excluding vague domain roots like `animal`). */
+        if (!included && pos_votes == 0 && shared_lf > 0 && cop_upos == LP_UPOS_SLOT_NOUN) {
+            int rev_included = 0;
+            for (size_t si = 0; si < ns_sel && !rev_included; si++)
+                if (lp_idmap_lookup(p_anc, &s_sel[si].id)) rev_included = 1;
+            if (!rev_included) {
+                int best_lca_sum = INT_MAX;
+                int best_lca_seed = 0;
+                double lca_conf = 0.0;
+                lp_id lca_claim = {{0}};
+                for (size_t i = 0; i < lp_idmap_count(s_anc); i++) {
+                    const lp_id *aid = lp_idmap_key(s_anc, i);
+                    const TaxAncInfo *sa = lp_idmap_at(s_anc, i);
+                    const TaxAncInfo *pa = lp_idmap_lookup(p_anc, aid);
+                    if (!pa || sa->depth < 1 || pa->depth < 1) continue;
+                    if (sa->lexfile != shared_lf) continue;
+                    /* Require at least one strictly deeper ancestor in s_anc still inside
+                     * shared_lf so `aid` is a proper sub-taxon (e.g. vertebrate), never
+                     * the top-level kingdom root (`animal`). */
+                    int has_higher_same_lf = 0;
+                    for (size_t j = 0; j < lp_idmap_count(s_anc) && !has_higher_same_lf; j++) {
+                        const TaxAncInfo *hi = lp_idmap_at(s_anc, j);
+                        if (hi->depth > sa->depth && hi->lexfile == shared_lf) has_higher_same_lf = 1;
+                    }
+                    if (!has_higher_same_lf) continue;
+                    int dsum = sa->depth + pa->depth;
+                    double c = sqrt(lp_clamp01(sa->conf) * lp_clamp01(pa->conf));
+                    if (dsum < best_lca_sum || (dsum == best_lca_sum && c > lca_conf)) {
+                        best_lca_sum = dsum;
+                        lca_conf = c;
+                        lca_claim = sa->first_claim;
+                        if (sa->seed_idx >= 0 && (size_t)sa->seed_idx < ns_sel) best_lca_seed = sa->seed_idx;
+                    }
+                }
+                if (best_lca_sum < INT_MAX && lca_conf > 0.0) {
+                    matched_seed = best_lca_seed;
+                    int vote = -1 * prompt_pol;
+                    if (vote > 0) {
+                        pos_votes++;
+                        if (lca_conf > best_pos_conf) { best_pos_conf = lca_conf; best_pos_claim = lca_claim; }
+                    } else {
+                        neg_votes++;
+                        if (lca_conf > best_neg_conf) { best_neg_conf = lca_conf; best_neg_claim = lca_claim; }
+                    }
+                }
+            }
+        }
+
+        /* Fetch the matched Subj sense's highest-standing in-language definition as explanatory evidence text. */
+        if ((pos_votes > 0) != (neg_votes > 0) && require_probes(st, 1)) {
+            lp_idmap *grels = lp_idmap_new();
+            if (st->lexical.has_gloss) lp_idmap_put(grels, &st->lexical.gloss, NULL);
+            for (int g = 0; g < st->fw->ngloss_predicate; g++)
+                lp_idmap_put(grels, st->fw->id.gloss_rel + g, NULL);
+            if (lp_idmap_count(grels) > 0) {
+                EndpointRows gr = read_filtered_endpoints(st, &s_sel[matched_seed].id, 1,
+                    lp_idmap_keys(grels), (int)lp_idmap_count(grels));
+                double best_gr = -1.0;
+                Ids pts = {0};
+                for (int r = 0; r < gr.n; r++) {
+                    if (!gr.rows[r].claim || !gr.rows[r].stood || !(gr.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+                    path_into(&pts, endpoint_path(&gr.rows[r]));
+                    if (pts.n == 3 && is_gloss_rel(st, &pts.v[1]) && gr.rows[r].r.rating > best_gr) {
+                        best_gr = gr.rows[r].r.rating;
+                        if (pos_votes > 0) best_pos_ev_text = pts.v[2];
+                        if (neg_votes > 0) best_neg_ev_text = pts.v[2];
+                    }
+                }
+                lp_vec_free(&pts);
+                release_endpoint_rows(&gr);
+            }
+            lp_idmap_free(grels);
+        }
+
+        lp_idmap_free(s_anc);
+        lp_idmap_free(p_anc);
+    }
+    lp_idmap_free(isa_rels);
+    lp_idmap_free(sub_rels);
+
+    if (pos_votes > 0 && neg_votes > 0) {
+        out.reason = "abstained: conflicting polar evidence in substrate";
+        return out;
+    }
+    if (pos_votes == 0 && neg_votes == 0) {
+        if (st->disc.n > 0) { out.active = 0; out.reason = NULL; }
+        return out;
+    }
+
+    int is_yes = (pos_votes > 0);
+    double conf = is_yes ? best_pos_conf : best_neg_conf;
+    if (!(conf > 0.0)) return out;
+    lp_id ev_claim = is_yes ? best_pos_claim : best_neg_claim;
+    lp_id ev_text_id = is_yes ? best_pos_ev_text : best_neg_ev_text;
+
+    char *raw_ev = !lp_id_eq(&ev_text_id, &(lp_id){{0}}) ? reader_text(st->rd, &ev_text_id, 0) : NULL;
+    char clean_ev[384] = {0};
+    if (raw_ev && *raw_ev) clean_example_surface(raw_ev, clean_ev, sizeof clean_ev);
+    free(raw_ev);
+
+    char ans_buf[512];
+    int alen = clean_ev[0]
+        ? snprintf(ans_buf, sizeof ans_buf, "%s (%s)", is_yes ? "Yes" : "No", clean_ev)
+        : snprintf(ans_buf, sizeof ans_buf, "%s", is_yes ? "Yes" : "No");
+    if (alen <= 0 || (size_t)alen >= sizeof ans_buf) return out;
+
+    lp_id ans_id = lp_text_decompose(st->c, (const uint8_t *)ans_buf, (size_t)alen, NULL, NULL).id;
+    out.active = 1;
+    out.ordinal = 0;
+    out.prior_answer = lp_alloc((size_t)alen + 1);
+    memcpy(out.prior_answer, ans_buf, (size_t)alen + 1);
+    out.prior_length = (size_t)alen;
+    out.proposal = (Prop){
+        .id = ans_id, .chain_claim = ev_claim, .kind = P_COMPUTED,
+        .occ = -1, .shape = INFINITY, .conf = conf, .force = conf
+    };
+    bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
+    out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
+    out.reason = NULL;
+    if (receipt_out) {
+        char ch[33]; lp_id_hex(&ev_claim, ch);
+        fprintf(receipt_out, "{\"event\":\"polar\",\"verdict\":\"%s\",\"copular\":true,\"confidence\":%.6f,\"claim\":\"%s\"}\n",
+                is_yes ? "yes" : "no", conf, ch);
+    }
+    return out;
+}
+
 FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out){
     FrameProjection out = { .ordinal = -1 };
     if (!st || !st->pg || !st->rd || !st->fw || !fd || !hw || st->witness_scoped ||
@@ -333,6 +968,24 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
         }
     }
     if (subj_w < 0 || pred_w < 0) {
+        /* Copular polar question ([AUX] [Subj NP] [Pred NP/ADJ]?, e.g. "Is a whale a fish?"). */
+        if (subj_w >= 0 && pred_w < 0) {
+            int cop_w = -1;
+            uint32_t cop_upos = LP_UPOS_SLOT_NOUN;
+            for (int w = subj_w + 1; w < nw; w++) {
+                int o = widx[w];
+                if (occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_NOUN) ||
+                    occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_PROPN)) {
+                    cop_w = w; cop_upos = LP_UPOS_SLOT_NOUN;
+                } else if (cop_w < 0 && occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_ADJ)) {
+                    cop_w = w; cop_upos = LP_UPOS_SLOT_ADJ;
+                }
+            }
+            if (cop_w >= 0) {
+                int cpol = (st->polarity[widx[cop_w]] < 0 || st->polarity[widx[subj_w]] < 0 || st->polarity[aux_occ] < 0) ? -1 : 1;
+                return solve_copular_polar(st, fd, hw, widx[subj_w], widx[cop_w], cop_upos, cpol, receipt_out);
+            }
+        }
         if (st->trace_out) fprintf(st->trace_out, "POLAR skip nw=%d subj_w=%d pred_w=%d obj_w=%d\n", nw, subj_w, pred_w, obj_w);
         return out;
     }
@@ -495,10 +1148,15 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
 
     /* Early exit for transitive polar questions when ZERO modal-compatible claims
      * touch Subject or Object (e.g. "Did Napoleon invent TCP/IP?"): zero wasted
-     * synonym/definition probes! Intransitive questions proceed to Step 4. */
+     * synonym/definition probes, fail closed on stateless turns. */
     if (obj_occ >= 0 && polar_er.n == 0) {
         release_endpoint_rows(&polar_er);
         lp_idmap_free(allowed_rels);
+        if (st->disc.n == 0) {
+            out.active = 1;
+            out.ordinal = -1;
+            out.reason = "abstained: no attested polar evidence confirms or refutes the predication";
+        }
         return out;
     }
 
@@ -916,10 +1574,14 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
                             }
                             if (neg_hit) {
                                 double mc = lp_confidence(&mgr.rows[r].r, st->fw->k);
-                                neg_votes++;
-                                best_neg_conf = mc > 0.0 ? mc : 0.5;
-                                best_neg_claim = mgr.rows[r].entity;
-                                best_neg_ev_text = pts.v[2];
+                                if (mc > 0.0) {
+                                    neg_votes++;
+                                    if (mc > best_neg_conf) {
+                                        best_neg_conf = mc;
+                                        best_neg_claim = mgr.rows[r].entity;
+                                        best_neg_ev_text = pts.v[2];
+                                    }
+                                }
                             }
                         }
                         release_endpoint_rows(&mgr);
@@ -946,12 +1608,26 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
     lp_vec_free(&obj_concepts);
     lp_vec_free(&pred_concepts);
 
-    /* 5. Fail-closed consensus check: abstain on absent or conflicting evidence. */
-    if ((pos_votes == 0 && neg_votes == 0) || (pos_votes > 0 && neg_votes > 0))
+    /* 5. Fail-closed consensus check: abstain on absent or conflicting evidence
+     *    rather than falling through to emit an unrelated noun continuation. */
+    if (pos_votes == 0 && neg_votes == 0) {
+        if (st->disc.n == 0) {
+            out.active = 1;
+            out.ordinal = -1;
+            out.reason = "abstained: no attested polar evidence confirms or refutes the predication";
+        }
         return out;
+    }
+    if (pos_votes > 0 && neg_votes > 0) {
+        out.active = 1;
+        out.ordinal = -1;
+        out.reason = "abstained: conflicting polar evidence in substrate";
+        return out;
+    }
 
     int is_yes = (pos_votes > 0);
     double conf = is_yes ? best_pos_conf : best_neg_conf;
+    if (!(conf > 0.0)) return out;
     lp_id ev_claim = is_yes ? best_pos_claim : best_neg_claim;
     lp_id ev_text_id = is_yes ? best_pos_ev_text : best_neg_ev_text;
 
@@ -976,7 +1652,7 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
     out.prior_length = (size_t)alen;
     out.proposal = (Prop){
         .id = ans_id, .chain_claim = ev_claim, .kind = P_COMPUTED,
-        .occ = -1, .shape = INFINITY, .conf = conf > 0.0 ? conf : 0.5, .force = conf > 0.0 ? conf : 0.5
+        .occ = -1, .shape = INFINITY, .conf = conf, .force = conf
     };
     bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
     out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);

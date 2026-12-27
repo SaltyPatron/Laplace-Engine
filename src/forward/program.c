@@ -130,6 +130,25 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     int owns_pg = 0;
     PGconn *pg = req->pg;
     if (!pg) { pg = db_read(conninfo); owns_pg = 1; }
+    uint64_t pg_sc0[5] = {0};
+    int have_pg_sc0 = 0;
+    if (pg && (req->receipt_out || req->trace_out)) {
+        Args hca = {0};
+        PGresult *hcr = db_call_try(pg, LP_SQL_HAS_SCAN_COUNTERS, &hca, NULL, 0);
+        args_free(&hca);
+        int has_sc_fn = (hcr && PQntuples(hcr) == 1 && PQgetvalue(hcr, 0, 0)[0] == 't');
+        if (hcr) PQclear(hcr);
+        if (has_sc_fn) {
+            Args sca = {0};
+            PGresult *scr = db_call_try(pg, LP_SQL_SCAN_COUNTERS, &sca, NULL, 0);
+            args_free(&sca);
+            if (scr && PQntuples(scr) == 1 && PQnfields(scr) >= 5) {
+                for (int k = 0; k < 5; k++) pg_sc0[k] = (uint64_t)col_i64(scr, 0, k);
+                have_pg_sc0 = 1;
+            }
+            if (scr) PQclear(scr);
+        }
+    }
     st->pg = pg;
     st->read_counts=db_read_counts(pg);
     if (st->read_counts) st->read_start=*st->read_counts;
@@ -811,6 +830,22 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     st->work.wall_us = (uint64_t)((now() - T) * 1e6);
     out->work = st->work;
+    if (have_pg_sc0 && pg) {
+        Args sca = {0};
+        PGresult *scr = db_call_try(pg, LP_SQL_SCAN_COUNTERS, &sca, NULL, 0);
+        args_free(&sca);
+        if (scr && PQntuples(scr) == 1 && PQnfields(scr) >= 5) {
+            uint64_t g1 = (uint64_t)col_i64(scr, 0, 0);
+            uint64_t p1 = (uint64_t)col_i64(scr, 0, 1);
+            uint64_t h1 = (uint64_t)col_i64(scr, 0, 2);
+            uint64_t l1 = (uint64_t)col_i64(scr, 0, 4);
+            out->pg_gin_scans = g1 >= pg_sc0[0] ? g1 - pg_sc0[0] : 0;
+            out->pg_postings_nominated = p1 >= pg_sc0[1] ? p1 - pg_sc0[1] : 0;
+            out->pg_heap_visited = h1 >= pg_sc0[2] ? h1 - pg_sc0[2] : 0;
+            out->pg_lossy_pages = l1 >= pg_sc0[4] ? l1 - pg_sc0[4] : 0;
+        }
+        if (scr) PQclear(scr);
+    }
     out->text = out_buf;
     out->text_len = outn;
     snprintf(out->disposition, sizeof out->disposition, "%s", disposition);
