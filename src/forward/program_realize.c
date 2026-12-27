@@ -252,7 +252,8 @@ int lp_stage_realize(StepState *ss){
 
     Bits open_before = st->open;
     Bits discharged = sel.by[CH_STRAND];
-    if (sel.kind == P_CHAIN && scx && lp_id_eq(&attribution, &scx->evidence)) {
+    if (sel.kind == P_CHAIN && scx && (lp_id_eq(&attribution, &scx->evidence) ||
+        (lp_id_eq(&sel.chain_claim, &(lp_id){{0}}) && lp_ordered_evidence(scx, scx->evidence)))) {
         discharged = scx->evidence_support;
         bit_intersect(st->pool, &discharged, &scx->direct_support);
     } else if (sel.kind == P_FOLLOW) {
@@ -272,10 +273,6 @@ int lp_stage_realize(StepState *ss){
                                        &ss->anchor_mask, &ss->content_mask, scx, &sel,
                                        ss->coord_single_clause, curated_hit, rem, ss->owed0);
     ss->answer_ready = lp_program_should_stop_enough(0, bit_any(&ss->anchor_mask), rem, ss->owed0, fw->enough, ss->open_anchors);
-    if (!ss->answer_ready && sel.kind == P_CHAIN && ss->emitted_content && !ss->prompt_was_coordinated &&
-        scx && scx->evidence_conf > 0.0 && ss->owed0 > 0.0 && rem <= fw->enough * ss->owed0 &&
-        bit_count_and(&discharged, &ss->anchor_mask) >= 3)
-        ss->answer_ready = 1;
     if (sel.kind == P_FOLLOW && !ss->emitted_content) ss->answer_ready = 0;
     if (stopped) { ss->disposition = "stopped: stop sequence reached"; return 0; }
     if (sel.kind == P_COMPUTED) {

@@ -280,9 +280,15 @@ static inline int internal_head(const State *st, const lp_id *id){
     return st->internal_heads && lp_idmap_find(st->internal_heads, id) >= 0;
 }
 
+static inline int lp_ordered_evidence(const Cell *x, lp_id proof){
+    return x && x->traj_votes >= 2 && lp_id_eq(&proof, &x->trajectory[0]) &&
+        !lp_id_eq(&proof, &(lp_id){{0}}) && !lp_id_eq(&x->trajectory[1], &(lp_id){{0}}) &&
+        !lp_id_eq(&proof, &x->trajectory[1]);
+}
+
 /* The preferred navigation edge need not be an answer source. */
 static inline lp_id lp_answer_attribution(const Cell *x, lp_id terminal){
-    if (x && lp_id_eq(&terminal, &(lp_id){{0}})) return x->evidence;
+    if (x && lp_id_eq(&terminal, &(lp_id){{0}}) && !lp_ordered_evidence(x, x->evidence)) return x->evidence;
     return terminal;
 }
 
@@ -988,6 +994,7 @@ void contextual_salience_lift(State *st, const Field *fd);
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
 typedef struct { bool known, matches; } WordLanguage;
 void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
+void lp_program_resolve_lang_witnesses(State *st, bool need_lexical);
 void resolve_prompt_langs(State *st, Field *fd);
 void state_free(State *st);
 void lp_program_join_claims(State *, Field *, const Hold *, int, const lp_idmap *);
@@ -1079,7 +1086,7 @@ int lp_program_should_stop_enough(int sel_is_follow, int require_anchors, double
 int lp_program_continue_proposals(const State *, const Field *, Prop *, int, Bits, int);
 int lp_program_format_claim_clause(const char *via_tx, const char *rel_tx, const char *val_tx, char *buf, size_t cap);
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors);
-int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_highway *hw, Prop *pp, int np, Bits anchors);
+
 int lp_program_prompt_anchors_coordinated(const State *st, const lp_highway *hw, int first_anc, int last_anc);
 int lp_program_anchors_coordinated(const State *st, const void *hw_ptr);
 int lp_program_is_realizable_id(const State *st, const lp_highway *hw, const lp_id *id);

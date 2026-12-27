@@ -168,6 +168,7 @@ int test_live_envelopes(const AbiVtable *abi){
                 (unsigned long long)resp.work.db_probes, (unsigned long long)resp.work.rows_scanned,
                 sbp, outside_scope, resp.disposition);
         envelope_failed |= !passed;
+        if (!passed) fprintf(stderr, "[DIAG] %s text=\"%s\"\n", label, resp.text ? resp.text : "");
         abi->turn_free(&resp);
     }
     if (envelope_failed) {

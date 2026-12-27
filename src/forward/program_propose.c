@@ -2,6 +2,66 @@
 #include "program_evidence.h"
 #include <limits.h>
 
+/* Apply the user's confidence floor to the actual terminal claim. Path
+ * conductance includes hop and branching costs and remains an election
+ * signal. A navigation standing may belong to an entirely different claim. */
+static int terminal_standings(State *st, const Field *fd, Prop *pp, int n){
+    const double floor = st->fw->confidence_floor;
+    if (!st->pg || !(floor > 0.0) || !n) return n;
+    lp_idmap *missing = lp_idmap_new();
+    int *index = lp_alloc((size_t)n * sizeof *index);
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        Prop p = pp[i];
+        int row = -1;
+        if (p.kind == P_CHAIN) {
+            const Cell *x = fd->m ? cell_find(fd, &p.id) : NULL;
+            lp_id proof = p.chain_claim;
+            if (lp_id_eq(&proof, &(lp_id){{0}}) && x) proof = x->evidence;
+            if (lp_id_eq(&proof, &(lp_id){{0}})) continue;
+            if (lp_ordered_evidence(x, proof)) {
+                if (!(x->evidence_conf >= floor)) continue;
+            } else if (x && x->has_r && lp_id_eq(&proof, &x->claim_id)) {
+                if (!(lp_confidence(&x->r, st->fw->k) >= floor)) continue;
+            } else {
+                lp_idmap_put(missing, &proof, NULL);
+                row = (int)lp_idmap_find(missing, &proof);
+            }
+        }
+        index[kept] = row;
+        pp[kept++] = p;
+    }
+    const size_t count = lp_idmap_count(missing);
+    if (count) {
+        lp_rating *ratings = lp_zalloc(count * sizeof *ratings);
+        uint8_t *has = lp_zalloc(count);
+        for (size_t at = 0; at < count; ) {
+            if (!require_probes(st, 1)) { kept = 0; break; }
+            size_t len = count - at;
+            if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+            standings_of_ids(st->pg, lp_idmap_keys(missing) + at, (int)len,
+                             st->witness_scope, st->nwitness_scope, st->witness_scoped,
+                             ratings + at, NULL, has + at);
+            st->work.db_probes++;
+            st->trips++;
+            for (size_t j = at; j < at + len; j++) st->work.rows_scanned += has[j] != 0;
+            at += len;
+        }
+        int out = 0;
+        for (int i = 0; i < kept; i++) {
+            int r = index[i];
+            if (r < 0 || (has[r] && lp_confidence(ratings + r, st->fw->k) >= floor))
+                pp[out++] = pp[i];
+        }
+        kept = out;
+        lp_free(has);
+        lp_free(ratings);
+    }
+    lp_idmap_free(missing);
+    lp_free(index);
+    return kept;
+}
+
 int lp_stage_propose(StepState *ss){
     State *st = ss->st;
     const LpForwardRequest *req = ss->req;
@@ -244,8 +304,9 @@ int lp_stage_propose(StepState *ss){
         if (np) {
             int proposed = np;
             lp_program_receipt_watch(req, st, fd, "propose", ss->step + 1, NULL, 0, pp, np);
-            if (ss->joint) np = lp_program_joint_proposals_hw(st, fd, hw, pp, np, ss->content_mask);
+            if (ss->joint) np = lp_program_joint_proposals(st, fd, pp, np, ss->content_mask);
             if (ss->nemit) np = lp_program_continue_proposals(st, fd, pp, np, ss->content_mask, ss->ordered_first >= 0);
+            np = terminal_standings(st, fd, pp, np);
             lp_program_receipt_watch(req, st, fd, "ground", ss->step + 1, NULL, 0, pp, np);
             if (req->receipt_out)
                 fprintf(req->receipt_out, "{\"event\":\"grounding\",\"step\":%d,\"proposed\":%d,\"eligible\":%d}\n",

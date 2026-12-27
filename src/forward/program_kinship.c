@@ -188,77 +188,57 @@ static void add_kin_edge(KinEdge *edges, int *ne, int cap, int u, int v, const c
     }
 }
 
-/* Lexicalize a CILI concept into the prompt's language (preferring the attested
- * single word without spaces that has the highest wordnet-cntlist `matches`,
- * then highest Glicko-2 standing rating). */
+/* Match the same lexical claims used by LAYER. A bare usage tuple can
+ * rank alternative names, but cannot prove that a name denotes a concept. */
 static int lexicalize_cili_concept(Evidence *e, lp_id concept_id, lp_id *out_word, double *out_conf){
     State *st = e->st;
-    if (!st || !st->pg || !st->rd || !st->lexical.np || st->lexical.np != 3 ||
-        st->lexical.lang < 1 || st->lexical.lang > 2 || st->lexical.concept < 1 || st->lexical.concept > 2 ||
-        !room(e)) return 0;
-    int nh = 0;
-    Hold *h = holds_capped_scoped(st->pg, &concept_id, 1, 256, 0, 3,
-                                  st->witness_scope, st->nwitness_scope, st->witness_scoped, NULL, &nh);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
-    if (nh <= 0) { holds_free(h, nh); return 0; }
-
-    /* Collect matching 3-part lexicalization tuples for prompt language (or fallback eng). */
-    lp_id eng_id = lp_text_decompose(st->c, (const uint8_t *)"eng", 3, NULL, NULL).id;
-    lp_id tids[128], wids[128];
-    int nt = 0;
-    for (int i = 0; i < nh && nt < 128; i++) {
-        lp_path p = lp_path_of(h[i].path, (size_t)h[i].path_len);
-        if (p.n != 3) continue;
-        lp_id cid = lp_path_id(p, (uint32_t)st->lexical.concept);
-        if (!eq(cid, concept_id)) continue;
-        lp_id lid = lp_path_id(p, (uint32_t)st->lexical.lang);
-        int lang_ok = 0;
-        if (st->nlang > 0) {
-            for (int y = 0; y < st->nlang && !lang_ok; y++) lang_ok = eq(lid, st->lang[y]);
-        } else {
-            lang_ok = eq(lid, eng_id);
+    if (!room(e) || !allowed(e, st->lexical.sense)) return 0;
+    LexicalRows lx = read_lexical_rows(st, &concept_id, 1);
+    size_t count = 2 * (size_t)lx.n;
+    if (st->trace_out) fprintf(st->trace_out, "LEXICAL    readings=%d\n", lx.n);
+    if (!count) { lp_free(lx.rows); return 0; }
+    lp_id *ids = lp_alloc(count * sizeof *ids);
+    lp_rating *rs = lp_zalloc(count * sizeof *rs);
+    int64_t *uses = lp_zalloc(count * sizeof *uses);
+    uint8_t *ok = lp_zalloc(count);
+    for (int i = 0; i < lx.n; i++) {
+        size_t a = (size_t)i * 2;
+        ids[a] = lx.rows[i].entity;
+        ids[a+1] = lexical_sense_claim(st, lx.rows+i);
+    }
+    int best = -1;
+    int64_t best_uses = 0;
+    for (size_t at = 0; at < count; ) {
+        if (!require_probes(st, 1)) goto done;
+        size_t len = count - at;
+        if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+        standings_of_ids(st->pg, ids+at, (int)len, st->witness_scope, st->nwitness_scope,
+                         st->witness_scoped, rs+at, uses+at, ok+at);
+        st->trips++; st->work.db_probes++;
+        for (size_t j = at; j < at+len; j++) st->work.rows_scanned += ok[j] != 0;
+        at += len;
+    }
+    for (int i = 0; i < lx.n; i++) {
+        size_t a = (size_t)i * 2;
+        lp_id v[3] = {lx.rows[i].word, st->lexical.sense, lx.rows[i].entity};
+        if (!head_read(st->fw, v, 3) || !ok[a+1] || !(rs[a+1].rating > LP_GLICKO_RATING)) continue;
+        double c = lp_confidence(rs+a+1, st->fw->k);
+        if (!(c > 0.0) || c < st->fw->confidence_floor) continue;
+        int64_t u = st->lexical.has_usage && ok[a] ? uses[a] : 0;
+        if (best < 0 || u > best_uses || (u == best_uses && c > *out_conf)) {
+            best = i;
+            best_uses = u;
+            *out_conf = c;
         }
-        if (!lang_ok) continue;
-        tids[nt] = h[i].entity;
-        wids[nt] = lp_path_id(p, 0);
-        nt++;
     }
-    holds_free(h, nh);
-    if (!nt || !room(e)) return 0;
-
-    lp_rating rs[128]; int64_t uses[128]; uint8_t ok[128];
-    memset(rs, 0, sizeof rs); memset(uses, 0, sizeof uses); memset(ok, 0, sizeof ok);
-    standings_of_ids(st->pg, tids, nt, st->witness_scope, st->nwitness_scope, st->witness_scoped, rs, uses, ok);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nt;
-
-    uint64_t r0 = reader_trips(st->rd);
-    reader_prefetch(st->rd, wids, (size_t)nt, 64);
-    uint64_t rt = reader_trips(st->rd) - r0;
-    st->trips += rt; st->work.db_probes += rt;
-
-    int best = -1; int64_t best_u = -1; double best_r = -1.0; size_t best_len = 0;
-    for (int i = 0; i < nt; i++) {
-        char *tx = reader_text(st->rd, &wids[i], 64);
-        if (!tx || !*tx) { free(tx); continue; }
-        int has_space = strchr(tx, ' ') != NULL;
-        size_t tlen = strlen(tx);
-        free(tx);
-        if (has_space) continue;
-        int64_t u = ok[i] ? uses[i] : 0;
-        double rv = ok[i] ? rs[i].rating : 0.0;
-        int better = 0;
-        if (best < 0) better = 1;
-        else if (u != best_u) better = (u > best_u);
-        else if (rv != best_r) better = (rv > best_r);
-        else if (tlen != best_len) better = (tlen > best_len); /* prefer canonical full lemma over informal clipping on zero-count ties */
-        if (better) { best = i; best_u = u; best_r = rv; best_len = tlen; }
+    if (best >= 0) {
+        size_t claim = (size_t)best * 2 + 1;
+        *out_word = lx.rows[best].word;
+        remember_annotation(e, ids[claim], rs+claim);
     }
-    if (best < 0) return 0;
-    double c = ok[best] ? lp_confidence(&rs[best], st->fw->k) : 0.0;
-    if (!(c > 0.0)) return 0;
-    *out_word = wids[best];
-    *out_conf = c;
-    return 1;
+done:
+    lp_free(ids); lp_free(rs); lp_free(uses); lp_free(ok); lp_free(lx.rows);
+    return best >= 0;
 }
 
 int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
@@ -307,6 +287,9 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     clean_genitive(e, qa_occ, total, &qa_b, &qa_n, &qa_g, &qa_e);
     if (!qb_n || !qa_n || bytes_ci_eq(qb_b, qb_n, qa_b, qa_n)) return 0;
 
+    if (!e->st->nlang) lp_program_resolve_lang_witnesses(e->st, true);
+    if (!e->st->nlang) return 0;
+
     /* 1. Resolve all kinship CILI words from the compact firmware kinship basis
      *    via one indexed CILI->word lookup (read_lexical_rows_langs on the ~31
      *    rare CILI concepts, ~5 ms instead of scanning 80+ story words against
@@ -320,10 +303,8 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     {
         lp_id *kcids = lp_alloc((size_t)fw->nkinship * sizeof *kcids);
         for (int j = 0; j < fw->nkinship; j++) kcids[j] = fw->kinship[j].concept_id;
-        lp_id eng_id = lp_text_decompose(e->st->c, (const uint8_t *)"eng", 3, NULL, NULL).id;
-        const lp_id *langs = e->st->nlang > 0 ? e->st->lang : &eng_id;
-        int nlangs = e->st->nlang > 0 ? e->st->nlang : 1;
-        LexicalRows klex = read_lexical_rows_langs(e->st, kcids, fw->nkinship, langs, nlangs);
+        LexicalRows klex = read_lexical_rows(e->st, kcids, fw->nkinship);
+        if (e->st->trace_out) fprintf(e->st->trace_out, "LEXICAL    languages=%d kinship readings=%d\n", e->st->nlang, klex.n);
         for (int r = 0; r < klex.n; r++) {
             int j = klex.rows[r].src;
             if (j < 0 || j >= fw->nkinship) continue;

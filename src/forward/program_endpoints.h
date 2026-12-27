@@ -15,6 +15,12 @@ void release_endpoint_rows(EndpointRows *);
 
 typedef struct { lp_id word, entity; int language, src, claim; } LexicalRow;
 typedef struct { LexicalRow *rows; int n; } LexicalRows;
+/* The tuple identifies the reading. Its sense claim carries the evidence. */
+static inline lp_id lexical_sense_claim(const State *st, const LexicalRow *row){
+    lp_id v[3] = {row->word, st->lexical.sense, row->entity}, proof;
+    lp_id_compose(v, 3, &proof);
+    return proof;
+}
 LexicalRows read_lexical_rows_langs(State *, const lp_id *concepts, int count, const lp_id *langs, int nlang);
 LexicalRows read_lexical_rows(State *, const lp_id *concepts, int count);
 

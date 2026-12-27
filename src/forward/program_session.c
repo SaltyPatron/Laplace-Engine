@@ -374,7 +374,8 @@ void lp_program_receipt_watch(const LpForwardRequest *req, const State *st, cons
                     bit_count_and(&x->support,&anchors),bit_count_and(&x->evidence_support,&anchors),
                     bit_count_and(&x->lexical_support,&anchors));
             if (!lp_id_eq(&x->claim_id,&(lp_id){{0}})) receipt_id(R,"navigation_claim",&x->claim_id);
-            if (!lp_id_eq(&x->evidence,&(lp_id){{0}})) receipt_id(R,"claim_id",&x->evidence);
+            fprintf(R,",\"path_confidence\":%.17g",x->evidence_conf);
+            if (!lp_id_eq(&x->evidence,&(lp_id){{0}})) receipt_id(R,lp_ordered_evidence(x, x->evidence) ? "trajectory_first" : "claim_id",&x->evidence);
         }
         fputc('}',R);
     }
@@ -408,7 +409,7 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
             fprintf(R, ",\"open_support\":%d,\"direct_support\":%d",
                     bit_count_and(&x->support, &st->open), bit_count_and(&x->direct_support, &st->open));
             if (!lp_id_eq(&x->claim_id, &(lp_id){{0}})) receipt_id(R, "navigation_claim", &x->claim_id);
-            if (!lp_id_eq(&x->evidence, &(lp_id){{0}})) receipt_id(R, "claim_id", &x->evidence);
+            if (!lp_id_eq(&x->evidence, &(lp_id){{0}})) receipt_id(R, lp_ordered_evidence(x, x->evidence) ? "trajectory_first" : "claim_id", &x->evidence);
         }
         fputc('}', R);
     }

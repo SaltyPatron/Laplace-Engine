@@ -89,14 +89,15 @@ static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
  * self-information-weighted lexical senses and collect matching witnesses so
  * UPOS, mask bits, lemmas, and morphological features never suffer cross-lingual
  * homograph collisions. Zero overhead when no language-tagged witnesses exist. */
-static void resolve_lang_witnesses(State *st){
+void lp_program_resolve_lang_witnesses(State *st, bool need_lexical){
+    if (!st || !st->pg || !st->rd || !st->fw || !st->fw->lexical[0][0] ||
+        (st->witness_scoped && !st->nwitness_scope)) return;
     lp_free(st->lang_witnesses);
     st->lang_witnesses = NULL;
     st->nlang_witnesses = 0;
-    if (!st || st->witness_scoped || !st->pg || !st->rd || !st->fw || !st->fw->lexical[0][0]) return;
     WitnessLangVec pairs = {0};
-    refresh_witness_lang_cache(st, &pairs);
-    if (!pairs.n) { lp_vec_free(&pairs); return; }
+    if (!st->witness_scoped) refresh_witness_lang_cache(st, &pairs);
+    if (!pairs.n && !need_lexical) { lp_vec_free(&pairs); return; }
 
     if (!st->lexical.np && !lexicalization_of(st->c, st->fw, &st->lexical)) {
         lp_vec_free(&pairs);
@@ -151,7 +152,8 @@ static void resolve_lang_witnesses(State *st){
     arg_ids(&args, &lx->sense, 1);
     arg_i64(&args, 0);
     arg_null(&args);
-    PGresult *rows = call_st(st, LP_SQL_CLAIMS_EACH_FULL, &args);
+    if (st->witness_scoped) arg_ids(&args, st->witness_scope, (size_t)st->nwitness_scope);
+    PGresult *rows = call_st(st, st->witness_scoped ? LP_SQL_CLAIMS_EACH_SCOPED : LP_SQL_CLAIMS_EACH_FULL, &args);
     args_free(&args);
     if (!rows) { lp_idmap_free(wmap); lp_vec_free(&pairs); return; }
     int count = PQntuples(rows);
@@ -237,6 +239,11 @@ static void resolve_lang_witnesses(State *st){
     }
 
     if (langs.n > 0) {
+        /* BIND precedes ATTEND. Keep the supported language handles for
+         * lexical projections during BIND. ATTEND refines them with the field. */
+        lp_reserve((void **)&st->lang, &st->lang_cap, langs.n, sizeof *st->lang);
+        memcpy(st->lang, langs.v, langs.n * sizeof *st->lang);
+        st->nlang = (int)langs.n;
         lp_idmap *matched = lp_idmap_new();
         for (size_t i = 0; i < pairs.n; i++) {
             for (size_t y = 0; y < langs.n; y++) {
@@ -1159,7 +1166,7 @@ void resolve_roles(State *st){
      * immediately fetches every [word, UPOS] claim in scope with its standing,
      * and lp_program_roles_fallback resolves them without a separate round trip. */
     if (!st->witness_scoped && nrcands > 0 && st->pg && require_probes(st,1)) {
-        resolve_lang_witnesses(st);
+        lp_program_resolve_lang_witnesses(st, false);
         const lp_id *rscope = NULL; int nrscope = 0, is_rscoped = 0;
         lp_morph_scope(st, &rscope, &nrscope, &is_rscoped);
         lp_rating *crats = malloc(sizeof(lp_rating) * (size_t)nrcands);

@@ -10,18 +10,16 @@
 #include "program_endpoints.h"
 #include <math.h>
 #include <limits.h>
+#include <unicode/uchar.h>
 
 enum { DAG_MAX_OTHER = 6 };
 
 typedef struct {
     lp_id  id;
     int    hits;
-    int    best_sent_dist;
-    int    min_gap;
     double score;
-    double best_w;
-    lp_id  best_container;
     lp_id  last_container;
+    lp_id  ordered[2];
 } DagCand;
 
 typedef struct {
@@ -33,8 +31,7 @@ typedef struct {
     lp_id  id;
     int    hits;
     double final_score;
-    double raw_score;
-    lp_id  best_container;
+    lp_id  best_container, corroboration;
 } RankedDagCand;
 
 static int cmp_ranked_dag_cand(const void *a, const void *b){
@@ -345,55 +342,44 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
 /* Score non-prompt content words within a bounded content-word gap of ALL secondary anchors'
  * CILI neighborhoods inside one narrative sentence path. Every secondary anchor `k = 0..n_other-1`
  * must match in this sentence (prevents 1-of-2 anchor leaks on 3-anchor prompts). */
-static void score_sentence_window(const State *st, lp_path path, const lp_id *container_id,
-                                  int sent_dist, int piv_occ,
-                                  lp_idmap *const *rel_nbrs, int n_other,
-                                  lp_idmap *cands, Ids *wbuf, lp_idmap *word_atom_cache){
-    if (path.n < 3 || n_other <= 0 || n_other > DAG_MAX_OTHER) return;
-    wbuf->n = 0;
-    for (size_t k = 0; k < path.n; k++) {
-        lp_id vid = lp_path_id(path, k);
-        bool fresh = false;
-        uint32_t *is_w = lp_idmap_get(word_atom_cache, &vid, &fresh);
-        if (fresh) *is_w = lp_is_uax29_word_atom_id(&vid);
-        if (*is_w) lp_push(wbuf, vid);
-    }
-    if (wbuf->n < 2) return;
-
-    /* Locate trigger positions per secondary anchor; EVERY secondary anchor must match here. */
-    int trig_pos[32];
-    double trig_w[32];
-    int ntrig = 0;
-    uint32_t matched_mask = 0;
-    uint32_t all_mask = (n_other >= 32) ? UINT32_MAX : ((1u << n_other) - 1u);
-    for (size_t j = 0; j < wbuf->n; j++) {
-        for (int a = 0; a < n_other; a++) {
-            const double *rw = lp_idmap_lookup(rel_nbrs[a], &wbuf->v[j]);
-            if (rw && *rw > 0.0) {
-                matched_mask |= (1u << a);
-                if (ntrig < 32) {
-                    trig_pos[ntrig] = (int)j;
-                    trig_w[ntrig] = *rw;
-                    ntrig++;
-                }
-            }
+static void score_segment(const State *st, const lp_id *container_id,
+                          int sent_dist, int piv_occ, lp_idmap *const *rel_nbrs,
+                          int n_other, lp_idmap *cands, const Ids *wbuf){
+    if (wbuf->n < 3) return;
+    size_t first = wbuf->n, last = 0;
+    for (size_t i = 0; i < wbuf->n; i++) {
+        if (lp_id_eq(&wbuf->v[i], &st->occ[piv_occ]) ||
+            (st->has_occ_lower[piv_occ] && lp_id_eq(&wbuf->v[i], &st->occ_lower[piv_occ]))) {
+            if (i < first) first = i;
+            last = i;
         }
     }
-    if ((matched_mask & all_mask) != all_mask || ntrig == 0) return;
-
+    if (!sent_dist && first == wbuf->n) return;
+    const uint32_t all_mask = (1u << n_other) - 1u;
     const Firmware *fw = st->fw;
     double hop_keep = lp_clamp01(1.0 - fw->lambda);
     double tree_decay = pow(hop_keep, (double)sent_dist + (sent_dist > 0 ? 1.0 : 0.0));
-    int max_gap = fw->window;
+    if (fw->window <= 0) return;
+    size_t window = (size_t)fw->window;
+    typedef struct { uint32_t mask; double weight; } Trigger;
+    Trigger *trig = lp_zalloc(wbuf->n * sizeof *trig);
+    uint32_t seen = 0;
+    for (size_t t = 0; t < wbuf->n; t++) {
+        for (int a = 0; a < n_other; a++) {
+            const double *rw = lp_idmap_lookup(rel_nbrs[a], &wbuf->v[t]);
+            if (!rw || !(*rw > 0.0)) continue;
+            trig[t].mask |= (1u << a);
+            if (*rw > trig[t].weight) trig[t].weight = *rw;
+        }
+        seen |= trig[t].mask;
+    }
+    if (seen != all_mask) { lp_free(trig); return; }
 
     for (size_t j = 0; j < wbuf->n; j++) {
         const lp_id *vid = &wbuf->v[j];
         if (lp_id_eq(vid, &st->prompt) || lp_id_eq(vid, &st->handle)) continue;
         if (lp_idmap_find(st->occurrence_keys, vid) >= 0) continue;
-        int in_rel = 0;
-        for (int a = 0; a < n_other && !in_rel; a++)
-            in_rel = (lp_idmap_lookup(rel_nbrs[a], vid) != NULL);
-        if (in_rel) continue;
+        if (trig[j].mask) continue;
 
         /* Inside a same-sentence window (`sent_dist == 0`), skip words fused immediately
          * adjacent to the pivot (e.g. "Sherlock Holmes", "Napoleon Bonaparte") or directly
@@ -411,43 +397,73 @@ static void score_sentence_window(const State *st, lp_path path, const lp_id *co
             if (adj_piv) continue;
         }
 
-        int best_gap = INT_MAX;
-        double best_rw = 0.0;
-        for (int t = 0; t < ntrig; t++) {
-            int g = abs((int)j - trig_pos[t]);
-            if (g == 0 || g > max_gap) continue;
-            if (g < best_gap || (g == best_gap && trig_w[t] > best_rw)) {
-                best_gap = g;
-                best_rw = trig_w[t];
+        /* Inspect just the two endpoint windows of each ordered interval.
+         * No occurrence prefix or cross-direction union can satisfy a query. */
+        double vote_w = 0.0;
+        for (int direction = 0; direction < 2; direction++) {
+            if (!sent_dist && (direction ? last <= j : first >= j)) continue;
+            size_t lo = direction ? j + 1 : (sent_dist ? 0 : first + 1);
+            size_t hi = direction ? (sent_dist ? wbuf->n : last) : j;
+            uint32_t covered = 0;
+            double strength = 0.0;
+            for (size_t t = lo; t < hi; t++) {
+                if (t - lo >= window && hi - t > window) t = hi - window;
+                if (!trig[t].mask) continue;
+                size_t gap = t < j ? j - t : t - j;
+                if (!sent_dist) {
+                    size_t to_pivot = direction ? last - t : t - first;
+                    if (to_pivot < gap) gap = to_pivot;
+                }
+                if (gap > window) continue;
+                covered |= trig[t].mask;
+                double w = trig[t].weight * tree_decay / (1.0 + 0.5 * (double)gap);
+                if (w > strength) strength = w;
             }
+            if (covered == all_mask && strength > vote_w) vote_w = strength;
         }
-        if (best_gap == INT_MAX) continue;
-
-        double vote_w = (best_rw * tree_decay) / (1.0 + 0.5 * (double)best_gap);
+        if (!(vote_w > 0.0)) continue;
         bool fresh = false;
         DagCand *dc = lp_idmap_at(cands, lp_idmap_put(cands, vid, &fresh));
         if (fresh) {
             memset(dc, 0, sizeof *dc);
             dc->id = *vid;
-            dc->best_sent_dist = INT_MAX;
-            dc->min_gap = INT_MAX;
+        }
+        if (!sent_dist) {
+            if (lp_id_eq(&dc->ordered[0], &(lp_id){{0}})) dc->ordered[0] = *container_id;
+            else if (!lp_id_eq(&dc->ordered[0], container_id) &&
+                     lp_id_eq(&dc->ordered[1], &(lp_id){{0}})) dc->ordered[1] = *container_id;
         }
         if (dc->hits == 0 || !lp_id_eq(&dc->last_container, container_id)) {
             dc->last_container = *container_id;
             dc->hits++;
             dc->score = lp_cond_parallel(dc->score, vote_w);
-            if (vote_w > dc->best_w) {
-                dc->best_w = vote_w;
-                dc->best_container = *container_id;
-            }
-            if (sent_dist < dc->best_sent_dist) dc->best_sent_dist = sent_dist;
-            if (best_gap < dc->min_gap) dc->min_gap = best_gap;
-        } else if (vote_w > dc->best_w) {
-            dc->best_w = vote_w;
-            dc->best_container = *container_id;
-            if (best_gap < dc->min_gap) dc->min_gap = best_gap;
         }
     }
+    lp_free(trig);
+}
+
+/* A tier is structural altitude. A single path can contain multiple
+ * utterances. Never join a question to whatever happens to follow it. */
+static void score_sentence_window(const State *st, lp_path path, const lp_id *container_id,
+                                  int sent_dist, int piv_occ,
+                                  lp_idmap *const *rel_nbrs, int n_other,
+                                  lp_idmap *cands, Ids *wbuf, lp_idmap *word_atom_cache){
+    if (path.n < 3 || n_other <= 0 || n_other > DAG_MAX_OTHER) return;
+    wbuf->n = 0;
+    for (size_t k = 0; k < path.n; k++) {
+        lp_id vid = lp_path_id(path, k);
+        int32_t cp = lp_tier0_codepoint(T0, &vid);
+        if (cp >= 0 && u_hasBinaryProperty(cp, UCHAR_S_TERM)) {
+            score_segment(st, container_id, sent_dist, piv_occ, rel_nbrs, n_other, cands, wbuf);
+            wbuf->n = 0;
+            continue;
+        }
+        bool fresh = false;
+        uint32_t *is_w = lp_idmap_get(word_atom_cache, &vid, &fresh);
+        if (fresh) *is_w = lp_is_uax29_word_atom_id(&vid);
+        if (*is_w) lp_push(wbuf, vid);
+    }
+    score_segment(st, container_id, sent_dist, piv_occ, rel_nbrs, n_other, cands, wbuf);
 }
 
 /* Batch Glicko-2 UPOS check for Stage-E proper-noun candidates (script-agnostic, 1 PK probe).
@@ -900,7 +916,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         for (size_t i = 0; i < nc; i++) {
             const DagCand *dc = lp_idmap_at(cands, i);
             /* Strict multi-container corroboration: never commit on a single stray sentence. */
-            if (dc->hits < 2) continue;
+            if (lp_id_eq(&dc->ordered[1], &(lp_id){{0}})) continue;
             /* Conditional compound-name filter: reject surnames/halves fused right next to pivot
              * (e.g. "Sherlock Holmes", "Napoleon Bonaparte") by P(adjacent | co-occurs with pivot). */
             const uint32_t *ac = lp_idmap_lookup(adj_counts, &dc->id);
@@ -961,7 +977,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                 if (!(fsc > 0.0)) continue;
                 ranked[nranked++] = (RankedDagCand){
                     .id = all[i].id, .hits = all[i].hits, .final_score = fsc,
-                    .raw_score = all[i].score, .best_container = all[i].best_container
+                    .best_container = all[i].ordered[0], .corroboration = all[i].ordered[1]
                 };
             }
             lp_free(is_true_propn);
@@ -979,23 +995,22 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                     if (ranked[i].final_score < 0.12) break;
                     if (i > 0 && ranked[i].final_score < 0.80 * top_score) break;
                     Cell *x = cell(fd, &ranked[i].id);
+                    if (!retain_tuple_support(st, x, ranked[i].best_container, 1, ranked[i].final_score, anc_mask))
+                        continue;
                     x->layer = 0;
                     x->lateral_hop = 0;
                     x->onward = ROUTE_OPEN;
                     x->routes[R_CONTAIN]++;
-                    if (ranked[i].hits > x->traj_votes) {
-                        x->traj_votes = ranked[i].hits;
-                        x->trajectory[0] = ranked[i].best_container;
-                        x->trajectory_support = anc_mask;
-                    }
+                    x->traj_votes = ranked[i].hits;
+                    x->trajectory[0] = ranked[i].best_container;
+                    x->trajectory[1] = ranked[i].corroboration;
+                    x->trajectory_support = anc_mask;
                     x->force = lp_cond_parallel(x->force, ranked[i].final_score);
                     bit_union(st->pool, &x->support, &anc_mask);
                     bit_union(st->pool, &x->direct_support, &anc_mask);
-                    retain_tuple_support(st, x, ranked[i].best_container, 1, ranked[i].final_score, anc_mask);
                     if (ranked[i].final_score > x->chain_conf) x->chain_conf = ranked[i].final_score;
                     if (!x->has_r) {
                         x->via = st->occ[piv_occ];
-                        x->claim_id = ranked[i].best_container;
                     }
                     added++;
                 }

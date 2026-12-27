@@ -2065,8 +2065,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 for (int r=0;r<n;r++){
                     size_t at=(size_t)r*3;
                     st_ids[at]=hlx[r].entity;
-                    lp_id w1[3]={hlx[r].word,st->lexical.sense,hlx[r].entity};
-                    lp_id_compose(w1,3,st_ids+at+1);
+                    st_ids[at+1] = lexical_sense_claim(st, hlx+r);
                     if (synset_words_rel){
                         lp_id w2[3]={ckeys[hlx[r].src],*synset_words_rel,hlx[r].entity};
                         lp_id_compose(w2,3,st_ids+at+2);
@@ -2223,8 +2222,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 for (int r = 0; r < n; r++) {
                     size_t at = (size_t)r * 2u;
                     st_ids[at] = htx[r].entity;
-                    lp_id w1[3] = {htx[r].word, st->lexical.sense, htx[r].entity};
-                    lp_id_compose(w1, 3, st_ids + at + 1u);
+                    st_ids[at+1] = lexical_sense_claim(st, htx+r);
                 }
                 standings_of_ids(st->pg, st_ids, (int)count, st->witness_scope, st->nwitness_scope,
                                  st->witness_scoped, st_rat, st_mat, st_has);

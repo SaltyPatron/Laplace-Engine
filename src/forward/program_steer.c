@@ -162,18 +162,12 @@ static int key_cmp(const Prop *x, const Prop *y, int k){
     case FW_E_HEADS:      return x->heads != y->heads ? (x->heads > y->heads ? -1 : 1) : 0;
     case FW_E_CONFIDENCE: return x->conf != y->conf ? (x->conf > y->conf ? -1 : 1) : 0;
     case FW_E_SHARED:
-        /* Least-shared intermediate meeting concept first (Firmware 18.9),
-         * only when both proposals actually traversed an intermediate concept.
-         * When two realizations share the same meeting concept — or when neither
-         * traversed a meeting hub (e.g. direct claim or catalog-labeled entities
-         * satisfying the exact same relation) — prefer the more prevalent
-         * attested surface entity over obscure single-posting entities. */
-        if (!lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) &&
-            !lp_id_eq(&y->lexical_concept, &(lp_id){{0}}) &&
-            x->meeting_df != y->meeting_df)
+        /* A direct proposal meets at its own identity. Two null concept
+         * handles never establish that two unrelated objects are synonyms. */
+        if (x->meeting_df != y->meeting_df)
             return (x->meeting_df > y->meeting_df) - (x->meeting_df < y->meeting_df);
-        if ((lp_id_eq(&x->lexical_concept, &y->lexical_concept) ||
-             (lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) && lp_id_eq(&y->lexical_concept, &(lp_id){{0}}))) &&
+        if (!lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) &&
+            lp_id_eq(&x->lexical_concept, &y->lexical_concept) &&
             x->target_df != y->target_df)
             return (x->target_df < y->target_df) - (x->target_df > y->target_df);
         return 0;
@@ -474,7 +468,7 @@ int lp_program_suffix_first(const State *st, Bits anchors){
     return required_suffix(st,anchors,NULL,NULL,NULL);
 }
 
-int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_highway *hw, Prop *pp, int np, Bits anchors){
+int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
     Bits negated;
     int multiple;
     int first=required_suffix(st,anchors,&anchors,&negated,&multiple);
@@ -492,8 +486,6 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
         }
         np=kept;
     }
-    double cfloor = (!st->witness_scoped && st->pg && st->fw && st->fw->confidence_floor > 0.0)
-        ? st->fw->confidence_floor : 0.0;
     int need = bit_count_and(&anchors, &anchors);
     if (need < 2 && !multiple) {
         /* A single anchor still needs answer evidence. Walks, geometry
@@ -504,7 +496,7 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
             if (p.kind == P_FOLLOW && (required > 0 || (first>=0 && p.cont<st->ntraj-first))) continue;
             if (p.kind == P_CHAIN && lp_id_eq(&p.chain_claim, &(lp_id){{0}})) {
                 const Cell *x = fd->m ? cell_find(fd, &p.id) : NULL;
-                if (!x || !(x->evidence_conf > 0.0) || x->evidence_conf < cfloor ||
+                if (!x || !(x->evidence_conf > 0.0) ||
                     lp_id_eq(&x->evidence, &(lp_id){{0}}) ||
                     (need && !bit_count_and(&x->evidence_support, &anchors))) continue;
                 p.conf = x->evidence_conf;
@@ -530,7 +522,7 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
          * ObjectUse, cause fire] does not answer "what causes lightning". */
         Bits eff_sup = x->evidence_support;
         bit_intersect(st->pool, &eff_sup, &x->direct_support);
-        if (p.kind == P_CHAIN && x->evidence_conf > 0.0 && x->evidence_conf >= cfloor &&
+        if (p.kind == P_CHAIN && x->evidence_conf > 0.0 &&
             bit_count_and(&eff_sup, &anchors) == need &&
             (!multiple || covers_open_sentences(st, &eff_sup))) {
             p.conf = x->evidence_conf;
@@ -538,50 +530,8 @@ int lp_program_joint_proposals_hw(const State *st, const Field *fd, const lp_hig
         } else continue;
         pp[kept++] = p;
     }
-    if (kept == 0 && need >= 4 && !multiple && required == 0 && hw && st->fw && st->fw->enough > 0.0) {
-        /* Continuous firmware-governed obligation-mass admission for 4+ anchor
-         * single-sentence descriptive queries when zero 100%-coverage candidates
-         * exist: require 100% of dominant PROPN anchors + at least one non-PROPN
-         * descriptive anchor + total covered anchor count >= 3 + covered anchor
-         * obligation mass >= (1 - fw->enough) of total anchor mass. */
-        const lp_bank *upos = lp_highway_bank(hw, "upos");
-        const lp_tier0_record *propn_rec = (upos && upos->list)
-            ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_PROPN) : NULL;
-        Bits propn_anc = {0};
-        for (int i = 0; i < st->nocc; i++) {
-            if (!bit_test(&anchors, i)) continue;
-            int is_p = (propn_rec && lp_id_eq(&st->role_read[i], &propn_rec->id)) ||
-                       (st->has_occ_mask[i] && (((st->occ_mask[i] >> (8u + LP_UPOS_SLOT_PROPN)) & 1ull) != 0));
-            if (is_p) bit_set(st->pool, &propn_anc, i);
-        }
-        int n_propn = bit_count_and(&propn_anc, &propn_anc);
-        double req_frac = 1.0 - st->fw->enough;
-        if (req_frac < 0.5) req_frac = 0.5;
-        double anc_mass = lp_obligation_mass(st, &anchors, &anchors);
-        if (n_propn >= 1 && anc_mass > 0.0) {
-            for (int z = 0; z < np; z++) {
-                Prop p = pp[z];
-                if (p.grounds <= 0 || p.kind != P_CHAIN || p.occ >= 0) continue;
-                const Cell *x = cell_find(fd, &p.id);
-                if (!x || x->lateral_hop || !(x->evidence_conf > 0.0)) continue;
-                Bits eff_sup = x->evidence_support;
-                bit_intersect(st->pool, &eff_sup, &x->direct_support);
-                if (bit_count_and(&eff_sup, &propn_anc) != n_propn) continue;
-                int cov = bit_count_and(&eff_sup, &anchors);
-                if (cov < 3 || cov < n_propn + 1) continue;
-                double cov_mass = lp_obligation_mass(st, &eff_sup, &anchors);
-                if (cov_mass + 1e-9 < req_frac * anc_mass) continue;
-                p.conf = x->evidence_conf;
-                p.lexical = prop_lexical_tier(x);
-                pp[kept++] = p;
-            }
-        }
-    }
+    /* An unmet constraint remains open even if every proposal missed it. */
     return kept;
-}
-
-int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
-    return lp_program_joint_proposals_hw(st, fd, NULL, pp, np, anchors);
 }
 
 /* A sentence boundary can separate a premise from its question. Only

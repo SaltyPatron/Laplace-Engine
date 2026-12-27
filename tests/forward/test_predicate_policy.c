@@ -361,6 +361,19 @@ void test_predicate_policy(void){
         assert(lp_id_eq(&none, &(lp_id){{0}}));
         lp_id explicit_claim = lp_answer_attribution(&navigation, other_claim);
         assert(lp_id_eq(&explicit_claim, &other_claim));
+
+        /* Two votes from one path are not corroboration. Two distinct
+         * ordered paths still do not constitute an attested claim. */
+        Cell sequence = { .evidence = structural, .traj_votes = 2,
+                          .trajectory = { structural, structural } };
+        assert(!lp_ordered_evidence(&sequence, structural));
+        sequence.trajectory[1] = independent;
+        assert(lp_ordered_evidence(&sequence, structural));
+        assert(!lp_ordered_evidence(&sequence, other_claim));
+        lp_id path_only = lp_answer_attribution(&sequence, (lp_id){{0}});
+        assert(lp_id_eq(&path_only, &(lp_id){{0}}));
+        explicit_claim = lp_answer_attribution(&sequence, other_claim);
+        assert(lp_id_eq(&explicit_claim, &other_claim));
         assert(lp_program_is_realizable_answer_cell(state, hw, &endpoint));
         fw->nonly_predicate = 1;
         fw->id.only[0] = v[2];
