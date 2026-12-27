@@ -280,38 +280,43 @@ static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const s
 void flush_series(Fold *f){
     if (!f || !f->dirty.n) return;
     if (writer.direct_pending && writer.ncopy > 0) {
-        /* COPY each claim to its owning pending leaf. The inherited range
-         * index permits duplicate observations across independent windows. */
+        /* Count every destination, even when sending a single binary
+         * stream to the partitioned parent. A small file should not open
+         * a COPY on every leaf. Larger closures use disjoint writers. */
         size_t counts[16] = {0};
         for (size_t i = 0; i < f->dirty.n; i++) {
             const Series *s = lp_strmap_at(f->series, f->dirty.v[i]);
             counts[s->claim.b[0] >> 4]++;
         }
-        size_t *bidx[16] = {0};
-        size_t bpos[16] = {0};
-        for (int b = 0; b < 16; b++) {
-            if (counts[b]) {
-                bidx[b] = malloc(counts[b] * sizeof *bidx[b]);
-                if (!bidx[b]) { perror("series bucket partition"); exit(1); }
+        const size_t row_bytes=2*sizeof(int16_t)+11*sizeof(int32_t)+3*sizeof(lp_id)
+                              +2*sizeof(int64_t)+3*sizeof(double);
+        if(f->dirty.n<=lp_db_publish_grain()/row_bytes){
+            copy_series_rows(writer.copy[0],writer.pending,f,f->dirty.v,f->dirty.n,1);
+        }else{
+            size_t *bidx[16] = {0};
+            size_t bpos[16] = {0};
+            for (int b = 0; b < 16; b++) {
+                if (counts[b]) {
+                    bidx[b] = malloc(counts[b] * sizeof *bidx[b]);
+                    if (!bidx[b]) { perror("series bucket partition"); exit(1); }
+                }
             }
-        }
-        for (size_t i = 0; i < f->dirty.n; i++) {
-            const Series *s = lp_strmap_at(f->series, f->dirty.v[i]);
-            int b = s->claim.b[0] >> 4;
-            bidx[b][bpos[b]++] = f->dirty.v[i];
-        }
-        int lanes = writer.ncopy < 16 ? writer.ncopy : 16;
-        #pragma omp parallel for num_threads(lanes) schedule(static,1)
-        for (int lane = 0; lane < lanes; lane++) {
-            int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
-            for (int b = b_lo; b < b_hi; b++) {
-                if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b], 1);
+            for (size_t i = 0; i < f->dirty.n; i++) {
+                const Series *s = lp_strmap_at(f->series, f->dirty.v[i]);
+                int b = s->claim.b[0] >> 4;
+                bidx[b][bpos[b]++] = f->dirty.v[i];
             }
+            int lanes = writer.ncopy < 16 ? writer.ncopy : 16;
+            #pragma omp parallel for num_threads(lanes) schedule(static,1)
+            for (int lane = 0; lane < lanes; lane++) {
+                int b_lo = (16 * lane) / lanes, b_hi = (16 * (lane + 1)) / lanes;
+                for (int b = b_lo; b < b_hi; b++) {
+                    if (counts[b]) copy_series_rows(writer.copy[lane], writer.pending_part[b], f, bidx[b], counts[b], 1);
+                }
+            }
+            for (int b = 0; b < 16; b++) free(bidx[b]);
         }
-        for (int b = 0; b < 16; b++) {
-            writer.pending_bucket_rows[b] += counts[b];
-            free(bidx[b]);
-        }
+        for (int b = 0; b < 16; b++) writer.pending_bucket_rows[b] += counts[b];
         writer.series_changed = 1;
         lp_strmap_free(f->series); f->series = lp_strmap_sized(sizeof(Series));
         f->dirty.n = 0;

@@ -19,6 +19,7 @@ typedef struct { lp_strmap *m; uint64_t epoch; } SCache;
 static __thread SCache sc;
 static uint64_t strings_epoch;                                           /* raised when the node table is emptied: what was remembered is of the table before */
 void strings_forget(void){ __atomic_add_fetch(&strings_epoch, 1, __ATOMIC_RELAXED); }
+void strings_clear_local(void){ lp_strmap_free(sc.m); sc=(SCache){0}; }
 Ref string_ref(const uint8_t *s, size_t n){
     if (!sc.m || sc.epoch != strings_epoch) { lp_strmap_free(sc.m); sc.m = lp_strmap_sized(sizeof(Ref)); sc.epoch = strings_epoch; }
     bool fresh; Ref *r = lp_strmap_get(sc.m, s, n, &fresh);
@@ -141,7 +142,7 @@ static Ref ast_cursor(TSNode root, const uint8_t *src, uint32_t lo, uint32_t hi,
         if (joining) {
             if (!frame->joining) { frame->join_start = start; frame->joining = rule; }
             present = 0; /* emitted once at the end of the run */
-        } else if (present && count && end - start > AST_PARALLEL_BYTES && count >= 16 && !owns_runs(reader, ts_node_symbol(node))) {
+        } else if (present && count && !file_table && end - start > AST_PARALLEL_BYTES && count >= 16 && !owns_runs(reader, ts_node_symbol(node))) {
             result = ast_parallel(node, src, start, end, count, reader);
         } else if (present && count) {
             size_t mark = scratch_mark();

@@ -584,7 +584,8 @@ int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
 int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st,int handoff){
     load_finish(st);
     if(!table_masks_valid())return 1;
-    start_loader(conninfo,npg);table_kinds();
+    start_loader(conninfo,npg);
+    if(!file_table)table_kinds(); /* Private readers classified their nodes before joining the writer. */
     DbTraffic before=db_traffic();uint64_t tier_rounds=st->rounds;
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
         const Event *event=&files[i].ev.e[j];Node *node=table_find_active(&event->claim);

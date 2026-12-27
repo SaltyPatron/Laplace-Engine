@@ -5,6 +5,8 @@
 #include <time.h>
 #include "laplace/json.h"
 
+typedef struct { uint64_t bytes, records, disk; } InputProgress;
+
 static struct {
     FILE *out;
     PGconn *journal;
@@ -19,7 +21,8 @@ static struct {
     uint64_t bytes;
     uint64_t bytes_total;
     uint64_t disk_total;
-    uint64_t *reported;
+    uint64_t disk_done;
+    InputProgress *reported;
     uint64_t *file_sizes;
     uint64_t *disk_sizes;
     unsigned char *is_gz;
@@ -128,12 +131,6 @@ static void progress_write_msg(const char *event, File *file, const lp_id *sourc
         } else lp_buf_cstr(out, ",\"scope\":\"input\"");
     }
     uint64_t rec_sum = ingest_progress.records_done;
-    if (ingest_progress.files) {
-        uint64_t cur_recs = 0;
-        for (int i = 0; i < ingest_progress.nfiles; i++)
-            if (!ingest_progress.files[i].skipped) cur_recs += ingest_progress.files[i].records;
-        if (cur_recs > rec_sum) rec_sum = cur_recs;
-    }
     lp_buf_fmt(out, ",\"files_total\":%d,\"files_done\":%d,\"bytes_done\":%llu,\"bytes_total\":%llu,\"elapsed_ms\":%llu,\"entities\":%llu,\"physicalities\":%llu,\"records_done\":%llu",
         ingest_progress.total, ingest_progress.done,
         (unsigned long long)ingest_progress.bytes,
@@ -260,7 +257,7 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
     ingest_progress.stats = stats;
     size_t slots = nfiles > 0 ? (size_t)nfiles : 1;
     ingest_progress.state = calloc(slots, 1);
-    ingest_progress.reported = calloc(slots, sizeof(uint64_t));
+    ingest_progress.reported = calloc(slots, sizeof *ingest_progress.reported);
     ingest_progress.file_sizes = calloc(slots, sizeof(uint64_t));
     ingest_progress.disk_sizes = calloc(slots, sizeof(uint64_t));
     ingest_progress.is_gz = calloc(slots, 1);
@@ -300,7 +297,9 @@ static int progress_open(File *files, int nfiles, LoadStats *stats, const uint64
             ingest_progress.state[i] = 2;
             ingest_progress.done++;
             ingest_progress.bytes += files[i].bytes;
-            ingest_progress.reported[i] = files[i].bytes;
+            ingest_progress.records_done += files[i].records;
+            ingest_progress.disk_done += dsz;
+            ingest_progress.reported[i] = (InputProgress){files[i].bytes,files[i].records,dsz};
         } else if (!sizes || !sizes[i] || is_gz) {
             unknown = 1;
         } else {
@@ -424,27 +423,6 @@ static const char *progress_basename(const char *path) {
     return s ? s + 1 : path;
 }
 
-static uint64_t progress_disk_done(void) {
-    uint64_t sum = 0;
-    for (int i = 0; i < ingest_progress.nfiles; i++) {
-        const File *f = &ingest_progress.files[i];
-        if (f->skipped) continue;
-        uint64_t dsz = ingest_progress.disk_sizes ? ingest_progress.disk_sizes[i] : 0;
-        if (ingest_progress.state[i] == 2) {
-            sum += dsz;
-        } else if (ingest_progress.is_gz && ingest_progress.is_gz[i]) {
-            uint64_t cur = f->gz_bytes;
-            if (dsz > 0 && cur > dsz) cur = dsz;
-            sum += cur;
-        } else {
-            uint64_t cur = f->framed_bytes > f->bytes ? f->framed_bytes : f->bytes;
-            if (dsz > 0 && cur > dsz) cur = dsz;
-            sum += cur;
-        }
-    }
-    return sum;
-}
-
 static void progress_log_window(uint64_t window_no) {
     if (!ingest_progress.files || !ingest_progress.stats || ingest_progress.explicit_out) return;
     double elapsed_s = now() - ingest_progress.started_at;
@@ -454,7 +432,7 @@ static void progress_log_window(uint64_t window_no) {
     uint64_t prog_total = ingest_progress.bytes_total;
     int using_disk = 0;
     if (!prog_total && ingest_progress.disk_total > 0) {
-        prog_done = progress_disk_done();
+        prog_done = ingest_progress.disk_done;
         prog_total = ingest_progress.disk_total;
         using_disk = 1;
     }
@@ -544,10 +522,24 @@ static void progress_log_window(uint64_t window_no) {
  * at the same offset or a later database flush reports the whole file. */
 static void progress_input(File *file, uint64_t offset) {
     if (!ingest_progress.files || file < ingest_progress.files || file >= ingest_progress.files + ingest_progress.nfiles) return;
-    uint64_t *prior = &ingest_progress.reported[file - ingest_progress.files];
-    if (offset > *prior) {
-        ingest_progress.bytes += offset - *prior;
-        *prior = offset;
+    /* Only sample the file whose reader is reporting. Other readers
+     * can be mutating their counters concurrently. */
+    size_t i=(size_t)(file-ingest_progress.files);
+    InputProgress *prior=ingest_progress.reported+i;
+    if (offset > prior->bytes) {
+        ingest_progress.bytes += offset - prior->bytes;
+        prior->bytes = offset;
+    }
+    if (file->records > prior->records) {
+        ingest_progress.records_done += file->records - prior->records;
+        prior->records = file->records;
+    }
+    uint64_t limit=ingest_progress.disk_sizes[i];
+    uint64_t disk=ingest_progress.is_gz[i]?file->gz_bytes:offset;
+    if (ingest_progress.state[i]==2 || (limit && disk>limit)) disk=limit;
+    if (disk > prior->disk) {
+        ingest_progress.disk_done += disk - prior->disk;
+        prior->disk = disk;
     }
 }
 

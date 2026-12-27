@@ -198,7 +198,7 @@ void deferred_bind(RecordPipeline *pipeline, int final){
         SayScratch *lane_reads = calloc(lanes, sizeof(*lane_reads));
         if (!lane_reads) { perror("deferred bind arenas"); free(batch); exit(2); }
         if (omp_in_parallel()) {
-            #pragma omp taskloop grainsize(1) shared(pipeline, records, batch, lane_reads)
+            #pragma omp taskloop if(!file_table) grainsize(1) shared(pipeline, records, batch, lane_reads)
             for (uint32_t lane = 0; lane < lanes; lane++)
                 deferred_bind_lane(pipeline, records, batch, nbatch, lane_reads, lane, lanes, final);
         } else {
@@ -299,7 +299,7 @@ void deferred_finish(RecordPipeline *pipeline, int final){
         for (DeferredJob *job = records->first; job; job = job->next)
             if (!job->ready && job->operands >= 0 && (final || job->tried != revision)) batch[bi++] = job;
         if (omp_in_parallel()) {
-            #pragma omp taskloop grainsize(1) shared(pipeline, records, batch, outs, acc, lane_reads, lane_refs)
+            #pragma omp taskloop if(!file_table) grainsize(1) shared(pipeline, records, batch, outs, acc, lane_reads, lane_refs)
             for (uint32_t lane = 0; lane < lanes; lane++)
                 deferred_finish_lane(pipeline, records, batch, outs, acc, lane_reads, lane_refs, nbatch, lane, lanes, revision, final);
         } else {

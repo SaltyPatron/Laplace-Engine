@@ -69,13 +69,29 @@ static inline Ref said_tuple(Ref r){ r.said = LP_SAID_TUPLE; return r; }
 static inline Ref said_metadata(Ref r){ r.said = LP_SAID_METADATA; return r; }
 static inline Ref said_record(Ref r){ if (r.said != LP_SAID_CLAIM && r.said != LP_SAID_TUPLE) r.said = LP_SAID_RECORD; return r; }
 typedef struct { lp_id id; int64_t m[4]; uint64_t voff; lp_mask256 mask; uint32_t nv, len; uint8_t tier, keep, kind, live, spine, pin; } Node;   /* spine: record-block factoring; pin: a reference surviving the current window; mask: 256-bit typed highway bank flags */
-extern Node *NODE;                                                    /* every node of the table: NODE[0, table_end()), each with live set */
-extern Vtx *VTX;                                                      /* a node's vertices: VTX[voff, voff + nv) */
+/* Independent file readers own a table until the verified file is handed
+ * off. Record-parallel and cross-file work still use the shared table. */
+typedef struct {
+    Node *nodes;
+    Vtx *vertices;
+    uint64_t *slot, *area[2], smask, node_top, vtx_top, node_cap, vtx_cap, grow_at, slots_max;
+    int side, resizing, mask_error;
+} NodeTable;
+extern NodeTable shared_table;
+extern __thread NodeTable *file_table;
+static inline NodeTable *active_table(void){ return file_table ? file_table : &shared_table; }
+#define NODE (active_table()->nodes)
+#define VTX (active_table()->vertices)
+void table_readers_open(unsigned readers);
+void table_reader_begin(unsigned lane, uint64_t bytes);
+void table_reader_end(void);
+void strings_clear_local(void);
 uint64_t table_end(void);
 /* One immutable publication can own the previous arena while the next
  * reading composes against the same source keys and ROMs. */
 typedef struct {
     Node *nodes; Vtx *vertices; uint64_t *slots, mask, node_count, vertex_count;
+    int independent;
 } TableImage;
 void table_handoff(TableImage *image);
 void table_release_image(TableImage *image);
