@@ -18,7 +18,8 @@ tier row by \n
 names alternateNameId geonameid isolanguage "alternate name" isPreferredName isShortName isColloquial isHistoric from to
 tier field by \t
 
-thing row geonameid
+# Flags and dates belong to a particular name in its language on this place.
+thing row resolved geonameid required "alternate name" required isolanguage
 key row alternateNameId
 refer geonameid geonames-geoname
 content isolanguage "alternate name" isPreferredName isShortName isColloquial isHistoric from to
@@ -28,11 +29,16 @@ together row
 # fr_1793 for French Revolution names,  abbr for abbreviation, link to a website (mostly to wikipedia), wkdt for the
 # wikidataid")
 value - isolanguage
+when isolanguage is wkdt
+relation "wikidata" "alternate name"
+when isolanguage is-not wkdt
 relation "alternate name" "alternate name"
+always
 relation "preferred name" isPreferredName
 relation "short name" isShortName
 relation "colloquial" isColloquial
 relation "historic" isHistoric
 relation "from" from
 relation "to" to
-attest row isolanguage "alternate name" isPreferredName isShortName isColloquial isHistoric from to
+attest row "alternate name" of geonameid
+attest row isPreferredName isShortName isColloquial isHistoric from to

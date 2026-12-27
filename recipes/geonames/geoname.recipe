@@ -20,8 +20,9 @@ part alternatenames by ,
 part cc2 by ,
 
 thing row name latitude longitude
-key row geonameid
-content name latitude longitude asciiname "feature class" "feature code" "country code" cc2 "admin1 code" "admin2 code" "admin3 code" "admin4 code" population elevation dem timezone
+key row geonameid retain
+content geonameid name latitude longitude asciiname "feature class" "feature code" "country code" cc2 "admin1 code" "admin2 code" "admin3 code" "admin4 code" population elevation dem timezone
+relation "geonames id" geonameid
 # readme.txt: "the field 'alternatenames' in the table 'geoname' is a short version of the 'alternatenames' table
 # without links and postal codes but with ascii transliterations." The alternate-names file says each name with its
 # language, so this copy is read by nothing.
@@ -38,4 +39,4 @@ relation "population" population
 relation "elevation" elevation
 relation "dem" dem
 relation "timezone" timezone
-attest row asciiname "feature class" "feature code" "country code" cc2 "admin1 code" "admin2 code" "admin3 code" "admin4 code" population elevation dem timezone
+attest row geonameid asciiname "feature class" "feature code" "country code" cc2 "admin1 code" "admin2 code" "admin3 code" "admin4 code" population elevation dem timezone
