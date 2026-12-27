@@ -161,6 +161,10 @@ static int source_file_ready(void *context, File *file){
     if (!file->partial) file_close(file);
     /* The initial read checks each input once. Only a deferred completion
      * can change its status later, including during the final drain. */
+    /* Match the immediate path: inspect completed claims even when a
+     * different reference in this file failed. Streaming callbacks already
+     * showed their own batches. Rejection below still precedes staging. */
+    if (source->show && !file->emit) show_record_events(file);
     if (!file->partial && (file->invalid || file->incomplete)) {
         if (!source->rejected) source->rejected = file;
         source->incomplete += file->incomplete;
@@ -173,7 +177,6 @@ static int source_file_ready(void *context, File *file){
         file->emit = NULL; file->emit_context = NULL;
     } else {
         *source->events += file->ev.n;
-        if (source->show) show_record_events(file);
         if (source->loading) {
             if (stream_window_add(source->window, file)) return 1;
         }
