@@ -296,6 +296,8 @@ int lp_stage_select(StepState *ss){
 
             ooda_bad = lp_zalloc((size_t)np);
             int nrej_this_step = 0;
+            lp_vec(size_t) rejected = {0};
+            Ids render = {0};
             for (size_t i = 0; i < nchks; i++) {
                 if (!qhas[i]) continue;
                 int k = chks[i].cand_idx;
@@ -313,16 +315,9 @@ int lp_stage_select(StepState *ss){
                     ooda_bad[k] = 1;
                     nrej_this_step++;
                     lp_push(&st->ooda_rejected, pp[k].id);
-                    char *rtxt = NULL;
-                    if (pp[k].kind == P_BOUND || pp[k].kind == P_COMPUTED) {
-                        if (ss->projection && ss->projection->prior_answer)
-                            rtxt = strdup(ss->projection->prior_answer);
-                    } else if (st->rd) {
-                        rtxt = reader_text(st->rd, &pp[k].id, 0);
-                    }
-                    st->ooda_rejected_text = xrealloc(st->ooda_rejected_text,
-                        (st->ooda_rejected_text_n + 1) * sizeof *st->ooda_rejected_text);
-                    st->ooda_rejected_text[st->ooda_rejected_text_n++] = rtxt;
+                    lp_push(&rejected, k);
+                    if (pp[k].kind != P_BOUND && pp[k].kind != P_COMPUTED)
+                        lp_push(&render, pp[k].id);
                     if (ss->req && ss->req->receipt_out) {
                         char ch_c[33], ch_r[33];
                         lp_id_hex(&pp[k].id, ch_c); lp_id_hex(&chks[i].id, ch_r);
@@ -337,6 +332,21 @@ int lp_stage_select(StepState *ss){
                     }
                 }
             }
+            if (st->rd && render.n) reader_prefetch(st->rd,render.v,render.n,0);
+            for (size_t j = 0; j < rejected.n; j++) {
+                size_t k = rejected.v[j];
+                char *rtxt = NULL;
+                if (pp[k].kind == P_BOUND || pp[k].kind == P_COMPUTED) {
+                    if (ss->projection && ss->projection->prior_answer)
+                        rtxt = strdup(ss->projection->prior_answer);
+                } else if (st->rd) {
+                    rtxt = reader_text(st->rd, &pp[k].id, 0);
+                }
+                st->ooda_rejected_text = xrealloc(st->ooda_rejected_text,
+                    (st->ooda_rejected_text_n + 1) * sizeof *st->ooda_rejected_text);
+                st->ooda_rejected_text[st->ooda_rejected_text_n++] = rtxt;
+            }
+            lp_vec_free(&render); lp_vec_free(&rejected);
             lp_free(qhas); lp_free(qrat); lp_free(qids);
         }
         lp_free(chks);

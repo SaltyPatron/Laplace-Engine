@@ -156,7 +156,7 @@ done:
     return f;
 }
 
-static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_idmap *probed,
+static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_idmap *probed,const int *hub,
                         const Focus *focus,FrameProjection *out){
     const Firmware *fw=st->fw;
     if (fw->hops<2 || fw->rounds<2 || bit_count_and(&st->open,&st->open)<(focus?1:2)) return;
@@ -180,50 +180,24 @@ static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_id
     if (!props.n) { lp_idmap_free(subjects); return; }
 
     lp_idmap *labels=lp_idmap_sized(sizeof(WitnessPositions));
-    double j_mean_r = lp_mean_composed_role(st);
-    int j_n_anc = 0;
-    int64_t j_min_anc_df = INT64_MAX;
-    if (!focus && st->df_ready && !st->witness_scoped) {
-        for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && bit_test(&st->open, i) && st->polarity[i] >= 0 && lp_is_anchor_occ(st, i, j_mean_r)) {
-                j_n_anc++;
-                if (st->df_exact[i] > 0 && st->df_exact[i] < j_min_anc_df) j_min_anc_df = st->df_exact[i];
-            }
-        }
-    }
-    int j_has_sel = (!focus && j_n_anc >= 2 && j_min_anc_df > 0 && j_min_anc_df <= (int64_t)fw->fan);
-    lp_idmap *deferred_keys = lp_idmap_new();
     for (int i=0;i<st->nocc;i++) {
         if (!st->composed[i] || st->polarity[i]<0 || !bit_test(&st->open,i)) continue;
-        int is_deferred_hub = 0;
-        if (!focus && st->df_ready && !st->witness_scoped) {
-            if (!lp_is_anchor_occ(st, i, j_mean_r) && st->df_exact[i] > (int64_t)fw->fan)
-                is_deferred_hub = 1;
-            else if (j_has_sel && st->df_exact[i] > (int64_t)fw->fan * 2 && st->df_exact[i] > j_min_anc_df * 4)
-                is_deferred_hub = 1;
-        }
         bit_set(st->pool,&position_entry(labels,&st->occ[i])->positions,i);
-        if (is_deferred_hub) lp_idmap_put(deferred_keys, &st->occ[i], NULL);
         lp_id key;
-        for (int title=0;title<=1;title++) {
-            if (lp_program_case_key(st,i,title,&key)) {
+        for (int title=0;title<=1;title++)
+            if (lp_program_case_key(st,i,title,&key))
                 bit_set(st->pool,&position_entry(labels,&key)->positions,i);
-                if (is_deferred_hub) lp_idmap_put(deferred_keys, &key, NULL);
-            }
-        }
     }
-    /* FORWARD_HOLDERS returns the complete scoped claim posting for
-     * each key, even when the separate observation posting saturates.
-     * Read only absent non-deferred labels (including additional case variants).
-     * Never defeat query-conditioned hub deferral by re-querying deferred
-     * function-word or mega-hub case variants via incoming edges. */
+    /* All projected pairs below require a subject already in props.
+     * Push that exact set into the reverse posting read. Only reuse an
+     * object posting if the preceding reader supplied it. */
     lp_idmap *unread=lp_idmap_new();
     for (size_t i=0;i<lp_idmap_count(labels);i++) {
         const lp_id *key=lp_idmap_key(labels,i);
-        if (lp_idmap_find(probed,key)<0 && lp_idmap_find(deferred_keys,key)<0) lp_idmap_put(unread,key,NULL);
+        int64_t source=lp_idmap_find(probed,key);
+        if (source<0 || hub[2*source]) lp_idmap_put(unread,key,NULL);
     }
-    lp_idmap_free(deferred_keys);
-    EndpointRows edges=read_incoming_edges(st,unread);
+    EndpointRows edges=read_incoming_edges(st,unread,subjects);
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] join subjects=%zu labels=%zu reused=%zu additional=%zu rows=%d\n",
                 lp_idmap_count(subjects),lp_idmap_count(labels),
@@ -240,6 +214,7 @@ static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_id
         if (i<(size_t)n) {
             if (!edge->claim || !edge->stood) continue;
             if ((size_t)edge->src>=lp_idmap_count(probed)) { st->path_error=1; break; }
+            if (hub[2*edge->src]) continue; /* replaced by the complete subject intersection */
             origin=lp_idmap_key(probed,(size_t)edge->src);
             if (lp_idmap_find(labels,origin)<0) continue;
         }
@@ -323,12 +298,12 @@ static void join_claims(State *st, Field *fd, const Hold *rows,int n,const lp_id
     lp_vec_free(&props);
 }
 
-void lp_program_join_claims(State *st,Field *fd,const Hold *rows,int n,const lp_idmap *probed){
-    join_claims(st,fd,rows,n,probed,NULL,NULL);
+void lp_program_join_claims(State *st,Field *fd,const Hold *rows,int n,const lp_idmap *probed,const int *hub){
+    join_claims(st,fd,rows,n,probed,hub,NULL,NULL);
 }
 
 FrameProjection lp_program_reply(State *st,const FrameInput *in,Field *fd,const Hold *rows,int n,
-                                  const lp_idmap *probed,FILE *receipt){
+                                  const lp_idmap *probed,const int *hub,FILE *receipt){
     FrameProjection out={.ordinal=-1};
     /* A new explicit relation has its own operands. Never fill its slots
      * with the relation from an earlier turn. */
@@ -339,7 +314,7 @@ FrameProjection lp_program_reply(State *st,const FrameInput *in,Field *fd,const 
     } else if (f.contradicted) {
         out.active=1; out.reason="abstained: previous reply lacks matching evidence";
     } else if (!missing(f.edge)) {
-        join_claims(st,fd,rows,n,probed,&f,&out);
+        join_claims(st,fd,rows,n,probed,hub,&f,&out);
         if (!out.active) {
             out.active=1;
             out.reason="abstained: no supported value for the previous relation";

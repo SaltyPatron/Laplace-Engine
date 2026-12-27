@@ -76,7 +76,9 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     lp_mask256_set_bit(&required,LP_KIND_CLAIM);
     Args args={0};
     arg_ids(&args,keys,(size_t)nk);
-    if (fw->fan > 0) arg_i64(&args,fw->fan);
+    /* Both sides of an incoming join must be complete before ranking.
+     * The firmware's ranked fan is not a prefix of either input. */
+    if (mode != INCOMING && fw->fan > 0) arg_i64(&args,fw->fan);
     else arg_null(&args);
     arg_form_mask(&args,&required);
     const bool equiv=mode==EQUIVALENCES;
@@ -88,7 +90,7 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     else if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
     arg_i64(&args,(mode==INCOMING || mode==GENERALIZE_OUT || mode==FILTERED || mode==OPPOSITE_OUT) ? 3 : 0);
-    if (mode==OPPOSITE_OUT && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
+    if ((mode==OPPOSITE_OUT || mode==INCOMING) && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
     else if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
     if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
@@ -152,9 +154,12 @@ EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matc
     return endpoint_query(st,keys,nk,need_matches,NULL,BOTH_ENDS,NULL,0);
 }
 
-EndpointRows read_incoming_edges(State *st, const lp_idmap *labels){
-    if (lp_idmap_count(labels)>INT_MAX) { st->path_error=1; return (EndpointRows){0}; }
-    return endpoint_query(st,lp_idmap_keys(labels),(int)lp_idmap_count(labels),true,NULL,INCOMING,NULL,0);
+EndpointRows read_incoming_edges(State *st, const lp_idmap *labels, const lp_idmap *subjects){
+    size_t n=lp_idmap_count(labels), ns=subjects ? lp_idmap_count(subjects) : 0;
+    if (!n || (subjects && !ns)) return (EndpointRows){0};
+    if (n>INT_MAX || ns>INT_MAX) { st->path_error=1; return (EndpointRows){0}; }
+    return endpoint_query(st,lp_idmap_keys(labels),(int)n,true,NULL,INCOMING,
+                          subjects ? lp_idmap_keys(subjects) : NULL,(int)ns);
 }
 
 EndpointRows read_equivalences(State *st,const lp_id *keys,int n){
@@ -194,10 +199,8 @@ EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_
 
 void release_endpoint_rows(EndpointRows *rows){
     if (rows->owner) PQclear(rows->owner);
-    if (rows->owner2) PQclear(rows->owner2);
-    if (rows->owner3) PQclear(rows->owner3);
-    if (rows->owner4) PQclear(rows->owner4);
-    if (rows->owner5) PQclear(rows->owner5);
+    for (size_t i = 0; i < rows->attached.n; i++) PQclear(rows->attached.v[i]);
+    lp_vec_free(&rows->attached);
     lp_free(rows->rows);
     *rows=(EndpointRows){0};
 }

@@ -2,9 +2,9 @@
 #include "program_internal.h"
 
 /* Hold paths borrow the binary result until the entire wave is reduced. */
-typedef struct { PGresult *owner, *owner2, *owner3, *owner4, *owner5; Hold *rows; int n; } EndpointRows;
+typedef struct { PGresult *owner; lp_vec(PGresult *) attached; Hold *rows; int n; } EndpointRows;
 EndpointRows read_endpoints(State *, const lp_id *, int, bool need_matches);
-EndpointRows read_incoming_edges(State *, const lp_idmap *labels);
+EndpointRows read_incoming_edges(State *st, const lp_idmap *labels, const lp_idmap *subjects);
 EndpointRows read_layer_endpoints(State *, const lp_id *, int, const lp_id *, int, bool);
 EndpointRows read_generalize_out(State *, const lp_id *, int);
 EndpointRows read_filtered_endpoints(State *, const lp_id *keys, int nk, const lp_id *only_preds, int nonly);

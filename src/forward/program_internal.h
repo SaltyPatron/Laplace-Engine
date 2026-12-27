@@ -83,8 +83,8 @@ typedef struct {
      * lexfile/wnframe claims and posting count for O(1) bank gating & hub filtering. */
     uint64_t mask;
     uint64_t lexfile_bits, wnframe_bits;
-    int64_t cached_df;
-    uint8_t has_mask, has_df;
+    int64_t label_df; /* join planning only */
+    uint8_t has_mask;
     /* Unified catalog/label origin metadata (firmware `label_predicate` [E, label|alias, [lang, surf]]). */
     uint8_t label_origin, label_indirect;
     Bits label_support;
@@ -955,7 +955,7 @@ FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE
 FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
 FrameProjection lp_program_self_identity(State *, const LpForwardRequest *);
 FrameProjection lp_program_epistemic(State *, const LpForwardRequest *, const Field *);
-FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, FILE *);
+FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, const int *, FILE *);
 void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *, double *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;
@@ -997,7 +997,7 @@ void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
 void lp_program_resolve_lang_witnesses(State *st, bool need_lexical);
 void resolve_prompt_langs(State *st, Field *fd);
 void state_free(State *st);
-void lp_program_join_claims(State *, Field *, const Hold *, int, const lp_idmap *);
+void lp_program_join_claims(State *, Field *, const Hold *, int, const lp_idmap *, const int *);
 int lp_program_case_key(State *, int, int, lp_id *);
 
 /* program_couple.c / program_shape.c / program_follows.c */
@@ -1066,6 +1066,7 @@ void lp_program_receipt_unwitnessed(FILE *R, const lp_id *turn, int held, const 
 lp_id lp_program_compute_program_id(lp_text *c, const lp_id *prompt, const lp_id *firmware_id, const lp_id *handle, int ordinal);
 
 typedef struct { lp_id concept, definition, description; double confidence; } Description;
+double lp_program_alignment(State *, const lp_id *, const Bits *, Bits *);
 void lp_program_activities(State *, Field *, const lp_highway *, Bits, const Description *, size_t);
 int lp_program_activity_possible(State *,const lp_highway *,Bits);
 int lp_program_lexical_coverage(const State *,const Field *,Bits);

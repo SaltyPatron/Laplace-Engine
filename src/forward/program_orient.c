@@ -118,25 +118,24 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
 
     double goal_c[4] = { 0 };
     int has_goal = 0, goal_checked = 0;
-    uint64_t anchor_masks[64];
+    lp_vec(uint64_t) anchor_masks = {0};
     uint64_t anchor_lf = 0, anchor_wf = 0;
-    int n_anchor_masks = 0;
     const lp_bank *lexfile_bk = hw ? lp_highway_bank(hw, "lexfile") : NULL;
     const lp_bank *wnframe_bk = hw ? lp_highway_bank(hw, "wnframe") : NULL;
-    for (int i = 0; i < st->nocc && n_anchor_masks < 64; i++) {
+    for (int i = 0; i < st->nocc; i++) {
         if (st->composed[i] && bit_test(&req_mask, i) && st->has_occ_mask[i]) {
             uint64_t am = st->occ_mask[i] & ~UINT64_C(0xFF);
-            if (am) anchor_masks[n_anchor_masks++] = am;
+            if (am) lp_push(&anchor_masks, am);
         }
     }
-    for (int i = 0; i < nc && n_anchor_masks < 64; i++) {
+    for (int i = 0; i < nc; i++) {
         const Cell *cc = cell_find(fd, &centre[i]);
         if (cc) {
             anchor_lf |= cc->lexfile_bits;
             anchor_wf |= cc->wnframe_bits;
             if (cc->has_mask) {
                 uint64_t cm = cc->mask & ~UINT64_C(0xFF);
-                if (cm) anchor_masks[n_anchor_masks++] = cm;
+                if (cm) lp_push(&anchor_masks, cm);
                 if (lexfile_bk) { int lfs = lp_mask_get(cc->mask, lexfile_bk); if (lfs >= 0 && lfs < 64) anchor_lf |= (UINT64_C(1) << lfs); }
                 if (wnframe_bk) { int wfs = lp_mask_get(cc->mask, wnframe_bk); if (wfs >= 0 && wfs < 64) anchor_wf |= (UINT64_C(1) << wfs); }
             }
@@ -154,27 +153,6 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
     lp_vec(lp_reached) wave={0};
     lp_vec(int) sources={0};
     Ids operands={0};
-    /* Per-hop selectivity cache and open-anchor goal set so intermediate
-     * ontology/surface mega-hubs (df > fw->fan) never spray 4,096 random
-     * unconditioned claims per wave; they only probe conditioned goal edges
-     * back into open anchors/centres in O(log N + K). */
-    lp_idmap *df_cache = lp_idmap_sized(sizeof(int64_t));
-    if (st->df_ready && st->df_exact) {
-        for (int i = 0; i < st->nocc; i++) {
-            if (!st->composed[i]) continue;
-            bool fresh = false;
-            int64_t *slot = lp_idmap_get(df_cache, &st->occ[i], &fresh);
-            if (fresh) *slot = st->df_exact[i];
-        }
-    }
-    lp_idmap *goal_set = lp_idmap_new();
-    for (int i = 0; i < st->nocc; i++) {
-        if (st->composed[i] && bit_test(&req_mask, i))
-            lp_idmap_put(goal_set, &st->occ[i], NULL);
-    }
-    for (int i = 0; i < nc; i++) lp_idmap_put(goal_set, &centre[i], NULL);
-    const lp_id *open_goals = lp_idmap_keys(goal_set);
-    int n_open_goals = (int)lp_idmap_count(goal_set);
     /* A* optimality termination: every edge costs at least fw->lambda and
      * 0 <= h_est <= fw->lambda, so once lp_frontier_least(fr) > best_bound
      * no unexplored path can beat or tie the best grounded solution.
@@ -316,78 +294,30 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             if (!m) continue;
         }
         double scan_start=now();
-        EndpointRows rows={0};
-        if (fw->fan > 0 && !st->witness_scoped && st->pg && m > 0) {
+        /* Resolve missing intrinsic masks once. All admitted operands use
+         * the same directed, firmware-qualified relation reader independent
+         * of posting cardinality and connection cache state. */
+        if (!st->witness_scoped && st->pg && rounds == 1) {
             Ids uncached = {0};
             for (int e = 0; e < m; e++) {
                 const Cell *ec = cell_find(fd, &ids[e]);
-                if (ec && ec->has_df) {
-                    bool fresh = false;
-                    int64_t *slot = lp_idmap_get(df_cache, &ids[e], &fresh);
-                    if (fresh) *slot = ec->cached_df;
-                } else if (!lp_idmap_lookup(df_cache, &ids[e])) {
-                    lp_push(&uncached, ids[e]);
-                }
+                if (!ec || !ec->has_mask) lp_push(&uncached, ids[e]);
+                else if (ec->mask & ~UINT64_C(0xFF)) lp_push(&anchor_masks, ec->mask & ~UINT64_C(0xFF));
             }
-            if (uncached.n > 0 && require_probes(st, 1)) {
+            if (uncached.n && require_probes(st, 1)) {
                 lp_mask *um = lp_zalloc(uncached.n * sizeof *um);
-                LpPostingStats *pst = lp_alloc(uncached.n * sizeof *pst);
-                posting_stats_of(st->pg, uncached.v, (int)uncached.n, um, NULL, pst);
+                posting_stats_of(st->pg, uncached.v, (int)uncached.n, um, NULL, NULL);
                 st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)uncached.n;
                 for (size_t u = 0; u < uncached.n; u++) {
-                    bool fresh = false;
-                    int64_t *slot = lp_idmap_get(df_cache, &uncached.v[u], &fresh);
-                    *slot = pst[u].df;
                     Cell *uc = cell_find(fd, &uncached.v[u]);
-                    if (uc) {
-                        uc->mask = um[u]; uc->has_mask = 1;
-                        uc->cached_df = pst[u].df; uc->has_df = 1;
-                    }
-                    if (rounds == 1 && n_anchor_masks < 64 && (um[u] & ~UINT64_C(0xFF)))
-                        anchor_masks[n_anchor_masks++] = um[u] & ~UINT64_C(0xFF);
+                    if (uc) { uc->mask = um[u]; uc->has_mask = 1; }
+                    if (um[u] & ~UINT64_C(0xFF)) lp_push(&anchor_masks, um[u] & ~UINT64_C(0xFF));
                 }
-                lp_free(pst); lp_free(um);
+                lp_free(um);
             }
             lp_vec_free(&uncached);
-
-            lp_id *sel_ids = lp_alloc((size_t)m * sizeof *sel_ids);
-            int *sel_map = lp_alloc((size_t)m * sizeof *sel_map);
-            lp_id *hub_ids = lp_alloc((size_t)m * sizeof *hub_ids);
-            int *hub_map = lp_alloc((size_t)m * sizeof *hub_map);
-            int nsel = 0, nhub = 0;
-            for (int e = 0; e < m; e++) {
-                const int64_t *dfp = lp_idmap_lookup(df_cache, &ids[e]);
-                if (dfp && *dfp > (int64_t)fw->fan) {
-                    hub_ids[nhub] = ids[e]; hub_map[nhub++] = e;
-                } else {
-                    sel_ids[nsel] = ids[e]; sel_map[nsel++] = e;
-                }
-            }
-            EndpointRows sel_r = nsel > 0 ? read_endpoints(st, sel_ids, nsel, false) : (EndpointRows){0};
-            for (int r = 0; r < sel_r.n; r++) sel_r.rows[r].src = sel_map[sel_r.rows[r].src];
-            EndpointRows hub_r = (nhub > 0 && n_open_goals > 0 && !envelope_hit(st))
-                ? read_opposite_endpoints(st, hub_ids, nhub, open_goals, n_open_goals)
-                : (EndpointRows){0};
-            for (int r = 0; r < hub_r.n; r++) hub_r.rows[r].src = hub_map[hub_r.rows[r].src];
-            if (sel_r.n > 0 && hub_r.n > 0) {
-                rows.owner = sel_r.owner; rows.owner2 = hub_r.owner;
-                rows.n = sel_r.n + hub_r.n;
-                rows.rows = lp_alloc((size_t)rows.n * sizeof *rows.rows);
-                memcpy(rows.rows, sel_r.rows, (size_t)sel_r.n * sizeof *rows.rows);
-                memcpy(rows.rows + sel_r.n, hub_r.rows, (size_t)hub_r.n * sizeof *rows.rows);
-                lp_free(sel_r.rows); lp_free(hub_r.rows);
-            } else if (sel_r.n > 0) {
-                rows = sel_r; release_endpoint_rows(&hub_r);
-            } else {
-                rows = hub_r; release_endpoint_rows(&sel_r);
-            }
-            if (lp_program_cli_times && st->trace_out && nhub > 0)
-                fprintf(st->trace_out, "[TIME] scan[%d] hub_filter sel=%d hubs=%d->goal_rows=%d\n",
-                        rounds, nsel, nhub, hub_r.n);
-            lp_free(sel_ids); lp_free(sel_map); lp_free(hub_ids); lp_free(hub_map);
-        } else {
-            rows=read_endpoints(st,ids,m,false);
         }
+        EndpointRows rows=read_endpoints(st,ids,m,false);
         int nh=rows.n;
         Hold *hh=rows.rows;
 
@@ -407,7 +337,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
         } ScanSource;
         typedef struct {
             lp_id target, entity, rel; lp_rating r; double g, edge_conf; Bits covered, pred_sup, pred_nsup;
-            int source, coord, flip, is_bridge, lat, linked, has_pred, saturated_spray, property, gloss_val; uint32_t hops;
+            int source, coord, flip, is_bridge, lat, linked, has_pred, property, gloss_val; uint32_t hops;
         } ScanPush;
         ScanPush *pushes = lp_zalloc((size_t)(nh ? nh : 1)*sizeof *pushes);
         ScanSource *parents = lp_zalloc((size_t)m * sizeof *parents);
@@ -475,16 +405,16 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             }
             double ctx_cost = (has_pred || linked || meets_other) ? 0.0 : fw->lambda;
             double bank_cost = 0.0;
-            if (n_anchor_masks > 0 && hw) {
+            if (anchor_masks.n > 0 && hw) {
                 int32_t slot = -1;
                 const lp_bank *bk = lp_highway_bank_of(hw, &rel, &slot);
                 if (bk && slot >= 0 && lp_bank_word(bk) == 0u) {
                     uint64_t bfield = lp_mask_field(bk) & ~UINT64_C(0xFF);
                     int any_has_bank = 0, any_matches = 0;
-                    for (int ai = 0; ai < n_anchor_masks && !any_matches; ai++) {
-                        if (anchor_masks[ai] & bfield) {
+                    for (size_t ai = 0; ai < anchor_masks.n && !any_matches; ai++) {
+                        if (anchor_masks.v[ai] & bfield) {
                             any_has_bank = 1;
-                            if (lp_mask_has(anchor_masks[ai], bk, (uint32_t)slot)) any_matches = 1;
+                            if (lp_mask_has(anchor_masks.v[ai], bk, (uint32_t)slot)) any_matches = 1;
                         }
                     }
                     if (any_has_bank && !any_matches) bank_cost = fw->lambda;
@@ -501,14 +431,13 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                 }
             }
             double cost = at->cost + lp_cost(&rt, fw->k, fw->lambda) - log(sw) + spec_cost + ctx_cost + bank_cost;
-            int saturated_spray = (fw->fan > 0 && rn.src_deg >= (uint32_t)fw->fan && !has_pred && !linked && !meets_other);
             ScanPush *sp = &pushes[r];
             *sp = (ScanPush){
                 .target=rn.to, .source=e, .entity=hh[r].entity, .rel=rel, .r=rt, .g=cost,
                 .edge_conf=endpoints.rows[r].confidence, .covered=covered,
                 .pred_sup=pred_sup, .pred_nsup=pred_nsup,
                 .property=rn.property, .gloss_val=gloss_val, .linked=linked,
-                .has_pred=has_pred, .saturated_spray=saturated_spray,
+                .has_pred=has_pred,
                 .flip=flip, .is_bridge=is_bridge, .lat=lat, .hops=at->hops+1
             };
         }
@@ -520,7 +449,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
         int npush=0, nneed_h=0;
         for (int r=0; r<nh; r++) if (pushes[r].hops) {
             const ScanPush *sp = &pushes[r];
-            if (!sp->lat && !sp->property && !sp->gloss_val && !sp->saturated_spray &&
+            if (!sp->lat && !sp->property && !sp->gloss_val &&
                 (int)sp->hops < fw->hops && sp->g + fw->lambda <= best_bound)
                 nneed_h++;
             if (npush!=r) pushes[npush]=pushes[r];
@@ -551,7 +480,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             for (int i = 0; i < npush; i++) {
                 ScanPush *sp=pushes+i;
                 sp->coord=-1;
-                if (sp->lat || sp->property || sp->gloss_val || sp->saturated_spray ||
+                if (sp->lat || sp->property || sp->gloss_val ||
                     (int)sp->hops >= fw->hops || sp->g + fw->lambda > best_bound) continue;
                 /* The angle only orders an improved frontier entry. The
                  * incumbent cost/hops pair can only improve during reduction.
@@ -580,7 +509,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             const lp_id *from=ids+sp->source;
             const lp_reached *parent = lp_frontier_find(fr, from);
             if (parent && !parent->closed) continue; /* superseded within this batch */
-            int can_expand = !sp->lat && !sp->property && !sp->gloss_val && !sp->saturated_spray &&
+            int can_expand = !sp->lat && !sp->property && !sp->gloss_val &&
                              (int)sp->hops < fw->hops && sp->g + fw->lambda <= best_bound;
             int improved = !can_expand;
             if (can_expand) {
@@ -680,8 +609,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] scan done waves=%d frontier=%zu best_bound=%.4g least_f=%.4g\n",
                 rounds, lp_frontier_count(fr), best_bound, lp_frontier_least(fr));
-    lp_idmap_free(goal_set);
-    lp_idmap_free(df_cache);
+    lp_vec_free(&anchor_masks);
     lp_free(anchor_best);
     lp_vec_free(&operands); lp_vec_free(&sources); lp_vec_free(&wave);
     lp_frontier_free(fr);
