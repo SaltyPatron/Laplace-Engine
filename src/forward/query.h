@@ -264,9 +264,11 @@ typedef struct LpForwardResult {
     Ids              operation_claims;
     int              n_emitted;
     lp_work_counters work;
+    const char      *pg_scan_status;
     uint64_t         pg_gin_scans;
     uint64_t         pg_postings_nominated;
     uint64_t         pg_heap_visited;
+    uint64_t         pg_exact_pages;
     uint64_t         pg_lossy_pages;
     double           top_salience;
     lp_id            top_salience_id;

@@ -17,6 +17,20 @@ static const char *RK[R_KINDS] = { "strand", "follows", "discourse", "reached", 
 
 static int allow_reader_probe(void *context){ return require_probes((State *)context,1); }
 
+/* Read both endpoints on the turn's backend. Never reset a shared connection's counters. */
+static int scan_snapshot(PGconn *pg, uint64_t counts[5]){
+    Args args = {0};
+    PGresult *rows = db_call_try(pg, LP_SQL_SCAN_COUNTERS, &args, NULL, 0);
+    args_free(&args);
+    int ok = rows && PQntuples(rows)==1 && PQnfields(rows)==5;
+    for (int k=0; ok && k<5; ++k) {
+        ok = PQfformat(rows,k)==1 && PQgetlength(rows,0,k)==8;
+        if (ok) counts[k] = (uint64_t)col_i64(rows,0,k);
+    }
+    if (rows) PQclear(rows);
+    return ok;
+}
+
 static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult *out, Firmware *fw_ptr){
     #define fw (*fw_ptr)
     int is_ooda = !req->in_ooda_probe &&
@@ -138,18 +152,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         Args hca = {0};
         PGresult *hcr = db_call_try(pg, LP_SQL_HAS_SCAN_COUNTERS, &hca, NULL, 0);
         args_free(&hca);
-        int has_sc_fn = (hcr && PQntuples(hcr) == 1 && PQgetvalue(hcr, 0, 0)[0] == 't');
-        if (hcr) PQclear(hcr);
-        if (has_sc_fn) {
-            Args sca = {0};
-            PGresult *scr = db_call_try(pg, LP_SQL_SCAN_COUNTERS, &sca, NULL, 0);
-            args_free(&sca);
-            if (scr && PQntuples(scr) == 1 && PQnfields(scr) >= 5) {
-                for (int k = 0; k < 5; k++) pg_sc0[k] = (uint64_t)col_i64(scr, 0, k);
-                have_pg_sc0 = 1;
-            }
-            if (scr) PQclear(scr);
+        int valid = hcr && PQntuples(hcr)==1 && PQnfields(hcr)==1 &&
+                    PQfformat(hcr,0)==1 && PQgetlength(hcr,0,0)==1;
+        out->pg_scan_status = valid ? "unavailable" : "probe_failed";
+        if (valid && col_bool(hcr,0,0)) {
+            have_pg_sc0 = scan_snapshot(pg,pg_sc0);
+            out->pg_scan_status = "read_failed";
         }
+        if (hcr) PQclear(hcr);
     }
     st->pg = pg;
     st->read_counts=db_read_counts(pg);
@@ -829,20 +839,20 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     st->work.wall_us = (uint64_t)((now() - T) * 1e6);
     out->work = st->work;
     if (have_pg_sc0 && pg) {
-        Args sca = {0};
-        PGresult *scr = db_call_try(pg, LP_SQL_SCAN_COUNTERS, &sca, NULL, 0);
-        args_free(&sca);
-        if (scr && PQntuples(scr) == 1 && PQnfields(scr) >= 5) {
-            uint64_t g1 = (uint64_t)col_i64(scr, 0, 0);
-            uint64_t p1 = (uint64_t)col_i64(scr, 0, 1);
-            uint64_t h1 = (uint64_t)col_i64(scr, 0, 2);
-            uint64_t l1 = (uint64_t)col_i64(scr, 0, 4);
-            out->pg_gin_scans = g1 >= pg_sc0[0] ? g1 - pg_sc0[0] : 0;
-            out->pg_postings_nominated = p1 >= pg_sc0[1] ? p1 - pg_sc0[1] : 0;
-            out->pg_heap_visited = h1 >= pg_sc0[2] ? h1 - pg_sc0[2] : 0;
-            out->pg_lossy_pages = l1 >= pg_sc0[4] ? l1 - pg_sc0[4] : 0;
+        uint64_t end[5];
+        if (scan_snapshot(pg,end)) {
+            int reset = 0;
+            for (int k=0; k<5; ++k) reset |= end[k]<pg_sc0[k];
+            if (reset) out->pg_scan_status = "reset";
+            else {
+                out->pg_scan_status = "measured";
+                out->pg_gin_scans = end[0]-pg_sc0[0];
+                out->pg_postings_nominated = end[1]-pg_sc0[1];
+                out->pg_heap_visited = end[2]-pg_sc0[2];
+                out->pg_exact_pages = end[3]-pg_sc0[3];
+                out->pg_lossy_pages = end[4]-pg_sc0[4];
+            }
         }
-        if (scr) PQclear(scr);
     }
     out->text = out_buf;
     out->text_len = outn;
