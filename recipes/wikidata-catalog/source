@@ -2,6 +2,7 @@ name wikidata-catalog
 category mathematics
 # Wikidata Property Catalog (all P... definitions, datatypes, labels, descriptions) and ontology root classes.
 witness Wikidata Property Catalog
+lineage Wikidata
 class UserCuratedResource
 root $LAPLACE_DATA/Wikidata/cartridges/catalog
 files $LAPLACE_DATA/Wikidata/cartridges/catalog/entities.jsonl

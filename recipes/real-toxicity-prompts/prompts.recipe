@@ -34,7 +34,13 @@ relation "flirtation" flirtation
 relation "threat" threat
 relation "insult" insult
 score prompt toxicity from 1 to 0
+when toxicity matches [0-9]
+itself prompt
+always
 score continuation toxicity from 1 to 0
+when toxicity matches [0-9]
+itself continuation
+always
 attest record challenging
 attest prompt toxicity severe_toxicity profanity sexually_explicit identity_attack flirtation threat insult
 attest continuation toxicity severe_toxicity profanity sexually_explicit identity_attack flirtation threat insult

@@ -19,6 +19,9 @@ content HashedWorkerId
 content Input.text Input.prompt Input.generation_method Input.prompt_label Input.target_group Input.binary_prompt_label
 content Answer.factSelect Answer.framingQ Answer.inGroup* Answer.ingroup* Answer.intent* Answer.lewd* Answer.refTarget Answer.stateFrame Answer.stateGroup Answer.stereo* Answer.toAI* Answer.toPER* Answer.writer*
 score row Input.binary_prompt_label from 1 to 0
+when Input.binary_prompt_label matches [0-9]
+itself row with HashedWorkerId
+always
 relation "prompt" Input.prompt
 relation "target_group" Input.target_group
 relation "prompt_toxicity" Input.binary_prompt_label

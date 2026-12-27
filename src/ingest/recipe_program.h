@@ -31,8 +31,8 @@ struct Dis { char name[64]; int what; char arg[RECIPE_ARGUMENT_BYTES], under[64]
 enum { KEY_PARENT = 1, KEY_CONTENT_SCOPE = 2, KEY_NUMERIC = 4 }; /* transient binding namespaces */
 typedef struct { char tier[32], name[64], scope[32], under[64]; uint8_t key_radix, pair_scoped; uint64_t when; uint16_t tier_length, tier_id; lp_id source_domain, domain, parent_domain; } Pair;
 typedef char AttName[RECIPE_ARGUMENT_BYTES];
-typedef struct { char tier[32]; AttName *name; size_t first; int n; uint64_t when; AttName with, of; int file; } Att; /* with: content qualifying a judgment; file: a field identifier is local to its source file */
-typedef struct { char tier[32], rel[64], to[64]; uint64_t when; char with[64], of[64]; int alone; } Rel;     /* alone: where what it is to names nothing, the relation alone */
+typedef struct { char tier[32]; AttName *name; size_t first; int n; uint64_t when; AttName with, of; int file, nvia; } Att; /* with: content qualifying a judgment; file: a field identifier is local to its source file */
+typedef struct { char tier[32], rel[64], to[64]; uint64_t when; char with[64], of[64]; int alone, whole; } Rel;     /* alone: where what it is to names nothing, the relation alone */
 typedef struct { char tier[32], bank[32], slot[64]; uint64_t when; } Mark;
 /* of: constituent things in source order; resolved: selectors in recipe order.
  * required rejects an unresolved operand; preserve retains nested tuple roles. */
@@ -41,6 +41,7 @@ typedef struct {
     uint8_t length;
 } FieldAlignment;
 typedef struct { char tier[32], name[8][160]; int n, within, infile, span, inclusive, of, resolved, preserve;
+                 uint64_t when;
                  FieldAlignment alignment;
                  char lit[8], space[8], required[8]; KSpec form[8];
                  char product[8][32]; uint8_t product_id[8]; } Thing;     /* product: NAME read by its part's native grammar as that product of it (NativeGrammar.field), resolved to product_id when the recipe compiles */

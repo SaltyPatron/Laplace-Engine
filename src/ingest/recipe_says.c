@@ -55,7 +55,7 @@
  *                              the meaning of; a part that is itself KEY IS VALUE parts says each [KEY, VALUE]: [thing,
  *                              [KEY, VALUE]] (a feature's Name=Value), or, where KEY itself is valued, [thing, VALUE]
  *   holds TIER NAME... [via]   of a TIER's thing, the things of those names inside it that value names: [thing, other]
- *   relate TIER NAME to NAME [of PATH]
+ *   relate TIER NAME to NAME [whole] [of PATH]
  *                              of a TIER's thing (or the explicit subject PATH), its relation (the first part's value, which value names: a relation
  *                              of the source's own inventory) to what the second part is: [thing, relation, other];
  *                              to . names the whole TIER thing; where the second names nothing, the pair [thing, relation]
@@ -258,7 +258,7 @@ int say_says(Recipe *r, const char *path, char *tok){
         snprintf(name, sizeof name, "%s", argument); return format_says(r, name, 0);
     }
     if (!strcmp(tok, "thing")) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2)) { fprintf(stderr, "%s: thing TIER NAME... [within] [resolved]\n", path); return -1; }
-        Thing *p = append_thing(s); snprintf(p->tier, sizeof p->tier, "%s", a2); while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "within")) { p->within = 1; continue; } if (!strcmp(nm, "within-file")) { p->infile = 1; continue; }
+        Thing *p = append_thing(s); p->when = s->now; snprintf(p->tier, sizeof p->tier, "%s", a2); while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "within")) { p->within = 1; continue; } if (!strcmp(nm, "within-file")) { p->infile = 1; continue; }
             /* literal TEXT: a part the recipe writes, as the source's own documentation words it (a source that writes
              * the language of its words nowhere but in its README); NAME matching PATTERN: the part is the pattern's
              * first group of NAME's text, as the source's notation parts it (a sense key's lemma, lemma%...); NAME space
@@ -306,11 +306,21 @@ int say_says(Recipe *r, const char *path, char *tok){
         Att *x=&s->together[s->ntogether++]; memset(x,0,sizeof *x); snprintf(x->tier,sizeof x->tier,"%s",a2); x->when=s->now; return 1; }
     if (!strcmp(tok, "itself") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2) || s->nitself == 8) { fprintf(stderr, "%s: itself TIER [with PATH]\n", path); return -1; }
         Att *x = &s->itself[s->nitself++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;
-        if (name_next(&at, nm, sizeof nm)) { if (strcmp(nm, "with") || !name_next(&at, x->with, sizeof x->with)) { fprintf(stderr, "%s: itself TIER [with PATH]\n", path); return -1; } }
+        while (name_next(&at,nm,sizeof nm)) {
+            char *dst = !strcmp(nm,"of") ? x->of : !strcmp(nm,"with") ? x->with : NULL;
+            if (!dst || *dst || !name_next(&at,dst,sizeof x->of)) {
+                fprintf(stderr,"%s: itself TIER [of PATH] [with PATH]\n",path); return -1;
+            }
+        }
         return 1; }
     if (!strcmp(tok, "holds") && LAID) { at = strtok(NULL, "\r\n"); if (!name_next(&at, a2, sizeof a2) || s->nhold == 16) { fprintf(stderr, "%s: holds TIER NAME... [via]\n", path); return -1; }
         Att *x = &s->hold[s->nhold++]; memset(x, 0, sizeof *x); snprintf(x->tier, sizeof x->tier, "%s", a2); x->when = s->now;
-        while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "via")) { x->file = 1; continue; } append_att_name(s,x,nm); }
+        while (name_next(&at, nm, sizeof nm)) { if (!strcmp(nm, "via")) {
+                if (!x->n || x->file) { fprintf(stderr, "%s: holds TIER NAME... [via [FIELD...]]\n",path); return -1; }
+                x->file = 1; continue;
+            }
+            if (x->file) x->nvia++;
+            append_att_name(s,x,nm); }
         if (!x->n) { fprintf(stderr, "%s: holds TIER NAME...\n", path); return -1; } return 1; }
     if (!strcmp(tok, "key") && LAID) { at = strtok(NULL, "\r\n");
         if (!name_next(&at, a2, sizeof a2) || !name_next(&at, nm, sizeof nm) || s->nkey == S_TIERS) { fprintf(stderr, "%s: key TIER NAME\n", path); return -1; }
@@ -676,7 +686,8 @@ invalid_prefix:
         if (!name_next(&at, a2, sizeof a2) || !name_next(&at, nm, sizeof nm) || !name_next(&at, to, sizeof to) || strcmp(to, "to") || !name_next(&at, b, sizeof b) || s->nrel == 16) { fprintf(stderr, "%s: relate TIER NAME to NAME\n", path); return -1; }
         Rel *x = &s->rel[s->nrel++]; memset(x, 0, sizeof *x); x->when = s->now; snprintf(x->tier, sizeof x->tier, "%s", a2); snprintf(x->rel, sizeof x->rel, "%s", nm); snprintf(x->to, sizeof x->to, "%s", b);
         char w1[8], w2[64]; while (name_next(&at, w1, sizeof w1)) { if (!strcmp(w1, "alone")) { x->alone = 1; continue; }
-            if ((strcmp(w1, "with") && strcmp(w1, "of")) || !name_next(&at, w2, sizeof w2)) { fprintf(stderr, "%s: relate TIER NAME to NAME [alone] [with NAME] [of PATH]\n", path); return -1; } snprintf(w1[0]=='w' ? x->with : x->of, sizeof x->with, "%s", w2); }
+            if (!strcmp(w1, "whole")) { x->whole = 1; continue; }
+            if ((strcmp(w1, "with") && strcmp(w1, "of")) || !name_next(&at, w2, sizeof w2)) { fprintf(stderr, "%s: relate TIER NAME to NAME [alone] [whole] [with NAME] [of PATH]\n", path); return -1; } snprintf(w1[0]=='w' ? x->with : x->of, sizeof x->with, "%s", w2); }
         return 1; }
     s->laid_line = 1; return layout_says(&s->lay, path, tok);
 }

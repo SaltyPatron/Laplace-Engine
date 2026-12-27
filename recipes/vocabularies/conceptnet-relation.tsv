@@ -6,7 +6,7 @@ PartOf meronym
 HasA holonym
 Synonym synonym
 Antonym antonym
-DistinctFrom antonym
+DistinctFrom "distinct from"
 DerivedFrom "derived word"
 RelatedTo "related word"
 SimilarTo "similar to"

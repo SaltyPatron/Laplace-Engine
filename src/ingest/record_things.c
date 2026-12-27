@@ -219,6 +219,7 @@ static int one_thing(RecordWorker *k, const SemanticRecord *t, int32_t g, const 
 static int thing_compose(RecordWorker *k, const SemanticRecord *t, int32_t g, Ref *out, int depth){
     const SemanticValue *x = &t->n[g]; const Say *s = k->s;
     for (int i = 0; i < s->nthing; i++) if (record_field_matches(x, s->thing[i].tier)) {
+        if (s->thing[i].when && !record_conditions_match(s,t,g,s->thing[i].when)) continue;
         uint64_t blocked = k->blocked;
         int named = one_thing(k, t, g, &s->thing[i], out, depth);
         if (blocked != k->blocked) return 0;

@@ -9,7 +9,22 @@ format json
 tier record by \n
 
 thing record id
-thing * language value
+when ^mainsnak/property is P1440
+thing datavalue literal FIDE value
+when type is wikibase-entityid
+thing datavalue resolved value/id required
+when type is monolingualtext
+thing datavalue resolved value/text required value/language required
+when type is time
+thing datavalue resolved value/time required
+when type is quantity
+thing datavalue resolved value/amount required value/unit value/lowerBound value/upperBound
+when type is globecoordinate
+thing datavalue resolved value/latitude required value/longitude required value/precision value/globe
+when type is string
+thing datavalue resolved value required
+always
+thing * resolved value required language required
 thing * site title
 
 type language language node
@@ -28,11 +43,7 @@ value - type rank snaktype property
 relation "Wikidata datatype" datatype
 attest record type datatype
 when rank is-not deprecated
-relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/id of ^record
-relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/text of ^record
-relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/time of ^record
-relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value/amount of ^record
-relate * mainsnak[snaktype=value]/property to mainsnak/datavalue/value of ^record
+relate * mainsnak[snaktype=value]/property to mainsnak/datavalue whole of ^record
 always
 
 # Distinct language-qualified labels, descriptions (definitions), aliases, and paired sitelinks.
@@ -40,4 +51,4 @@ relation "label" labels
 relation "definition" descriptions
 relation "alias" aliases
 relation "wikipedia" sitelinks
-holds record * via
+holds record * via labels descriptions aliases sitelinks

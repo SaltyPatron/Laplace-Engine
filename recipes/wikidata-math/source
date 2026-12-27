@@ -5,6 +5,7 @@ category mathematics
 # time/space complexities (P3752-P3756), and external math authority crosswalks (DLMF, OEIS, ProofWiki,
 # MathWorld, nLab, PlanetMath, Encyclopedia of Mathematics) with 1-hop property/class closure.
 witness Wikidata Mathematics and Algorithms
+lineage Wikidata
 class UserCuratedResource
 root $LAPLACE_DATA/Wikidata/cartridges/mathematics
 files $LAPLACE_DATA/Wikidata/cartridges/mathematics/entities.jsonl

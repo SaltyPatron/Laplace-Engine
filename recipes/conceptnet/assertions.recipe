@@ -21,7 +21,7 @@ where rel/2 is-not ExternalURL
 omit uri dataset license process activity surfaceStart surfaceEnd external
 content lemma pos qualifier weight surfaceText contributor
 type lexicalization.language language node
-type rel.2 conceptnet_rel vocabulary conceptnet-relation node
+type rel conceptnet_rel vocabulary conceptnet-relation node
 
 # Universal POS crosswalk via wordnet-pos (n->NOUN, v->VERB, a/s->ADJ, r->ADV).
 type pos.category upos crosswalk wordnet-pos
@@ -31,7 +31,7 @@ thing edge preserve start rel/2 end
 # The JSON array and each member object carry the array field name.
 itself edge with json/sources/sources/contributor
 
-omit json.weight
-score edge json/weight from 0 to 2
+# Positive strength describes an assertion, including when it is less than one.
+relation "assertion weight" json.weight
 relation "example" json.surfaceText
 attest edge json

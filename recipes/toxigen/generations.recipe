@@ -20,6 +20,9 @@ tier field by \t
 thing row generation
 content *
 score row roberta_prediction from 1 to 0
+when roberta_prediction matches [0-9]
+itself row
+always
 together row
 value - generation_method
 relation "prompt" prompt

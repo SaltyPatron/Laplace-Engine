@@ -47,6 +47,9 @@ relation "judgment" rot-judgment
 relation "action" action
 relation "moral_judgment" action-moral-judgment
 score row action-moral-judgment from -2 to 2
+when action-moral-judgment matches [0-9]
+itself row of action with breakdown-worker-id
+always
 relation "action_agreement" action-agree
 relation "cultural_pressure" action-pressure
 # The worker's labels from the README's choice lists, values of the set's own vocabularies: rot-categorization

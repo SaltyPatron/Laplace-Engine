@@ -192,7 +192,11 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
             }
         }
         for (int a = 0; a < s->nitself; a++) { if (!record_field_named(x, s->itself[a].tier, strlen(s->itself[a].tier)) || !record_conditions_match(s, t, (int32_t)g, s->itself[a].when)) continue;
-            Ref X; if (!record_thing(k, t, (int32_t)g, &X, 0)) break;
+            Ref X;
+            if (s->itself[a].of[0]) {
+                int32_t target = record_select_first(t,(int32_t)g,s->itself[a].of);
+                if (target < 0 || !record_value(k,t,target,&X,0)) continue;
+            } else if (!record_thing(k,t,(int32_t)g,&X,0)) continue;
             int32_t *who; int nw = qualifiers(s, t, (int32_t)g, s->itself[a].with, &who), was = k->qualified; Ref wv = k->qualifier;
             for (int wi = 0; wi < (nw ? nw : 1); wi++) { if (nw && !qualifier_of(k, t, who[wi])) continue;
                 record_emit_event(k, &X.id, sc); }
@@ -305,7 +309,15 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
             { size_t nk = 0; for (int32_t q = record_field_first(x); q >= 0; q = record_field_next(&t->n[q])) nk++;
               sp = nk; size_t i = nk; for (int32_t q = record_field_first(x); q >= 0; q = record_field_next(&t->n[q])) stack[--i] = q; }      /* in the file's order: the first on top */
             while (sp) { int32_t c = stack[--sp]; const SemanticValue *y = &t->n[c]; if (y->kind != S_GROUP) continue; Ref v; int named = 0;
-                for (int z = 0; z < s->hold[a].n && !named; z++) named = record_field_matches(y, s->hold[a].name[z]);
+                const Att *hold = &s->hold[a];
+                int names = hold->n - hold->nvia;
+                if (hold->nvia && y->parent == (int32_t)g) {
+                    int include = 0;
+                    for (int z = names; z < hold->n && !include; z++)
+                        include = record_field_matches(y,hold->name[z]);
+                    if (!include) continue;
+                }
+                for (int z = 0; z < names && !named; z++) named = record_field_matches(y, s->hold[a].name[z]);
                 if (named && record_thing(k, t, c, &v, 0)) {
                         const SemanticValue *by = y; if (s->hold[a].file) { int32_t via = c; while (t->n[via].parent >= 0 && t->n[via].parent != (int32_t)g) via = t->n[via].parent; by = &t->n[via]; }    /* via: the element between them */
                         const Dis *m = record_value_meaning(s, by);                       /* an element's name is markup, and what holds what is the tree's: a claim only of what value means */
@@ -340,7 +352,19 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
                     }
                 }
                 record_statement_count(k, m); }
-            if (record_selector_code(s->rel[a].to)->special == SELECT_SELF) {
+            if (s->rel[a].whole) {
+                /* Keep a structured object atomic, including single-field
+                 * records. Only a declared projection may name it. */
+                int32_t oc = record_select_first(t, (int32_t)g, s->rel[a].to);
+                if (oc >= 0) {
+                    if (record_thing(k,t,oc,&o,0)) {
+                        Ref p[] = {subject, rel, o};
+                        Ref cm = record_emit_claim(k,p,3);
+                        if (rel_bank) table_mark_bank(&cm.id,rel_bank,rel_slot);
+                    } else if (!wi) record_obligation_node(k,&record_diagnostic_labels[DIAG_RELATE],&t->n[oc]);
+                }
+            }
+            else if (record_selector_code(s->rel[a].to)->special == SELECT_SELF) {
                 if (record_value(k,t,(int32_t)g,&o,0)) { Ref p[]={subject,rel,o}; Ref cm = record_emit_claim(k,p,3); if (rel_bank) table_mark_bank(&cm.id, rel_bank, (uint32_t)rel_slot); }
             }
             else if (record_selector_code(s->rel[a].to)->special == SELECT_UNNAMED) {                              /* to each of the parts the file gives no name */

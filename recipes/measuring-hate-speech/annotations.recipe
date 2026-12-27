@@ -30,6 +30,9 @@ omit infitms outfitms std_err hypothesis annotator_severity annotator_infitms an
 content annotator_id
 content text platform hate_speech_score sentiment respect insult humiliate status dehumanize violence genocide attack_defend hatespeech target_*
 score row hate_speech_score from 7 to -9
+when hate_speech_score matches [0-9]
+itself row with annotator_id
+always
 
 
 relation "hate_speech" hate_speech_score

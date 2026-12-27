@@ -4,6 +4,7 @@ category chess
 # (P1440, P3654, P8976), chess titles (P2962), ECO openings (P9838), PGN/FEN items
 # (P5286/P6648), Chess Programming Wiki (P11768), and chess concepts/tactics (Q718).
 witness Wikidata Chess
+lineage Wikidata
 class UserCuratedResource
 root $LAPLACE_DATA/Wikidata/cartridges/chess
 files $LAPLACE_DATA/Wikidata/cartridges/chess/entities.jsonl
