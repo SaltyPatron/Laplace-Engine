@@ -57,6 +57,18 @@ for spec in 'c:function_definition:doubled' 'cpp:function_definition:tripled' 'c
 done
 echo 'workspace-code: typed declarations and semantic identifiers retained across C, C++, C#, Python, TypeScript and SQL'
 
+# The importer requires a declaration, not another call site. Prototypes
+# have no body, and pointer return types add a declarator level.
+for ext in h hpp; do
+  printf '%s\n' 'int *declared_only(int input);' 'int wrapper(void) { int local = 0; return referenced_only(local); }' > "$w/prototype.$ext"
+  out=$("$L" ingest --claims-tsv -j 1 -s workspace-code "$w/prototype.$ext" 2> "$scratch/prototype.$ext.log" | tr -d '\r') ||
+    fail "$ext prototype claims: $(cat "$scratch/prototype.$ext.log")"
+  grep -Fq $'[declaration, int *declared_only(int input);]\tdeclared identifier\tdeclared_only' <<< "$out" ||
+    fail "$ext prototype lost its declaration"
+  grep -Fq $'\treferenced identifier\treferenced_only' <<< "$out" || fail "$ext call lost its reference"
+  ! grep -Eq $'\tdeclared identifier\t(referenced_only|local)$' <<< "$out" || fail "$ext promoted a local or reference"
+done
+
 # Raw C packaging includes declaration macros and conditional fragments which
 # only become complete C after preprocessing. Preserve both branches and every
 # comment/continuation byte while still rejecting malformed ordinary C.

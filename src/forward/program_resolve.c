@@ -567,8 +567,7 @@ int resolve_salience(State *st){
     /* The server already shares posting lists by ID. It needs every
      * occurrence, in order, to form neighboring pairs and normalize once. */
     LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
-        st->witness_scoped ? st->witness_scope : NULL,
-        st->witness_scoped ? st->nwitness_scope : 0,
+        st->witness_scope, st->nwitness_scope, st->witness_scoped,
         keys + nexact, nvariants, frequencies + nexact, &nsal);
     st->trips++; st->work.db_probes++;
     if (!rows || nsal != st->nocc) {

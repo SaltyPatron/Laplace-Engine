@@ -19,6 +19,7 @@ for translate
 
 for pull
   # Witnessed notation and definition relations for closed expression evaluation (APPLY).
+  declaration @workspace-c/name
   operation @latex-math-notation/notation @openmath-symbols/symbol
   # Occurrence relations guide search without justifying an answer on their own.
   internal bank deprel vnrole

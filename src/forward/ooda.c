@@ -1,5 +1,6 @@
 /* Unified closed-loop OODA (Talking = InternalMonologue 0.10 = ToolchainVerification 0.90 Coding). */
 #include "ooda.h"
+#include "program_stages.h"
 #include "codecs/codecs.h"
 #include "ingest/structure.h"
 #include "laplace/linalg.h"
@@ -332,11 +333,6 @@ static void emit_monologue_witness(const char *conninfo, const Ref *subject, con
 }
 
 
-int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const char *lang,
-                            const char *src, size_t len, const char *log,
-                            uint32_t culprit_sb, uint32_t culprit_eb,
-                            const lp_id *tried, size_t ntried,
-                            char **patched_out, size_t *patched_len_out);
 
 static char *verify_argument(const char *src, const char *needle, const char *file){
     lp_buf buf = {0};
@@ -402,6 +398,65 @@ static char *ooda_make_tmp_path(const char *code_path, const char *lang){
     return out;
 }
 
+/* Localize using the verifier's source coordinates before looking up
+ * evidence. Keep all enclosing tiers. A missing or unusable coordinate
+ * leaves the whole AST eligible. Ordinals map repeated occurrences back
+ * to their own spans, even when several nodes share an identity. */
+static int localize_failure(PGconn *pg, const LpOodaRequest *req, const char *src, size_t len,
+                            const Ref *nodes, const uint32_t *start, const uint32_t *end, size_t count,
+                            LpOodaResult *out) {
+    out->culprit_id = (lp_id){0};
+    out->culprit_start = out->culprit_end = 0;
+    out->culprit_contrast = 0;
+    if (!count) return 0;
+    int column;
+    int line = lp_ooda_extract_error_loc(out->verifier_log, &column);
+    uint32_t lo = 0, hi = 0;
+    if (line > 0) lp_ooda_line_byte_range(src, len, line, &lo, &hi);
+    /* With tabs or multibyte text the tool's display column need not
+     * equal a byte offset. Retain the complete line in that case. */
+    if (column > 0 && (uint32_t)column <= hi - lo) {
+        uint32_t pos = lo + (uint32_t)column - 1;
+        uint32_t i = lo;
+        while (i <= pos && src[i] >= ' ' && (unsigned char)src[i] < 127) i++;
+        if (i > pos) { lo = pos; hi = pos + 1; }
+    }
+    size_t *index = xrealloc(NULL, count * sizeof *index);
+    size_t n = 0;
+    if (hi > lo) for (size_t k = 0; k < count; k++)
+        if (start[k] < hi && end[k] > lo) index[n++] = k;
+    int located = n != 0;
+    if (!located) for (size_t k = 0; k < count; k++) index[n++] = k;
+    LpSalienceRow *sal = NULL;
+    if (pg) {
+        if (n > INT_MAX) { free(index); return -1; }
+        lp_id *ids = xrealloc(NULL, n * sizeof *ids);
+        for (size_t k = 0; k < n; k++) ids[k] = nodes[index[k]].id;
+        int rows = 0;
+        sal = salience_with_variants_of(pg, ids, (int)n,
+            req->witness_scope, req->nwitness_scope, req->witness_scoped, NULL, 0, NULL, &rows);
+        free(ids);
+        if (!sal || rows != (int)n) { free(index); free(sal); return -1; }
+    }
+    size_t pick = index[0];
+    double best = -INFINITY;
+    for (size_t r = 0; r < n; r++) {
+        if (sal && (sal[r].ord < 1 || (size_t)sal[r].ord > n)) { free(sal); free(index); return -1; }
+        size_t k = index[sal ? (size_t)sal[r].ord - 1 : r];
+        double score = sal ? sal[r].loss_contrast : 0;
+        if (score > best || (located && score == best && end[k] - start[k] < end[pick] - start[pick])) {
+            best = score;
+            pick = k;
+        }
+    }
+    out->culprit_id = nodes[pick].id;
+    out->culprit_start = start[pick];
+    out->culprit_end = end[pick];
+    out->culprit_contrast = best;
+    free(sal); free(index);
+    return 0;
+}
+
 int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     if (!req || !out || req->verify_timeout_s < 0 || req->max_rounds < 0) return 2;
     memset(out, 0, sizeof *out);
@@ -434,14 +489,13 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     }
 
     const char *lang = (req->lang && *req->lang) ? req->lang : "c";
-    Ref root0 = { 0 }; Ref *nodes = NULL; uint32_t *sb = NULL, *eb = NULL; size_t n_nodes = 0;
-    lp_ooda_decompose_ast(cur_src, cur_len, lang, &root0, &nodes, &sb, &eb, &n_nodes);
-    out->source_id = root0.id;
-    out->patched_id = root0.id;
-    free(nodes); free(sb); free(eb);
-
     /* Missing verifier: fail loud if write_file or active repair rounds were requested; otherwise mark unverified draft */
     if (!req->verify_cmd || !*req->verify_cmd) {
+        Ref root0 = { 0 }; Ref *nodes = NULL; uint32_t *sb = NULL, *eb = NULL; size_t n_nodes = 0;
+        lp_ooda_decompose_ast(cur_src, cur_len, lang, &root0, &nodes, &sb, &eb, &n_nodes);
+        out->source_id = root0.id;
+        out->patched_id = root0.id;
+        free(nodes); free(sb); free(eb);
         if (req->write_file || req->max_rounds > 0) {
             free(orig_src);
             free(cur_src);
@@ -470,6 +524,35 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     PGconn *pg = req->pg;
     if (!pg && req->conninfo && *req->conninfo) { pg = db_try(req->conninfo); owns_pg = (pg != NULL); }
 
+    if (pg && max_rounds > 1 &&
+        (!req->fw || !req->fw->declaration_relation[0] ||
+         firmware_ids_checked(req->fw, out->disposition, sizeof out->disposition))) {
+        if (!out->disposition[0])
+            snprintf(out->disposition, sizeof out->disposition, "error: missing firmware declaration binding");
+        if (owns_pg) PQfinish(pg);
+        free(cur_src); free(orig_src);
+        return 2;
+    }
+    LpOodaRequest evidence = *req;
+    lp_id *owned_scope = NULL;
+    if (pg && req->fw && req->fw->nrefuse_witness > 0) {
+        State *policy = calloc(1,sizeof *policy);
+        if (!policy) { perror("OODA witness policy"); exit(2); }
+        policy->pg = pg;
+        policy->rd = reader_new(pg);
+        policy->fw = req->fw;
+        policy->witness_scope = req->witness_scope;
+        policy->nwitness_scope = req->nwitness_scope;
+        policy->witness_scoped = req->witness_scoped;
+        lp_program_apply_refuse_witness_scope(policy);
+        owned_scope = policy->owned_witness_scope;
+        evidence.witness_scope = policy->witness_scope;
+        evidence.nwitness_scope = policy->nwitness_scope;
+        evidence.witness_scoped = policy->witness_scoped;
+        reader_free(policy->rd);
+        free(policy);
+    }
+
     /* Use a scratch file whenever !write_file or no code_path was supplied so user files are never overwritten in read-only mode
      * and code_text repairs are always materialized on disk for verify_cmd. */
     int use_tmp = (!req->write_file || !req->code_path || !*req->code_path);
@@ -482,6 +565,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         out->rounds_run = round + 1;
         Ref cur_root = { 0 }; Ref *ast = NULL; uint32_t *as = NULL, *ae = NULL; size_t nast = 0;
         lp_ooda_decompose_ast(cur_src, cur_len, lang, &cur_root, &ast, &as, &ae, &nast);
+        if (!round) out->source_id = cur_root.id;
         out->patched_id = cur_root.id;
 
         char *vlog = NULL;
@@ -533,53 +617,17 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
             free(orig_src);
             free(ast); free(as); free(ae);
             lp_vec_free(&tried_roots);
+            free(owned_scope);
             if (owns_pg) PQfinish(pg);
             return 0;
         }
 
-        /* Causal localization via microsecond salience_of(loss_contrast), aligned with verifier error line. */
-        uint32_t cul_sb = 0, cul_eb = 0; double best_lc = -1.0; lp_id cul_id = { 0 };
-        double *node_lc = nast > 0 ? calloc(nast, sizeof(double)) : NULL;
-        if (pg && nast > 0) {
-            lp_id *aids = malloc(sizeof(lp_id) * nast);
-            for (size_t k = 0; k < nast; k++) aids[k] = ast[k].id;
-            int nsal = 0;
-            LpSalienceRow *sal = salience_of(pg, aids, (int)nast, NULL, 0, &nsal);
-            for (int r = 0; r < nsal; r++) {
-                double score = sal[r].loss_contrast;
-                if (sal[r].ord >= 1 && (size_t)sal[r].ord <= nast) {
-                    size_t idx = (size_t)sal[r].ord - 1;
-                    node_lc[idx] = score;
-                    if (score > best_lc) {
-                        best_lc = score; cul_id = sal[r].id;
-                        cul_sb = as[idx]; cul_eb = ae[idx];
-                    }
-                }
-            }
-            free(sal); free(aids);
+        if (localize_failure(pg, &evidence, cur_src, cur_len, ast, as, ae, nast, out)) {
+            snprintf(out->disposition, sizeof out->disposition, "error: incomplete OODA salience result");
+            free(ast); free(as); free(ae);
+            break;
         }
-        int err_line = lp_ooda_extract_error_loc(out->verifier_log, NULL);
-        if (err_line > 0 && nast > 0) {
-            uint32_t lsb = 0, leb = 0;
-            lp_ooda_line_byte_range(cur_src, cur_len, err_line, &lsb, &leb);
-            double line_best_lc = -2.0;
-            int line_pick = -1;
-            for (size_t k = 0; k < nast; k++) {
-                if (as[k] >= lsb && ae[k] <= leb) {
-                    double lc = node_lc ? node_lc[k] : 0.0;
-                    if (line_pick < 0 || lc > line_best_lc) { line_best_lc = lc; line_pick = (int)k; }
-                }
-            }
-            if (line_pick >= 0 && (best_lc <= 0.0 || line_best_lc >= best_lc * 0.5)) {
-                cul_id = ast[line_pick].id; cul_sb = as[line_pick]; cul_eb = ae[line_pick];
-                if (line_best_lc > best_lc) best_lc = line_best_lc;
-            }
-        }
-        free(node_lc);
-        out->culprit_id = cul_id;
-        out->culprit_contrast = best_lc > 0.0 ? best_lc : 0.0;
-        out->culprit_start = cul_sb;
-        out->culprit_end = cul_eb;
+        uint32_t cul_sb = out->culprit_start, cul_eb = out->culprit_end;
 
         if (!req->read_only && req->conninfo && *req->conninfo)
             emit_monologue_witness(req->conninfo, &cur_root, out->verifier_log ? out->verifier_log : "repair hypothesis", (uint32_t)(round + 1));
@@ -589,9 +637,11 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         lp_push(&tried_roots, cur_root.id);
 
         char *next_src = NULL; size_t next_len = 0;
-        int patched = lp_ooda_synthesize_delta(pg, req->fw, req->prompt, lang, cur_src, cur_len, out->verifier_log, cul_sb, cul_eb, tried_roots.v, tried_roots.n, &next_src, &next_len);
+        int patched = lp_ooda_synthesize_delta(pg, &evidence, lang, cur_src, cur_len, out->verifier_log, cul_sb, cul_eb, tried_roots.v, tried_roots.n, &next_src, &next_len);
         free(ast); free(as); free(ae);
 
+        if (patched < 0)
+            snprintf(out->disposition, sizeof out->disposition, "error: incomplete OODA substrate read");
         if (patched != 0 || !next_src || (next_len == cur_len && memcmp(next_src, cur_src, cur_len) == 0)) {
             free(next_src);
             break;
@@ -606,10 +656,12 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         write_whole_file(req->code_path, orig_src, orig_len);
     free(orig_src);
     lp_vec_free(&tried_roots);
+    free(owned_scope);
     if (owns_pg) PQfinish(pg);
     out->verified = 0;
     out->patched_code = cur_src;
     out->patched_len = cur_len;
+    if (out->disposition[0]) return 2;
     snprintf(out->disposition, sizeof out->disposition, "WHY_NOT: verifier exited %d after %d rounds (culprit %u..%u)", out->exit_code, out->rounds_run, out->culprit_start, out->culprit_end);
     return 1;
 }

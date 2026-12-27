@@ -58,6 +58,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         #undef fw
         LpOodaRequest oreq = {
             .conninfo = req->conninfo, .pg = req->pg, .fw = fw_ptr, .prompt = prompt_copy,
+            .witness_scope = req->witness_scope, .nwitness_scope = req->nwitness_scope,
+            .witness_scoped = req->witness_scoped,
             .code_path = req->code_path, .code_text = req->code_text, .code_len = req->code_len,
             .lang = req->code_lang, .verify_cmd = req->verify_cmd, .session = req->session,
             .user = req->user, .max_rounds = eff_rounds, .write_file = req->write_file, .read_only = req->read_only

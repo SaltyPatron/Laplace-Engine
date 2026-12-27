@@ -85,7 +85,7 @@ typedef struct {
 } LpSalienceRow;
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout);
 /* One row per occurrence, in input order. Variant counts are separate from the trajectory. */
-LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,
+LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int scoped,
                                          const lp_id *variants,int nvariants,int64_t *variant_df,int *nout);
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout);
 void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out);
@@ -133,6 +133,9 @@ void held_up_free(HeldUp *);
  * it reports them. The caller frees the files. */
 typedef struct { lp_id file, unit; uint64_t keys; int64_t length; int tier; uint64_t count[64]; } HeldFile;
 HeldFile *held_in(PGconn *pg,const lp_id *trunk,const lp_id *keys,int nkeys,int64_t cap,int64_t max_nodes,
+                  uint64_t *hubs,int *levels,int *cut,size_t *nout);
+HeldFile *held_in_scoped(PGconn *pg,const lp_id *scope,int nscope,int scoped,
+                  const lp_id *keys,int nkeys,int64_t cap,int64_t max_nodes,
                   uint64_t *hubs,int *levels,int *cut,size_t *nout);
 int tier_max(PGconn *pg,const lp_id *ids,int n);
 enum { SQL_TEXT=0, SQL_BIN=1, SQL_ID_ARRAY=2, SQL_NULL=3 }; /* binary payload whose element OID binds at execution */

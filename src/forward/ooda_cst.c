@@ -277,11 +277,9 @@ static int format_lang_import(const char *lang, const char *fname, const char *s
     return 0;
 }
 
-/* The file mask is a bigint, so each bit records a distinct search key.
- * Read every block and deduplicate files before fetching metadata. The
- * first pass uses exact declaration claims. Only if it yields no patch
- * do we inspect the symbol itself as in the original resolution order. */
-static int import_candidate(PGconn *pg, Reader *rd, const lp_id *keys, size_t n,
+/* Block on the width of the wire mask, then deduplicate every matching
+ * declaration file before requesting metadata. */
+static int import_candidate(PGconn *pg, Reader *rd, const LpOodaRequest *request, const lp_id *keys, size_t n,
                             const char *lang, const char *sym, const char *src, size_t len,
                             int errors, const lp_id *tried, size_t ntried,
                             char **patched_out, size_t *patched_len_out){
@@ -290,7 +288,8 @@ static int import_candidate(PGconn *pg, Reader *rd, const lp_id *keys, size_t n,
     for (size_t start = 0; start < n; start += width) {
         size_t amount = n - start < width ? n - start : width;
         uint64_t hubs; int levels, cut; size_t nf;
-        HeldFile *found = held_in(pg, NULL, keys + start, (int)amount, -1, INT64_MAX,
+        HeldFile *found = held_in_scoped(pg, request->witness_scope, request->nwitness_scope,
+                                  request->witness_scoped, keys + start, (int)amount, -1, INT64_MAX,
                                   &hubs, &levels, &cut, &nf);
         if (hubs || cut) {
             lp_free(found);
@@ -332,17 +331,18 @@ static int import_candidate(PGconn *pg, Reader *rd, const lp_id *keys, size_t n,
     return result;
 }
 
-/* Stage C1: Substrate Workspace AST resolution — resolve undeclared symbols directly from ingested
- * `declared identifier` / `declaration signature` AST claims in PostgreSQL (zero hardcoded stdlib tables). */
-static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char *src, size_t len,
+/* Import requires a witnessed declaration in the selected scope. A use
+ * of the same spelling in another file is not a declaration. */
+static int substrate_ast_resolve_symbol(PGconn *pg, const LpOodaRequest *request, const char *lang, const char *src, size_t len,
                                         const char *sym, int orig_errors,
                                         const lp_id *tried, size_t ntried,
                                         char **patched_out, size_t *patched_len_out){
     if (!pg || !lang || !*lang || !sym || !*sym) return 1;
     Ref sym_ref = text_ref(CTX[0], (const uint8_t *)sym, strlen(sym));
-    Ref rel_decl = text_ref(CTX[0], (const uint8_t *)"declared identifier", 19);
+    const lp_id *rel_decl = &request->fw->id.declaration_relation;
     int nh = 0;
-    Hold *h = holds_both(pg, &sym_ref.id, 1, &rel_decl.id, &nh);
+    Hold *h = holds_both_scoped(pg, &sym_ref.id, 1, rel_decl, request->witness_scope,
+                                 request->nwitness_scope,request->witness_scoped,&nh);
 
     Reader *rd = reader_new(pg);
     lp_idmap *declarations = lp_idmap_new();
@@ -350,26 +350,25 @@ static int substrate_ast_resolve_symbol(PGconn *pg, const char *lang, const char
         if (!h[i].claim) continue;
         lp_claim_parts p;
         if (lp_claim_decode(lp_path_of(h[i].path, (size_t)h[i].path_len), &p) && p.arity == 3 &&
-            lp_id_eq(&p.rel, &rel_decl.id) && lp_id_eq(&p.obj, &sym_ref.id))
+            lp_id_eq(&p.rel, rel_decl) && lp_id_eq(&p.obj, &sym_ref.id))
             lp_idmap_put(declarations, &h[i].entity, NULL);
     }
     holds_free(h, nh);
-    int result = import_candidate(pg, rd, lp_idmap_keys(declarations), lp_idmap_count(declarations),
+    int result = import_candidate(pg, rd, request, lp_idmap_keys(declarations), lp_idmap_count(declarations),
                                   lang, sym, src, len, orig_errors, tried, ntried, patched_out, patched_len_out);
     lp_idmap_free(declarations);
-    if (result == 1)
-        result = import_candidate(pg, rd, &sym_ref.id, 1, lang, sym, src, len,
-                                  orig_errors, tried, ntried, patched_out, patched_len_out);
     reader_free(rd);
     return result;
 }
 
 /* Synthesize minimal targeted AST/scope/substrate patch Δ guided by loss_contrast culprit + CST + substrate. */
-int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const char *lang,
+int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const char *lang,
                             const char *src, size_t len, const char *log,
                             uint32_t culprit_sb, uint32_t culprit_eb,
                             const lp_id *tried, size_t ntried,
                             char **patched_out, size_t *patched_len_out){
+    Firmware *fw = request->fw;
+    const char *prompt = request->prompt;
     if (!log) log = "";
     int err_col = -1;
     int err_line = lp_ooda_extract_error_loc(log, &err_col);
@@ -427,9 +426,9 @@ int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const
         collect_ast_declared_idents(root, src, len, 0, 0, decls);
         collect_span_idents(root, src, len, lsb, leb, 0, &uses);
         size_t ndecls = lp_strmap_count(decls);
-        int resolved = 0;
+        int resolved = 0, read_error = 0;
         lp_vec(size_t) closest = {0};
-        for (size_t i = 0; i < uses.n && !resolved; i++) {
+        for (size_t i = 0; i < uses.n && !resolved && !read_error; i++) {
             SymbolUse use = uses.v[i];
             if (lp_strmap_find(decls, use.name, strlen(use.name)) >= 0) continue;
             size_t best = SIZE_MAX;
@@ -447,9 +446,12 @@ int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const
              * distant local renames that waste repair rounds. */
             size_t ulen = strlen(use.name);
             int close_local_typo = (closest.n > 0 && best <= 2 && best * 2 < ulen);
-            if (!close_local_typo && pg)
-                resolved = substrate_ast_resolve_symbol(pg, lang, src, len, use.name, orig_errors,
-                    tried, ntried, patched_out, patched_len_out) == 0;
+            if (!close_local_typo && pg) {
+                int result = substrate_ast_resolve_symbol(pg, request, lang, src, len, use.name, orig_errors,
+                    tried, ntried, patched_out, patched_len_out);
+                if (result < 0) { read_error = 1; break; }
+                resolved = result == 0;
+            }
             if (!resolved && closest.n) {
                 double src_vec[LP_OODA_VEC_DIM];
                 if (closest.n > 1) lp_ooda_embed_ast_feature(src, len, lang, src_vec);
@@ -484,15 +486,19 @@ int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const
                     resolved = 1;
                 }
             }
-            if (!resolved && close_local_typo && pg)
-                resolved = substrate_ast_resolve_symbol(pg, lang, src, len, use.name, orig_errors,
-                    tried, ntried, patched_out, patched_len_out) == 0;
+            if (!resolved && close_local_typo && pg) {
+                int result = substrate_ast_resolve_symbol(pg, request, lang, src, len, use.name, orig_errors,
+                    tried, ntried, patched_out, patched_len_out);
+                read_error = result < 0;
+                resolved = result == 0;
+            }
         }
         lp_vec_free(&closest);
         for (size_t i = 0; i < uses.n; i++) lp_free(uses.v[i].name);
         lp_vec_free(&uses);
         lp_strmap_free(decls);
         ts_tree_delete(tree);
+        if (read_error) return -1;
         if (resolved) return 0;
     }
 
@@ -508,7 +514,9 @@ int lp_ooda_synthesize_delta(PGconn *pg, Firmware *fw, const char *prompt, const
         lp_buf_cstr(&diagnostic, log);
         lp_envelope env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
         LpForwardRequest freq = {
-            .pg = pg, .fw = fw,
+            .pg = pg, .fw = fw, .in_ooda_probe = 1,
+            .witness_scope = request->witness_scope, .nwitness_scope = request->nwitness_scope,
+            .witness_scoped = request->witness_scoped,
             .prompt_text = diagnostic.b,
             .prompt_len = diagnostic.n,
             .read_only = 1, .max_emit = 0, /* use firmware emit */ .temperature = -1.0,

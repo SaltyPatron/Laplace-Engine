@@ -219,13 +219,20 @@ Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with
     return holders_scoped(pg,keys,n,-1,1,0,with,cap,2,0,witnesses,nwitnesses,scoped,NULL,nout);
 }
 static LpSalienceRow *read_salience(PGconn *pg,LpSqlId query,const lp_id *ids,int n,
-                                     const lp_id *scope,int nscope,const lp_id *variants,
+                                     const lp_id *scope,int nscope,int scoped,const lp_id *variants,
                                      int nv,int64_t *variant_df,int *nout){
     *nout=0;
     if(!pg || !ids || n<=0 || nv<0 || (nv && (!variants || !variant_df)))return NULL;
     Args args={0};
     arg_ids(&args,ids,(size_t)n);
-    if(query!=LP_SQL_SALIENCE_DF)arg_ids(&args,scope,(size_t)(scope && nscope>0?nscope:0));
+    /* SQL NULL admits all authorized testimony. A non-null empty
+     * array excludes all of it, even when the caller has no ID buffer. */
+    if(query!=LP_SQL_SALIENCE_DF){
+        if(!scoped)arg_null(&args);
+        else if(nscope<0 || (nscope && !scope)){
+            args_free(&args); fputs("invalid salience witness scope\n",stderr); exit(2);
+        }else arg_ids(&args,scope,(size_t)nscope);
+    }
     if(nv)arg_ids(&args,variants,(size_t)nv);
     PGresult *rows=db_call(pg,query,&args);
     args_free(&args);
@@ -266,16 +273,16 @@ static LpSalienceRow *read_salience(PGconn *pg,LpSqlId query,const lp_id *ids,in
 invalid:
     free(out);PQclear(rows);return NULL;
 }
-LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,
+LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int scoped,
                                          const lp_id *variants,int nvariants,int64_t *variant_df,int *nout){
     LpSqlId query=nvariants?LP_SQL_SALIENCE_WITH_VARIANTS:LP_SQL_SALIENCE;
-    return read_salience(pg,query,occ,nocc,scope,nscope,variants,nvariants,variant_df,nout);
+    return read_salience(pg,query,occ,nocc,scope,nscope,scoped,variants,nvariants,variant_df,nout);
 }
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout){
-    return salience_with_variants_of(pg,occ,nocc,scope,nscope,NULL,0,NULL,nout);
+    return salience_with_variants_of(pg,occ,nocc,scope,nscope,scope!=NULL,NULL,0,NULL,nout);
 }
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout){
-    return read_salience(pg,LP_SQL_SALIENCE_DF,ids,nids,NULL,0,NULL,0,NULL,nout);
+    return read_salience(pg,LP_SQL_SALIENCE_DF,ids,nids,NULL,0,0,NULL,0,NULL,nout);
 }
 void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out){
     if(claims_out && n>0)memset(claims_out,0,sizeof(int64_t)*(size_t)n);
@@ -413,15 +420,24 @@ void held_up(PGconn *pg,const lp_id *keys,int nkeys,int by,int cap,int32_t max_n
 void held_up_free(HeldUp *u){free(u->node);free(u->edge);memset(u,0,sizeof *u);}
 HeldFile *held_in(PGconn *pg,const lp_id *trunk,const lp_id *keys,int nkeys,int64_t cap,int64_t max_nodes,
                   uint64_t *hubs,int *levels,int *cut,size_t *nout){
+    return held_in_scoped(pg,trunk,trunk?1:0,trunk!=NULL,keys,nkeys,cap,max_nodes,hubs,levels,cut,nout);
+}
+HeldFile *held_in_scoped(PGconn *pg,const lp_id *scope,int nscope,int scoped,
+                  const lp_id *keys,int nkeys,int64_t cap,int64_t max_nodes,
+                  uint64_t *hubs,int *levels,int *cut,size_t *nout){
     *nout=0;*hubs=0;*levels=0;*cut=0;
     if(nkeys<=0)return NULL;
     Args args={0};arg_ids(&args,keys,(size_t)nkeys);
-    if(trunk)arg_id(&args,trunk); else arg_null(&args);
+    if(!scoped)arg_null(&args);
+    else if(nscope<=0 || !scope){ args_free(&args);return NULL; }
+    else arg_ids(&args,scope,(size_t)nscope);
     arg_i64(&args,(int64_t)cap);arg_i64(&args,(int64_t)max_nodes);
     PGresult *rows=db_call(pg,LP_SQL_HELD_FILES,&args);
     lp_vec(HeldFile) out={0};
     for(int row=0;row<PQntuples(rows);row++){
-        *hubs=(uint64_t)col_i64(rows,row,2);*levels=(int)col_i64(rows,row,3);*cut=col_bool(rows,row,4)?1:0;
+        *hubs|=(uint64_t)col_i64(rows,row,2);
+        int depth=(int)col_i64(rows,row,3); if(depth>*levels)*levels=depth;
+        *cut|=col_bool(rows,row,4);
         if(PQgetisnull(rows,row,0))continue;
         HeldFile held={.file=*col_id(rows,row,0),.unit=*col_id(rows,row,5),.keys=(uint64_t)col_i64(rows,row,1),
                        .length=col_i64(rows,row,6),.tier=(int)col_i64(rows,row,8)};

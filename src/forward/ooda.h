@@ -7,6 +7,9 @@ typedef struct {
     const char *conninfo;
     PGconn     *pg;
     Firmware   *fw;
+    const lp_id *witness_scope;
+    int          nwitness_scope;
+    int          witness_scoped;
     const char *prompt;
     const char *code_path;
     const char *code_text;
@@ -38,6 +41,12 @@ typedef struct {
     char    *verifier_log;
     char     disposition[160];
 } LpOodaResult;
+
+int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const char *lang,
+                            const char *src, size_t len, const char *log,
+                            uint32_t culprit_sb, uint32_t culprit_eb,
+                            const lp_id *tried, size_t ntried,
+                            char **patched_out, size_t *patched_len_out);
 
 int  lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out);
 void lp_ooda_result_free(LpOodaResult *out);

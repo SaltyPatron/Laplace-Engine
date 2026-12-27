@@ -2,6 +2,7 @@
 grammar c_laplace
 records children
 node @record group as packaging capture source
+node declaration group as declaration capture source
 node function_definition group as function_definition capture source
 node conditional_function_definition group as function_definition capture source
 node struct_specifier group as struct_specifier capture source

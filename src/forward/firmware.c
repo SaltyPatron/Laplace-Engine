@@ -566,6 +566,11 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", file_path, line);
                 else { FIELD(fw.forbid_mask_bank[fw.nforbid_mask],bk); FIELD(fw.forbid_mask_val[fw.nforbid_mask],val); fw.nforbid_mask++; }
             }
+        } else if (!strcmp(tok, "declaration")) {
+            char *binding = strtok(NULL, " \t\r\n"), *extra = strtok(NULL, " \t\r\n");
+            if (in != FW_PULL || !binding || binding[0] != '@' || (extra && *extra != '#') || fw.declaration_relation[0])
+                rc = fw_fail(err, err_cap, 2, "%s:%d: expected one declaration @RECIPE/FIELD under for pull\n", file_path, line);
+            else FIELD(fw.declaration_relation, binding);
         } else if (!strcmp(tok, "operation")) {
             char *not_rel = strtok(NULL, " \t\r\n"), *def_rel = strtok(NULL, " \t\r\n");
             if (in != FW_PULL || !not_rel || !def_rel || not_rel[0] != '@' || def_rel[0] != '@')

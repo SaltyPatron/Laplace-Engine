@@ -70,7 +70,8 @@ LP_SQL(HELD_CLOSURE, 5,
     " FROM @extschema@.laplace_held_closure($1::@extschema@.blake3[], $2::smallint, $3::bigint, $4::integer, $5::integer)")
 LP_SQL(HELD_FILES, 4,
     "SELECT file, keys, hubs, levels, cut, unit, unit_length, counts, unit_tier"
-    " FROM @extschema@.laplace_held_files($1::@extschema@.blake3[], $2::@extschema@.blake3, $3::bigint, $4::bigint)")
+    " FROM unnest(COALESCE($2::@extschema@.blake3[], ARRAY[NULL::@extschema@.blake3])) AS allowed(trunk)"
+    " CROSS JOIN LATERAL @extschema@.laplace_held_files($1::@extschema@.blake3[], allowed.trunk, $3::bigint, $4::bigint)")
 LP_SQL(WITNESS_TRUST, 1,
     "SELECT witness, trust FROM @extschema@.laplace_witness_trust($1::@extschema@.blake3[])")
 LP_SQL(WITNESS_TRUST_ALL, 0,
