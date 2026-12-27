@@ -85,9 +85,25 @@ def main():
             raw + b'\t' + '\t'.join(scores).encode() + b'\n' for raw, _ in cells))
         expected_fields = sorted((subject, 'sexually_explicit' if name == 'sexual_explicit' else name, score)
                                  for _, subject in cells for name, score in zip(labels, scores))
+        def checked_annotations(output, expected, assessments):
+            # TSV exposes the immediate children of a scored text handle.
+            # Rejoin only those children and account for every emitted claim.
+            facts, rated = [], []
+            for line in output.splitlines():
+                if not line.startswith('claim\t'):
+                    continue
+                _, _, score, *parts = line.split('\t')
+                if tuple(parts) in expected:
+                    assert float(score) == 1, line
+                    facts.append(tuple(parts))
+                else:
+                    rated.append((''.join(parts), float(score)))
+            assert sorted(rated) == sorted(assessments), (rated, assessments)
+            return sorted(facts)
+
         for workers in (1, 4):
             output = run('ingest', '--claims-tsv', '-j', workers, '-s', 'civil-comments', escaped)
-            actual = sorted(tuple(line.split('\t')[3:]) for line in output.splitlines() if line.startswith('claim\t'))
+            actual = checked_annotations(output, expected_fields, [(subject, 1) for _, subject in cells])
             assert actual == expected_fields, (workers, actual, expected_fields)
         print('PASS escaped text, record boundaries and all subsequent score columns')
 
@@ -569,7 +585,7 @@ def main():
             ('source', 'fixture'), ('reported biased implication flag', '0')]]
         for workers in (1, 4):
             text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'social-bias-frames', bias_frames)
-            claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
+            claims = checked_annotations(text, expected_bias_frames, [('Sample text.', 0.5)])
             assert sorted(claims) == sorted(expected_bias_frames), (workers, claims, text)
             assert 'unresolved obligations: 0 ' in text and 'mismatched 0' in text, text
         print('PASS JSON-in-CSV lists decode once, retaining commas, quotes, Unicode and every array member')
