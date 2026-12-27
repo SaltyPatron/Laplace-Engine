@@ -70,7 +70,7 @@ def check_scores():
     rows = claims("conceptnet", "assertions.csv", data)
     assert len(rows) == 6 and all(r[0] == 1 for r in rows)
     assert sum(r[-2] == "hypernym" for r in rows) == 3, rows[:2]
-    assert sorted(float(r[-1]) for r in rows if r[-2] == "assertion weight") == [0.25, 1, 3.5]
+    assert sorted(float(r[-1]) for r in rows if r[-2] == "assertion strength") == [0.25, 1, 3.5]
     distinct = claims("conceptnet", "assertions.csv", data.replace("IsA", "DistinctFrom"))
     assert sum(r[-2] == "distinct from" for r in distinct) == 3, distinct[:2]
 

@@ -32,6 +32,6 @@ thing edge preserve start rel/2 end
 itself edge with json/sources/sources/contributor
 
 # Positive strength describes an assertion, including when it is less than one.
-relation "assertion weight" json.weight
+relation "assertion strength" json.weight
 relation "example" json.surfaceText
 attest edge json

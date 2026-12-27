@@ -24,10 +24,16 @@ if grep -Eq 'weight|surfaceText|/r/|/c/' <<< "$records"; then
   printf 'packaging was composed beside the named thing: %s\n' "$records" >&2
   exit 1
 fi
-grep -q $'^claim\t.*Antonym' <<< "$output"
-grep -q $'^claim\t.*IsA' <<< "$output"
-! grep -q 'the strength with which this edge expresses this assertion' <<< "$output"      # the weight is the edge's score, never a claim's value
-grep -Eq $'^claim\t[0-9]+\t1\t.*IsA' <<< "$output"      # weight 2 on a scale of 0 to 2: a win
+# Both edges are positive. Strength stays attached to the assertion, and
+# neither the raw relation token nor a URI is the canonical predicate.
+grep -Eq $'^claim\t[0-9]+\t1\t[^\t]+\tantonym\t' <<< "$output"
+grep -Eq $'^claim\t[0-9]+\t1\t[^\t]+\thypernym\t' <<< "$output"
+grep -Eq $'^claim\t[0-9]+\t1\t[^\t]+\tassertion strength\t1[.]759$' <<< "$output"
+grep -Eq $'^claim\t[0-9]+\t1\t[^\t]+\tassertion strength\t2([.]0)?$' <<< "$output"
+if grep -Eq $'\t(Antonym|IsA)\t|the strength with which this edge expresses this assertion' <<< "$output"; then
+  printf 'raw relation or documentation in projected claims\n' >&2
+  exit 1
+fi
 # A preview needs no database: none is reachable here.
 preview_conn=$LAPLACE_CONNINFO
 dump=$("$engine" ingest --no-load --entities -d "$preview_conn" -s conceptnet "$file" 2>&1) || { printf '%s\n' "$dump" >&2; exit 1; }
