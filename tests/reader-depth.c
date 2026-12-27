@@ -170,6 +170,29 @@ int main(int argc,char **argv){
         fputs("reader: a corrupt cycle was followed to an end\n",stderr);return 1;   /* lp_realize must have exited */
     }
     selected[32]=selected[0];lp_id_codepoint(128512,selected+33);memset(selected+34,0,sizeof(lp_id));
+    /* Partially warm roots must not hide the next set of descendants.
+     * Inspect all paths through the no-I/O view, including one miss. */
+    Reader *sets=reader_new(pg);
+    const lp_realize_child *span; size_t len;
+    assert(!reader_cached_children(sets,selected,&span,&len) && reader_trips(sets)==0);
+    reader_prefetch_direct(sets,selected,35);
+    assert(reader_trips(sets)==1);
+    reader_prefetch_closure(sets,selected,35,1,LP_SAID_SKIP_DEFAULT);
+    assert(reader_trips(sets)==1);
+    reader_prefetch_closure(sets,selected,35,2,LP_SAID_SKIP_DEFAULT);
+    assert(reader_trips(sets)==2);
+    for(int i=0;i<32;i++){
+        assert(reader_cached_children(sets,selected+i,&span,&len) && len==2);
+        lp_id child=span[0].id, expected;
+        lp_id_codepoint((uint32_t)(1024+i),&expected);
+        assert(reader_cached_children(sets,&child,&span,&len) && len==2);
+        assert(lp_id_eq(&span[0].id,&expected));
+    }
+    assert(reader_cached_children(sets,selected+34,&span,&len) && !span && !len);
+    reader_prefetch_closure(sets,selected,35,2,LP_SAID_SKIP_DEFAULT);
+    assert(reader_trips(sets)==2);
+    reader_free(sets);
+    puts("reader: cached parents, deduplicated children, and zero SQL during path reduction passed");
     Reader *batched=reader_new(pg);reader_prefetch(batched,selected,35,3);
     assert(reader_trips(batched)==2 && batched->n==65);
     for(int i=0;i<32;i++){

@@ -194,6 +194,9 @@ typedef struct { lp_id trunk, record; int has_record; } RegisteredWitness;
 /* One entry per registration, in query order. The caller frees the array. */
 RegisteredWitness *reader_witness_records(Reader *, const PGresult *);
 void    reader_prefetch_closure(Reader *, const lp_id *ids, size_t count, int max_depth, uint32_t said_skip_mask); /* BFS prefetch of child subtrees skipping said bits */
+/* No I/O. False means the set read did not cover this key. A known
+ * absent key or virtual codepoint has an empty span. */
+int reader_cached_children(Reader *,const lp_id *,const lp_realize_child **,size_t *);
 char   *reader_full_text(Reader *,const lp_id *,size_t *length);     /* raw byte length, NULL on a missing path */
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */
 char   *reader_text_masked(Reader *, const lp_id *id, size_t limit, uint32_t said_skip_mask); /* realize text skipping custom LP_SAID_* bits */

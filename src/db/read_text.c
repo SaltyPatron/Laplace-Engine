@@ -82,7 +82,9 @@ static size_t fetch(Reader *r){
         size_t amount=end-at;if(amount>DB_ID_WINDOW)amount=DB_ID_WINDOW;
         ids.n=0;
         for(size_t i=at;i<at+amount;i++){
-            if(r->e[i].state || cached_content(r,&r->e[i].id))continue;
+            /* Highway decomposition can grow and move r->e. */
+            lp_id id=r->e[i].id;
+            if(r->e[i].state || cached_content(r,&id))continue;
             lp_push(&ids,r->e[i].id);r->e[i].state=2;
         }
         if(!ids.n){at+=amount;continue;}
@@ -193,8 +195,15 @@ char *reader_text(Reader *r,const lp_id *id,size_t limit){
 void reader_prefetch_closure(Reader *r,const lp_id *ids,size_t count,int max_depth,uint32_t said_skip_mask){
     if(!r || !ids || !count || max_depth<=0)return;
     Ids wave={0},next={0};
-    for(size_t i=0;i<count;i++)lp_push(&wave,ids[i]);
-    for(int d=0;d<max_depth && wave.n>0;d++){
+    /* A cached node may have only its direct children loaded. Visit
+     * each parent once at its shallowest depth, even on a warm reader. */
+    lp_idmap *visited=lp_idmap_new();
+    for(size_t i=0;i<count;i++){
+        bool fresh;
+        lp_idmap_put(visited,ids+i,&fresh);
+        if(fresh)lp_push(&wave,ids[i]);
+    }
+    for(int d=0;d<max_depth && wave.n>0 && !r->blocked;d++){
         reader_prefetch_direct(r,wave.v,wave.n);
         next.n=0;
         for(size_t i=0;i<wave.n;i++){
@@ -204,16 +213,14 @@ void reader_prefetch_closure(Reader *r,const lp_id *ids,size_t count,int max_dep
                 const lp_realize_child *ch=r->children.v+x->first+k;
                 if(said_skip_mask & (1u << (ch->said & 7u)))continue;
                 if(lp_tier0_codepoint(T0,&ch->id)>=0)continue;
-                Ent *ce=ent(r,&ch->id,0);
-                if(!ce || ce->state==0)lp_push(&next,ch->id);
+                bool fresh;
+                lp_idmap_put(visited,&ch->id,&fresh);
+                if(fresh)lp_push(&next,ch->id);
             }
         }
-        wave.n=0;
-        if(next.n>0){
-            size_t nu=lp_ids_unique(next.v,next.n);
-            for(size_t i=0;i<nu;i++)lp_push(&wave,next.v[i]);
-        }
+        Ids swap=wave; wave=next; next=swap;
     }
+    lp_idmap_free(visited);
     lp_vec_free(&wave);
     lp_vec_free(&next);
 }
@@ -231,14 +238,18 @@ int reader_is_tuple(Reader *r,const lp_id *id){
     return x && x->is_tuple;
 }
 
+static const lp_realize_child *child_span(const Reader *r,const Ent *x,size_t *out_n,uint64_t *out_mask){
+    if(out_n)*out_n=x?x->nv:0;
+    if(out_mask)*out_mask=x?x->mask:0;
+    return x && x->nv?r->children.v+x->first:NULL;
+}
 const lp_realize_child *reader_children(Reader *r,const lp_id *id,size_t *out_n,uint64_t *out_mask){
-    if(out_n)*out_n=0;
-    if(out_mask)*out_mask=0;
-    Ent *x=reader_node(r,id);
-    if(!x)return NULL;
-    if(out_n)*out_n=x->nv;
-    if(out_mask)*out_mask=x->mask;
-    return x->nv?r->children.v+x->first:NULL;
+    return child_span(r,reader_node(r,id),out_n,out_mask);
+}
+int reader_cached_children(Reader *r,const lp_id *id,const lp_realize_child **v,size_t *n){
+    const Ent *x=ent(r,id,0);
+    *v=child_span(r,x && x->state==1 ? x : NULL,n,NULL);
+    return (x && x->state!=0) || lp_tier0_codepoint(T0,id)>=0;
 }
 
 void reader_file_meta_free(ReaderFileMeta *m){
