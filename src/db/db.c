@@ -212,6 +212,54 @@ static lp_mask256 projected_mask(const PublicationMasks *p,const Node *node,lp_m
     if (node->kind & (1u<<LP_KIND_CLAIM)) out.w[0]|=node->mask.w[0]&p->claim_flags;
     return out;
 }
+static void remember_publication(const Row *row){
+    Published *seen=lp_idmap_get(writer.known,&row->node->id,NULL);
+    if(!seen->metadata || row->node->tier<seen->tier)seen->tier=row->node->tier;
+    if(row->lexical)seen->lexical|=row->lexical;
+    if(pmask_any(&row->pmask))pmask_or(&seen->pmask,&row->pmask);
+    if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
+    seen->kind|=row->node->kind;seen->metadata=1;
+}
+
+/* A recorded file can still add flags. Before opening two COPY streams
+ * and merging a mask-only closure, read just the tier and low mask word
+ * by exact ID. Higher words, lexical updates, annotations and new paths
+ * always take the full merge path. Never infer coverage from a trunk. */
+static size_t prune_stored_masks(Row *rows,size_t count,const PublicationMasks *masks,LoadStats *st){
+    if(!count || count>DB_ID_WINDOW)return count;
+    for(size_t i=0;i<count;i++){
+        const Row *r=rows+i;
+        if(r->node->keep!=STORED || r->lexical || r->annotations)return count;
+        for(unsigned w=1;w<LP_MASK256_WORDS;w++)if(r->pmask.w[w])return count;
+    }
+    lp_id *ids=xrealloc(NULL,count*sizeof *ids);
+    uint8_t *covered=calloc(count,1);
+    if(!covered){perror("stored path masks");exit(1);}
+    for(size_t i=0;i<count;i++)ids[i]=rows[i].node->id;
+    Args args={0};arg_ids(&args,ids,count);
+    PGresult *q=db_call(writer.copy[0],LP_SQL_STORED_PATH_MASKS,&args);
+    args_free(&args);free(ids);
+    for(int k=0;k<PQntuples(q);k++){
+        if(PQnfields(q)!=3 || PQgetlength(q,k,0)!=8 || PQgetlength(q,k,1)!=2 || PQgetlength(q,k,2)!=8){
+            fputs("invalid stored path mask result\n",stderr);exit(1);
+        }
+        int64_t ordinal=col_i64(q,k,0);
+        if(ordinal<1 || (uint64_t)ordinal>count){fputs("invalid stored path ordinal\n",stderr);exit(1);}
+        size_t i=(size_t)ordinal-1;
+        if(col_i16(q,k,1)!=rows[i].node->tier)continue;
+        lp_mask256 have={{(uint64_t)col_i64(q,k,2)}};
+        if(publication_covers(masks,0,&have,0,&rows[i].pmask))covered[i]=1;
+    }
+    PQclear(q);
+    size_t n=0;
+    for(size_t i=0;i<count;i++){
+        if(!covered[i]){if(n!=i)rows[n]=rows[i];n++;continue;}
+        remember_publication(rows+i);
+    }
+    free(covered);
+    st->mask_probes+=count;st->mask_hits+=count-n;
+    return n;
+}
 static int publish_order(const void *a,const void *b){
     const Row *x=a,*y=b;
     if(x->wave!=y->wave)return x->wave<y->wave?-1:1;
@@ -626,6 +674,7 @@ int load_window(const char *conninfo,int npg,File *files,int nfiles,File *const 
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.ann_lo=ann_lo,.ann_hi=ann_hi,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
+    if(ncomplete && !load_whole)count=prune_stored_masks(rows,count,&masks,st);
     size_t complete=0,metadata=0,overlays=0;
     for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
         else{metadata++;overlays+=rows[i].annotations!=0;}
@@ -791,14 +840,7 @@ static int apply_window(Publication *job){
     free(bounds);st->publish_waves+=waves;
     for(unsigned lane=0;lane<lanes;lane++)lp_vec_free(maintenance+lane);
     free(maintenance);
-    for(size_t i=0;i<count;i++){
-        const Row *row=rows+i;Published *seen=lp_idmap_get(writer.known,&row->node->id,NULL);
-        if(!seen->metadata || row->node->tier<seen->tier)seen->tier=row->node->tier;
-        if(row->lexical)seen->lexical|=row->lexical;
-        if(pmask_any(&row->pmask))pmask_or(&seen->pmask,&row->pmask);
-        if(row->annotations){seen->ann_lo=row->ann_lo;seen->ann_hi=row->ann_hi;seen->ann_valid=1;}
-        seen->kind|=row->node->kind;seen->metadata=1;
-    }
+    for(size_t i=0;i<count;i++)remember_publication(rows+i);
     /* Bound the client-side committed-ID memo cache proportionally to the
      * working-set budget so multi-gigabyte streaming corpora never exhaust host
      * RAM or push PostgreSQL page cache into swap. Retain low-tier reusable

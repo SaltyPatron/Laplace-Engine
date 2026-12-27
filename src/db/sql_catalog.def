@@ -796,3 +796,5 @@ LP_SQL(ABOVE, 3,
     "SELECT entity, tier, hops FROM @extschema@.laplace_above($1::@extschema@.blake3[], $2::integer, $3::bigint)")
 LP_SQL(BELOW, 2,
     "SELECT parent, ordinal, child, run_length, flags, depth FROM @extschema@.laplace_below($1::@extschema@.blake3[], $2::integer)")
+LP_SQL(STORED_PATH_MASKS, 1,
+    "SELECT ordinal, tier, mask FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")

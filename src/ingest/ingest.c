@@ -654,7 +654,9 @@ int cmd_ingest(int argc, char **argv){
             if(read_independent(&window,files,size,a0,b0,readers,&file_flow,&t_dec)){
                 CLOSE_BATCH_PG();progress_end("failed",NULL,"file publication failed");return 1;
             }
-            for(int i=a0;i<b0;i++)if(!files[i].known && !files[i].skipped){bytes+=files[i].bytes;done++;}
+            /* file_frontier sets known after the reader has consumed and
+             * verified the input. Reusing structure does not undo that read. */
+            for(int i=a0;i<b0;i++)if(!files[i].skipped && files[i].exact>0){bytes+=files[i].bytes;done++;}
             handed_off=1;
         } else if (streaming) {
             File *file = &files[a0]; file->emit = stream_record_batch; file->emit_context = stream;
@@ -789,7 +791,7 @@ int cmd_ingest(int argc, char **argv){
          * Verification never opens and reads the source a second time. */
         for (int i = a0; i < b0; i++) {
             if (files[i].exact < 0) { mism++; continue; }
-            if (files[i].known || files[i].skipped) continue;
+            if (files[i].skipped || (files[i].known && !readers)) continue;
             if (files[i].exact) exact++;
             else { mism++; fprintf(stderr, "  %s: does not recompose\n", files[i].path); }
             if (!files[i].partial && (cli_trunks || os_config()->trunks)) { char id[33]; id_text(&files[i].trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, files[i].path); }
@@ -943,6 +945,8 @@ int cmd_ingest(int argc, char **argv){
            (unsigned long long)st.checked, (unsigned long long)st.rounds, (unsigned long long)st.found);
     printf("  %-44s %8.2f s   %'llu entities, %'llu paths (%'.0f rows/s)\n", "structure persistence", st.t_copy,
            (unsigned long long)st.ent_rows, (unsigned long long)st.phy_rows, (st.ent_rows + st.phy_rows) / (st.t_copy > 0 ? st.t_copy : 1));
+    printf("    %llu stored path masks checked, %llu redundant writes avoided\n",
+        (unsigned long long)st.mask_probes,(unsigned long long)st.mask_hits);
     printf("    %-42s %8.2f s\n", "Native selection and dependency order", st.t_prepare);
     printf("    %-42s %8.2f s   overlaps publication\n", "parallel staging COPY (wave maxima)", st.t_transfer);
     printf("    %-42s %8.2f s   %llu closed dependency waves, up to %llu writers\n", "parallel paired publication (wave maxima)", st.t_publish, (unsigned long long)st.publish_waves, (unsigned long long)st.publish_lanes);

@@ -43,7 +43,12 @@ def main():
 
         def ingest():
             result = fx.run('ingest', '-j', '2', source, timeout=1800)
-            return result.stdout + result.stderr
+            summary = result.stdout + result.stderr
+            counts = re.search(r'== decomposition: (\d+) files, .*?curated (\d+), mismatched (\d+)', summary)
+            expected = sum(p.is_file() for p in tree.iterdir())
+            if not counts or tuple(map(int, counts.groups())) != (expected, expected, 0):
+                raise AssertionError(f'expected {expected} verified inputs including recorded files, got {counts}')
+            return summary
 
         def standings(trunk):
             return int(sql('SELECT count(*) FROM consensus c WHERE c.claim IN'
