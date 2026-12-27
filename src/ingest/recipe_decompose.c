@@ -499,7 +499,7 @@ void decompose_bytes(Ctx *c, File *f, const uint8_t *src, size_t n, int first){
 }
 
 /* ---- laplace tree: a file's syntax tree as its recipe's grammar reads it, for writing recipes
- *   laplace tree [-r recipes] [-g grammar] [-n nodes] file */
+ *   laplace tree [-r recipes] [-s source | -g grammar] [-n nodes] file */
 static void tree_print(TSTreeCursor *cur, const uint8_t *src, int depth, long *left){
     do {
         if (*left <= 0) return;
@@ -516,14 +516,27 @@ static void tree_print(TSTreeCursor *cur, const uint8_t *src, int depth, long *l
     } while (ts_tree_cursor_goto_next_sibling(cur));
 }
 int cmd_tree(int argc, char **argv){
-    const char *rdir = laplace_recipes(), *grammar = NULL; long long nodes_opt = 400;
-    int a = opts(argc, argv, (const Opt[]){ { "-r", 's', &rdir, 0 }, { "-g", 's', &grammar, 0 }, { "-n", 'l', &nodes_opt, 0 }, { 0 } });
+    const char *rdir = laplace_recipes(), *grammar = NULL, *source = NULL; long long nodes_opt = 400;
+    int a = opts(argc, argv, (const Opt[]){ { "-r", 's', &rdir, 0 }, { "-s", 's', &source, 0 }, { "-g", 's', &grammar, 0 }, { "-n", 'l', &nodes_opt, 0 }, { 0 } });
     long nodes = (long)nodes_opt;
-    if (a >= argc) { fprintf(stderr, "usage: laplace tree [-r recipes] [-g grammar] [-n nodes] file\n"); return 2; }
+    if (a + 1 != argc || (source && grammar)) { fprintf(stderr, "usage: laplace tree [-r recipes] [-s source | -g grammar] [-n nodes] file\n"); return 2; }
     const TSLanguage *lang = NULL; const Recipe *selected = NULL;
     if (grammar) lang = grammar_load(grammar);
-    else { Recipe *rec = NULL; int n = recipes_load(rdir, &rec); Recipe *r = recipe_for(rec, n, argv[a], NULL);
-           if (r) { selected = r; lang = r->lang; printf("recipe %s, grammar %s\n", r->name, r->grammar); } }
+    else {
+        Recipe *rec = NULL; int n = recipes_load(rdir, &rec);
+        const Source *of = NULL;
+        if (source) {
+            int count;
+            Source *all = sources_loaded(&count);
+            for (int i=0; i<count; i++) if (source_named(all+i, source)) { of=all+i; break; }
+            if (!of) { fprintf(stderr, "%s is not a source\n", source); return 2; }
+        }
+        selected = recipe_for(rec, n, argv[a], of);
+        if (selected) {
+            lang = selected->lang;
+            printf("recipe %s, grammar %s\n", selected->name, selected->grammar);
+        }
+    }
     if (!lang) { fprintf(stderr, "no tree-sitter grammar reads %s (name one with -g)\n", argv[a]); return 1; }
     size_t n; uint8_t *src = read_recipe_input(selected, argv[a], &n); if (!src) { perror(argv[a]); return 1; }
     if (n > UINT32_MAX) { fprintf(stderr, "%s: Tree-sitter input exceeds its 32-bit byte range\n", argv[a]); free(src); return 1; }
