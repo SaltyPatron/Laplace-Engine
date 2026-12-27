@@ -46,6 +46,34 @@ int test_live_regressions(const AbiVtable *abi){
                (double)hresp.work.wall_us / 1000.0, hresp.text);
         abi->turn_free(&hresp);
 
+        /* A direct taxonomic path proves inclusion. A rejected classification
+         * also needs the supporting ancestor paths, within a declared budget. */
+        {
+            const struct { const char *prompt, *prefix; int preset; } taxonomy[] = {
+                { "Is a whale a mammal?", "Yes", LP_ENVELOPE_STANDARD },
+                { "Is a whale a fish?", "No", LP_ENVELOPE_DEEP },
+                { "Is a whale a blorp?", NULL, LP_ENVELOPE_DEEP }
+            };
+            for (size_t i = 0; i < sizeof taxonomy / sizeof taxonomy[0]; i++) {
+                lp_envelope env = lp_envelope_preset(taxonomy[i].preset);
+                const LpEngineChatMessage msg = { .role = "user", .content = taxonomy[i].prompt };
+                LpEngineTurnRequest req = { .model_name = "program", .messages = &msg,
+                    .nmessages = 1, .read_only = 1, .envelope = &env };
+                LpEngineTurnResponse res = {0};
+                int rc = abi->turn(h, &req, &res);
+                const char *prefix = taxonomy[i].prefix;
+                int ok = !rc && !res.work.truncated && res.work.hops <= env.max_hops &&
+                    res.work.db_probes <= std_env.max_db_probes &&
+                    (prefix ? res.text && !strncmp(res.text, prefix, strlen(prefix)) && res.work.hops
+                            : !res.text_len && strstr(res.disposition, "abstained:"));
+                fprintf(stderr, "[%s] taxonomy[%zu] probes=%llu hops=%u %s %s\n",
+                        ok ? "PASS" : "DIAG", i, (unsigned long long)res.work.db_probes,
+                        (unsigned)res.work.hops, res.disposition, res.text ? res.text : "");
+                assert(ok);
+                abi->turn_free(&res);
+            }
+        }
+
         {
             const LpEngineChatMessage dog_msgs[1] = { { .role = "user", .content = "What is a dog?" } };
             LpEngineTurnRequest dtr = { .model_name = "program", .messages = dog_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };

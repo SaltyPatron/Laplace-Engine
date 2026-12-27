@@ -41,18 +41,6 @@ static int cmp_ranked_dag_cand(const void *a, const void *b){
     return memcmp(x->id.b, y->id.b, sizeof x->id.b);
 }
 
-static int dag_can_spend(State *st, uint64_t need_probes){
-    if (!can_spend_probes(st, need_probes)) return 0;
-    if (!st->envelope) return 1;
-    if (st->envelope->max_rows_scanned > 0 &&
-        st->work.rows_scanned + 2048ull > st->envelope->max_rows_scanned)
-        return 0;
-    if (st->envelope->max_wall_us > 0 &&
-        st->work.wall_us + 500000ull >= st->envelope->max_wall_us)
-        return 0;
-    return 1;
-}
-
 static void nbr_put_max(lp_idmap *m, const lp_id *id, double w){
     if (!m || !id || !(w > 0.0)) return;
     bool fresh = false;
@@ -92,7 +80,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
     }
 
     /* 2. If claim-saturated in initial holders, resolve its in-language senses directly. */
-    if (lp_idmap_count(syn_w) == 0 && !lp_id_eq(&st->lexical.sense, &(lp_id){{0}}) && dag_can_spend(st, 2)) {
+    if (lp_idmap_count(syn_w) == 0 && !lp_id_eq(&st->lexical.sense, &(lp_id){{0}}) && require_probes(st, 1)) {
         Ids okeys = {0};
         lp_push(&okeys, st->occ[occ]);
         if (st->has_occ_lower[occ]) lp_push(&okeys, st->occ_lower[occ]);
@@ -153,7 +141,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
         const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
         int64_t occ_upos_slot = (upos_bk && !lp_id_eq(&st->role_read[occ], &(lp_id){{0}}))
             ? lp_highway_slot(hw, upos_bk->list, &st->role_read[occ]) : -1;
-        if (dag_can_spend(st, 1)) {
+        if (require_probes(st, 1)) {
             posting_stats_of(st->pg, bk, (int)chk_n, bmasks, NULL, bs);
             st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)chk_n;
             /* Filter base synsets to match the prompt anchor's resolved UPOS (e.g. capital[NOUN]
@@ -183,7 +171,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
      *             base --specialize--> child  (into syn_w)
      *      Hop 2: parent_wave --specialize--> co-hyponym sibling (into syn_w) */
     Ids parent_wave = {0};
-    if (base_wave.n > 0 && both_rels.n > 0 && dag_can_spend(st, 2)) {
+    if (base_wave.n > 0 && both_rels.n > 0 && require_probes(st, 1)) {
         EndpointRows tr = read_filtered_endpoints(st, base_wave.v, (int)base_wave.n, both_rels.v, (int)both_rels.n);
         lp_idmap *cand_parent = lp_idmap_new();
         lp_idmap *cand_child  = lp_idmap_new();
@@ -215,7 +203,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
 
         double w_h1 = pow(hop_keep, 2.0);
         size_t ncp = lp_idmap_count(cand_parent);
-        if (ncp > 0 && dag_can_spend(st, 1)) {
+        if (ncp > 0 && require_probes(st, 1)) {
             if (ncp > 64u) ncp = 64u;
             const lp_id *pk = lp_idmap_keys(cand_parent);
             LpPostingStats *ps = lp_zalloc(ncp * sizeof *ps);
@@ -230,7 +218,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
             lp_free(ps);
         }
         size_t ncc = lp_idmap_count(cand_child);
-        if (ncc > 0 && dag_can_spend(st, 1)) {
+        if (ncc > 0 && require_probes(st, 1)) {
             if (ncc > 96u) ncc = 96u;
             const lp_id *ck = lp_idmap_keys(cand_child);
             LpPostingStats *cs = lp_zalloc(ncc * sizeof *cs);
@@ -246,7 +234,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
         lp_idmap_free(cand_child);
     }
 
-    if (parent_wave.n > 0 && both_rels.n > 0 && dag_can_spend(st, 2)) {
+    if (parent_wave.n > 0 && both_rels.n > 0 && require_probes(st, 1)) {
         EndpointRows tr2 = read_filtered_endpoints(st, parent_wave.v, (int)parent_wave.n, both_rels.v, (int)both_rels.n);
         lp_idmap *cand_sib = lp_idmap_new();
         for (int r = 0; r < tr2.n; r++) {
@@ -270,7 +258,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
 
         double w_h2 = pow(hop_keep, 3.0);
         size_t ncs = lp_idmap_count(cand_sib);
-        if (ncs > 0 && dag_can_spend(st, 1)) {
+        if (ncs > 0 && require_probes(st, 1)) {
             if (ncs > 192u) ncs = 192u;
             const lp_id *sk = lp_idmap_keys(cand_sib);
             LpPostingStats *ss = lp_zalloc(ncs * sizeof *ss);
@@ -293,7 +281,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
     /* 5. Unwrap in-language surface words and weight continuously by substrate self-information
      *    (zero arbitrary df cliff: preserves content concepts like "friend" while crushing function words). */
     size_t nsyn = lp_idmap_count(syn_w);
-    if (nsyn > 0 && dag_can_spend(st, 2)) {
+    if (nsyn > 0 && require_probes(st, 1)) {
         Ids active_syns = {0};
         double *active_w = lp_alloc(nsyn * sizeof *active_w);
         for (size_t i = 0; i < nsyn; i++) {
@@ -313,7 +301,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
             }
             lp_free(lr.rows);
             size_t ncw = lp_idmap_count(cand_words);
-            if (ncw > 0 && dag_can_spend(st, 1)) {
+            if (ncw > 0 && require_probes(st, 1)) {
                 const lp_id *wk = lp_idmap_keys(cand_words);
                 LpPostingStats *ws = lp_zalloc(ncw * sizeof *ws);
                 posting_stats_of(st->pg, wk, (int)ncw, NULL, NULL, ws);
@@ -506,7 +494,7 @@ static void verify_propn_standings(State *st, const lp_highway *hw, const lp_id 
             np++;
         }
     }
-    if (np == 0 || !dag_can_spend(st, 1)) {
+    if (np == 0 || !require_probes(st, 1)) {
         lp_free(p_tag); lp_free(p_cand); lp_free(pairs);
         return;
     }
@@ -553,7 +541,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                                   const Hold *rows, int nrows, FILE *receipt_out){
     (void)hub;
     if (!st || !st->pg || !st->rd || !st->fw || !fd || !probed || !rows || nrows <= 0 ||
-        st->witness_scoped || !dag_can_spend(st, 12))
+        st->witness_scoped || envelope_hit(st))
         return 0;
 
     const Firmware *fw = st->fw;
@@ -639,7 +627,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
             }
         }
         Ids primary_rel_cat = {0};
-        if (piv_has_cat && rel_cat_cl.n > 0 && dag_can_spend(st, 2)) {
+        if (piv_has_cat && rel_cat_cl.n > 0 && require_probes(st, 1)) {
             uint64_t rt0 = reader_trips(st->rd);
             reader_prefetch_direct(st->rd, rel_cat_cl.v, rel_cat_cl.n);
             uint64_t rdt = reader_trips(st->rd) - rt0;
@@ -653,7 +641,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
             }
         }
         int curated_schema_neg = 0;
-        if (piv_has_cat && primary_rel_cat.n > 0 && dag_can_spend(st, 1)) {
+        if (piv_has_cat && primary_rel_cat.n > 0 && require_probes(st, 1)) {
             int16_t bits[1] = { LP_KIND_CLAIM };
             Args ca = {0};
             arg_ids(&ca, primary_rel_cat.v, primary_rel_cat.n);
@@ -695,7 +683,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
             rows[r].path && rows[r].path_len > 0)
             have_ram_t2 = 1;
     }
-    if (!have_ram_t2 && best_df > fan_lim && dag_can_spend(st, 6)) {
+    if (!have_ram_t2 && best_df > fan_lim && require_probes(st, 1)) {
         int obs_cap = (int)(best_df + 256LL);
         if (obs_cap > (int)max_piv_df) obs_cap = (int)max_piv_df;
         int piv_hub[2] = { 0, 0 };
@@ -808,7 +796,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
      * via zero-SPI `laplace_above` across user-firmware `take constituents` depth. */
     size_t n_above_parents = 0, n_sibs = 0;
     int constituent_depth = firmware_take_count(fw, FW_TAKE_CONSTITUENTS, 2);
-    if (constituent_depth > 0 && dag_can_spend(st, 3)) {
+    if (constituent_depth > 0 && require_probes(st, 1)) {
         size_t n_seed_t2 = lp_idmap_count(piv_t2_set);
         if (n_seed_t2 > 512u) n_seed_t2 = 512u;
         int64_t above_cap = (int64_t)fw->fan;
@@ -834,7 +822,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         /* Stage C: Batch-unpack parent paths, discarding claim/tuple wrappers,
          * and collect bounded sibling sentences (ordinal ± window). */
         lp_idmap *sib_map = lp_idmap_sized(sizeof(SibInfo));
-        if (n_above_parents > 0 && dag_can_spend(st, 2)) {
+        if (n_above_parents > 0 && require_probes(st, 1)) {
             Args pa = {0};
             arg_ids(&pa, lp_idmap_keys(par_ids), n_above_parents);
             PGresult *q_par = call_st(st, LP_SQL_PHYSICALITY_BATCH, &pa);
@@ -879,7 +867,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
 
         /* Stage D: Batch-unpack bounded sibling sentences and score relational concordance. */
         n_sibs = lp_idmap_count(sib_map);
-        if (n_sibs > 0 && dag_can_spend(st, 1)) {
+        if (n_sibs > 0 && require_probes(st, 1)) {
             Args sa = {0};
             arg_ids(&sa, lp_idmap_keys(sib_map), n_sibs);
             PGresult *q_sib = call_st(st, LP_SQL_PHYSICALITY_BATCH, &sa);
@@ -910,7 +898,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     int top_hits = 0;
     double top_score = 0.0;
 
-    if (nc > 0 && dag_can_spend(st, 2)) {
+    if (nc > 0 && require_probes(st, 1)) {
         DagCand *all = lp_alloc(nc * sizeof *all);
         size_t nkeep = 0;
         for (size_t i = 0; i < nc; i++) {

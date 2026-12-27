@@ -301,7 +301,7 @@ static void fill_concept_lexfiles_from_claims(State *st, const lp_highway *hw, c
     if (!st || !st->pg || !hw || !lf_bk || !lf_bk->list || !cids || !nc || !lf_out || !require_probes(st, 1))
         return;
     uint32_t nlf = lf_bk->list->count;
-    if (!nlf || nlf > 128) return;
+    if (!nlf) return;
     size_t need = 0;
     for (size_t i = 0; i < nc; i++) if (lf_out[i] <= 0) need++;
     if (!need) return;
@@ -327,14 +327,20 @@ static void fill_concept_lexfiles_from_claims(State *st, const lp_highway *hw, c
 
     lp_rating *rs = lp_alloc(nt * sizeof *rs);
     uint8_t *has = lp_zalloc(nt);
-    standings_of_ids(st->pg, tests, (int)nt, st->witness_scope, st->nwitness_scope,
-                     st->witness_scoped, rs, NULL, has);
-    st->trips++; st->work.db_probes++;
-
+    for (size_t at = 0; at < nt; ) {
+        if (!require_probes(st, 1)) break;
+        size_t n = nt-at;
+        if (n > DB_ID_WINDOW) n = DB_ID_WINDOW;
+        standings_of_ids(st->pg, tests+at, (int)n, st->witness_scope, st->nwitness_scope,
+                         st->witness_scoped, rs+at, NULL, has+at);
+        st->trips++; st->work.db_probes++;
+        at += n;
+    }
     double *best_r = lp_alloc(nc * sizeof *best_r);
     for (size_t i = 0; i < nc; i++) best_r[i] = LP_GLICKO_RATING;
     for (size_t t = 0; t < nt; t++) {
         if (!has[t]) continue;
+        st->work.rows_scanned++;
         uint32_t i = owner_idx[t];
         if (rs[t].rating > best_r[i]) {
             best_r[i] = rs[t].rating;
@@ -350,8 +356,9 @@ static void fill_concept_lexfiles_from_claims(State *st, const lp_highway *hw, c
 }
 
 static size_t collect_copular_concepts(State *st, const lp_highway *hw, int occ, uint32_t want_upos,
-                                       CopConcept *out, size_t cap){
-    if (!st || !st->pg || !st->rd || !hw || occ < 0 || occ >= st->nocc || !cap) return 0;
+                                       CopConcept **result){
+    *result = NULL;
+    if (!st || !st->pg || !st->rd || !hw || occ < 0 || occ >= st->nocc) return 0;
     const lp_bank *upos_bk = lp_highway_bank(hw, "upos");
     const lp_bank *lf_bk = lp_highway_bank(hw, "lexfile");
     if (st->lexical.np != 3 || lp_id_eq(&st->lexical.sense, &(lp_id){{0}}) || !require_probes(st, 1)) return 0;
@@ -430,7 +437,8 @@ static size_t collect_copular_concepts(State *st, const lp_highway *hw, int occ,
         st->trips++; st->work.db_probes++;
     }
     size_t nout = 0;
-    for (size_t i = 0; i < nc && nout < cap; i++) {
+    CopConcept *out = *result = lp_alloc(nc * sizeof *out);
+    for (size_t i = 0; i < nc; i++) {
         CopConcept cc = *(const CopConcept *)lp_idmap_at(cmap, i);
         if (chas[i]) {
             cc.mask = cmasks[i];
@@ -447,11 +455,13 @@ static size_t collect_copular_concepts(State *st, const lp_highway *hw, int occ,
     lp_idmap_free(cmap);
 
     if (lf_bk && nout > 0) {
-        lp_id cids[16]; int lfs[16];
-        size_t nb = nout < 16 ? nout : 16;
+        size_t nb = nout;
+        lp_id *cids = lp_alloc(nb * sizeof *cids);
+        int *lfs = lp_alloc(nb * sizeof *lfs);
         for (size_t i = 0; i < nb; i++) { cids[i] = out[i].id; lfs[i] = out[i].lexfile; }
         fill_concept_lexfiles_from_claims(st, hw, lf_bk, cids, nb, lfs);
         for (size_t i = 0; i < nb; i++) out[i].lexfile = lfs[i];
+        lp_free(lfs); lp_free(cids);
     }
 
     for (size_t a = 1; a < nout; a++) {
@@ -478,34 +488,58 @@ typedef struct {
     int seed_idx;
 } TaxAncInfo;
 
-static void walk_taxonomic_ancestors(State *st, const lp_highway *hw, const CopConcept *seeds, size_t nseeds,
-                                     const lp_id *isa_rels, int nisa, const lp_id *sub_rels, int nsub,
-                                     int max_hops, lp_idmap *anc_out){
-    const lp_bank *lf_bk = hw ? lp_highway_bank(hw, "lexfile") : NULL;
-    lp_idmap *frontier = lp_idmap_new();
-    for (size_t i = 0; i < nseeds; i++) {
-        bool fresh = false;
-        TaxAncInfo *ti = lp_idmap_get(anc_out, &seeds[i].id, &fresh);
-        if (fresh) *ti = (TaxAncInfo){ 0, seeds[i].conf > 0.0 ? seeds[i].conf : 1.0, {{0}}, seeds[i].lexfile, (int)i };
-        lp_idmap_put(frontier, &seeds[i].id, NULL);
-        lp_idmap *eqs = lp_idmap_new();
-        add_ili_synset_equivalents(hw, eqs, &seeds[i].id);
-        for (size_t e = 0; e < lp_idmap_count(eqs); e++) {
-            const lp_id *eid = lp_idmap_key(eqs, e);
-            bool ef = false;
-            TaxAncInfo *eti = lp_idmap_get(anc_out, eid, &ef);
-            if (ef) *eti = *ti;
-            lp_idmap_put(frontier, eid, NULL);
+/* Never hold a pointer into a growing map across insertion of an alias. */
+static void admit_ancestor(const lp_highway *hw, lp_idmap *anc, lp_idmap *next,
+                           lp_id id, TaxAncInfo value){
+    bool fresh = false;
+    TaxAncInfo *dest = lp_idmap_get(anc, &id, &fresh);
+    if (!fresh && (dest->depth < value.depth ||
+                   (dest->depth == value.depth && dest->conf >= value.conf))) return;
+    *dest = value;
+    lp_idmap_put(next, &id, NULL);
+    lp_idmap *eqs = lp_idmap_new();
+    add_ili_synset_equivalents(hw, eqs, &id);
+    for (size_t e = 0; e < lp_idmap_count(eqs); e++) {
+        const lp_id *alias = lp_idmap_key(eqs, e);
+        TaxAncInfo *eq = lp_idmap_get(anc, alias, &fresh);
+        if (fresh || value.depth < eq->depth || (value.depth == eq->depth && value.conf > eq->conf)) {
+            *eq = value;
+            lp_idmap_put(next, alias, NULL);
         }
-        lp_idmap_free(eqs);
     }
+    lp_idmap_free(eqs);
+}
 
+/* Both sides read the same indexed operator. Read their union once per
+ * depth, retaining independent shortest paths and origins on either side. */
+static void walk_taxonomic_ancestors(State *st, const lp_highway *hw,
+                                     const CopConcept *s, size_t ns, const CopConcept *p, size_t np,
+                                     const lp_id *isa_rels, int nisa, const lp_id *sub_rels, int nsub,
+                                     lp_idmap *sa, lp_idmap *pa){
+    lp_idmap *frontier = lp_idmap_new();
+    lp_idmap *anc[2] = {sa,pa};
+    const CopConcept *seeds[2] = {s,p};
+    const size_t counts[2] = {ns,np};
+    for (int side = 0; side < 2; side++) {
+        for (size_t i = 0; i < counts[side]; i++) {
+            const CopConcept *seed = &seeds[side][i];
+            admit_ancestor(hw, anc[side], frontier, seed->id,
+                           (TaxAncInfo){0, seed->conf, {{0}}, seed->lexfile, (int)i});
+        }
+    }
     lp_idmap *all_rels = lp_idmap_new();
     for (int i = 0; i < nisa; i++) lp_idmap_put(all_rels, &isa_rels[i], NULL);
     for (int i = 0; i < nsub; i++) lp_idmap_put(all_rels, &sub_rels[i], NULL);
     if (!lp_idmap_count(all_rels)) { lp_idmap_free(all_rels); lp_idmap_free(frontier); return; }
 
-    for (int hop = 1; hop <= max_hops && lp_idmap_count(frontier) > 0 && require_probes(st, 1); hop++) {
+    for (int hop = 1; hop <= st->fw->hops && lp_idmap_count(frontier) > 0; hop++) {
+        /* A witnessed path to the predicate proves inclusion. Finish a
+         * complete breadth before stopping, so row order cannot decide it. */
+        int included = 0;
+        for (size_t i = 0; i < np && !included; i++)
+            included = lp_idmap_lookup(sa, &p[i].id) != NULL;
+        if (included || !require_depth(st, (uint32_t)hop) || !require_probes(st, 1)) break;
+        if ((uint32_t)hop > st->work.hops) st->work.hops = (uint32_t)hop;
         int nf = (int)lp_idmap_count(frontier);
         EndpointRows er = read_filtered_endpoints(st, lp_idmap_keys(frontier), nf,
             lp_idmap_keys(all_rels), (int)lp_idmap_count(all_rels));
@@ -526,57 +560,58 @@ static void walk_taxonomic_ancestors(State *st, const lp_highway *hw, const CopC
             else if (is_sub && lp_id_eq(&pts.v[2], src_id)) parent = pts.v[0];
             else continue;
 
-            const TaxAncInfo *src_ti = lp_idmap_lookup(anc_out, src_id);
             double ec = lp_confidence(&er.rows[r].r, st->fw->k);
-            if (!src_ti || !(ec > 0.0)) continue;
-            double pconf = sqrt(lp_clamp01(src_ti->conf) * lp_clamp01(ec));
-            lp_id fclaim = !lp_id_eq(&src_ti->first_claim, &(lp_id){{0}}) ? src_ti->first_claim : er.rows[r].entity;
-
-            bool fresh = false;
-            TaxAncInfo *pti = lp_idmap_get(anc_out, &parent, &fresh);
-            if (fresh || hop < pti->depth || (hop == pti->depth && pconf > pti->conf)) {
-                *pti = (TaxAncInfo){ hop, pconf, fclaim, -1, src_ti->seed_idx };
-                if (fresh) {
-                    lp_idmap_put(next_f, &parent, NULL);
-                    lp_idmap *eqs = lp_idmap_new();
-                    add_ili_synset_equivalents(hw, eqs, &parent);
-                    for (size_t e = 0; e < lp_idmap_count(eqs); e++) {
-                        const lp_id *eid = lp_idmap_key(eqs, e);
-                        bool ef = false;
-                        TaxAncInfo *eti = lp_idmap_get(anc_out, eid, &ef);
-                        if (ef) { *eti = *pti; lp_idmap_put(next_f, eid, NULL); }
-                    }
-                    lp_idmap_free(eqs);
-                }
+            if (!(ec > 0.0)) continue;
+            for (int side = 0; side < 2; side++) {
+                const TaxAncInfo *src = lp_idmap_lookup(anc[side], src_id);
+                if (!src || src->depth != hop - 1) continue;
+                TaxAncInfo value = {hop, sqrt(lp_clamp01(src->conf) * lp_clamp01(ec)),
+                                    src->first_claim, -1, src->seed_idx};
+                if (lp_id_eq(&value.first_claim, &(lp_id){{0}})) value.first_claim = er.rows[r].entity;
+                admit_ancestor(hw, anc[side], next_f, parent, value);
             }
         }
         lp_vec_free(&pts);
         release_endpoint_rows(&er);
-        if (lf_bk && lp_idmap_count(next_f) > 0 && require_probes(st, 1)) {
-            size_t nn = lp_idmap_count(next_f);
-            lp_mask *nm = lp_zalloc(nn * sizeof *nm);
-            uint8_t *nh = lp_zalloc(nn);
-            int *lfs = lp_alloc(nn * sizeof *lfs);
-            for (size_t i = 0; i < nn; i++) lfs[i] = -1;
-            posting_stats_of(st->pg, lp_idmap_keys(next_f), (int)nn, nm, nh, NULL);
-            st->trips++; st->work.db_probes++;
-            for (size_t i = 0; i < nn; i++) {
-                if (!nh[i]) continue;
-                int ms = lp_mask_get(nm[i], lf_bk);
-                if (ms >= 0) lfs[i] = ms + 1;
-            }
-            fill_concept_lexfiles_from_claims(st, hw, lf_bk, lp_idmap_keys(next_f), nn, lfs);
-            for (size_t i = 0; i < nn; i++) {
-                TaxAncInfo *ti = lp_idmap_lookup(anc_out, lp_idmap_key(next_f, i));
-                if (ti && lfs[i] > 0) ti->lexfile = lfs[i];
-            }
-            lp_free(lfs); lp_free(nh); lp_free(nm);
-        }
         lp_idmap_free(frontier);
         frontier = next_f;
     }
     lp_idmap_free(all_rels);
     lp_idmap_free(frontier);
+}
+
+/* Only the common-ancestor decision consumes lexfiles. Reading them during
+ * expansion issues two unused queries per hop on each side. */
+static void ancestor_lexfiles(State *st, const lp_highway *hw, lp_idmap *anc){
+    const lp_bank *bank = hw ? lp_highway_bank(hw, "lexfile") : NULL;
+    if (!bank) return;
+    size_t count = lp_idmap_count(anc);
+    for (size_t at = 0; at < count; ) {
+        if (!require_probes(st, 1)) return;
+        size_t n = count - at;
+        if (n > DB_ID_WINDOW) n = DB_ID_WINDOW;
+        const lp_id *ids = lp_idmap_keys(anc) + at;
+        lp_mask *masks = lp_zalloc(n * sizeof *masks);
+        uint8_t *has = lp_zalloc(n);
+        int *lfs = lp_alloc(n * sizeof *lfs);
+        posting_stats_of(st->pg, ids, (int)n, masks, has, NULL);
+        st->trips++; st->work.db_probes++;
+        for (size_t i = 0; i < n; i++) {
+            const TaxAncInfo *ti = lp_idmap_at(anc, at+i);
+            lfs[i] = ti->lexfile;
+            if (!has[i]) continue;
+            st->work.rows_scanned++;
+            int ms = lp_mask_get(masks[i], bank);
+            if (ms >= 0) lfs[i] = ms + 1;
+        }
+        fill_concept_lexfiles_from_claims(st, hw, bank, ids, n, lfs);
+        for (size_t i = 0; i < n; i++) {
+            TaxAncInfo *ti = lp_idmap_at(anc, at+i);
+            ti->lexfile = lfs[i];
+        }
+        lp_free(lfs); lp_free(has); lp_free(masks);
+        at += n;
+    }
 }
 
 static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highway *hw,
@@ -657,16 +692,18 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
     /* 1b. Catalog entity classification check (e.g. "Is France a country?" ->
      *     [Q142, P31, Q6256] -> Yes, using label_origin == 1 cells in fd). */
     if (fd && pos_votes == 0 && neg_votes == 0 && require_probes(st, 1)) {
-        lp_id s_cat[6], p_cat[6];
-        double s_cc[6], p_cc[6];
+        lp_id *s_cat = lp_alloc((size_t)fd->n * sizeof *s_cat);
+        lp_id *p_cat = lp_alloc((size_t)fd->n * sizeof *p_cat);
+        double *s_cc = lp_alloc((size_t)fd->n * sizeof *s_cc);
+        double *p_cc = lp_alloc((size_t)fd->n * sizeof *p_cc);
         int nscat = 0, npcat = 0;
         for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
             if (cx->label_origin != 1 || cx->label_indirect || !(cx->label_conf > 0.0)) continue;
-            if (nscat < 6 && bit_test(&cx->label_support, subj_occ) && !bit_test(&cx->label_support, cop_occ)) {
+            if (bit_test(&cx->label_support, subj_occ) && !bit_test(&cx->label_support, cop_occ)) {
                 s_cat[nscat] = cx->id; s_cc[nscat++] = cx->label_conf;
             }
-            if (npcat < 6 && bit_test(&cx->label_support, cop_occ) && !bit_test(&cx->label_support, subj_occ)) {
+            if (bit_test(&cx->label_support, cop_occ) && !bit_test(&cx->label_support, subj_occ)) {
                 p_cat[npcat] = cx->id; p_cc[npcat++] = cx->label_conf;
             }
         }
@@ -701,12 +738,13 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
             lp_vec_free(&cpts);
             release_endpoint_rows(&cr);
         }
+        lp_free(s_cat); lp_free(p_cat); lp_free(s_cc); lp_free(p_cc);
     }
 
     /* 2. POS-matched CILI/Synset taxonomic tree evaluation. */
-    CopConcept s_con[8], p_con[8];
-    size_t nsc = collect_copular_concepts(st, hw, subj_occ, LP_UPOS_SLOT_NOUN, s_con, 8);
-    size_t npc = collect_copular_concepts(st, hw, cop_occ, cop_upos, p_con, 8);
+    CopConcept *s_con, *p_con;
+    size_t nsc = collect_copular_concepts(st, hw, subj_occ, LP_UPOS_SLOT_NOUN, &s_con);
+    size_t npc = collect_copular_concepts(st, hw, cop_occ, cop_upos, &p_con);
 
     if (nsc > 0 && npc > 0) {
         /* Align on shared concrete lexfile domain when available (e.g. whale:noun.animal
@@ -719,28 +757,24 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
                 if (s_con[si].lexfile == p_con[pi].lexfile) shared_lf = p_con[pi].lexfile;
             }
         }
-        CopConcept s_sel[4], p_sel[4];
+        CopConcept *s_sel = s_con, *p_sel = p_con;
         size_t ns_sel = 0, np_sel = 0;
-        for (size_t si = 0; si < nsc && ns_sel < 3; si++) {
+        for (size_t si = 0; si < nsc; si++) {
             if (shared_lf > 0 && s_con[si].lexfile > 0 && s_con[si].lexfile != shared_lf) continue;
             s_sel[ns_sel++] = s_con[si];
         }
         if (!ns_sel) s_sel[ns_sel++] = s_con[0];
-        for (size_t pi = 0; pi < npc && np_sel < 3; pi++) {
+        for (size_t pi = 0; pi < npc; pi++) {
             if (shared_lf > 0 && p_con[pi].lexfile > 0 && p_con[pi].lexfile != shared_lf) continue;
             p_sel[np_sel++] = p_con[pi];
         }
         if (!np_sel) p_sel[np_sel++] = p_con[0];
 
-        int max_hops = (st->fw->hops > 0 && st->fw->hops <= 8) ? st->fw->hops : 6;
         lp_idmap *s_anc = lp_idmap_sized(sizeof(TaxAncInfo));
         lp_idmap *p_anc = lp_idmap_sized(sizeof(TaxAncInfo));
-        walk_taxonomic_ancestors(st, hw, s_sel, ns_sel,
+        walk_taxonomic_ancestors(st, hw, s_sel, ns_sel, p_sel, np_sel,
             lp_idmap_keys(isa_rels), (int)lp_idmap_count(isa_rels),
-            lp_idmap_keys(sub_rels), (int)lp_idmap_count(sub_rels), max_hops, s_anc);
-        walk_taxonomic_ancestors(st, hw, p_sel, np_sel,
-            lp_idmap_keys(isa_rels), (int)lp_idmap_count(isa_rels),
-            lp_idmap_keys(sub_rels), (int)lp_idmap_count(sub_rels), max_hops, p_anc);
+            lp_idmap_keys(sub_rels), (int)lp_idmap_count(sub_rels), s_anc, p_anc);
 
         /* Check taxonomic inclusion: is any selected Pred concept an ancestor of Subj? */
         int included = 0;
@@ -773,11 +807,12 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
          * neither is an ancestor of the other, and they meet at a non-root sub-domain
          * LCA (within shared_lf) that itself still has at least one hypernym in the
          * same lexfile domain (excluding vague domain roots like `animal`). */
-        if (!included && pos_votes == 0 && shared_lf > 0 && cop_upos == LP_UPOS_SLOT_NOUN) {
+        if (!included && !envelope_hit(st) && pos_votes == 0 && shared_lf > 0 && cop_upos == LP_UPOS_SLOT_NOUN) {
             int rev_included = 0;
             for (size_t si = 0; si < ns_sel && !rev_included; si++)
                 if (lp_idmap_lookup(p_anc, &s_sel[si].id)) rev_included = 1;
             if (!rev_included) {
+                ancestor_lexfiles(st, hw, s_anc);
                 int best_lca_sum = INT_MAX;
                 int best_lca_seed = 0;
                 double lca_conf = 0.0;
@@ -849,6 +884,7 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
         lp_idmap_free(s_anc);
         lp_idmap_free(p_anc);
     }
+    lp_free(s_con); lp_free(p_con);
     lp_idmap_free(isa_rels);
     lp_idmap_free(sub_rels);
 
@@ -899,6 +935,9 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
     return out;
 }
 
+static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
+                                    FILE *receipt_out, const lp_bank *upos_bk, const int *widx, int nw);
+
 FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out){
     FrameProjection out = { .ordinal = -1 };
     if (!st || !st->pg || !st->rd || !st->fw || !fd || !hw || st->witness_scoped ||
@@ -924,11 +963,18 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
     const lp_bank *upos_bk = lp_highway_bank(hw, "upos");
     if (!upos_bk) return out;
 
-    int widx[32], nw = 0;
-    for (int i = 0; i < st->nocc && nw < 32; i++)
+    int *widx = lp_alloc((size_t)st->nocc * sizeof *widx);
+    int nw = 0;
+    for (int i = 0; i < st->nocc; i++)
         if (st->composed[i]) widx[nw++] = i;
-    if (nw < 3) return out;
+    if (nw >= 3) out = polar_words(st, fd, hw, receipt_out, upos_bk, widx, nw);
+    lp_free(widx);
+    return out;
+}
 
+static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
+                                    FILE *receipt_out, const lp_bank *upos_bk, const int *widx, int nw){
+    FrameProjection out = { .ordinal = -1 };
     int aux_pos = 0;
     int aux_occ = widx[0];
     /* First word must be an AUX (not an interrogative PRON/ADV/DET/NOUN/PROPN). */
