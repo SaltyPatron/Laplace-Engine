@@ -75,6 +75,8 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_realize.c
     src/forward/ooda.h
     src/forward/ooda.c
+    src/forward/contrast.c
+    src/forward/contrast_query.c
     src/forward/ooda_cst.c
     src/chess/chess_ooda.h
     src/chess/chess_ooda.c
@@ -509,6 +511,7 @@ if(PROJECT_IS_TOP_LEVEL)
   set(FORWARD_TEST_SOURCES
     tests/forward-ooda-test.c
     tests/forward/test_common.c
+    tests/forward/test_contrast.c
     tests/forward/test_session_masks.c
     tests/forward/test_predicate_policy.c
     tests/forward/test_offline.c
@@ -547,6 +550,7 @@ if(PROJECT_IS_TOP_LEVEL)
   add_test(NAME forward_ooda_offline COMMAND forward_ooda_test --offline
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/forward-offline")
   add_test(NAME predicate_policy COMMAND forward_ooda_test --predicate-policy)
+  add_test(NAME contrast COMMAND forward_ooda_test --contrast)
   add_test(NAME forward_export_scope COMMAND forward_ooda_test --export-scope)
   add_test(NAME forward_live_envelopes COMMAND forward_ooda_test --live-envelopes)
   add_test(NAME forward_live_ooda COMMAND forward_ooda_test --live-ooda)

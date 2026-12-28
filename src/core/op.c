@@ -139,6 +139,9 @@ static const Param
     TRUNKS     = { "trunks", "--trunks", ARG_FLAG, NULL, "print each ingested file trunk ID to stderr" },
     INGEST_ONE = { "one", "--one", ARG_FLAG, NULL, "ingest named sources directly without spawning prerequisite runs" },
     RUN_ID     = { "run_id", "--run-id", ARG_TEXT, NULL, "explicit ingest run UUID for journal tracking" },
+    CONTRAST_REL = { "relation", "--relation", ARG_TEXT, NULL, "relation of the observed state, relation, object claim" },
+    CONTRAST_OBJ = { "object", "--object", ARG_TEXT, NULL, "outcome object shared by all observations" },
+    CONTRAST_FILE = { "state", NULL, ARG_PATH, NULL, "optional UTF-8 states, otherwise discover them from scoped claims" },
     PROGRESS   = { "progress", "--progress", ARG_PATH, NULL, "explicit JSONL progress journal output path" },
     DEDUCE_PIV = { "max_pivot_degree", "--max-pivot-degree", ARG_INT, "512", "maximum claim degree of an intermediate bridge pivot" },
     DEDUCE_ANC = { "max_per_anchor", "--max-per-anchor", ARG_INT, "16", "maximum derived claims emitted per seed anchor" },
@@ -149,6 +152,9 @@ static const Param
 #define END { NULL, 0, NULL, NULL }
 #define O(p) { &(p), 0, NULL, NULL }
 static const Arg A_NONE[] = { END };
+static const Arg A_CONTRAST[] = { O(CONNINFO), { &WITNESS_IDS, ARG_REQUIRED, NULL, NULL },
+    { &CONTRAST_REL, ARG_REQUIRED, NULL, NULL }, { &CONTRAST_OBJ, ARG_REQUIRED, NULL, NULL },
+    { &CONTRAST_FILE, ARG_MANY, NULL, NULL }, END };
 static const Arg A_SOURCES[] = { O(CATALOG), END };
 static const Arg A_TIER0[] = { O(UCD), O(OUT_T0), END };
 static const Arg A_FLAGS[] = { O(UCD), O(OUT_FL), END };
@@ -235,6 +241,7 @@ const Op OPS[] = {
     { "pgn",       cmd_pgn,       "a PGN file's games written again from the database alone: the read edge of chess", A_PGN, R_DB | R_F, "PGN" },
     { "tablebase", cmd_tablebase, "a position's endgame tablebase verdict, its legal moves ranked and its best-play line, read from the Syzygy tables alone", A_TABLEBASE, R_F, "text" },
     { "uci",       cmd_uci,       "Universal Chess Interface (UCI) protocol over stdio backed by pure substrate trajectories, 4D Frechet and Syzygy", A_UCI, R_DB | R_F, "UCI" },
+    { "contrast",  cmd_contrast,  "infer necessary and sufficient span values within a witnessed set of alternatives", A_CONTRAST, R_DB | R_F, "JSON" },
     { "deduce",    cmd_deduce,    "bounded cross-corpus A + B -> C deductive closure under DerivedCalculation (0.70) with explicit premise provenance", A_DEDUCE, W_DB | R_F, "text" },
 };
 const size_t NOPS = sizeof OPS / sizeof *OPS;

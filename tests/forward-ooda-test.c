@@ -7,12 +7,14 @@ static int run_offline_suite(const AbiVtable *abi){
     test_witness_attribution();
     test_chess_search_offline();
     test_ooda_ast_offline();
+    test_contrast();
     test_standardization_offline();
     test_abi_dll_offline(abi);
     return 0;
 }
 
 int main(int argc, char **argv){
+    if(argc==2 && !strcmp(argv[1],"--contrast")){ test_contrast(); return 0; }
     int curves          = argc == 5 && !strcmp(argv[1], "--read-curves");
     int languages       = argc == 7 && !strcmp(argv[1], "--read-languages");
     int export_scope    = argc == 2 && !strcmp(argv[1], "--export-scope");

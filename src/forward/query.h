@@ -176,6 +176,8 @@ int cmd_translate(int argc, char **argv);
 int cmd_degrees(int argc, char **argv);
 int cmd_pull(int argc, char **argv);
 int cmd_turn(int argc, char **argv);
+lp_id *lp_parse_id_selection(const char *text, int *count);
+int cmd_contrast(int argc, char **argv);
 int cmd_said(int argc, char **argv);                 /* program.c: a turn said elsewhere, witnessed as laplace turn witnesses its own */
 int cmd_text(int argc, char **argv);
 int cmd_firmware(int argc, char **argv);

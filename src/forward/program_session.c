@@ -602,7 +602,7 @@ int cmd_said(int argc, char **argv){
 
 /* Parse read-only witness scopes and diagnostic selections. An invalid
  * selector must never fall back to an unrestricted request. */
-static lp_id *turn_ids(const char *text, int *count){
+lp_id *lp_parse_id_selection(const char *text, int *count){
     size_t len = strlen(text);
     if (len % 33 != 32 || len / 33 >= INT_MAX) return NULL;
     size_t n = len / 33 + 1;
@@ -677,14 +677,14 @@ int cmd_turn(int argc, char **argv){
 
     Firmware fw = firmware_for(fwp, FW_PULL);
     int nscope = 0;
-    lp_id *scope = witness_ids ? turn_ids(witness_ids, &nscope) : NULL;
+    lp_id *scope = witness_ids ? lp_parse_id_selection(witness_ids, &nscope) : NULL;
     if (witness_ids && !scope) {
         fprintf(stderr, "turn: expected a nonempty comma-separated list of distinct 32-digit hexadecimal witness IDs\n");
         free(prompt_text);
         return 2;
     }
     int nwatch = 0;
-    lp_id *watch = watch_ids ? turn_ids(watch_ids, &nwatch) : NULL;
+    lp_id *watch = watch_ids ? lp_parse_id_selection(watch_ids, &nwatch) : NULL;
     /* Watches are independent identity lookups, never indices into the prompt. */
     if (watch_ids && !watch) {
         fprintf(stderr,"turn: expected a nonempty comma-separated list of distinct 32-digit hexadecimal watch IDs\n");

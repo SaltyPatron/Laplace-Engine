@@ -69,6 +69,7 @@ void test_astar_heuristic(void);
 void test_witness_attribution(void);
 void test_chess_search_offline(void);
 void test_ooda_ast_offline(void);
+void test_contrast(void);
 void test_standardization_offline(void);
 
 /* Plane 3 (4D S^3 codepoint-curve Frechet) + Plane 4 (UCD Case_Folding/NFD) form bridge */
