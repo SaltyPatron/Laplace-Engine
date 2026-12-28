@@ -514,6 +514,9 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
     }
 
     const int timed = os_config()->times;
+    int attempts = 1;
+    if (timed)
+        fprintf(stderr,"[TIME] begin backend=%d contract=%s\n",PQbackendPID(pg),SQL_META[id].name);
     double started = timed ? now() : 0.0;
     PGresult *r = PQexecPrepared(pg, stmt_name, n, vals, lens, fmts, 1);
     db_traffic_count_command();
@@ -522,24 +525,31 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
         const char *sqlstate = r ? PQresultErrorField(r, PG_DIAG_SQLSTATE) : NULL;
         if (sqlstate && strcmp(sqlstate, "26000") == 0) {
             /* Prepared statement was evicted (e.g. DEALLOCATE ALL / pooler reset); re-prepare once. */
+            attempts++;
             PQclear(r);
             st->plans[id].ready = 0;
-            if (prepare_contract_stmt(pg, st, id, stmt_name, sizeof stmt_name, err, errsz) != 0)
+            if (prepare_contract_stmt(pg, st, id, stmt_name, sizeof stmt_name, err, errsz) != 0) {
+                if (timed) fprintf(stderr,"[TIME] failed backend=%d contract=%s phase=prepare\n",
+                                   PQbackendPID(pg),SQL_META[id].name);
                 return NULL;
+            }
             r = PQexecPrepared(pg, stmt_name, n, vals, lens, fmts, 1);
             db_traffic_count_command();
             est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
         }
     }
     if (est != PGRES_TUPLES_OK && est != PGRES_COMMAND_OK) {
+        if (timed) fprintf(stderr,"[TIME] failed backend=%d contract=%s phase=execute attempts=%d elapsed=%.3fms\n",
+                           PQbackendPID(pg),SQL_META[id].name,attempts,(now()-started)*1000.0);
         copy_err(err, errsz, PQerrorMessage(pg));
         PQclear(r);
         return NULL;
     }
     count_data_result(st,r);
-    if (timed && est == PGRES_TUPLES_OK)
-        fprintf(stderr,"[TIME] probe=%" PRIu64 " contract=%s rows=%d elapsed=%.3fms\n",
-                st->reads.probes, SQL_META[id].name, PQntuples(r), (now()-started)*1000.0);
+    if (timed)
+        fprintf(stderr,"[TIME] probe=%" PRIu64 " contract=%s rows=%d elapsed=%.3fms backend=%d attempts=%d\n",
+                st->reads.probes, SQL_META[id].name, PQntuples(r), (now()-started)*1000.0,
+                PQbackendPID(pg), attempts);
     return r;
 }
 

@@ -9,12 +9,23 @@
 typedef struct { char *snapshot; } ReadConnection;
 
 static void notice(void *context,const PGresult *result){
-    (void)context;
     const char *severity=PQresultErrorField(result,PG_DIAG_SEVERITY_NONLOCALIZED);
+    /* The caller must enable both native timing and session-local DEBUG1.
+     * Forward only operator counters, never SQL, parameter values, source
+     * text, the server's DETAIL field or unrelated debug notices. */
+    if(severity && !strcmp(severity,"DEBUG") && os_config()->times){
+        const char *msg=PQresultErrorField(result,PG_DIAG_MESSAGE_PRIMARY);
+        if(msg && !strncmp(msg,"Laplace ",8) && !strpbrk(msg,"\r\n") &&
+           (!strncmp(msg+8,"GIN ",4) || !strncmp(msg+8,"bitmap ",7) ||
+            !strncmp(msg+8,"salience excluded ",18) || strstr(msg+8," bitmap keys=") ||
+            !strncmp(msg+8,"covering index-only ",20)))
+            fprintf(stderr,"[PG] backend=%d %s\n",PQbackendPID((PGconn *)context),msg+8);
+        return;
+    }
     if(!severity || !strcmp(severity,"WARNING") || !strcmp(severity,"ERROR") ||
        !strcmp(severity,"FATAL") || !strcmp(severity,"PANIC"))fputs(PQresultErrorMessage(result),stderr);
 }
-void db_notices(PGconn *pg){PQsetNoticeReceiver(pg,notice,NULL);}
+void db_notices(PGconn *pg){PQsetNoticeReceiver(pg,notice,pg);}
 
 static void connection_clear(ReadConnection *state){
     free(state->snapshot);state->snapshot=NULL;
