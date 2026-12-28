@@ -46,6 +46,15 @@ for pull
   property * number * "argument number" * "head slot"
   property * rule_of_thumb * safety_reason * safety_label * safety_annotations * "end of dialogue" * "turn context"
   property * "rule quality objection" * characters * target * actor * agreement * judgment * moral_judgment * action_agreement * cultural_pressure
+  # Manifest flags, configuration values and literal paths describe their
+  # record. Package identities, repositories and revisions remain traversable.
+  property * "inherited dependency" * "package source type" * "package configuration"
+  property * "package manifest" * "package subdirectory" * "source directory" * "library glob"
+  property * "option value" * "Lean argument"
+  # Equal measurements or annotation flags do not relate their subjects.
+  property * "FIDE standard rating" * "FIDE rapid rating" * "FIDE blitz rating" * "birth year"
+  property * "reported biased implication flag" * challenging * toxicity * severe_toxicity
+  property * profanity * sexually_explicit * identity_attack * flirtation * threat * insult * obscene
   # UCD form mappings stay lateral unless explicitly requested.
   lateral Case_Folding Simple_Case_Folding NFKC_Casefold NFKC_Simple_Casefold Decomposition_Mapping
   lateral Lowercase_Mapping Simple_Lowercase_Mapping Titlecase_Mapping Simple_Titlecase_Mapping Uppercase_Mapping Simple_Uppercase_Mapping
