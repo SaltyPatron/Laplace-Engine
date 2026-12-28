@@ -566,9 +566,24 @@ int resolve_salience(State *st){
     int64_t *frequencies = lp_zalloc(unique * sizeof *frequencies);
     /* The server already shares posting lists by ID. It needs every
      * occurrence, in order, to form neighboring pairs and normalize once. */
+    lp_idmap *exclude = NULL;
+    const Firmware *policy = st->fw;
+    if (policy && (policy->loss_exclude_refused || policy->loss_exclude_internal)) {
+        exclude = lp_idmap_new();
+        if (policy->loss_exclude_refused)
+            for (int i=0; i<policy->nrefuse_predicate; i++)
+                lp_idmap_put(exclude,policy->id.refuse+i,NULL);
+        if (policy->loss_exclude_internal && policy->ninternal_bank &&
+            !firmware_collect_internal(policy,lp_highway_map(NULL),exclude)) {
+            lp_idmap_free(exclude);
+            lp_idmap_free(forms); lp_free(exact); lp_free(lower); lp_free(frequencies);
+            return -1;
+        }
+    }
     LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
         st->witness_scope, st->nwitness_scope, st->witness_scoped,
-        keys + nexact, nvariants, frequencies + nexact, &nsal);
+        keys + nexact, nvariants, frequencies + nexact, exclude, &nsal);
+    lp_idmap_free(exclude);
     st->trips++; st->work.db_probes++;
     if (!rows || nsal != st->nocc) {
         lp_idmap_free(forms); lp_free(exact); lp_free(lower); lp_free(frequencies);

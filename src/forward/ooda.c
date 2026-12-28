@@ -434,7 +434,7 @@ static int localize_failure(PGconn *pg, const LpOodaRequest *req, const char *sr
         for (size_t k = 0; k < n; k++) ids[k] = nodes[index[k]].id;
         int rows = 0;
         sal = salience_with_variants_of(pg, ids, (int)n,
-            req->witness_scope, req->nwitness_scope, req->witness_scoped, NULL, 0, NULL, &rows);
+            req->witness_scope, req->nwitness_scope, req->witness_scoped, NULL, 0, NULL, NULL, &rows);
         free(ids);
         if (!sal || rows != (int)n) { free(index); free(sal); return -1; }
     }

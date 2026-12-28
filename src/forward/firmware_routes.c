@@ -45,12 +45,7 @@ int firmware_routes(const Firmware *fw, const char *path)
     for (int i=0;i<fw->nnegate_relation;i++) lp_idmap_put(tax_ant,&fw->id.negate_relation[i],NULL);
     for (int i=0;i<fw->ntaxonomic_isa;i++) lp_idmap_put(tax_isa,&fw->id.taxonomic_isa[i],NULL);
     for (int i=0;i<fw->ntaxonomic_sub;i++) lp_idmap_put(tax_sub,&fw->id.taxonomic_sub[i],NULL);
-    for (int i=0;i<fw->ninternal_bank;i++) {
-        const lp_bank *bank=lp_highway_bank(hw,fw->internal_bank[i]);
-        if (!bank) goto invalid;
-        for (uint32_t j=0;j<bank->list->count;j++)
-            lp_idmap_put(internal,&lp_highway_at(hw,bank->list,j)->id,NULL);
-    }
+    if (!firmware_collect_internal(fw,hw,internal)) goto invalid;
     for (int i=0;i<fw->nproperty/2;i++) {
         const lp_list *axis=fw->slot[i].axis;
         const char *domain=fw->slot[i].any_subject ? "*" : fw->slot[i].subjects->name;

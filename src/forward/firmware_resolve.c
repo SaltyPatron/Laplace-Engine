@@ -57,6 +57,16 @@ const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, con
     return NULL;
 }
 
+int firmware_collect_internal(const Firmware *fw,const lp_highway *hw,lp_idmap *ids){
+    for (int i=0;i<fw->ninternal_bank;i++) {
+        const lp_bank *bank=hw ? lp_highway_bank(hw,fw->internal_bank[i]) : NULL;
+        if (!bank) return 0;
+        for (uint32_t j=0;j<bank->list->count;j++)
+            lp_idmap_put(ids,&lp_highway_at(hw,bank->list,j)->id,NULL);
+    }
+    return 1;
+}
+
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     if (fw->id.ready) return 0;
     lp_text *c = lp_text_new(lp_tier0_map(NULL));
@@ -348,6 +358,8 @@ int cmd_firmware(int argc, char **argv){
     fputs("],\"internal_banks\":[", stdout);
     for (int i = 0; i < fw.ninternal_bank; i++) { if (i) putchar(','); lp_fput_json(stdout, fw.internal_bank[i]); }
     putchar(']');
+    printf(",\"loss_exclude_refused\":%s,\"loss_exclude_internal\":%s",
+           fw.loss_exclude_refused?"true":"false",fw.loss_exclude_internal?"true":"false");
     json_str_list("refuse_predicate", fw.refuse_predicate, fw.nrefuse_predicate);
     json_str_list("only_predicate", fw.only_predicate, fw.nonly_predicate);
     json_str_list("refuse_witness", fw.refuse_witness, fw.nrefuse_witness);

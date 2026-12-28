@@ -258,6 +258,11 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", file_path, line); }
         else if (!strcmp(tok, "multitier")) rc = parse_toggle(file_path, line, tok, &fw.multi_tier, err, err_cap);
         else if (!strcmp(tok, "combine")) rc = parse_toggle(file_path, line, tok, &fw.combine_clauses, err, err_cap);
+        else if (!strcmp(tok, "loss_exclude_refused") || !strcmp(tok, "loss_exclude_internal")) {
+            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: %s requires for pull\n",file_path,line,tok);
+            else rc=parse_toggle(file_path,line,tok,!strcmp(tok,"loss_exclude_refused") ?
+                                  &fw.loss_exclude_refused : &fw.loss_exclude_internal,err,err_cap);
+        }
         else if (!strcmp(tok, "evidence_layers")) {
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: evidence_layers requires for pull\n",file_path,line);
             else rc=parse_toggle(file_path,line,tok,&fw.evidence_layers,err,err_cap);

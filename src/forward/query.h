@@ -45,6 +45,7 @@ typedef struct {
     char require_mask_bank[FW_NAMES][32], require_mask_val[FW_NAMES][64]; int nrequire_mask;
     char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
+    int loss_exclude_refused, loss_exclude_internal;
     double novelty_anchor, novelty_floor;             /* QR residual thresholds for multi-step anti-repetition */
     double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor; /* closed-loop deficit planner weights */
     char ask_ambiguous[192], ask_tie[192];            /* voice strings for ambiguous/tie clarification (Sequence/Firmware.md 18.13) */
@@ -132,6 +133,7 @@ typedef struct { lp_id id; const lp_id *part; int np; lp_rating r; int64_t match
 typedef struct { lp_rating r; int64_t matches; lp_id claim; } ClaimStanding;
 const char *firmware_path(void);                     /* LAPLACE_FIRMWARE, or firmware/program.firmware beside the recipes */
 Firmware firmware_for(const char *path, int op);
+int firmware_collect_internal(const Firmware *fw, const lp_highway *hw, lp_idmap *ids);
 int firmware_routes(const Firmware *fw, const char *path);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
 int firmware_take_count(const Firmware *fw, int what, int fallback);
