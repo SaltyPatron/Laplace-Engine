@@ -719,18 +719,19 @@ int cmd_turn(int argc, char **argv){
     };
     LpForwardResult res;
     int rc = lp_forward_execute(&req, &res);
+    int discovery=fw.discover || (fw.discovery_rounds && scope && !code_file);
     if (req.receipt_out && (code_file || verify_cmd)) {
         lp_buf event={0};
         lp_buf_fmt(&event,"{\"event\":\"ooda_result\",\"rounds\":%d,\"verified\":%s,\"disposition\":",
                    res.ooda_rounds_run,res.ooda_verified?"true":"false");
         lp_json_cstr(&event,res.error[0]?res.error:res.disposition);
-        if(res.ooda_verified){
+        if(!rc && res.ooda_verified){
             char id[33];
             lp_id_hex(&res.response_id,id);
             lp_buf_fmt(&event,",\"accepted_id\":\"%s\"",id);
-            if((fw.discover || (fw.discovery_rounds && scope && !code_file)) && res.patched_code){
+            if(discovery && res.text_len){
                 lp_buf_cstr(&event,",\"accepted_text\":");
-                lp_json_str(&event,res.patched_code,res.patched_len);
+                lp_json_str(&event,res.text,res.text_len);
             }
         }
         lp_buf_cstr(&event,"}\n");
@@ -760,6 +761,10 @@ int cmd_turn(int argc, char **argv){
         if (fflush(stdout) || ferror(stdout)) rc = 1;
     } else if (!stream_receipt && (code_file || verify_cmd)) {
         printf("OODA       rounds %d   verified %d   %s\n", res.ooda_rounds_run, res.ooda_verified, res.disposition);
+        if(!rc && discovery && res.ooda_verified && res.text_len){
+            if(fwrite(res.text,1,res.text_len,stdout)!=res.text_len) rc=1;
+            if(res.text[res.text_len-1]!='\n') fputc('\n',stdout);
+        }
     } else if (rc && res.error[0]) {
         fputs(res.error, stderr);
     }

@@ -98,9 +98,24 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         out->patched_code = ores.patched_code;
         out->patched_len = ores.patched_len;
         ores.patched_code = NULL;
-        out->text = ores.verifier_log ? ores.verifier_log : strdup(ores.disposition);
-        out->text_len = out->text ? strlen(out->text) : 0;
-        ores.verifier_log = NULL;
+        if(fw_ptr->discover){
+            /* An external verifier attests the candidate. Its diagnostic
+             * stream is neither a realization nor a substitute answer. */
+            if(!orc && ores.verified && out->patched_code){
+                out->text=malloc(out->patched_len+1);
+                if(!out->text){perror("discovery realization");exit(2);}
+                memcpy(out->text,out->patched_code,out->patched_len);
+                out->text[out->patched_len]=0;
+                out->text_len=out->patched_len;
+            }else{
+                out->text=strdup("");
+                out->response_id=(lp_id){{0}};
+            }
+        }else{
+            out->text = ores.verifier_log ? ores.verifier_log : strdup(ores.disposition);
+            out->text_len = out->text ? strlen(out->text) : 0;
+            ores.verifier_log = NULL;
+        }
         snprintf(out->disposition, sizeof out->disposition, "%s", ores.disposition);
         if (orc != 0 && !out->error[0]) snprintf(out->error, sizeof out->error, "%s", ores.disposition);
         out->work.wall_us = (uint64_t)((now() - T) * 1e6);

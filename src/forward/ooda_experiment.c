@@ -11,10 +11,13 @@
 static bool protocol_key(LpOodaExperiment *e, const LpOodaRequest *req, const char *lang,
                          const char *name, lp_id *record){
     const char *parts[]={req->session,req->user,req->code_path,lang,req->verify_cmd};
+    const char *observation[]={req->session,req->user,lang,req->verify_cmd};
+    const char *const *fields=req->code_path?parts:observation;
+    size_t count=req->code_path?sizeof parts/sizeof *parts:sizeof observation/sizeof *observation;
     lp_id ids[sizeof parts/sizeof *parts+2], digest, pair[2];
     size_t n=0;
-    for(size_t i=0;i<sizeof parts/sizeof *parts;i++){
-        if(!parts[i] || !*parts[i] || !lp_text_id(e->x.tx,parts[i],strlen(parts[i]),ids+n)) return false;
+    for(size_t i=0;i<count;i++){
+        if(!fields[i] || !*fields[i] || !lp_text_id(e->x.tx,fields[i],strlen(fields[i]),ids+n)) return false;
         n++;
     }
     ids[n++]=e->x.rel;
@@ -80,7 +83,11 @@ bool lp_ooda_experiment_open(LpOodaExperiment *e, const LpOodaRequest *req, PGco
     lp_vec_free(&selected);
     if(reason){e->error=reason;return false;}
     lp_id record;
-    bool named=req->fw->contrast_relation[0] && req->session && *req->session && req->user && *req->user && req->code_path && *req->code_path;
+    /* In an explicitly named observation series the session owns the
+     * target. A transport scratch path must not partition the evidence. */
+    bool target_bound=(req->code_path && *req->code_path) || (req->fw->discover && !req->code_path);
+    bool named=req->fw->contrast_relation[0] && req->session && *req->session &&
+               req->user && *req->user && target_bound;
     if(named && !protocol_key(e,req,lang,witness,&record)) return false;
     if(!pg || (!named && !explicit_scope)) return true;
     /* Do not promote a firmware refusal's allow-list to a task cohort. */
