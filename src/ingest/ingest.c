@@ -378,6 +378,12 @@ int cmd_witness(int argc, char **argv){
 }
 static const char *ingesting;
 const char *ingest_database(void){ return ingesting ? ingesting : laplace_db(); }
+/* All writers have joined before the source reaches this exit. A rejected
+ * reading can still have committed structural windows in the shared indexes. */
+static void ingest_failed(LoadStats *stats, const lp_id *source_id, const char *error){
+    load_reject(stats);
+    progress_end("failed",source_id,error);
+}
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
     int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, list_categories = 0;
@@ -657,7 +663,7 @@ int cmd_ingest(int argc, char **argv){
         uint64_t sum = 0;
         flow.preview = independent_preview;
         int streaming = stream_input(&flow, files+a0, size[a0]);
-        if (!streaming && do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; }
+        if (!streaming && do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "stream window flush failed"); return 1; }
         if(do_load && a0 && (depth[a0]!=depth[a0-1] || say_reads_source_keys(files[a0].recipe)))finish_window(&window);
         int readers=0;
         int b0 = streaming ? a0+1 : read_team_end(&flow,files,depth,size,a0,nfiles,&sum,&readers);
@@ -669,7 +675,7 @@ int cmd_ingest(int argc, char **argv){
             .fold=fold, .stats=&st, .events=&nev, .source_seconds=&completion.database_seconds, .window=&window};
         if(readers){
             if(read_independent(&window,files,size,a0,b0,readers,&file_flow,&t_dec,&nev)){
-                CLOSE_BATCH_PG();progress_end("failed",NULL,"file publication failed");return 1;
+                CLOSE_BATCH_PG();ingest_failed(&st, NULL,"file publication failed");return 1;
             }
             /* file_frontier sets known after the reader has consumed and
              * verified the input. Reusing structure does not undo that read. */
@@ -799,7 +805,7 @@ int cmd_ingest(int argc, char **argv){
             snprintf(error,sizeof error,"%s: %s",failed_input->read_error,failed_input->path);
             fprintf(stderr,"ingest: %s\n",error);
             CLOSE_BATCH_PG();
-            progress_end("failed",NULL,error);
+            ingest_failed(&st, NULL,error);
             free(window.roots); free(window.events.e); free(window.complete); free(streams);
             fold_free(fold);
             return 2;
@@ -815,7 +821,7 @@ int cmd_ingest(int argc, char **argv){
             if (!files[i].partial && (cli_trunks || os_config()->trunks)) { char id[33]; id_text(&files[i].trunk.id, id); fprintf(stderr, "  trunk %s  %s\n", id, files[i].path); }
         }
         t_rec += now() - td;
-        if (mism) { CLOSE_BATCH_PG(); fputs("ingest: source verification failed; no witness is published\n", stderr); progress_end("failed", NULL, "source verification failed: byte mismatch"); return 1; }
+        if (mism) { CLOSE_BATCH_PG(); fputs("ingest: source verification failed; no witness is published\n", stderr); ingest_failed(&st, NULL, "source verification failed: byte mismatch"); return 1; }
         for (int i = a0; i < b0; i++) { if (!readers && !files[i].known && !files[i].skipped) WHOLE(&files[i]); nev += files[i].ev.n; SHOW(&files[i]); }
         /* Fail fast when any completed file already carries terminal semantic omissions or incomplete parts;
          * continuing through remaining files and streaming PostgreSQL flushes only wastes hours before rejection. */
@@ -836,13 +842,13 @@ int cmd_ingest(int argc, char **argv){
                         (unsigned long long)say_refused(), mism, files[a0].path);
                 fprintf(stderr, "%s; source and observation windows were not published\n", errmsg);
                 free(window.roots); free(window.events.e); free(window.complete); free(streams);
-                fold_free(fold); CLOSE_BATCH_PG(); progress_end("failed", NULL, errmsg); return 1;
+                fold_free(fold); CLOSE_BATCH_PG(); ingest_failed(&st, NULL, errmsg); return 1;
             }
         }
         if (entities) show_entities(&batch_pg, conninfo, asking, cli_trunks || os_config()->trunks);
         if (do_load && !readers) {
             if (streaming) {
-                if (stream_window_add(&window, &files[a0])) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window persistence failed"); return 1; }
+                if (stream_window_add(&window, &files[a0])) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "stream window persistence failed"); return 1; }
             } else {
                 /* File identity prunes physicality writes only. Each verified file
                  * has its own fresh events, even after a prior interrupted load. */
@@ -853,7 +859,7 @@ int cmd_ingest(int argc, char **argv){
                 handed_off=b0<nfiles;
                 for(int i=a0;i<b0;i++)if(files[i].partial || say_has_keys(files[i].recipe) ||
                     say_reads_source_keys(files[i].recipe) || say_refers(files[i].recipe,0))handed_off=0;
-                if (load_window(conninfo, threads, files + a0, b0 - a0, NULL, (size_t)(b0 - a0), &st,handed_off)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "database load failed"); return 1; }
+                if (load_window(conninfo, threads, files + a0, b0 - a0, NULL, (size_t)(b0 - a0), &st,handed_off)) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "database load failed"); return 1; }
                 if(handed_off)submit_files(&window,files+a0,NULL,(size_t)(b0-a0));
             }
         }
@@ -870,7 +876,7 @@ int cmd_ingest(int argc, char **argv){
         window.defer_flush = 1;
         int poll_rc = say_source_poll(source_file_ready, &completion);
         window.defer_flush = 0;
-        if (poll_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source dependency completion failed"); return 1; }
+        if (poll_rc) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "source dependency completion failed"); return 1; }
         if (completion.rejected) break;
         /* Evict pair-scoped keys once a pair finishes and no upcoming file
          * or pending pipeline references that pair. */
@@ -889,7 +895,7 @@ int cmd_ingest(int argc, char **argv){
             }
         }
         if (do_load && stream_window_over_budget(&window) && stream_window_flush(&window)) {
-            CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1;
+            CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "stream window flush failed"); return 1;
         }
         t_dec += now() - td - (completion.database_seconds - database_before);
         batches++;
@@ -902,7 +908,7 @@ int cmd_ingest(int argc, char **argv){
                 for (int i=a0; i<b0; i++) if (files[i].partial) independent_preview = 0;
                 if (independent_preview) table_reset();
             }
-            if (do_load && !streaming) { if (stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "stream window flush failed"); return 1; } if(!handed_off)table_reset(); }
+            if (do_load && !streaming) { if (stream_window_flush(&window)) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "stream window flush failed"); return 1; } if(!handed_off)table_reset(); }
         }
         a0 = b0;
     }
@@ -918,13 +924,13 @@ int cmd_ingest(int argc, char **argv){
                  (unsigned long long)records_differ(), (unsigned long long)say_unplaced(),
                  (unsigned long long)say_refused(), mism, completion.rejected->path);
         fprintf(stderr, "%s; source and observation windows were not published\n", error);
-        CLOSE_BATCH_PG(); progress_end("failed", NULL, error);
+        CLOSE_BATCH_PG(); ingest_failed(&st, NULL, error);
         free(window.roots); free(window.events.e); free(window.complete); free(streams);
         fold_free(fold); return 1;
     }
-    if (end_rc) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "source finalization failed"); return 1; }
+    if (end_rc) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "source finalization failed"); return 1; }
     t_dec += now() - source_finish - (completion.database_seconds - database_before);
-    if (do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); progress_end("failed", NULL, "final stream window flush failed"); return 1; }
+    if (do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "final stream window flush failed"); return 1; }
     if (do_load) printf("\n  streaming persistence: %'llu shared working windows, resident budget %'llu bytes\n",
         (unsigned long long)window.flushes, (unsigned long long)window.budget);
     if (do_load) printf("  file persistence: %llu independent handoffs, %llu while other files still composing\n",
@@ -954,7 +960,7 @@ int cmd_ingest(int argc, char **argv){
         snprintf(errmsg, sizeof errmsg, "ingest rejected: incomplete_parts=%llu semantic_omissions=%llu metadata_conflicts=%llu unplaced_claims=%llu refused_parts=%llu byte_mismatches=%d",
             (unsigned long long)incomplete,(unsigned long long)omissions,(unsigned long long)conflicts,(unsigned long long)unplaced,(unsigned long long)refused,mism);
         fprintf(stderr,"%s; source and observation windows were not published\n", errmsg);
-        fold_free(fold); progress_end("failed",NULL,errmsg); return 1;
+        fold_free(fold); ingest_failed(&st, NULL,errmsg); return 1;
     }
     uint64_t comp_total_final = table_total(), comp_reused_final = table_hits();
     double pub_total_s = st.t_publish;
@@ -999,7 +1005,7 @@ int cmd_ingest(int argc, char **argv){
           int trunk_rc = source_has_witness_template(one)
               ? source_group_trunks(one, files, nfiles, &witness_groups, &nwitness_groups, &trunk)
               : source_trunk(one, files, nfiles, &trunk);
-          if (trunk_rc < 0) { free(witness_groups); progress_end("failed", NULL, "source witness grouping failed"); return 1; }
+          if (trunk_rc < 0) { free(witness_groups); ingest_failed(&st, NULL, "source witness grouping failed"); return 1; }
           if (trunk_rc > 0) {
               File sf; memset(&sf, 0, sizeof sf); sf.path = one->name; sf.trunk = trunk; sf.file = trunk; sf.has_file = 1;
               sf.trust = trust;
@@ -1028,7 +1034,7 @@ int cmd_ingest(int argc, char **argv){
               int lrc = load(conninfo, threads, &sf, 1, &ss);
               free(sf.ev.e);
               if (meta_fold) fold_free(meta_fold);
-              if (lrc) { free(witness_groups); progress_end("failed", &trunk.id, "source trunk load failed"); return 1; }
+              if (lrc) { free(witness_groups); ingest_failed(&st, &trunk.id, "source trunk load failed"); return 1; }
               printf("  %-44s %8.2f s   %s%s\n", "the source's trunk", now() - ts, source_called(one), ss.ent_rows ? "" : ": already recorded");
               if (nwitness_groups > 0) printf("  %-44s %zu independent group witnesses\n", "witness groups", nwitness_groups);
               st.ent_rows += ss.ent_rows; st.phy_rows += ss.phy_rows;fflush(stdout); 
@@ -1064,7 +1070,7 @@ int cmd_ingest(int argc, char **argv){
         progress_phase("source-publication", has_witness_trunk ? &witness_trunk : NULL);
         /* Completed input windows already sent their testimony. There are
          * no unparsed stored files to recover at registration. */
-        if (load_register(conninfo, threads, roots, nr, NULL, 0) || merge(conninfo, threads, &st)) { free(roots); progress_end("failed", has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
+        if (load_register(conninfo, threads, roots, nr, NULL, 0) || merge(conninfo, threads, &st)) { free(roots); ingest_failed(&st, has_witness_trunk ? &witness_trunk : NULL, "source publication merge failed"); return 1; }
         printf("  %-44s %8.2f s\n", "source publication", now()-publication_started);
         pub_total_s += now() - publication_started;
         progress_set_phases(comp_total_final, comp_reused_final, t_dec, t_rec, st.t_dedup, st.t_copy, pub_total_s, st.t_index);
@@ -1075,7 +1081,7 @@ int cmd_ingest(int argc, char **argv){
              * before waiting for reclamation of the prior source. */
             progress_phase("retiring-prior-witness", &witness_trunk);
             if (forget_superseded(conninfo, threads, &witness_trunk)) {
-                progress_end("failed", &witness_trunk, "supersede eviction failed");
+                ingest_failed(&st, &witness_trunk, "supersede eviction failed");
                 return 1;
             }
         }

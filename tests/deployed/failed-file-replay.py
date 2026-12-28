@@ -42,14 +42,28 @@ def main():
             return output
 
         for name, path, rejected, corrected, diagnostic in sources:
-            path.write_text(rejected, encoding='utf-8', newline='\n')
+            # Force a real committed window before the malformed game. The fixture
+            # directory gives its event a new identity even on a repeated run.
+            prefix = ''
+            window = {}
+            if path.suffix == '.pgn':
+                prefix = corrected.replace('Corrected moves', fixture.scratch.name) + '\n'
+                window = dict(LAPLACE_RECORD_WINDOW_BYTES='1', LAPLACE_WORKING_SET_BYTES='1')
+            path.write_text(prefix + rejected, encoding='utf-8', newline='\n')
             for attempt in range(2):
-                output = ingest(name, 1)
+                output = ingest(name, 1, **window)
                 if diagnostic not in output:
                     raise SystemExit(f'failed-file-replay: {name} attempt {attempt}: no {diagnostic}\n{output}')
                 if fixture.trunks(name):
                     raise SystemExit(f'failed-file-replay: {name}: a rejected replay published its source')
-            path.write_text(corrected, encoding='utf-8', newline='\n')
+                if 'attestation publication:' in output:
+                    raise SystemExit(f'failed-file-replay: {name}: rejection ran publication\n{output}')
+                if prefix and attempt == 0:
+                    maintenance = [line for line in output.splitlines() if line.startswith('GIN maintenance:')]
+                    if len(maintenance) != 1:
+                        raise SystemExit(f'failed-file-replay: {name}: expected one final GIN drain\n{output}')
+                    print(maintenance[0])
+            path.write_text(prefix + corrected, encoding='utf-8', newline='\n')
             ingest(name, 0)
             trunks = fixture.trunks(name)
             if len(trunks) != 1:
