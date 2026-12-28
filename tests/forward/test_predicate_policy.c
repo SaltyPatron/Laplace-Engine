@@ -1,4 +1,5 @@
 #include "test_common.h"
+#include "program_evidence.h"
 
 void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
@@ -370,6 +371,22 @@ void test_predicate_policy(void){
         sequence.trajectory[1] = independent;
         assert(lp_ordered_evidence(&sequence, structural));
         assert(!lp_ordered_evidence(&sequence, other_claim));
+
+        /* Path cost is not a standing. A scoped terminal rating applies to
+         * exactly its own proof, except for corroborated ordered paths. */
+        state->terminal_confidence = lp_idmap_sized(sizeof(double));
+        *(double *)lp_idmap_get(state->terminal_confidence, &other_claim, NULL) = 0.375;
+        endpoint.evidence_conf = 0.125;
+        assert(lp_terminal_trust(state, &endpoint, other_claim) == 0.375);
+        endpoint.evidence_conf = 0.75;
+        assert(lp_terminal_trust(state, &endpoint, other_claim) == 0.375);
+        assert(lp_terminal_trust(state, &endpoint, (lp_id){{0}}) == 0.0);
+        sequence.evidence_conf = 0.25;
+        assert(lp_terminal_trust(state, &sequence, structural) == 0.25);
+        assert(lp_terminal_trust(state, &sequence, other_claim) == 0.375);
+        lp_idmap_free(state->terminal_confidence);
+        state->terminal_confidence = NULL;
+        assert(lp_terminal_trust(state, &endpoint, other_claim) == 0.0);
         lp_id path_only = lp_answer_attribution(&sequence, (lp_id){{0}});
         assert(lp_id_eq(&path_only, &(lp_id){{0}}));
         explicit_claim = lp_answer_attribution(&sequence, other_claim);

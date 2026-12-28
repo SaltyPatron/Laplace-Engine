@@ -59,6 +59,8 @@ void lp_program_apply_refuse_witness_scope(State *st){
 
     if (nref > 0) {
         st->refused += (uint64_t)nref;
+        lp_idmap_free(st->terminal_confidence);
+        st->terminal_confidence = NULL;
         free(st->owned_witness_scope);
         st->owned_witness_scope = kept;
         st->witness_scope = st->owned_witness_scope;

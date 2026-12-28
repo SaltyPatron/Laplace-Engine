@@ -189,6 +189,7 @@ typedef struct {
     lp_vec(ActivityProof *) activities;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
+    lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
     lp_idmap *predicate_ends; /* endpoints joined against non-saturated prompt predicates during EXPAND */
     lp_vec(PredicateHit) predicate_hits;
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */

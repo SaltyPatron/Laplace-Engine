@@ -298,7 +298,7 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
     }
 }
 
-static int field_covers_open_anchors(const State *st,const Field *fd){
+static int field_covers_open_anchors(State *st,const Field *fd){
     Bits req={0};
     double mean=lp_mean_composed_role(st);
     for (int i=0;i<st->nocc;i++){
@@ -314,9 +314,11 @@ static int field_covers_open_anchors(const State *st,const Field *fd){
             x->lexical_conf>0.0 && bit_count_and(&x->lexical_support,&req)>0)
             return 0;
     }
+    if (!lp_terminal_field(st,fd,&req)) return 0;
     for (int z=0;z<fd->n;z++){
         const Cell *x=fd->c+z;
-        if (!x->has_r || x->lateral_hop || !(x->evidence_conf>0.0)) continue;
+        if (!x->has_r || x->lateral_hop || !(x->evidence_conf>0.0) ||
+            !lp_terminal_admitted(st,x,x->evidence)) continue;
         if (!lp_program_is_realizable_answer_cell(st,hw,x)) continue;
         if (lp_program_is_lexical_tuple_id(st,hw,&x->id)) continue;
         Bits sup=x->direct_support;

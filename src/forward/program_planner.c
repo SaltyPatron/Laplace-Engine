@@ -85,7 +85,7 @@ static void slice_occ_bounds(const State *st, const Bits *slice, int *from_out, 
 
 static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int expanded_layers){
     PlannerDeficits d = {0};
-    const State *st = ps->st;
+    State *st = ps->st;
     const Field *fd = ps->fd;
     const lp_highway *hw = ps->hw;
     const Firmware *fw = st->fw;
@@ -141,12 +141,13 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
             uint64_t r0 = reader_trips(st->rd);
             reader_prefetch_direct(st->rd, need_pre.v, need_pre.n);
             uint64_t rt = reader_trips(st->rd) - r0;
-            ((State *)st)->trips += rt;
-            ((State *)st)->work.db_probes += rt;
+            st->trips += rt;
+            st->work.db_probes += rt;
         }
         lp_vec_free(&need_pre);
     }
 
+    if (!lp_terminal_field(st, fd, &anc)) return d;
     int multi_joint = (d.n_anchors >= 2 && !ps->prompt_was_coordinated);
 
     for (int z = 0; z < fd->n; z++) {
@@ -185,15 +186,14 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
             bit_intersect(st->pool, &rsup, &anc);
             if (bit_any(&rsup) && !lp_program_is_lexical_tuple_id(st, hw, &x->id)) {
                 double conf_floor = lp_clamp01(fw->confidence_floor);
-                double cell_trust = multi_joint ? x->evidence_conf : lp_confidence(&x->r, fw->k);
-                if (x->evidence_conf > cell_trust) cell_trust = x->evidence_conf;
+                double cell_trust = lp_terminal_trust(st, x, x->evidence);
                 double trust_scale = (conf_floor > 0.0 && cell_trust < conf_floor)
                     ? lp_clamp01(cell_trust / conf_floor) : 1.0;
                 double jm = anchor_mask_mass(st, &rsup, &anc) * trust_scale;
                 if (jm > best_joint_mass) best_joint_mass = jm;
                 if (cell_trust > best_any_trust) best_any_trust = cell_trust;
                 int eligible_cov = (!multi_joint || bit_count_and(&rsup, &anc) >= d.n_anchors) &&
-                                   (conf_floor <= 0.0 || cell_trust >= conf_floor);
+                                   lp_terminal_admitted(st, x, x->evidence);
                 if (eligible_cov) {
                     bit_union(st->pool, &cov_real, &rsup);
                     if (cell_trust > best_real_conf) best_real_conf = cell_trust;
@@ -569,6 +569,7 @@ static void run_middleware_loop(MiddlewareRun *run, int max_steps, int reentry){
             run->dirty_orient = 0;
         }
         PlannerDeficits d = measure_deficits(ps, ps->spec_done || ps->disc_done, ps->layer_round_next > 1);
+        if (envelope_hit(st)) break;
         int cur_flags = (ps->walk_done ? 1 : 0) | (ps->ctx_done ? 2 : 0) |
                         (ps->spec_done ? 4 : 0) | (ps->scan_done ? 8 : 0) |
                         (ps->relax_done ? 16 : 0) | (ps->disc_done ? 32 : 0);

@@ -70,6 +70,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program.c
     src/forward/program_plan.c
     src/forward/program_planner.c
+    src/forward/program_terminal.c
     src/forward/program_propose.c
     src/forward/program_select.c
     src/forward/program_realize.c

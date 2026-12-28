@@ -3,6 +3,13 @@
 #define LAPLACE_PROGRAM_EVIDENCE_H
 #include "program_internal.h"
 
+/* Terminal trust and path conductance have different units. Collect the
+ * former by proof identity before evaluating a set of candidates. */
+int lp_terminal_proposals(State *, const Field *, Prop *, int);
+double lp_terminal_trust(const State *, const Cell *, lp_id);
+int lp_terminal_admitted(const State *, const Cell *, lp_id);
+int lp_terminal_field(State *, const Field *, const Bits *);
+
 typedef struct {
     lp_id id, a, rel, b;
     double confidence, policy_weight;
