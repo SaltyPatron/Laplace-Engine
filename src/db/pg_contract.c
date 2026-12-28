@@ -440,7 +440,44 @@ static void count_data_result(ContractConn *st,PGresult *result){
         st->reads.rows+=(uint64_t)PQntuples(result);
     }
 }
+/* The lease remains exclusive until cancellation and the final ReadyForQuery.
+ * A later request must never inherit either a result or an outstanding cancel. */
+static PGresult *execute_prepared(PGconn *pg, const char *name, int n,
+                                  const char *const *vals, const int *lens, const int *fmts,
+                                  DbReadWait wait, int client, bool *aborted,
+                                  char *err, size_t errsz) {
+    if (!wait) return PQexecPrepared(pg,name,n,vals,lens,fmts,1);
+    if (!PQsendQueryPrepared(pg,name,n,vals,lens,fmts,1)) return NULL;
+    while (PQisBusy(pg)) {
+        int ready = wait(PQsocket(pg),client);
+        if (ready <= 0) {
+            *aborted = true;
+            PGcancelConn *cancel = PQcancelCreate(pg);
+            if (!cancel || !PQcancelBlocking(cancel))
+                copy_err(err,errsz,cancel ? PQcancelErrorMessage(cancel) : "cannot create cancel connection");
+            else
+                copy_err(err,errsz,ready ? "transport wait failed" : "client disconnected");
+            if (cancel) PQcancelFinish(cancel);
+            PGresult *pending;
+            while ((pending = PQgetResult(pg)) != NULL) PQclear(pending);
+            return NULL;
+        }
+        if (!PQconsumeInput(pg)) break;
+    }
+    PGresult *result = PQgetResult(pg), *next;
+    while ((next = PQgetResult(pg)) != NULL) {
+        PQclear(result);
+        result = next;
+    }
+    return result;
+}
+
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) {
+    return db_call_wait_try(pg,id,a,err,errsz,NULL,-1);
+}
+
+PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz,
+                           DbReadWait wait, int client) {
     if (!pg || PQstatus(pg) != CONNECTION_OK) {
         copy_err(err, errsz, pg ? PQerrorMessage(pg) : "no database connection");
         return NULL;
@@ -518,8 +555,10 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
     if (timed)
         fprintf(stderr,"[TIME] begin backend=%d contract=%s\n",PQbackendPID(pg),SQL_META[id].name);
     double started = timed ? now() : 0.0;
-    PGresult *r = PQexecPrepared(pg, stmt_name, n, vals, lens, fmts, 1);
+    bool aborted = false;
+    PGresult *r = execute_prepared(pg,stmt_name,n,vals,lens,fmts,wait,client,&aborted,err,errsz);
     db_traffic_count_command();
+    if (aborted) return NULL;
     ExecStatusType est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
     if (est != PGRES_TUPLES_OK && est != PGRES_COMMAND_OK) {
         const char *sqlstate = r ? PQresultErrorField(r, PG_DIAG_SQLSTATE) : NULL;
@@ -533,15 +572,16 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) 
                                    PQbackendPID(pg),SQL_META[id].name);
                 return NULL;
             }
-            r = PQexecPrepared(pg, stmt_name, n, vals, lens, fmts, 1);
+            r = execute_prepared(pg,stmt_name,n,vals,lens,fmts,wait,client,&aborted,err,errsz);
             db_traffic_count_command();
+            if (aborted) return NULL;
             est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
         }
     }
     if (est != PGRES_TUPLES_OK && est != PGRES_COMMAND_OK) {
         if (timed) fprintf(stderr,"[TIME] failed backend=%d contract=%s phase=execute attempts=%d elapsed=%.3fms\n",
                            PQbackendPID(pg),SQL_META[id].name,attempts,(now()-started)*1000.0);
-        copy_err(err, errsz, PQerrorMessage(pg));
+        copy_err(err, errsz, r ? PQresultErrorMessage(r) : PQerrorMessage(pg));
         PQclear(r);
         return NULL;
     }

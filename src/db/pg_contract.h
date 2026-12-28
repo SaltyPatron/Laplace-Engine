@@ -46,6 +46,11 @@ PGresult *db_call(PGconn *pg, LpSqlId id, Args *a);
 typedef struct { uint64_t probes, rows; } DbReadCounts;
 const DbReadCounts *db_read_counts(PGconn *pg);
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz);
+/* A transport can wait for both the backend and its caller. Return positive
+ * for database input, zero for client closure, negative on a wait error. */
+typedef int (*DbReadWait)(int database_socket, int client_socket);
+PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz,
+                           DbReadWait wait, int client);
 /* Use a single row from LP_SQL_READ_OPERATIONS on this read snapshot. */
 PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const char *json, int64_t max_rows);
 int db_exec_contract(PGconn *pg, LpSqlId id, Args *a);
