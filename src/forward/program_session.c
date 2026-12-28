@@ -465,6 +465,13 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *se
         if (a) {
             fprintf(R,",\"inference\":{\"kind\":\"class_activity\",\"subject\":%d,\"predicate\":%d,\"object\":%d",
                     a->subject,a->predicate,a->object);
+            if (a->classifier>=0) {
+                fprintf(R,",\"classifier\":%d,\"marker\":%d",a->classifier,a->marker);
+                receipt_id(R,"classifier_entry",&a->classifier_entry);
+                receipt_id(R,"classifier_sense",&a->classifier_sense);
+                receipt_id(R,"classifier_concept",&a->classifier_concept);
+                receipt_id(R,"marker_role",&a->marker_role);
+            }
             receipt_id(R, "definition", &a->definition);
             receipt_id(R, "description", &a->description);
             receipt_id(R, "activity", &a->activity);

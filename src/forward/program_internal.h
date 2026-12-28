@@ -39,6 +39,8 @@ extern int lp_program_cli_times;
 enum { R_CLAIM, R_FOLLOWS, R_DISCOURSE, R_SCAN, R_CONTAIN, R_LAYER, R_KINDS };
 typedef struct {
     int subject, predicate, object;
+    int classifier, marker;
+    lp_id classifier_entry, classifier_sense, classifier_concept, marker_role;
     lp_id definition, description, activity, phrase;
     lp_id subject_form, object_form, predicate_form, example_form;
     lp_id subject_entry, subject_sense, subtype;

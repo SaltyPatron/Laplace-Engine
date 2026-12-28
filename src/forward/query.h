@@ -82,6 +82,10 @@ typedef struct {
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
     char gloss_reading[FW_CHAIN * 2][96]; int ngloss_reading;
     lp_id gloss_reading_id[FW_CHAIN * 2];
+    char subclass_reading[FW_CHAIN * 2][96]; int nsubclass_reading;
+    lp_id subclass_reading_id[FW_CHAIN * 2];
+    char subclass_link[FW_CHAIN][96]; int nsubclass_link;
+    lp_id subclass_link_id[FW_CHAIN];
     char translate_reading[FW_CHAIN * 2][96]; int ntranslate_reading;
     lp_id translate_reading_id[FW_CHAIN * 2];
     char provenance_reading[FW_CHAIN * 2][96]; int nprovenance_reading;

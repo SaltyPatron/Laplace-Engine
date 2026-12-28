@@ -256,7 +256,7 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
         case LP_OP_COVER:
             v->unreachable=lp_unreachable_by_joint(st,fd);
             v->need_field=!v->projection.active && !bit_any(&v->unreachable);
-            if (pending && v->need_field && joined && replied && !req->nwatch){
+            if (pending && v->need_field && joined && replied){
                 lp_joint_plan(st,fd,v->keys,v->hub,rows,n,&v->plan);
                 if (v->plan.impossible) v->need_field=0;
             }
