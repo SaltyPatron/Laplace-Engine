@@ -63,6 +63,29 @@ void test_predicate_policy(void){
     assert(lp_is_anchor_occ(state,0,0.9));
     state->role[0]=0.0625;
     assert(!lp_is_anchor_occ(state,0,0.01));
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,3);
+        s->fw=fw;
+        s->nocc=3;
+        const lp_bank *b=lp_highway_bank(hw,"upos");
+        s->role_read[1]=lp_highway_at(hw,b->list,LP_UPOS_SLOT_VERB)->id;
+        for (int i=0;i<3;i++){
+            s->composed[i]=1;
+            s->role[i]=i==1 ? 0.0625 : 0.25;
+            bit_set(s->pool,&s->open,i);
+        }
+        lp_program_predicate_obligations(s,hw);
+        assert(!lp_is_anchor_occ(s,1,0.0));
+        lp_id pair[2]={s->occ[1],s->role_read[1]};
+        lp_id_compose(pair,2,&s->role_claim[1]);
+        lp_program_predicate_obligations(s,hw);
+        assert(lp_is_anchor_occ(s,1,0.0) && s->role[1]==0.0625);
+        s->sentence[2]=1;
+        lp_program_predicate_obligations(s,hw);
+        assert(!lp_is_anchor_occ(s,1,0.0));
+        state_free(s);
+    }
     fw->salience_floor=original_floor;
     /* A role with no tag keeps the firmware's neutral prior. Neither
      * the posting count already in salience nor mere containment is a

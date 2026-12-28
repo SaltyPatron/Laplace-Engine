@@ -290,6 +290,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     resolve_roles(st);
     resolve_polarity(st);
+    lp_program_predicate_obligations(st, lp_highway_map(NULL));
     lp_program_index_occurrences(st);
     lp_vec_reserve(&st->traj, (size_t)st->nocc+1);
     memcpy(st->traj.v, st->occ, sizeof(lp_id) * (size_t)st->nocc);

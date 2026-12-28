@@ -179,6 +179,7 @@ static void project_evidence(const State *st, const Field *fd, Cell *value, cons
      * to the question, only a witnessed name can be projected. */
     if (origin->activity_origin && lp_id_eq(&target_sense, &(lp_id){{0}})) return;
     value->activity_evidence = origin->activity_origin;
+    value->taxon_evidence = origin->taxon_origin;
     value->binding_claim = (lp_id){{0}};
     value->lexical_source = origin->origin_claim;
     value->lexical_from = origin->origin_sense;
@@ -221,6 +222,7 @@ static void project_translate_evidence(const State *st, Cell *value, const Cell 
     if (covered == prior && (value->evidence_predicate || conf < value->evidence_conf ||
         (conf == value->evidence_conf && memcmp(claim.b, value->evidence.b, sizeof(lp_id)) >= 0))) return;
     value->activity_evidence = NULL;
+    value->taxon_evidence = origin->taxon_origin;
     value->binding_claim = (lp_id){{0}};
     value->lexical_source = origin->origin_claim;
     value->lexical_from = origin->origin_sense;
@@ -437,6 +439,7 @@ static int layer_highway_crosswalk(State *st, Field *fd, const lp_highway *hw, i
         /* Snapshot source fields before cell() can reallocate fd->c. */
         lp_id src_id = x->id, src_cid = x->claim_id, src_oc = x->origin_claim, src_os = x->origin_sense;
         lp_id src_sc = x->spec_claim, src_gc = x->gen_claim;
+        size_t src_spec = x->spec_trace, src_gen = x->gen_trace, src_taxon = x->taxon_origin;
         double src_fo = x->force, src_cc = x->chain_conf, src_lc = x->lexical_conf;
         double src_spc = x->spec_conf, src_gnc = x->gen_conf;
         Bits src_sup = x->support, src_dsup = x->direct_support, src_nsup = x->neg_support;
@@ -492,14 +495,19 @@ static int layer_highway_crosswalk(State *st, Field *fd, const lp_highway *hw, i
                         cx->lexical_conf = dec_lc;
                         cx->origin_claim = src_oc;
                         cx->origin_sense = src_os;
+                        cx->taxon_origin = src_taxon;
                     }
                 }
                 if (equiv_syn && src_spc > 0.0 && bit_count_and(&src_ssup, &LAYER_ANCHORS) > 0) {
+                    if (bit_count_and(&src_ssup, &cx->spec_support) < bit_count_and(&src_ssup, &src_ssup))
+                        cx->spec_trace = taxon_append(st,cx->spec_trace,src_spec,(lp_id){{0}},(lp_id){{0}},0);
                     bit_union(st->pool, &cx->spec_support, &src_ssup);
                     cx->spec_conf = lp_cond_parallel(cx->spec_conf, lp_cond_series(src_spc, hop_keep));
                     if (lp_id_eq(&cx->spec_claim, &(lp_id){{0}})) cx->spec_claim = src_sc;
                 }
                 if (equiv_syn && src_gnc > 0.0 && bit_count_and(&src_gsup, &LAYER_ANCHORS) > 0) {
+                    if (bit_count_and(&src_gsup, &cx->gen_support) < bit_count_and(&src_gsup, &src_gsup))
+                        cx->gen_trace = taxon_append(st,cx->gen_trace,src_gen,(lp_id){{0}},(lp_id){{0}},0);
                     bit_union(st->pool, &cx->gen_support, &src_gsup);
                     cx->gen_conf = lp_cond_parallel(cx->gen_conf, lp_cond_series(src_gnc, hop_keep));
                     if (lp_id_eq(&cx->gen_claim, &(lp_id){{0}})) cx->gen_claim = src_gc;
@@ -1089,6 +1097,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     lp_id *ccid_snap = malloc(sizeof(lp_id) * (size_t)m);
     uint8_t *chas_r = malloc((size_t)m);
     Bits *spec_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
+    typedef struct {size_t spec, gen;} TaxonSource;
+    TaxonSource *taxon = lp_zalloc((size_t)(m ? m : 1) * sizeof *taxon);
     double *spec_c = calloc((size_t)(m ? m : 1), sizeof(double));
     Bits *gen_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
     double *gen_c = calloc((size_t)(m ? m : 1), sizeof(double));
@@ -1145,6 +1155,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         cseg[i] = (c[i]->segment && !c[i]->has_r && !c[i]->routes[R_CLAIM] && !c[i]->routes[R_LAYER] && !c[i]->routes[R_SCAN]) ? 1 : 0;
         cr[i] = c[i]->r; ccid_snap[i] = c[i]->claim_id; chas_r[i] = c[i]->has_r ? 1 : 0;
         spec_sup[i] = c[i]->spec_support; spec_c[i] = c[i]->spec_conf;
+        taxon[i] = (TaxonSource){c[i]->spec_trace,c[i]->gen_trace};
         gen_sup[i] = c[i]->gen_support; gen_c[i] = c[i]->gen_conf;
         spec_only[i] = c[i]->lateral_hop ? 1 : 0;
         clabel_orig[i] = c[i]->label_origin;
@@ -1377,6 +1388,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         int spec_converged = 0;
         if (is_spec_edge || is_gen_edge) {
             Bits meet_sup = {0};
+            int mixed = 0;
             double meet_conf = 0.0;
             int prev_lex_cov = bit_count_and(&x->lexical_support, &LAYER_ANCHORS);
             if (is_spec_edge) {
@@ -1391,6 +1403,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         x->spec_conf = (prev_sp > 0 && x->spec_conf > 0.0)
                             ? lp_cond_series(x->spec_conf, edge_sc) : edge_sc;
                         x->spec_claim = h[r].entity;
+                        x->spec_trace = taxon_append(st,x->spec_trace,taxon[s].spec,
+                            h[r].entity,(lp_id){{0}},other==2 ? 1 : -1);
                         if (!is_new && x->layer < round) { x->layer = round; fresh_n++; }
                     } else {
                         x->spec_conf = lp_cond_parallel(x->spec_conf, edge_sc);
@@ -1413,6 +1427,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         x->gen_conf = (prev_gp > 0 && x->gen_conf > 0.0)
                             ? lp_cond_series(x->gen_conf, edge_gc) : edge_gc;
                         x->gen_claim = h[r].entity;
+                        x->gen_trace = taxon_append(st,x->gen_trace,taxon[s].gen,
+                            h[r].entity,(lp_id){{0}},other==2 ? 1 : -1);
                         if (!is_new && x->layer < round) { x->layer = round; fresh_n++; }
                     } else {
                         x->gen_conf = lp_cond_parallel(x->gen_conf, edge_gc);
@@ -1435,6 +1451,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         (c_all == bit_count_and(&meet_sup, &LAYER_ANCHORS) && mconf > meet_conf)) {
                         meet_sup = comb;
                         meet_conf = mconf;
+                        mixed = 1;
                     }
                 }
             }
@@ -1444,8 +1461,26 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 if (meet_n > prev_lex_cov || (meet_n == prev_lex_cov && meet_conf > x->lexical_conf)) {
                     x->lexical_support = meet_sup;
                     x->lexical_conf = meet_conf;
-                    x->origin_claim = h[r].entity;
-                    x->origin_sense = (lp_id){{0}};
+                    /* An edge can corroborate a reading without adding an
+                     * operand. Attribute coverage to the contributing path,
+                     * never to the last edge visited by the set reader. */
+                    x->activity_origin = NULL;
+                    x->taxon_origin = mixed ? taxon_append(st,x->spec_trace,x->gen_trace,
+                        (lp_id){{0}},(lp_id){{0}},0) : x->spec_trace;
+                    size_t source = x->taxon_origin;
+                    while (source && lp_id_eq(&st->taxon.v[source-1].claim,&(lp_id){{0}}))
+                        source = st->taxon.v[source-1].source;
+                    if (source) {
+                        const TaxonProof *node = &st->taxon.v[source-1];
+                        x->origin_claim = node->claim;
+                        if (source == x->taxon_origin && !node->prior && !node->source) {
+                            x->origin_sense = node->sense;
+                            x->taxon_origin = 0;
+                        } else x->origin_sense = (lp_id){{0}};
+                    } else {
+                        st->path_error = 1;
+                        break;
+                    }
                 }
                 x->lateral_hop = 0;
                 x->onward = ROUTE_OPEN;
@@ -1976,6 +2011,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     xc->lexical_conf = jconf;
                     xc->origin_claim = gj->claim;
                     xc->origin_sense = (lp_id){{0}};
+                    xc->taxon_origin = 0;
+                    xc->activity_origin = NULL;
                 }
             }
             if (retain_tuple_support(st, xc, gj->claim, 0, jconf, comb)) {
@@ -2583,6 +2620,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     free(cev_sup); free(cev_conf); free(cev_claim); free(chas_ev);
     free(gen_sup); free(gen_c);
     free(spec_sup); free(spec_c); free(spec_only);
+    lp_free(taxon);
     free(keys); free(vias); free(crels); free(sup); free(nsup); free(dsup); free(fo); free(cconf); free(lat); free(cbridge); free(cseg); free(cr); free(ccid_snap); free(chas_r);
     return fresh_n;
 }

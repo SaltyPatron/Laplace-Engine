@@ -196,7 +196,7 @@ int lp_stage_realize(StepState *ss){
     lp_id attribution = sel.kind == P_CHAIN ? lp_answer_attribution(scx, sel.chain_claim) : (lp_id){{0}};
     if (req->receipt_out) {
         const lp_id *claim = lp_id_eq(&attribution, &(lp_id){{0}}) ? NULL : &attribution;
-        receipt_step(req->receipt_out, ss->step + 1, skind, &sel, claim, &attribution, scx, ss->out_buf + at);
+        receipt_step(req->receipt_out, st, ss->step + 1, skind, &sel, claim, &attribution, scx, ss->out_buf + at);
     }
     if (req->on_step)
         lp_push(&ss->pending, ((PendingStep){at, ss->outn, skind, sel.cont, sel.grounds / 1000.0, sel.conf}));

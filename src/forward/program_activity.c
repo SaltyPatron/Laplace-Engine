@@ -91,6 +91,32 @@ static double bind_classifier(const State *st,const Field *fd,ActivityProof *p,l
     }
     return confidence>0 ? lp_cond_series(confidence,st->role_confidence[p->marker]) : 0;
 }
+/* Salience orders work. An attested predicate between operands in the
+ * same sentence remains owed even if its posting frequency is high.
+ * No mask union or unconfirmed role is sufficient to require a verb. */
+void lp_program_predicate_obligations(State *st,const lp_highway *hw){
+    st->predicate_obligations=(Bits){0};
+    if (!st->fw->nactivity || !hw) return;
+    Evidence e={.st=st,.hw=hw,.upos=lp_highway_bank(hw,"upos")};
+    if (!e.upos || !e.upos->list) return;
+    int left=-1;
+    Bits between={0};
+    for (int i=0;i<st->nocc;i++) {
+        if (!st->composed[i] || !bit_test(&st->open,i)) continue;
+        if (left>=0 && st->sentence[left]!=st->sentence[i]) {
+            left=-1;
+            between=(Bits){0};
+        }
+        if (!missing(st->role_claim[i]) && tag(&e,i,LP_UPOS_SLOT_VERB)) {
+            if (left>=0) bit_set(st->pool,&between,i);
+        } else if (lp_is_anchor_occ(st,i,0.0)) {
+            bit_union(st->pool,&st->predicate_obligations,&between);
+            between=(Bits){0};
+            left=i;
+        }
+    }
+}
+
 int lp_program_activity_possible(State *st,const lp_highway *hw,Bits anchors){
     if (!st->fw->nactivity || !hw) return 0;
     Evidence e={.st=st,.hw=hw,.upos=lp_highway_bank(hw,"upos")};
@@ -263,6 +289,7 @@ static void offer(State *st, Cell *x, const Description *d, const ActivityProof 
     saved->description=d->description;
     lp_push(&st->activities,saved);
     x->activity_origin=saved;
+    x->taxon_origin=0;
     x->origin_claim=d->definition;
     x->origin_sense=d->description;
     x->lexical_conf=c;

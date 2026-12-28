@@ -48,6 +48,13 @@ typedef struct {
     lp_id membership, example_membership;
 } ActivityProof;
 
+/* One-based immutable indices into the turn's taxonomy proof DAG. */
+typedef struct {
+    size_t prior, source;
+    lp_id claim, sense;
+    int direction;
+} TaxonProof;
+
 typedef struct {
     lp_id id;
     double force, cost, chain_conf;
@@ -64,6 +71,7 @@ typedef struct {
     /* Concept origins and selected terminal proofs are independent. */
     lp_id origin_claim, origin_sense;
     const ActivityProof *activity_origin, *activity_evidence;
+    size_t spec_trace, gen_trace, taxon_origin, taxon_evidence;
     lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
     lp_id reading_claim, reading_concept;
     Bits lexical_support, lexical_occs;
@@ -187,6 +195,7 @@ typedef struct {
     DbReadCounts read_start;
     Lexicalization lexical;
     lp_vec(ActivityProof *) activities;
+    lp_vec(TaxonProof) taxon;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
     lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
@@ -207,6 +216,7 @@ typedef struct {
     Ids traj; int ntraj, path_error;
     uint64_t scan_depth_stops;
     Bits open;
+    Bits predicate_obligations;
     uint64_t trips;
     uint64_t admitted;
     uint64_t refused;
@@ -255,6 +265,11 @@ typedef struct {
     size_t span_cap; int nspans;
     FILE *trace_out;
 } State;
+
+static inline size_t taxon_append(State *st, size_t prior, size_t source, lp_id claim, lp_id sense, int direction){
+    lp_push(&st->taxon, ((TaxonProof){prior,source,claim,sense,direction}));
+    return st->taxon.n;
+}
 
 static inline void lp_morph_scope(const State *st, const lp_id **w, int *nw, int *scoped){
     if (st->witness_scoped) {
@@ -410,6 +425,7 @@ static inline int retain_tuple_support(const State *st, Cell *x, lp_id claim, in
          memcmp(claim.b, x->evidence.b, sizeof claim.b) >= 0))) return 0;
     x->binding_claim = (lp_id){{0}};
     x->activity_evidence = NULL;
+    x->taxon_evidence = 0;
     x->lexical_source = x->lexical_to = (lp_id){{0}};
     x->evidence = claim;
     x->evidence_support = covered;
@@ -835,7 +851,7 @@ static inline double lp_mean_composed_role(const State *st){
 static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     (void)mean_role;
     if (!st || i < 0 || i >= st->nocc || !st->composed[i] || !(st->role[i] > 0.0)) return 0;
-    return !st->fw || st->role[i] >= st->fw->salience_floor;
+    return bit_test(&st->predicate_obligations, i) || !st->fw || st->role[i] >= st->fw->salience_floor;
 }
 static inline int visits(const State *st, const lp_id *id, int o){
     if (!st->walk_visits || (unsigned)o >= (unsigned)st->nocc) return 0;
@@ -1062,7 +1078,7 @@ struct Retrieval;
 void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st, const struct Retrieval *batch);
 void lp_program_receipt_obligations(FILE *, int, const State *, const Bits *, const Bits *,
                                     const Bits *, const Cell *, const Prop *, int, int, double, double);
-void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *sel, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text);
+void lp_program_receipt_step(FILE *R, const State *st, int step, const char *kind, const Prop *sel, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text);
 void lp_program_receipt_realize(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *decision_id, const char *text, const char *disposition);
 void lp_program_receipt_witnessed(FILE *R, const lp_id *turn, const lp_id *response, int ordinal, unsigned long long entities);
 void lp_program_receipt_unwitnessed(FILE *R, const lp_id *turn, int held, const char *reason);
@@ -1072,6 +1088,7 @@ typedef struct { lp_id concept, definition, description; double confidence; } De
 double lp_program_alignment(State *, const lp_id *, const Bits *, Bits *);
 void lp_program_activities(State *, Field *, const lp_highway *, Bits, const Description *, size_t);
 int lp_program_activity_possible(State *,const lp_highway *,Bits);
+void lp_program_predicate_obligations(State *,const lp_highway *);
 int lp_program_lexical_coverage(const State *,const Field *,Bits);
 /* program_layer.c */
 void lp_layer_sort_cells(const State *st, const Field *fd, const Cell **sorted);
