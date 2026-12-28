@@ -176,6 +176,12 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->gloss_predicate[i], &fw->id.gloss_rel[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngloss_reading; i++)
         rc = firmware_name_chk(c, fw, fw->gloss_reading[i], &fw->gloss_reading_id[i], err, err_cap);
+    if (!rc && (!!fw->nsubclass_reading != !!fw->nsubclass_link))
+        rc = fw_fail(err,err_cap,2,"%s: subclass_reading and subclass_link must be declared together\n",fw->path);
+    for (int i = 0; !rc && i < fw->nsubclass_reading; i++)
+        rc = firmware_name_chk(c, fw, fw->subclass_reading[i], &fw->subclass_reading_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nsubclass_link; i++)
+        rc = firmware_name_chk(c, fw, fw->subclass_link[i], &fw->subclass_link_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntranslate_reading; i++)
         rc = firmware_name_chk(c, fw, fw->translate_reading[i], &fw->translate_reading_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nprovenance_reading; i++)
@@ -370,6 +376,8 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("scope_stop", fw.scope_stop, fw.nscope_stop);
     json_str_list("gloss_predicate", fw.gloss_predicate, fw.ngloss_predicate);
     json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
+    json_str_list("subclass_reading", fw.subclass_reading, fw.nsubclass_reading);
+    json_str_list("subclass_link", fw.subclass_link, fw.nsubclass_link);
     json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);
     json_str_list("provenance_reading", fw.provenance_reading, fw.nprovenance_reading);
     json_str_list("label_reading", fw.label_reading, fw.nlabel_reading);

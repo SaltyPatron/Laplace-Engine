@@ -20,7 +20,6 @@ typedef lp_vec(uint32_t) IndexPartitions;
 typedef struct {
     PGconn **copy, *series; int ncopy, from_ingest, witness_changed, series_changed, window_index, direct_pending, has_single_witness, has_pending_gin_probe;
     lp_id single_witness;
-    uint64_t gin_pending_limit_pages;
     uint64_t pending_bucket_rows[16], restored_pending;
     char (*entity)[96], (*path)[96];
     char delta[96], pending[96], pending_part[16][96], witnesses[96], affected[96];
@@ -69,7 +68,7 @@ uint8_t *recorded_tier(Loader *pool, const lp_id *ids, uint64_t n, int16_t tier)
 uint8_t *recorded_files(Loader *pool, const lp_id *ids, size_t count);
 void flush_series(Loader *pool,Fold *f);
 uint64_t lp_db_publish_pending(int publish, LoadStats *load);
-void lp_db_drain_hot_gin(LoadStats *load);
+void lp_db_drain_wave(LoadStats *load);
 void series_delta_apply(void);                 /* fold writer.delta into writer.pending (laplace_accumulate_series) */
 
 #endif

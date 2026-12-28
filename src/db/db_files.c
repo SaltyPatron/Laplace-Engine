@@ -116,7 +116,7 @@ void file_loaders_end(FileLoaders *team,LoadStats *total){
     unsigned peak=ph[FILE_MERGE].peak;
     if(peak>total->publish_lanes)total->publish_lanes=peak;
     if(peak>total->file_merge_peak)total->file_merge_peak=peak;
-    if(peak)lp_db_drain_hot_gin(total);
+    if(peak)lp_db_drain_wave(total);
     cnd_destroy(&team->available);
     mtx_destroy(&team->mutex);
     free(team->free);free(team);

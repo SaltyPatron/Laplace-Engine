@@ -50,17 +50,9 @@ void start_loader(const char *conninfo, int requested){
     /* Intermediate stage-merge and attestation-range commits flush asynchronously;
      * writer.series keeps synchronous_commit = on so the final source publication
      * commit flushes all prior WAL to disk atomically at source completion.
-     * Raise session gin_pending_list_limit on bulk writer lanes proportionally to
-     * maintenance_work_mem (32..256 MiB) to eliminate mid-wave single-worker
-     * ginInsertCleanup stalls across 12+ parallel lanes; source-end maintenance
-     * drains every touched GIN index in parallel to 0 pending pages. */
+     * Every lane inherits the server's GIN policy. Completed waves drain
+     * pending postings independently of work_mem and maintenance_work_mem. */
     db_exec_contract(control, LP_SQL_SET_SYNC_COMMIT_OFF, NULL);
-    PGresult *gl = db_call(control, LP_SQL_SET_INGEST_GIN_LIMIT, NULL);
-    if (PQntuples(gl) == 1 && PQnfields(gl) >= 3 && !PQgetisnull(gl, 0, 1) && !PQgetisnull(gl, 0, 2)) {
-        int64_t kb = col_i64(gl, 0, 1), bsz = col_i64(gl, 0, 2);
-        if (kb > 0 && bsz > 0) writer.gin_pending_limit_pages = ((uint64_t)kb * 1024u) / (uint64_t)bsz;
-    }
-    PQclear(gl);
     writer.conninfo = conninfo;
     db_exec_contract(control, LP_SQL_ENSURE_STAGE, NULL);
     db_exec_contract(control, LP_SQL_STAGE_RETIRE, NULL);
@@ -116,7 +108,6 @@ PGconn *lp_db_lane(Loader *pool,int lane){
     PGconn *pg=db_try_err(pool->conninfo,err,sizeof err);
     if(!pg){fprintf(stderr,"ingest pool: PostgreSQL refused a writer connection: %s\n",err);exit(1);}
     db_exec_contract(pg,LP_SQL_SET_SYNC_COMMIT_OFF,NULL);
-    PQclear(db_call(pg,LP_SQL_SET_INGEST_GIN_LIMIT,NULL));
     pool->copy[lane]=pg;
     return pg;
 }

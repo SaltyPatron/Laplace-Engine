@@ -6,7 +6,11 @@
 enum { FORM, SUPER, MEMBER, ACTION };
 typedef struct { const Strand *entry, *form; lp_id concept, language; } Sense;
 typedef lp_vec(Sense) Senses;
-typedef struct { const Strand *edge, *form; lp_id verb, object; } Activity;
+typedef struct {
+    const Strand *edge, *form;
+    lp_id verb, object, predicate_form, example_form, membership, example_membership;
+    double alignment;
+} Activity;
 typedef lp_vec(Activity) Activities;
 typedef struct { const Sense *object; const Strand *parent; lp_id sense, entry, word; double confidence; } Category;
 typedef lp_vec(Category) Categories;
@@ -22,11 +26,13 @@ static int negative(const State *st, lp_id word){
     for (int i=0; i<st->fw->nnegate; i++) if (eq(st->fw->id.negate[i],word)) return 1;
     return 0;
 }
-/* A single active predicate between its two operands. Do not silently
- * drop another clause, a negation, an auxiliary or a second predicate. */
+/* A nominal projection constrains the answer's subtype edge independently
+ * of the arguments of the verb. Planning checks structural possibility.
+ * Admission additionally requires the occurrence's lexical witness. */
 static int operands(const Evidence *e, Bits anchors, ActivityProof *p){
     State *st=e->st;
     p->subject=p->predicate=p->object=-1;
+    p->classifier=p->marker=-1;
     for (int i=0; i<st->nocc; i++){
         if (!st->composed[i]) continue;
         if (st->polarity[i]<0 || negative(st,st->occ[i]) || st->sentence[i]!=st->sentence[0]) return 0;
@@ -34,15 +40,56 @@ static int operands(const Evidence *e, Bits anchors, ActivityProof *p){
             if (p->predicate>=0 || missing(st->role_claim[i])) return 0;
             p->predicate=i;
         } else if (bit_test(&anchors, i)) {
-            if (p->subject<0) p->subject=i;
-            else if (p->object<0) p->object=i;
-            else return 0;
+            if (p->predicate<0) {
+                if (p->classifier>=0) return 0;
+                p->classifier=p->subject;
+                p->subject=i;
+            } else {
+                if (p->object>=0) return 0;
+                p->object=i;
+            }
         }
     }
     if (p->subject<0 || p->predicate<=p->subject || p->object<=p->predicate) return 0;
     for (int i=p->subject+1;i<p->object;i++)
         if (st->composed[i] && i!=p->predicate) return 0;
+    if (p->classifier>=0) {
+        if (!st->fw->nsubclass_reading) return 0;
+        for (int i=p->classifier+1;i<p->subject;i++) {
+            if (!st->composed[i]) continue;
+            if (p->marker>=0 || missing(st->role_claim[i]) || !tag(e,i,LP_UPOS_SLOT_ADP)) return 0;
+            for (int j=0;j<st->fw->nsubclass_link;j++)
+                if (eq(st->occ[i],st->fw->subclass_link_id[j])) p->marker=i;
+            if (p->marker<0) return 0;
+            p->marker_role=st->role_claim[i];
+        }
+        if (p->marker<0) return 0;
+    }
     return 1;
+}
+/* Require exactly the lexical edge in the subject's language. A lateral
+ * reach into the same concept cannot cover another word in the prompt. */
+static double bind_classifier(const State *st,const Field *fd,ActivityProof *p,lp_id language){
+    if (p->classifier<0) return 1.0;
+    const int i=p->classifier;
+    double confidence=0;
+    for (int j=0;j<st->fw->nsubclass_reading;j++){
+        lp_id concept=st->fw->subclass_reading_id[j];
+        const Cell *op=cell_find(fd,&concept);
+        if (!op || !op->inlang || op->activity_origin || !(op->lexical_conf>confidence) ||
+            !bit_test(&op->lexical_support,i)) continue;
+        lp_id parts[3]={st->occ[i]};
+        parts[st->lexical.lang]=language;
+        parts[st->lexical.concept]=concept;
+        lp_id sense; lp_id_compose(parts,3,&sense);
+        if (!eq(sense,op->origin_sense) ||
+            !eq(op->origin_claim,triple_id(st->occ[i],st->lexical.sense,sense))) continue;
+        p->classifier_entry=op->origin_claim;
+        p->classifier_sense=sense;
+        p->classifier_concept=concept;
+        confidence=op->lexical_conf;
+    }
+    return confidence>0 ? lp_cond_series(confidence,st->role_confidence[p->marker]) : 0;
 }
 int lp_program_activity_possible(State *st,const lp_highway *hw,Bits anchors){
     if (!st->fw->nactivity || !hw) return 0;
@@ -270,14 +317,23 @@ void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anch
     collect(&e,verbs,&schema[MEMBER],&e.mappings);
     if (e.saturated || e.exhausted || !e.mappings.n) goto done;
     size_t used=0;
-    for (size_t i=0;i<events.n;i++) if (align(&e,&events.v[i],&p)>0) events.v[used++]=events.v[i];
+    for (size_t i=0;i<events.n;i++) {
+        Activity *a=&events.v[i];
+        a->alignment=align(&e,a,&p);
+        if (!(a->alignment>0)) continue;
+        a->predicate_form=p.predicate_form; a->example_form=p.example_form;
+        a->membership=p.membership; a->example_membership=p.example_membership;
+        events.v[used++]=*a;
+    }
     events.n=used;
     if (!used) goto done;
     categories(&e,&events,&objects,&cats);
     if (e.saturated || e.exhausted) goto done;
     for (size_t i=0;i<events.n;i++){
         const Activity *a=&events.v[i];
-        double vc=align(&e,a,&p)*strength(a->edge)*st->role_confidence[p.predicate];
+        p.predicate_form=a->predicate_form; p.example_form=a->example_form;
+        p.membership=a->membership; p.example_membership=a->example_membership;
+        double vc=a->alignment*strength(a->edge)*st->role_confidence[p.predicate];
         p.activity=a->edge->id; p.phrase=a->edge->b;
         for (size_t k=0;k<cats.n;k++){
             const Category *c=&cats.v[k];
@@ -290,6 +346,8 @@ void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anch
             for (size_t j=0;j<subjects.n;j++){
                 const Sense *s=&subjects.v[j];
                 if (!eq(s->entry->a,a->edge->a) || !eq(s->language,o->language)) continue;
+                double classifier=bind_classifier(st,fd,&p,s->language);
+                if (!(classifier>0)) continue;
                 p.subject_entry=s->entry->id; p.subject_sense=s->entry->b;
                 p.subject_form=s->form?s->form->id:(lp_id){{0}};
                 for (size_t z=0;z<ndesc;z++){
@@ -298,7 +356,7 @@ void lp_program_activities(State *st, Field *fd, const lp_highway *hw, Bits anch
                     if (!sub || !describes(st,parts,d->description,s->entry->a,st->occ[p.object])) continue;
                     p.subtype=sub->id;
                     Cell *x=cell_find(fd,&d->concept);
-                    if (x) offer(st,x,d,&p,oc*strength(s->form)*strength(s->entry)*strength(sub),anchors);
+                    if (x) offer(st,x,d,&p,oc*strength(s->form)*strength(s->entry)*strength(sub)*classifier,anchors);
                 }
             }
         }
