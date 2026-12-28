@@ -23,6 +23,7 @@ typedef struct {
     int         max_rounds;
     int         write_file;
     int         read_only;
+    double      min_trust;
     int         verify_timeout_s; /* 0 waits for the verifier, timeout never produces testimony */
 } LpOodaRequest;
 

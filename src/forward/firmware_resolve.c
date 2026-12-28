@@ -324,6 +324,13 @@ int cmd_firmware(int argc, char **argv){
     static const char *const TIES[] = { "first", "draw", "ask" };
     char fid[33]; lp_id_hex(&fw.id.image_id, fid);
     printf("{\"firmware_id\":\"%s\"", fid);
+    if(fw.discovery_rounds) printf(",\"discovery_rounds\":%d",fw.discovery_rounds);
+    if(fw.discover) printf(",\"discover\":\"%s\"",fw.discover_paths?"children":"text");
+    if(fw.contrast_relation[0]){
+        fputs(",\"contrast_relation\":",stdout);lp_fput_json(stdout,fw.contrast_relation);
+        fputs(",\"contrast_object\":",stdout);lp_fput_json(stdout,fw.contrast_object);
+        printf(",\"contrast_controls\":%s",fw.contrast_controls?"true":"false");
+    }
     if (want_json) { fputs(",\"path\":", stdout); lp_fput_json(stdout, fw.path); }
     fputs(",\"operation\":", stdout); lp_fput_json(stdout, operation);
     printf(",\"k\":%.17g,\"lambda\":%.17g,\"domain_penalty\":%.17g,\"witness_decay\":%.17g,\"confidence_floor\":%.17g,\"fan\":",

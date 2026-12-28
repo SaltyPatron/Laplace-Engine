@@ -712,6 +712,7 @@ int cmd_turn(int argc, char **argv){
         .read_only = read_only, .temperature = -1.0,
         .watch_ids = watch, .nwatch = nwatch,
         .witness_scope = scope, .nwitness_scope = nscope, .witness_scoped = scope != NULL,
+        .experiment_scope = scope != NULL,
         .envelope = &cli_env,
         .trace_out = stream_receipt ? NULL : stdout, .receipt_out = stream_receipt ? stdout : rcp,
         .code_path = code_file, .code_lang = code_lang, .verify_cmd = verify_cmd, .write_file = write_back
@@ -727,6 +728,10 @@ int cmd_turn(int argc, char **argv){
             char id[33];
             lp_id_hex(&res.response_id,id);
             lp_buf_fmt(&event,",\"accepted_id\":\"%s\"",id);
+            if((fw.discover || (fw.discovery_rounds && scope && !code_file)) && res.patched_code){
+                lp_buf_cstr(&event,",\"accepted_text\":");
+                lp_json_str(&event,res.patched_code,res.patched_len);
+            }
         }
         lp_buf_cstr(&event,"}\n");
         if(fwrite(event.b,1,event.n,req.receipt_out)!=event.n || fflush(req.receipt_out)) rc=2;

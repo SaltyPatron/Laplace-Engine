@@ -490,7 +490,8 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         return 1;
     }
 
-    const char *lang = (req->lang && *req->lang) ? req->lang : "c";
+    bool empirical=req->fw && req->fw->discover;
+    const char *lang = empirical?"observation":(req->lang && *req->lang) ? req->lang : "c";
     /* Missing verifier: fail loud if write_file or active repair rounds were requested; otherwise mark unverified draft */
     if (!req->verify_cmd || !*req->verify_cmd) {
         Ref root0 = { 0 }; Ref *nodes = NULL; uint32_t *sb = NULL, *eb = NULL; size_t n_nodes = 0;
@@ -531,7 +532,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         free(cur_src); free(orig_src);
         return 2;
     }
-    if (pg && max_rounds > 1 &&
+    if (pg && !empirical && max_rounds > 1 &&
         (!req->fw || !req->fw->declaration_relation[0] ||
          firmware_ids_checked(req->fw, out->disposition, sizeof out->disposition))) {
         if (!out->disposition[0])
@@ -540,7 +541,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         free(cur_src); free(orig_src);
         return 2;
     }
-    if(owns_pg && req->fw && req->fw->contrast_relation[0] && !db_read_begin(pg,NULL)){
+    if(owns_pg && req->fw && (req->fw->contrast_relation[0] || empirical) && !db_read_begin(pg,NULL)){
         snprintf(out->disposition,sizeof out->disposition,"error: OODA evidence snapshot failed");
         PQfinish(pg); free(cur_src); free(orig_src);
         return 2;
@@ -566,11 +567,11 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     }
 
     LpOodaExperiment experiment={0};
-    if(!lp_ooda_experiment_open(&experiment,&evidence,pg,witness,lang,req->witness_scoped!=0)){
+    if(!lp_ooda_experiment_open(&experiment,&evidence,pg,witness,lang,req->witness_scoped!=0,cur_src,cur_len)){
         lp_experiment_free(&experiment.x);
         if(owns_pg) PQfinish(pg);
         free(owned_scope); free(cur_src); free(orig_src);
-        snprintf(out->disposition,sizeof out->disposition,"error: cannot resolve the requested experiment");
+        snprintf(out->disposition,sizeof out->disposition,"%s",experiment.error?experiment.error:"error: cannot resolve the requested experiment");
         return 2;
     }
 
@@ -587,7 +588,15 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     for (int round = 0; round < max_rounds; round++) {
         out->rounds_run = round + 1;
         Ref cur_root = { 0 }; Ref *ast = NULL; uint32_t *as = NULL, *ae = NULL; size_t nast = 0;
-        lp_ooda_decompose_ast(cur_src, cur_len, lang, &cur_root, &ast, &as, &ae, &nast);
+        if(empirical && experiment.x.paths){
+            if(!lp_experiment_decode(cur_src,cur_len,&cur_root.id,NULL)){
+                snprintf(out->disposition,sizeof out->disposition,"error: invalid experiment trajectory");
+                break;
+            }
+        }else if(empirical){
+            table_init(); ctx_open(1);
+            cur_root=text_ref(CTX[0],(const uint8_t *)cur_src,cur_len);
+        }else lp_ooda_decompose_ast(cur_src, cur_len, lang, &cur_root, &ast, &as, &ae, &nast);
         if (!round) out->source_id = cur_root.id;
         out->patched_id = cur_root.id;
 
@@ -671,6 +680,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
             continue;
         }
 
+        if(empirical && !next_src){free(ast);free(as);free(ae);break;}
         if (!next_src && localize_failure(pg, &evidence, cur_src, cur_len, ast, as, ae, nast, out)) {
             snprintf(out->disposition, sizeof out->disposition, "error: incomplete OODA salience result");
             free(ast); free(as); free(ae);
@@ -705,6 +715,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         snprintf(out->disposition,sizeof out->disposition,"error: could not restore source");
     free(orig_src);
     lp_vec_free(&tried_roots);
+    lp_experiment_free(&experiment.history);
     lp_experiment_free(&experiment.x);
     free(owned_scope);
     if (owns_pg) PQfinish(pg);

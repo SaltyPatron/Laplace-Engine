@@ -62,6 +62,11 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
 
     if (is_ooda) {
+        if(fw.discovery_rounds && req->experiment_scope && req->verify_cmd &&
+           !req->code_text && !req->code_path){
+            fw.discover=1;
+            fw.ooda_rounds=fw.discovery_rounds;
+        }
         char *prompt_copy = NULL;
         if (req->prompt_text && req->prompt_len > 0) {
             prompt_copy = malloc(req->prompt_len + 1);
@@ -72,6 +77,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         #undef fw
         LpOodaRequest oreq = {
             .conninfo = req->conninfo, .pg = req->pg, .fw = fw_ptr, .prompt = prompt_copy,
+            .min_trust=req->min_trust,
             .witness_scope = req->witness_scope, .nwitness_scope = req->nwitness_scope,
             .witness_scoped = req->witness_scoped,
             .code_path = req->code_path, .code_text = req->code_text, .code_len = req->code_len,
@@ -301,7 +307,10 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     const char *disposition = "nothing responds";
     Field fd = { 0 }; Curve *near = NULL; int nnear = 0;
 
-    FrameProjection projection=lp_internal_prepare(&internal,st,req);
+    FrameProjection projection={0};
+    if(fw.discover || (fw.discovery_rounds && req->experiment_scope))
+        projection=lp_program_discover(st,req);
+    if(!projection.active && !envelope_hit(st)) projection=lp_internal_prepare(&internal,st,req);
     int ungrounded_oov = 0;
     int scan_coverage=INT_MAX;
     JointPlan plan={.first=-1};

@@ -1,4 +1,4 @@
-#include "experiment.h"
+#include "discovery.h"
 #include <stdio.h>
 
 static void json_id(lp_buf *out, const lp_id *id){
@@ -13,7 +13,7 @@ static void json_index(lp_buf *out, size_t i){
 }
 
 
-static void json_path(lp_buf *out, const lp_id *ids, size_t n){
+void lp_json_path(lp_buf *out, const lp_id *ids, size_t n){
     lp_buf_byte(out,'[');
     for(size_t i=0;i<n;i++){
         if(i) lp_buf_byte(out,',');
@@ -22,22 +22,24 @@ static void json_path(lp_buf *out, const lp_id *ids, size_t n){
     lp_buf_byte(out,']');
 }
 
+void lp_json_proposal(lp_buf *out,const LpProposal *p,bool paths,bool measured){
+    if(!p->valid){lp_buf_cstr(out,"{\"status\":\"unrealizable_sequence\"}");return;}
+    lp_buf_fmt(out,"{\"status\":\"%s\",\"id\":",measured?"measured":"unobserved");
+    json_id(out,&p->id);
+    if(paths){
+        lp_buf_cstr(out,",\"children\":");
+        lp_json_path(out,(const lp_id *)p->ids.b,p->ids.n/sizeof(lp_id));
+    }else{
+        lp_buf_cstr(out,",\"text\":");
+        lp_json_str(out,(const char *)p->text.b,p->text.n);
+    }
+    lp_buf_byte(out,'}');
+}
+
 static void json_proposal(lp_buf *out, const LpExperiment *x, const LpContrast *r){
     if(!r->missing || !r->observed){lp_buf_cstr(out,"null");return;}
     LpProposal p=lp_experiment_next(x,r);
-    if(!p.valid) lp_buf_cstr(out,"{\"status\":\"unrealizable_sequence\"}");
-    else{
-        lp_buf_cstr(out,"{\"status\":\"unobserved\",\"id\":");
-        json_id(out,&p.id);
-        if(x->paths){
-            lp_buf_cstr(out,",\"children\":");
-            json_path(out,(const lp_id *)p.ids.b,p.ids.n/sizeof(lp_id));
-        }else{
-            lp_buf_cstr(out,",\"text\":");
-            lp_json_str(out,(const char *)p.text.b,p.text.n);
-        }
-        lp_buf_byte(out,'}');
-    }
+    lp_json_proposal(out,&p,x->paths,false);
     lp_proposal_free(&p);
 }
 
@@ -88,6 +90,10 @@ void lp_experiment_json(lp_buf *out, const LpExperiment *x, const LpContrast *r,
         if(i) lp_buf_byte(&b,',');
         lp_buf_cstr(&b,"{\"id\":"); json_id(&b,&s[i].id);
         lp_buf_cstr(&b,",\"claim\":"); json_id(&b,&s[i].claim);
+        if(x->paths && o[i].evidence){
+            lp_buf_cstr(&b,",\"children\":");
+            lp_json_path(&b,s[i].tokens.v,s[i].tokens.n);
+        }
         lp_buf_fmt(&b,",\"outcome\":\"%s\",\"witnesses\":[",names[o[i].evidence]);
         for(size_t k=0;k<s[i].witnesses.n;k++){
             if(k) lp_buf_byte(&b,',');
@@ -105,7 +111,7 @@ void lp_experiment_json(lp_buf *out, const LpExperiment *x, const LpContrast *r,
             if(i) lp_buf_byte(&b,',');
             if(x->paths){
                 lp_buf_fmt(&b,"{\"level\":%zu,\"begin\":%zu,\"end\":%zu,\"children\":",v.value,v.first,v.end);
-                json_path(&b,s[i].tokens.v+v.first,v.end-v.first);
+                lp_json_path(&b,s[i].tokens.v+v.first,v.end-v.first);
                 lp_buf_byte(&b,'}');
                 continue;
             }

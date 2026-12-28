@@ -1,0 +1,7 @@
+# Select the measured outcome from the caller's witness scope.
+# Use contrast RELATION OBJECT controls to fix an ambiguous goal.
+include abductive.firmware
+
+for pull
+  discover
+  ooda 6

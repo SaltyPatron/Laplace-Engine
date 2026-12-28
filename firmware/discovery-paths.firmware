@@ -1,0 +1,6 @@
+# The observation is an ordered, comma-separated list of 128-bit child IDs.
+# Repeated children and their ordinal positions are significant.
+include abductive.firmware
+for pull
+  discover children
+  ooda 6

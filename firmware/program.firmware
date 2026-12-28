@@ -142,6 +142,10 @@ for pull
   tie first
   seed observation
   ooda 1
+  # An explicitly selected experimental cohort can ground a correction
+  # to an exact failed observation. With a caller-provided verifier, a
+  # previously unseen observation can be challenged for this many rounds.
+  discovery_rounds 6
   salience 0.20
   # Keep ordinary testimony on refused predicates and internal banks out
   # of prompt loss. Their paths still guide occurrence matching. Explicit

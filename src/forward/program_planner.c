@@ -26,6 +26,7 @@ typedef struct {
     double low_mass;
     int    has_unexpanded_lexical;
     int    n_anchors;
+    size_t readings;
     Bits   anchor_occ;
     Bits   uncovered_occ;
     Bits   disconnected_occ;
@@ -120,11 +121,7 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
 
     /* Track distinct competing concept/reading clusters (not parallel properties of
      * the same concept) so Shannon entropy reflects true sense ambiguity. */
-    enum { TOP_K = 16 };
-    lp_id cluster_id[TOP_K];
-    double top_s[TOP_K];
-    int top_cell[TOP_K];
-    int n_top = 0;
+    typedef struct { double strength; int cell; } Reading;
 
     /* Batch-prefetch candidate paths once before checking lexical-tuple arity
      * so measure_deficits never issues 1-by-1 reader_parts DB round-trips. */
@@ -148,6 +145,7 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
     }
 
     int multi_joint = (d.n_anchors >= 2 && !ps->prompt_was_coordinated);
+    lp_idmap *readings = lp_idmap_sized(sizeof(Reading));
 
     for (int z = 0; z < fd->n; z++) {
         const Cell *x = &fd->c[z];
@@ -201,38 +199,12 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
                     if (strength > 0.0) {
                         lp_id cid = !lp_id_eq(&x->lexical_concept, &(lp_id){{0}}) ? x->lexical_concept
                                   : (!lp_id_eq(&x->origin_sense, &(lp_id){{0}}) ? x->origin_sense : x->via);
-                        int found = -1;
-                        for (int k = 0; k < n_top; k++) {
-                            if (lp_id_eq(&cluster_id[k], &cid)) { found = k; break; }
-                        }
-                        if (found >= 0) {
-                            if (strength > top_s[found]) {
-                                top_s[found] = strength;
-                                top_cell[found] = z;
-                                while (found > 0 && top_s[found] > top_s[found - 1]) {
-                                    double ts = top_s[found]; top_s[found] = top_s[found - 1]; top_s[found - 1] = ts;
-                                    int tc = top_cell[found]; top_cell[found] = top_cell[found - 1]; top_cell[found - 1] = tc;
-                                    lp_id ti = cluster_id[found]; cluster_id[found] = cluster_id[found - 1]; cluster_id[found - 1] = ti;
-                                    found--;
-                                }
-                            }
-                        } else {
-                            int pos = n_top;
-                            if (n_top < TOP_K) n_top++;
-                            else if (strength > top_s[TOP_K - 1]) pos = TOP_K - 1;
-                            else pos = -1;
-                            if (pos >= 0) {
-                                while (pos > 0 && strength > top_s[pos - 1]) {
-                                    top_s[pos] = top_s[pos - 1];
-                                    top_cell[pos] = top_cell[pos - 1];
-                                    cluster_id[pos] = cluster_id[pos - 1];
-                                    pos--;
-                                }
-                                top_s[pos] = strength;
-                                top_cell[pos] = z;
-                                cluster_id[pos] = cid;
-                            }
-                        }
+                        if (lp_id_eq(&cid, &(lp_id){{0}})) cid = x->id;
+                        bool fresh;
+                        Reading *best = lp_idmap_get(readings, &cid, &fresh);
+                        if (fresh || strength > best->strength ||
+                            (strength == best->strength && lp_id_cmp(&x->id,&fd->c[best->cell].id)<0))
+                            *best = (Reading){strength,z};
                     }
                 }
             }
@@ -271,36 +243,42 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
     }
     double ambig_frac = lp_clamp01(ambig_mass / total_mass);
     double h_norm = 0.0;
-    if (n_top >= 2 && top_s[0] > 0.0 && top_s[1] >= top_s[0] * 0.85) {
-        double cut = top_s[0] * 0.85;
-        double sum = 0.0;
-        int k = 0;
-        for (int i = 0; i < n_top; i++) {
-            if (top_s[i] >= cut) { sum += top_s[i]; k++; }
+    d.readings = lp_idmap_count(readings);
+    if (d.readings >= 2) {
+        /* Every eligible reading contributes once. Inverse perplexity
+         * changes continuously even when a very weak reading appears. */
+        lp_id *order = lp_alloc(d.readings*sizeof *order);
+        memcpy(order,lp_idmap_keys(readings),d.readings*sizeof *order);
+        lp_sort(order,d.readings,sizeof *order,lp_id_cmp);
+        double sum=0.0;
+        for (size_t i=0;i<d.readings;i++)
+            sum+=((Reading *)lp_idmap_lookup(readings,order+i))->strength;
+        typedef struct { double pos,neg; } Split;
+        Split *splits=st->spectral.ready && st->spectral.fiedler_mode>=0 ?
+            lp_zalloc(lp_idmap_count(st->spectral.idx_of)*sizeof *splits) : NULL;
+        double h=0.0, separated=0.0;
+        for (size_t i=0;i<d.readings;i++) {
+            const Reading *r=lp_idmap_lookup(readings,order+i);
+            double p=r->strength/sum;
+            if (!(p>0.0)) continue;
+            h-=p*log(p);
+            if (!st->spectral.ready || st->spectral.fiedler_mode<0) continue;
+            int64_t ix=lp_idmap_find(st->spectral.idx_of,&fd->c[r->cell].id);
+            if (ix<0) continue;
+            uint64_t group=*lp_idmap_value(st->spectral.idx_of,(size_t)ix);
+            Split *part=splits+group;
+            double y=st->spectral.Y[(size_t)ix*(size_t)st->spectral.k+(size_t)st->spectral.fiedler_mode];
+            if (y>0) { separated+=p*part->neg; part->pos+=p; }
+            if (y<0) { separated+=p*part->pos; part->neg+=p; }
         }
-        if (k >= 2 && sum > 0.0) {
-            double h = 0.0;
-            for (int i = 0; i < k; i++) {
-                double p = top_s[i] / sum;
-                if (p > 0.0) h -= p * log(p);
-            }
-            h_norm = lp_clamp01(h / log((double)k));
-        }
-        if (st->spectral.ready && st->spectral.fiedler_mode >= 0) {
-            int64_t i0 = lp_idmap_find(st->spectral.idx_of, &fd->c[top_cell[0]].id);
-            int64_t i1 = lp_idmap_find(st->spectral.idx_of, &fd->c[top_cell[1]].id);
-            size_t mode = (size_t)st->spectral.fiedler_mode;
-            if (i0 >= 0 && i1 >= 0 &&
-                *lp_idmap_value(st->spectral.idx_of, (size_t)i0) == *lp_idmap_value(st->spectral.idx_of, (size_t)i1) &&
-                st->spectral.Y[(size_t)i0 * (size_t)st->spectral.k + mode] *
-                st->spectral.Y[(size_t)i1 * (size_t)st->spectral.k + mode] < -1e-9) {
-                h_norm = lp_cond_parallel(h_norm, 0.5);
-            }
-        }
+        lp_free(splits);
+        lp_free(order);
+        h_norm=lp_cond_parallel(lp_clamp01(1.0-exp(-h)),lp_clamp01(2.0*separated));
         if (resolved_clean >= d.n_anchors && ambig_mass <= 0.0) h_norm *= 0.25;
         else if (disc_ran) h_norm *= 0.5;
         if (!bit_any(&d.ambig_occ) && h_norm > 0.0) d.ambig_occ = anc;
     }
+    lp_idmap_free(readings);
     d.entropy = lp_clamp01(h_norm > ambig_frac ? h_norm : ambig_frac);
 
     /* 4. No continuation / dead end: covered anchors lacking realizable answer or
@@ -529,10 +507,10 @@ static void emit_planner_receipt(const PlanState *ps, int step, int reentry, con
     if (ps->req->receipt_out) {
         fprintf(ps->req->receipt_out,
                 "{\"event\":\"planner_step\",\"step\":%d,\"reentry\":%d,"
-                "\"deficits\":{\"uncovered\":%.3f,\"disconnected\":%.3f,\"entropy\":%.3f,\"dead_end\":%.3f,\"low_mass\":%.3f},"
+                "\"readings\":%zu,\"deficits\":{\"uncovered\":%.3f,\"disconnected\":%.3f,\"entropy\":%.3f,\"dead_end\":%.3f,\"low_mass\":%.3f},"
                 "\"scores\":{\"relax\":%.3f,\"intersect\":%.3f,\"extend\":%.3f,\"discriminate\":%.3f,\"emit\":%.3f},"
                 "\"slice\":[",
-                step, reentry,
+                step, reentry, d->readings,
                 d->uncovered, d->disconnected, d->entropy, d->dead_end, d->low_mass,
                 scores[PLAN_OP_RELAX], scores[PLAN_OP_INTERSECT], scores[PLAN_OP_EXTEND],
                 scores[PLAN_OP_DISCRIMINATE], scores[PLAN_OP_EMIT]);

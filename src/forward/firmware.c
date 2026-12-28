@@ -575,6 +575,21 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", file_path, line);
                 else { FIELD(fw.forbid_mask_bank[fw.nforbid_mask],bk); FIELD(fw.forbid_mask_val[fw.nforbid_mask],val); fw.nforbid_mask++; }
             }
+        } else if (!strcmp(tok, "discovery_rounds")) {
+            if(in!=FW_PULL || fw.discovery_rounds || fw.discover)
+                rc=fw_fail(err,err_cap,2,"%s:%d: expected one discovery policy under for pull\n",file_path,line);
+            else {
+                COUNT(fw.discovery_rounds,1);
+                char *extra=strtok(NULL," \t\r\n");
+                if(extra && *extra!='#') rc=fw_fail(err,err_cap,2,"%s:%d: unexpected discovery argument\n",file_path,line);
+            }
+        } else if (!strcmp(tok, "discover")) {
+            char *extra=strtok(NULL, " \t\r\n");
+            bool paths=extra && !strcmp(extra,"children");
+            if(paths) extra=strtok(NULL," \t\r\n");
+            if(in!=FW_PULL || fw.discover || fw.discovery_rounds || (extra && *extra!='#'))
+                rc=fw_fail(err,err_cap,2,"%s:%d: expected one discover [children] under for pull\n",file_path,line);
+            else {fw.discover=1;fw.discover_paths=paths;}
         } else if (!strcmp(tok, "contrast")) {
             char *rel = strtok(NULL, " \t\r\n"), *obj = strtok(NULL, " \t\r\n"), *extra = strtok(NULL, " \t\r\n");
             bool controls=extra && !strcmp(extra,"controls");

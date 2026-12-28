@@ -460,6 +460,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .temperature = req->temperature,
         .stop_sequences = req->stop_sequences,
         .nstop_sequences = (int)req->nstop_sequences,
+        .min_trust = req->authority ? req->authority->min_trust : 0,
         .witness_scope = req->authority ? req->authority->witnesses : NULL,
         .nwitness_scope = req->authority ? (int)req->authority->nwitnesses : 0,
         .witness_scoped = req->authority ? req->authority->scoped : 0,

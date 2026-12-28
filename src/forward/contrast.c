@@ -43,6 +43,16 @@ static void align_path(const lp_id *a, size_t m, const lp_id *b, size_t n,
     align_path(a+half,m-half,b+split,n-split,offset+split,match+half,fwd,rev);
 }
 
+size_t *lp_contrast_align(const LpObservation *a,const LpObservation *b){
+    size_t *map=lp_alloc((a->n+1)*sizeof *map);
+    for(size_t j=0;j<a->n;j++) map[j]=SIZE_MAX;
+    map[a->n]=b->n;
+    size_t *fwd=lp_alloc((b->n+1)*sizeof *fwd), *rev=lp_alloc((b->n+1)*sizeof *rev);
+    align_path(a->path,a->n,b->path,b->n,0,map,fwd,rev);
+    lp_free(fwd); lp_free(rev);
+    return map;
+}
+
 /* Only conserved occurrences separate factors. Changes with no common
  * separator remain one block. Never infer independent effects inside it. */
 static void factorize(const LpObservation *o, size_t n, LpContrast *r){
@@ -54,14 +64,7 @@ static void factorize(const LpObservation *o, size_t n, LpContrast *r){
     const size_t m=o[ref].n;
     size_t **map=lp_zalloc(n*sizeof *map);
     size_t *start=lp_zalloc(n*sizeof *start);
-    for(size_t i=0;i<n;i++){
-        map[i]=lp_alloc((m+1)*sizeof **map);
-        for(size_t j=0;j<m;j++) map[i][j]=SIZE_MAX;
-        map[i][m]=o[i].n;
-        size_t *fwd=lp_alloc((o[i].n+1)*sizeof *fwd), *rev=lp_alloc((o[i].n+1)*sizeof *rev);
-        align_path(o[ref].path,m,o[i].path,o[i].n,0,map[i],fwd,rev);
-        lp_free(fwd); lp_free(rev);
-    }
+    for(size_t i=0;i<n;i++) map[i]=lp_contrast_align(o+ref,o+i);
     lp_vec(LpFactor) factors={0};
     for(size_t j=0;j<=m;j++){
         bool common=true, gap=false;

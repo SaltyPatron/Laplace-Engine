@@ -33,6 +33,9 @@ typedef struct {
     size_t *missing; /* one unobserved setting, indexed by factor, never evidence */
     bool overflow, complete, jointly_sufficient;
 } LpContrast;
+/* Conserved occurrence ordinals. SIZE_MAX marks an unmatched source
+ * occurrence. The terminal slot maps to the length of the target. */
+size_t *lp_contrast_align(const LpObservation *source,const LpObservation *target);
 LpContrast lp_contrast(const LpObservation *observations, size_t n);
 /* Emit a proposed path as ordered source spans. It has no outcome until
  * an independent observation arrives. The observations must match result. */

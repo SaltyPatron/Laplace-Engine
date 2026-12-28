@@ -953,6 +953,7 @@ typedef struct {
 void lp_program_history_admit(State *,const LpForwardRequest *,lp_id,const char *,size_t);
 void lp_program_history_free(struct LpHistoryIndex *);
 struct FrameInput;
+FrameProjection lp_program_discover(State *,const LpForwardRequest *);
 FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE *);
 FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
 FrameProjection lp_program_self_identity(State *, const LpForwardRequest *);

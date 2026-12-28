@@ -49,7 +49,7 @@ typedef struct {
     double novelty_anchor, novelty_floor;             /* QR residual thresholds for multi-step anti-repetition */
     double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor; /* closed-loop deficit planner weights */
     char ask_ambiguous[192], ask_tie[192];            /* voice strings for ambiguous/tie clarification (Sequence/Firmware.md 18.13) */
-    int contrast_controls;
+    int contrast_controls, discover, discover_paths, discovery_rounds;
     char contrast_relation[96], contrast_object[96]; /* witnessed outcome to contrast */
     char declaration_relation[96]; /* identifier binding for code synthesis */
     char operation_notation[96], operation_definition[96]; /* recipe-declared notation & definition relations for APPLY */
@@ -254,6 +254,8 @@ typedef struct LpForwardRequest {
     const lp_id       *input_ids;
     size_t             n_input_ids;
     const char        *chess_fen;
+    double             min_trust;
+    int                experiment_scope; /* explicit cohort, distinct from an authority ceiling */
 } LpForwardRequest;
 
 typedef struct LpForwardResult {
