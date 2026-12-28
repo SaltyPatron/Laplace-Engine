@@ -111,12 +111,18 @@ static void promote_sense_concept(State *st, Field *fd, const Lexicalization *lx
         (confidence > cx->lexical_conf || (confidence == cx->lexical_conf &&
          memcmp(joined.b, cx->origin_claim.b, sizeof joined.b) < 0))))) {
         cx->origin_claim = joined;
+        cx->taxon_origin = 0;
         cx->origin_sense = *sense_id;
         cx->lexical_support = coverage;
         cx->lexical_conf = confidence;
     }
     if (confidence > 0.0 && covered > 0) {
+        int prior_spec = bit_count_and(&cx->spec_support, &st->open);
         bit_union(st->pool, &cx->spec_support, &coverage);
+        if (bit_count_and(&cx->spec_support, &st->open) > prior_spec) {
+            cx->spec_trace = taxon_append(st, cx->spec_trace, 0, joined, *sense_id, 0);
+            cx->gen_trace = cx->spec_trace;
+        }
         cx->spec_conf = cx->spec_conf > 0.0 ? lp_cond_parallel(cx->spec_conf, confidence) : confidence;
         if (lp_id_eq(&cx->spec_claim, &(lp_id){{0}})) cx->spec_claim = joined;
         bit_union(st->pool, &cx->gen_support, &coverage);

@@ -443,7 +443,32 @@ void lp_program_receipt_obligations(FILE *R, int step, const State *st, const Bi
     receipt_end(R);
 }
 
-void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *sel, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text){
+/* Emit just the ancestry of the elected reading, in dependency order.
+ * The dense indices in the receipt are independent of other candidates. */
+static void receipt_taxonomy(FILE *R, const State *st, size_t root){
+    size_t *index=lp_zalloc((root+1)*sizeof *index);
+    index[root]=1;
+    for (size_t i=root;i>0;i--) if (index[i]) {
+        const TaxonProof *p=&st->taxon.v[i-1];
+        if (p->prior) index[p->prior]=1;
+        if (p->source) index[p->source]=1;
+    }
+    fputs(",\"taxonomy\":[",R);
+    size_t n=0;
+    for (size_t i=1;i<=root;i++) if (index[i]) {
+        const TaxonProof *p=&st->taxon.v[i-1];
+        if (n) fputc(',',R);
+        index[i]=++n;
+        fprintf(R,"{\"prior\":%zu,\"source\":%zu,\"direction\":%d",index[p->prior],index[p->source],p->direction);
+        if (!lp_id_eq(&p->claim,&(lp_id){{0}})) receipt_id(R,"claim",&p->claim);
+        if (!lp_id_eq(&p->sense,&(lp_id){{0}})) receipt_id(R,"sense",&p->sense);
+        fputc('}',R);
+    }
+    fputc(']',R);
+    lp_free(index);
+}
+
+void lp_program_receipt_step(FILE *R, const State *st, int step, const char *kind, const Prop *sel, const lp_id *claim, const lp_id *attribution, const Cell *cell, const char *text){
     if (!R) return;
     fprintf(R, "{\"event\":\"step\",\"step\":%d,\"kind\":", step); lp_fput_json(R, kind); receipt_id(R, "id", &sel->id);
     if (lp_verified_follow(sel)){
@@ -493,7 +518,8 @@ void lp_program_receipt_step(FILE *R, int step, const char *kind, const Prop *se
             fputc('}',R);
         } else {
             receipt_id(R, "lexical_source_claim", &cell->lexical_source);
-            receipt_id(R, "lexical_source_sense", &cell->lexical_from);
+            if (cell->taxon_evidence) receipt_taxonomy(R,st,cell->taxon_evidence);
+            else receipt_id(R, "lexical_source_sense", &cell->lexical_from);
             fprintf(R,",\"lexical_source_uses\":%" PRId64 ",\"meeting_df\":%" PRId64,sel->source_uses,sel->meeting_df);
             if (!lp_id_eq(&cell->reading_claim,&(lp_id){{0}})) {
                 receipt_id(R, "reading_claim", &cell->reading_claim);

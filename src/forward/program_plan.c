@@ -106,14 +106,15 @@ int lp_open_anchors_covered_in_field(const State *st, const Field *fd, const lp_
     return bit_count_and(&cov, open_ops) >= need;
 }
 
-double lp_open_mass_covered_in_field(const State *st, const Field *fd, const lp_highway *hw, const Bits *open_ops,
+double lp_open_mass_covered_in_field(State *st, const Field *fd, const lp_highway *hw, const Bits *open_ops,
                                      const lp_id *emitted, int nemit, const lp_idmap *skipped){
-    if (!bit_any(open_ops)) return 0.0;
+    if (!bit_any(open_ops) || !lp_terminal_field(st,fd,open_ops)) return 0.0;
     Bits cov = { 0 };
     for (int z = 0; z < fd->n; z++) {
         const Cell *cx = &fd->c[z];
         if (!cx->has_r || cx->lateral_hop || !(cx->evidence_conf > 0.0) ||
             lp_id_eq(&cx->evidence, &(lp_id){{0}}) ||
+            !lp_terminal_admitted(st,cx,cx->evidence) ||
             !lp_program_is_realizable_answer_cell(st, hw, cx)) continue;
         int used = 0;
         for (int k = 0; k < nemit && !used; k++) used = lp_id_eq(&emitted[k], &cx->id);

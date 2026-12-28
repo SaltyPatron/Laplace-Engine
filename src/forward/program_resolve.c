@@ -1463,10 +1463,12 @@ void state_free(State *st){
     lp_vec_free(&st->emitted_parts);
     for (size_t i=0; i<st->activities.n; i++) free(st->activities.v[i]);
     lp_vec_free(&st->activities);
+    lp_vec_free(&st->taxon);
     lp_idmap_free(st->occurrence_keys);
     lp_idmap_free(st->witness_positions);
     lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
+    lp_idmap_free(st->terminal_confidence);
     lp_idmap_free(st->pred_bridge);
     lp_vec_free(&st->ooda_rejected);
     for (size_t i = 0; i < st->ooda_rejected_text_n; i++) free(st->ooda_rejected_text[i]);

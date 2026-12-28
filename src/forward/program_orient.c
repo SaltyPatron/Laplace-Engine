@@ -59,6 +59,8 @@ void lp_program_apply_refuse_witness_scope(State *st){
 
     if (nref > 0) {
         st->refused += (uint64_t)nref;
+        lp_idmap_free(st->terminal_confidence);
+        st->terminal_confidence = NULL;
         free(st->owned_witness_scope);
         st->owned_witness_scope = kept;
         st->witness_scope = st->owned_witness_scope;
@@ -333,6 +335,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             Bits sup, nsup, dsup, lex_sup;
             double lex_conf;
             lp_id origin_claim, origin_sense;
+            size_t taxon_origin;
             int bridge, lateral_hop;
         } ScanSource;
         typedef struct {
@@ -346,6 +349,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
             if (ca) parents[e]=(ScanSource){ca->support, ca->neg_support, ca->direct_support,
                                             ca->lexical_support, ca->lexical_conf,
                                             ca->origin_claim, ca->origin_sense,
+                                            ca->taxon_origin,
                                             ca->bridge, ca->lateral_hop};
         }
         int lanes = omp_get_max_threads();
@@ -579,6 +583,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                 if (retain_tuple_support(st, cx, sp->entity, 0, proj_c, source->lex_sup)) {
                     cx->lexical_source = source->origin_claim;
                     cx->lexical_from = source->origin_sense;
+                    cx->taxon_evidence = source->taxon_origin;
                     cx->lexical_concept = *from;
                     bit_union(st->pool, &cx->support, &source->lex_sup);
                     bit_union(st->pool, &cx->direct_support, &source->lex_sup);
