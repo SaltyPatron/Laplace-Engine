@@ -143,6 +143,11 @@ for pull
   seed observation
   ooda 1
   salience 0.20
+  # Keep ordinary testimony on refused predicates and internal banks out
+  # of prompt loss. Their paths still guide occurrence matching. Explicit
+  # outcomes remain evidence. Each switch can be disabled independently.
+  loss_exclude_refused on
+  loss_exclude_internal on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
   combine on
