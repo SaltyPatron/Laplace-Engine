@@ -1,5 +1,6 @@
 """Help and malformed turn options must never enter the forward program."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -47,7 +48,18 @@ for ids in ("", "a", "z"*32, wid+",", ","+wid, wid+";"+wid, wid+","+wid.upper())
     if result.returncode != 2 or "distinct 32-digit" not in result.stderr:
         raise SystemExit(f"malformed scope entered turn: {result!r}")
 
-for options in ([], ["--read", "--write"], ["--read", "--code-file", "unused"]):
+source = Path(__file__).with_name("turn-probe-budget.c")
+for options in ([], ["--read", "--write"], ["--code-file", str(source)],
+                ["--read", "--write", "--code-file", str(source)]):
     result = run("turn", *options, "--witness-ids", wid, "test")
     if result.returncode != 2 or "--read turns only" not in result.stderr:
         raise SystemExit(f"scope applied to a non-reading operation: {result!r}")
+
+# A read-only repair may select witnesses. The unavailable database must
+# stop it before verification, without silently substituting global evidence.
+before = source.read_bytes()
+result = run("turn", "--read", "--code-file", str(source), "--lang", "c",
+             "--verify-cmd", "icx -fsyntax-only {file}", "--witness-ids", wid, "test")
+if (result.returncode != 2 or "cannot open OODA evidence database" not in result.stdout + result.stderr
+        or source.read_bytes() != before):
+    raise SystemExit(f"scoped repair failed to reject unavailable evidence: {result!r}")
