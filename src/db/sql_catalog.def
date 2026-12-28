@@ -532,9 +532,9 @@ LP_SQL(CLAIMS_EACH_SCOPED, 9,
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[])")
 
 /* Keep existing reader contract IDs stable for linked consumers. */
-LP_SQL(SALIENCE_WITH_VARIANTS, 4,
+LP_SQL(SALIENCE_WITH_VARIANTS, 5,
     "SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience, false AS variant"
-    " FROM @extschema@.laplace_prompt_salience($1::@extschema@.blake3[], $2::@extschema@.blake3[], $4::@extschema@.blake3[])"
+    " FROM @extschema@.laplace_prompt_salience($1::@extschema@.blake3[], $2::@extschema@.blake3[], $4::@extschema@.blake3[], $5::boolean)"
     " UNION ALL"
     " SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience, true"
     " FROM @extschema@.laplace_salience_df($3::@extschema@.blake3[])"

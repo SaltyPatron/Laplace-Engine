@@ -582,7 +582,7 @@ int resolve_salience(State *st){
     }
     LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
         st->witness_scope, st->nwitness_scope, st->witness_scoped,
-        keys + nexact, nvariants, frequencies + nexact, exclude, &nsal);
+        keys + nexact, nvariants, frequencies + nexact, exclude, policy && policy->loss_claim_endpoints, &nsal);
     lp_idmap_free(exclude);
     st->trips++; st->work.db_probes++;
     if (!rows || nsal != st->nocc) {
@@ -1158,6 +1158,7 @@ void resolve_roles(State *st){
     int nrcands = 0;
     for (int i = 0; i < st->nocc; i++) {
         st->role_read[i] = st->role_claim[i] = (lp_id){{0}};
+        st->role_arc[i]=(lp_id){{0}};
         st->role_confidence[i] = 0.0;
         st->role_lower[i] = 0.0;
         st->role_tied[i] = 0.0;
@@ -1334,37 +1335,74 @@ void resolve_roles(State *st){
                     }
                 }
             }
-            if (ndc > 0) {
-                lp_id *aids = lp_alloc(ndc * sizeof *aids);
-                for (size_t k = 0; k < ndc; k++) aids[k] = dc[k].arc_id;
-                lp_rating *ar = lp_alloc(ndc * sizeof *ar);
-                uint8_t *ah = lp_zalloc(ndc);
-                standings_of_ids(st->pg, aids, (int)ndc, rscope, nrscope, is_rscoped, ar, NULL, ah);
-                st->trips++; st->work.db_probes++;
-                double *best_dc = lp_zalloc((size_t)st->nocc * sizeof *best_dc);
-                for (size_t k = 0; k < ndc; k++) {
-                    if (!ah[k] || !(ar[k].rating > LP_GLICKO_RATING)) continue;
-                    st->work.rows_scanned++;
-                    double c = lp_confidence(&ar[k], fw->k);
-                    int occ = dc[k].occ;
-                    if (c > best_dc[occ]) {
-                        best_dc[occ] = c;
-                        st->role_read[occ] = dc[k].target_pos;
-                        lp_id pair[2] = { st->has_occ_lower[occ] ? st->occ_lower[occ] : st->occ[occ], dc[k].target_pos };
-                        lp_id_compose(pair, 2, &st->role_claim[occ]);
-                        if (c > st->role_confidence[occ]) st->role_confidence[occ] = c;
-                        /* An attested [dep, aux/det, head] arc also determines the dependent's
-                         * syntactic role (e.g. "does" -> AUX in [does, aux, work]). */
-                        int docc = dc[k].dep_occ;
-                        if (docc >= 0 && docc < st->nocc && !lp_id_eq(&dc[k].dep_pos, &(lp_id){{0}})) {
-                            st->role_read[docc] = dc[k].dep_pos;
-                            lp_id dpair[2] = { st->has_occ_lower[docc] ? st->occ_lower[docc] : st->occ[docc], dc[k].dep_pos };
-                            lp_id_compose(dpair, 2, &st->role_claim[docc]);
+            /* A dependency is evidence for a reading of this occurrence.
+             * Require its role membership in the same witness scope. Do not
+             * assign the confidence of an unrelated unigram to that reading. */
+            if (fw->ncopula_arc && r_aux && r_verb) {
+                for (int d=0; d<st->nocc; d++) {
+                    if (!st->composed[d] || !st->has_occ_mask[d] ||
+                        !lp_id_eq(&st->role_read[d], &r_verb->id) ||
+                        !lp_mask_has(st->occ_mask[d],upos_bank,LP_UPOS_SLOT_AUX)) continue;
+                    for (int h=0; h<st->nocc; h++) {
+                        if (h==d || !st->composed[h] || st->sentence[h]!=st->sentence[d] ||
+                            lp_id_eq(&st->role_claim[h], &(lp_id){{0}})) continue;
+                        for (int j=0;j<fw->ncopula_arc;j++) {
+                            lp_id triple[3]={st->has_occ_lower[d]?st->occ_lower[d]:st->occ[d],
+                                            fw->copula_arc_id[j],st->occ[h]}, arc;
+                            lp_id_compose(triple,3,&arc);
+                            lp_reserve((void **)&dc,&dcap,ndc+1,sizeof *dc);
+                            dc[ndc++]=(DepDisambig){d,-1,r_aux->id,{{0}},arc};
                         }
                     }
                 }
-                lp_free(best_dc); lp_free(ah); lp_free(ar); lp_free(aids);
             }
+            if (ndc > 0 && ndc <= (size_t)INT_MAX / 3) {
+                lp_idmap *ids=lp_idmap_new();
+                typedef struct { int occurrence; size_t arc, membership; lp_id tag; } Reading;
+                lp_vec(Reading) readings={0};
+                for (size_t k=0;k<ndc;k++) {
+                    lp_idmap_put(ids,&dc[k].arc_id,NULL);
+                    size_t arc=(size_t)lp_idmap_find(ids,&dc[k].arc_id);
+                    int positions[2]={dc[k].occ,dc[k].dep_occ};
+                    lp_id tags[2]={dc[k].target_pos,dc[k].dep_pos};
+                    for (int j=0;j<2;j++) {
+                        int i=positions[j];
+                        if (i<0 || lp_id_eq(tags+j,&(lp_id){{0}})) continue;
+                        lp_id pair[2]={st->has_occ_lower[i]?st->occ_lower[i]:st->occ[i],tags[j]}, membership;
+                        lp_id_compose(pair,2,&membership);
+                        lp_idmap_put(ids,&membership,NULL);
+                        lp_push(&readings,((Reading){i,arc,(size_t)lp_idmap_find(ids,&membership),tags[j]}));
+                    }
+                }
+                int count=(int)lp_idmap_count(ids);
+                lp_rating *ar=lp_alloc((size_t)count*sizeof *ar);
+                uint8_t *ah=lp_zalloc((size_t)count);
+                standings_of_ids(st->pg,lp_idmap_keys(ids),count,rscope,nrscope,is_rscoped,ar,NULL,ah);
+                st->trips++; st->work.db_probes++;
+                for (int i=0;i<count;i++) st->work.rows_scanned+=!!ah[i];
+                double *best_dc=lp_zalloc((size_t)st->nocc*sizeof *best_dc);
+                const lp_id *keys=lp_idmap_keys(ids);
+                for (size_t k=0;k<readings.n;k++) {
+                    Reading v=readings.v[k];
+                    size_t a=v.arc, m=v.membership;
+                    int i=v.occurrence;
+                    if (!ah[a] || !(ar[a].rating>LP_GLICKO_RATING) ||
+                        !ah[m] || !(ar[m].rating>LP_GLICKO_RATING)) continue;
+                    double c=lp_cond_series(lp_confidence(&ar[a],fw->k),lp_confidence(&ar[m],fw->k));
+                    if (c<best_dc[i] || !(c>0.0)) continue;
+                    if (c==best_dc[i]) {
+                        int order=memcmp(keys+m,st->role_claim+i,sizeof(lp_id));
+                        if (order>0 || (!order && memcmp(keys+a,st->role_arc+i,sizeof(lp_id))>=0)) continue;
+                    }
+                    best_dc[i]=c;
+                    st->role_read[i]=v.tag;
+                    st->role_claim[i]=keys[m];
+                    st->role_arc[i]=keys[a];
+                    st->role_confidence[i]=c;
+                }
+                lp_vec_free(&readings);
+                lp_free(best_dc); lp_free(ah); lp_free(ar); lp_idmap_free(ids);
+            } else if (ndc) st->path_error=1;
             lp_free(dc);
         }
     }

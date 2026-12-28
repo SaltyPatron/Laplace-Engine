@@ -152,6 +152,9 @@ for pull
   # outcomes remain evidence. Each switch can be disabled independently.
   loss_exclude_refused on
   loss_exclude_internal on
+  # Score testimony on a claim's subject and object. Predicates still
+  # bind the query, and all positions still contribute to df and lift.
+  loss_claim_endpoints on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
   combine on

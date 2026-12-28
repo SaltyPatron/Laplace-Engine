@@ -55,6 +55,8 @@ typedef struct {
     int direction;
 } TaxonProof;
 
+typedef struct { size_t previous; lp_id claim; } CatalogProof;
+
 typedef struct {
     lp_id id;
     double force, cost, chain_conf;
@@ -72,6 +74,7 @@ typedef struct {
     lp_id origin_claim, origin_sense;
     const ActivityProof *activity_origin, *activity_evidence;
     size_t spec_trace, gen_trace, taxon_origin, taxon_evidence;
+    size_t catalog_proof;
     lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
     lp_id reading_claim, reading_concept;
     Bits lexical_support, lexical_occs;
@@ -196,6 +199,8 @@ typedef struct {
     Lexicalization lexical;
     lp_vec(ActivityProof *) activities;
     lp_vec(TaxonProof) taxon;
+    lp_vec(CatalogProof) catalog;
+    lp_idmap *end_qualified;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
     lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
@@ -207,7 +212,7 @@ typedef struct {
     OccPool *pool;
     lp_id *occ; int nocc; double *role; int *composed;
     int8_t *polarity;
-    lp_id *role_read, *role_claim; double *role_confidence;
+    lp_id *role_read, *role_claim, *role_arc; double *role_confidence;
     double *role_lower, *role_tied;
     int roles_resolved;
     Ids disc;
@@ -426,6 +431,7 @@ static inline int retain_tuple_support(const State *st, Cell *x, lp_id claim, in
     x->binding_claim = (lp_id){{0}};
     x->activity_evidence = NULL;
     x->taxon_evidence = 0;
+    x->catalog_proof = 0;
     x->lexical_source = x->lexical_to = (lp_id){{0}};
     x->evidence = claim;
     x->evidence_support = covered;

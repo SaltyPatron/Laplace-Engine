@@ -37,7 +37,6 @@ int test_abi_read(const char *library, const char *session, const char *prompt, 
     LpEngineHandle *h = abi.init(conn, err, sizeof err);
     if (!h) { fputs("Failed to open the selected Engine database\n", stderr); return 1; }
     lp_envelope env = lp_envelope_preset(preset);
-    if (!witness && preset == LP_ENVELOPE_STANDARD) env.max_wall_us = 10000000;
     LpEngineTurnRequest req = { .user="transfer-check", .session=session, .prompt=prompt, .authority=witness ? &scope : NULL,
         .firmware_path=firmware_path(), .read_only=1, .seed=1, .temperature=-1, .envelope=&env };
     LpEngineChatMessage messages[] = {

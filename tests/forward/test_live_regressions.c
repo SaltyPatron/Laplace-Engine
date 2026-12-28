@@ -22,7 +22,6 @@ int test_live_regressions(const AbiVtable *abi){
             printf("[SKIP] Populated-corpus hound/wolf/mold regressions skipped (lexical corpus not yet seeded)\n");
         } else {
         lp_envelope std_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
-        std_env.max_wall_us = 5000000ull; /* enforce deterministic STANDARD probe/row/hop caps without 1s cold-cache flake on 295M-row DB */
         const LpEngineChatMessage hound_msgs[1] = { { .role = "user", .content = "what is a hound" } };
         LpEngineTurnRequest htr = {
             .model_name = "program",
@@ -270,7 +269,6 @@ int test_live_regressions(const AbiVtable *abi){
          * description∩entity convergence, and adversarial control) */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
-            deep_env.max_wall_us = 10000000ull; /* enforce deterministic probe/row/hop caps without 2s cold-cache flake on 295M-row DB */
             lp_id w_q41567 = text_ref(CTX[0], (const uint8_t *)"Q41567", 6).id;
             uint8_t has_wd = 0;
             posting_stats_of(pg, &w_q41567, 1, NULL, &has_wd, NULL);
@@ -278,6 +276,8 @@ int test_live_regressions(const AbiVtable *abi){
                 static const struct { const char *prompt; const char *expect; int abstain; } WD_CASES[] = {
                     { "Who wrote Hamlet?", "Shakespeare", 0 },
                     { "What is the chemical symbol for gold?", "Au", 0 },
+                    { "Which city is France's capital?", "Paris", 0 },
+                    { "Paris is the capital of which country?", "France", 0 },
                     { "What is the official language of France?", "French", 0 },
                     { "What is the official language of the country whose capital is Paris?", "French", 0 },
                     { "What is the official language of the planet whose capital is Paris?", NULL, 1 },
@@ -314,7 +314,6 @@ int test_live_regressions(const AbiVtable *abi){
         /* Dialogue response_predicate grounding regression (prosocial-dialog guiding_utterance) */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
-            deep_env.max_wall_us = 10000000ull; /* enforce deterministic DEEP probe/row/hop caps without 2s cold-cache flake on 314GB DB */
             lp_id w_guide = text_ref(CTX[0], (const uint8_t *)"guiding_utterance", 17).id;
             uint8_t has_gu = 0;
             posting_stats_of(pg, &w_guide, 1, NULL, &has_gu, NULL);
@@ -343,7 +342,6 @@ int test_live_regressions(const AbiVtable *abi){
          * and coordinated-interrogative abstention regressions (Run #0 -> Run #2b locks). */
         {
             lp_envelope deep_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
-            deep_env.max_wall_us = 10000000ull; /* enforce deterministic probe/row/hop caps without 2s cold-cache flake on 295M-row DB */
             static const struct { const char *prompt; const char *expect; int abstain; } MH_CASES[] = {
                 { "Mary got the milk there. John moved to the bedroom. Mary travelled to the hallway. Where is the milk?", "hallway", 0 },
                 { "Mary travelled to the bathroom. Mary got the football. Mary went back to the kitchen. Mary journeyed to the garden. Where was the football before the garden?", "kitchen", 0 },

@@ -22,6 +22,7 @@ enum { FB_PREDICATE, FB_LEMMA, FB_SENSE, FB_SLOT, FB_ALIAS, FB_PRON_TYPE, FB_INT
        FB_OCCURRENCE, FB_SURFACE, FB_COUNT };
 typedef struct {
     char path[4200];
+    lp_id source_signature;
     double k, lambda;                                 /* how far below its rating a standing must hold; operational hop tax */
     double domain_penalty, witness_decay, confidence_floor; /* user relevance: cross-domain sense mismatch penalty, witness-order decay, min standing confidence */
     int has_domain_penalty, has_witness_decay;
@@ -45,7 +46,7 @@ typedef struct {
     char require_mask_bank[FW_NAMES][32], require_mask_val[FW_NAMES][64]; int nrequire_mask;
     char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
-    int loss_exclude_refused, loss_exclude_internal;
+    int loss_exclude_refused, loss_exclude_internal, loss_claim_endpoints;
     double novelty_anchor, novelty_floor;             /* QR residual thresholds for multi-step anti-repetition */
     double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor; /* closed-loop deficit planner weights */
     char ask_ambiguous[192], ask_tie[192];            /* voice strings for ambiguous/tie clarification (Sequence/Firmware.md 18.13) */
@@ -88,6 +89,12 @@ typedef struct {
     lp_id subclass_reading_id[FW_CHAIN * 2];
     char subclass_link[FW_CHAIN][96]; int nsubclass_link;
     lp_id subclass_link_id[FW_CHAIN];
+    char copula_arc[FW_CHAIN][96]; int ncopula_arc;
+    lp_id copula_arc_id[FW_CHAIN];
+    char catalog_type[FW_CHAIN][96]; int ncatalog_type;
+    lp_id catalog_type_id[FW_CHAIN];
+    char catalog_end[FW_CHAIN][96]; int ncatalog_end;
+    lp_id catalog_end_id[FW_CHAIN];
     char translate_reading[FW_CHAIN * 2][96]; int ntranslate_reading;
     lp_id translate_reading_id[FW_CHAIN * 2];
     char provenance_reading[FW_CHAIN * 2][96]; int nprovenance_reading;
@@ -146,6 +153,7 @@ int firmware_take_count(const Firmware *fw, int what, int fallback);
 const Firmware *firmware_ids(Firmware *);            /* the firmware's names as entities: computed the first time they are asked, once a pass */
 int firmware_relation_id(lp_text *,const char *,const char *,lp_id *,char *,size_t);
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap);
+int firmware_source_image(const Firmware *, lp_text *, lp_id *, char *, size_t);
 typedef struct { lp_id sense, gloss, eq[FW_NAMES]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
 int lexicalization_of(lp_text *, const Firmware *, Lexicalization *);
 const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id);

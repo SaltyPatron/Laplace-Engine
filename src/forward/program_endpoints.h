@@ -8,6 +8,10 @@ EndpointRows read_incoming_edges(State *st, const lp_idmap *labels, const lp_idm
 EndpointRows read_layer_endpoints(State *, const lp_id *, int, const lp_id *, int, bool);
 EndpointRows read_generalize_out(State *, const lp_id *, int);
 EndpointRows read_filtered_endpoints(State *, const lp_id *keys, int nk, const lp_id *only_preds, int nonly);
+EndpointRows read_subject_predicates(State *, const lp_id *, int, const lp_id *, int);
+void catalog_qualifiers(State *, const EndpointRows *);
+void catalog_types(State *, Field *, const Bits *);
+size_t catalog_append(State *, size_t, lp_id);
 EndpointRows read_opposite_endpoints(State *, const lp_id *keys, int nk, const lp_id *goals, int ngoal);
 EndpointRows read_equivalences(State *, const lp_id *, int);
 EndpointRows read_goal_endpoints(State *, const lp_id *, int, const lp_id *goal);

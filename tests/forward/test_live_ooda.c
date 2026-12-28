@@ -168,7 +168,6 @@ int test_live_ooda(void){
 
             const char *q_prompt = "What is the capital of France?";
             lp_envelope env = lp_envelope_preset(LP_ENVELOPE_DEEP);
-            env.max_wall_us = 10000000ull;
 
             /* 1. Write-mode turn: witness turn + decision_id + disposition + firmware + derived_from */
             LpForwardRequest req1 = {

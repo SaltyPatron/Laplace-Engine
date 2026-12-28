@@ -220,7 +220,7 @@ Hold *holds_both_obs_scoped(PGconn *pg,const lp_id *keys,int n,const lp_id *with
 }
 static LpSalienceRow *read_salience(PGconn *pg,LpSqlId query,const lp_id *ids,int n,
                                      const lp_id *scope,int nscope,int scoped,const lp_id *variants,
-                                     int nv,int64_t *variant_df,const lp_idmap *exclude,int *nout){
+                                     int nv,int64_t *variant_df,const lp_idmap *exclude,bool claim_endpoints,int *nout){
     *nout=0;
     if(!pg || !ids || n<=0 || nv<0 || (nv && (!variants || !variant_df)))return NULL;
     Args args={0};
@@ -236,6 +236,7 @@ static LpSalienceRow *read_salience(PGconn *pg,LpSqlId query,const lp_id *ids,in
     if(query==LP_SQL_SALIENCE_WITH_VARIANTS){
         arg_ids(&args,variants,(size_t)nv);
         arg_ids(&args,exclude?lp_idmap_keys(exclude):NULL,exclude?lp_idmap_count(exclude):0);
+        arg_bool(&args,claim_endpoints);
     }
     PGresult *rows=db_call(pg,query,&args);
     args_free(&args);
@@ -277,15 +278,15 @@ invalid:
     free(out);PQclear(rows);return NULL;
 }
 LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int scoped,
-                                         const lp_id *variants,int nvariants,int64_t *variant_df,const lp_idmap *exclude,int *nout){
-    LpSqlId query=(nvariants || exclude)?LP_SQL_SALIENCE_WITH_VARIANTS:LP_SQL_SALIENCE;
-    return read_salience(pg,query,occ,nocc,scope,nscope,scoped,variants,nvariants,variant_df,exclude,nout);
+                                         const lp_id *variants,int nvariants,int64_t *variant_df,const lp_idmap *exclude,bool claim_endpoints,int *nout){
+    LpSqlId query=(nvariants || exclude || claim_endpoints)?LP_SQL_SALIENCE_WITH_VARIANTS:LP_SQL_SALIENCE;
+    return read_salience(pg,query,occ,nocc,scope,nscope,scoped,variants,nvariants,variant_df,exclude,claim_endpoints,nout);
 }
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout){
-    return salience_with_variants_of(pg,occ,nocc,scope,nscope,scope!=NULL,NULL,0,NULL,NULL,nout);
+    return salience_with_variants_of(pg,occ,nocc,scope,nscope,scope!=NULL,NULL,0,NULL,NULL,false,nout);
 }
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout){
-    return read_salience(pg,LP_SQL_SALIENCE_DF,ids,nids,NULL,0,0,NULL,0,NULL,NULL,nout);
+    return read_salience(pg,LP_SQL_SALIENCE_DF,ids,nids,NULL,0,0,NULL,0,NULL,NULL,false,nout);
 }
 void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out){
     if(claims_out && n>0)memset(claims_out,0,sizeof(int64_t)*(size_t)n);

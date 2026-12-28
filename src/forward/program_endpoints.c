@@ -65,7 +65,7 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized
  * scope has no solutions. */
-typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER, GENERALIZE_OUT, FILTERED, OPPOSITE_OUT } EndpointMode;
+typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER, GENERALIZE_OUT, FILTERED, OPPOSITE_OUT, SUBJECT_PREDICATE } EndpointMode;
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
                                    const lp_id *goal, EndpointMode mode, const lp_id *objects, int nd){
     EndpointRows result={0};
@@ -78,18 +78,19 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     arg_ids(&args,keys,(size_t)nk);
     /* Both sides of an incoming join must be complete before ranking.
      * The firmware's ranked fan is not a prefix of either input. */
-    if (mode != INCOMING && fw->fan > 0) arg_i64(&args,fw->fan);
+    if (mode != INCOMING && mode != SUBJECT_PREDICATE && mode != FILTERED &&
+        mode != OPPOSITE_OUT && fw->fan > 0) arg_i64(&args,fw->fan);
     else arg_null(&args);
     arg_form_mask(&args,&required);
     const bool equiv=mode==EQUIVALENCES;
     arg_ids(&args,fw->id.refuse,equiv ? 0 : (size_t)fw->nrefuse_predicate);
-    int16_t dir = mode==INCOMING ? 2 : (mode==GENERALIZE_OUT || mode==OPPOSITE_OUT) ? 1 : 3;
+    int16_t dir = mode==INCOMING ? 2 : (mode==GENERALIZE_OUT || mode==OPPOSITE_OUT || mode==SUBJECT_PREDICATE) ? 1 : 3;
     arg_i16(&args,dir);
     if (equiv) arg_ids(&args,st->lexical.eq,(size_t)st->lexical.neq);
-    else if (mode==FILTERED && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
+    else if ((mode==FILTERED || mode==SUBJECT_PREDICATE) && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
     else if (fw->nonly_predicate) arg_ids(&args,fw->id.only,(size_t)fw->nonly_predicate);
     else arg_null(&args);
-    arg_i64(&args,(mode==INCOMING || mode==GENERALIZE_OUT || mode==FILTERED || mode==OPPOSITE_OUT) ? 3 : 0);
+    arg_i64(&args,(mode==INCOMING || mode==GENERALIZE_OUT || mode==FILTERED || mode==OPPOSITE_OUT || mode==SUBJECT_PREDICATE) ? 3 : 0);
     if ((mode==OPPOSITE_OUT || mode==INCOMING) && objects && nd>0) arg_ids(&args,objects,(size_t)nd);
     else if (goal) arg_ids(&args,goal,1);
     else arg_null(&args);
@@ -186,6 +187,11 @@ EndpointRows read_generalize_out(State *st, const lp_id *keys, int nk){
 EndpointRows read_filtered_endpoints(State *st, const lp_id *keys, int nk, const lp_id *only_preds, int nonly){
     if (!nk || !only_preds || nonly <= 0) return (EndpointRows){0};
     return endpoint_query(st,keys,nk,true,NULL,FILTERED,only_preds,nonly);
+}
+
+EndpointRows read_subject_predicates(State *st, const lp_id *keys, int nk, const lp_id *preds, int np){
+    if (!nk || !np) return (EndpointRows){0};
+    return endpoint_query(st,keys,nk,true,NULL,SUBJECT_PREDICATE,preds,np);
 }
 
 EndpointRows read_opposite_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goals, int ngoal){

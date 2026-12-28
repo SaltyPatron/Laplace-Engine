@@ -4,6 +4,7 @@
  *
  *   $LAPLACE_FIRMWARE, or --firmware FILE on a command: the firmware a pull runs under */
 #include "query.h"
+#include "blake3.h"
 #include "internal_firmware.h"
 #include "laplace/os.h"
 #include "laplace/highway.h"
@@ -101,16 +102,23 @@ typedef struct {
     FILE *stream;
     char *path;
     int line, op;
+    size_t index;
+    lp_buf bytes;
 } FirmwareInput;
 
 static void firmware_close_input(FirmwareInput *input){
     fclose(input->stream);
+    lp_buf_free(&input->bytes);
     lp_free(input->path);
 }
 
-static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char *err, size_t err_cap){
+/* All three paths walk the same include stack. A fast signature guards
+ * the resolved cache. Only ICU-decomposed file identities enter the image. */
+static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_text *text,
+                               lp_id *signature, lp_id *image, char *err, size_t err_cap){
     #define fw (*fw_heap)
     lp_vec(FirmwareInput) sources={0};
+    lp_vec(lp_id) signatures={0}, files={0};
     char *pending=lp_alloc(strlen(root)+1), *buf=NULL;
     memcpy(pending,root,strlen(root)+1);
     size_t capacity=0;
@@ -122,12 +130,15 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 break;
             }
             if (rc) break;
-            FILE *file=fopen(pending,"r");
+            FILE *file=fopen(pending,"rb");
             if (!file) {
                 rc=fw_fail(err,err_cap,1,"%s: cannot open firmware (LAPLACE_FIRMWARE names the firmware a pull runs under)\n",pending);
                 break;
             }
-            lp_push(&sources,((FirmwareInput){file,pending,0,-1}));
+            size_t at=signatures.n;
+            lp_push(&signatures,((lp_id){{0}}));
+            if (text) lp_push(&files,((lp_id){{0}}));
+            lp_push(&sources,((FirmwareInput){.stream=file,.path=pending,.op=-1,.index=at}));
             pending=NULL;
         }
         FirmwareInput *source=sources.v+sources.n-1;
@@ -138,6 +149,13 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         if (got<0) {
             if (ferror(source->stream) || !feof(source->stream))
                 rc=fw_fail(err,err_cap,1,"%s: firmware read failed\n",file_path);
+            if (!rc) {
+                blake3_hasher h;
+                blake3_hasher_init(&h);
+                if (source->bytes.n) blake3_hasher_update(&h,source->bytes.b,source->bytes.n);
+                blake3_hasher_finalize(&h,signatures.v[source->index].b,sizeof(lp_id));
+                if (text) files.v[source->index]=lp_text_decompose(text,source->bytes.b,source->bytes.n,NULL,NULL).id;
+            }
             firmware_close_input(source);
             sources.n--;
             continue;
@@ -146,6 +164,7 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc=fw_fail(err,err_cap,2,"%s: invalid firmware record or line number out of range\n",file_path);
             break;
         }
+        lp_buf_put(&source->bytes,buf,(size_t)got);
         int line=++source->line, in=source->op;
         char *c = buf; while (*c == ' ' || *c == '\t') c++;
         if (*c == '#' || *c == '\n' || *c == '\r' || !*c) continue;
@@ -172,6 +191,7 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             memcpy(pending+prefix,inc,len+1);
             continue;
         }
+        if (!fw_heap) continue;
         if (!strcmp(tok, "for")) {
             tok = strtok(NULL, " \t\r\n"); in = -2;
             for (int i = 0; tok && i < FW_OPS; i++) if (!strcmp(tok, OPS[i])) in = i;
@@ -258,6 +278,10 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         else if (!strcmp(tok, "salience")) { NUM(fw.salience_floor); if (fw.salience_floor < 0) rc = fw_fail(err, err_cap, 2, "%s:%d: salience N (>= 0)\n", file_path, line); }
         else if (!strcmp(tok, "multitier")) rc = parse_toggle(file_path, line, tok, &fw.multi_tier, err, err_cap);
         else if (!strcmp(tok, "combine")) rc = parse_toggle(file_path, line, tok, &fw.combine_clauses, err, err_cap);
+        else if (!strcmp(tok, "loss_claim_endpoints")) {
+            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: %s requires for pull\n",file_path,line,tok);
+            else rc=parse_toggle(file_path,line,tok,&fw.loss_claim_endpoints,err,err_cap);
+        }
         else if (!strcmp(tok, "loss_exclude_refused") || !strcmp(tok, "loss_exclude_internal")) {
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: %s requires for pull\n",file_path,line,tok);
             else rc=parse_toggle(file_path,line,tok,!strcmp(tok,"loss_exclude_refused") ?
@@ -479,6 +503,12 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
             rc = names_chk(fw.gloss_reading, &fw.ngloss_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "subclass_reading") && in == FW_PULL) {
             rc = names_chk(fw.subclass_reading, &fw.nsubclass_reading, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "copula_arc") && in == FW_PULL) {
+            rc = names_chk(fw.copula_arc, &fw.ncopula_arc, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "catalog_type") && in == FW_PULL) {
+            rc = names_chk(fw.catalog_type, &fw.ncatalog_type, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "catalog_end") && in == FW_PULL) {
+            rc = names_chk(fw.catalog_end, &fw.ncatalog_end, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "subclass_link") && in == FW_PULL) {
             rc = names_chk(fw.subclass_link, &fw.nsubclass_link, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "translate_reading") && in == FW_PULL) {
@@ -658,12 +688,27 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
         #undef NUM
     }
 done:
+    if (!rc) {
+        lp_id_compose(signatures.v,signatures.n,signature);
+        if (text) lp_id_compose(files.v,files.n,image);
+    }
+    lp_vec_free(&files);
+    lp_vec_free(&signatures);
     while (sources.n) firmware_close_input(&sources.v[--sources.n]);
     lp_vec_free(&sources);
     lp_free(pending);
     free(buf);
     #undef fw
     return rc;
+}
+
+int firmware_source_image(const Firmware *fw, lp_text *text, lp_id *image, char *err, size_t err_cap){
+    lp_id sig;
+    int rc=firmware_parse_file(fw->path,FW_PULL,NULL,text,&sig,image,err,err_cap);
+    if (rc) return rc;
+    if (!lp_id_eq(&sig,&fw->source_signature))
+        return fw_fail(err,err_cap,1,"%s: firmware source changed during resolution\n",fw->path);
+    return 0;
 }
 
 static int firmware_parse(const char *path, int op, Firmware *out, char *err, size_t err_cap){
@@ -716,7 +761,7 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
         }
         snprintf(fw_heap->path, sizeof fw_heap->path, "%.*s%s%s", (int)prefix, base, path, ext);
     }
-    int rc = firmware_parse_file(fw_heap->path, op, fw_heap, err, err_cap);
+    int rc = firmware_parse_file(fw_heap->path,op,fw_heap,NULL,&fw_heap->source_signature,NULL,err,err_cap);
     if (rc) {
         free(fw_heap);
         return rc;

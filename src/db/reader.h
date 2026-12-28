@@ -86,7 +86,7 @@ typedef struct {
 LpSalienceRow *salience_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int *nout);
 /* One row per occurrence, in input order. Variant counts are separate from the trajectory. */
 LpSalienceRow *salience_with_variants_of(PGconn *pg,const lp_id *occ,int nocc,const lp_id *scope,int nscope,int scoped,
-                                         const lp_id *variants,int nvariants,int64_t *variant_df,const lp_idmap *exclude,int *nout);
+                                         const lp_id *variants,int nvariants,int64_t *variant_df,const lp_idmap *exclude,bool claim_endpoints,int *nout);
 LpSalienceRow *salience_df_of(PGconn *pg,const lp_id *ids,int nids,int *nout);
 void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_out);
 typedef struct { int64_t df, total; double info_bits; } LpPostingStats;

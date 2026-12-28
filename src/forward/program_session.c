@@ -308,6 +308,8 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             fprintf(R, ",\"role_lower\":%.17g", st->role_lower[i]);
             if (!lp_id_eq(&st->role_claim[i], &(lp_id){{0}})) {
                 receipt_id(R, "role_claim", &st->role_claim[i]);
+                if (st->role_arc && !lp_id_eq(st->role_arc+i,&(lp_id){{0}}))
+                    receipt_id(R, "role_arc", st->role_arc+i);
                 fprintf(R, ",\"role_confidence\":%.17g", st->role_confidence[i]);
             } else if (st->role_confidence[i] > 0.0) fputs(",\"role_tied\":true", R);
             fprintf(R, ",\"weight\":%.17g}", st->role[i]);
@@ -328,6 +330,13 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
 
 static int receipt_bit(const Bits *b, int i){
     return (int)bit_test(b, i);
+}
+
+static void receipt_positions(FILE *r, const char *name, const Bits *bits, int count){
+    fprintf(r,",\"%s\":[",name);
+    int comma=0;
+    for (int i=0;i<count;i++) if (receipt_bit(bits,i)) fprintf(r,"%s%d",comma++?",":"",i);
+    fputc(']',r);
 }
 
 /* Occurrence indices preserve repeated uses of one ID. No text lookup or extra probe. */
@@ -374,6 +383,12 @@ void lp_program_receipt_watch(const LpForwardRequest *req, const State *st, cons
                     bit_count_and(&x->support,&anchors),bit_count_and(&x->evidence_support,&anchors),
                     bit_count_and(&x->lexical_support,&anchors));
             if (!lp_id_eq(&x->claim_id,&(lp_id){{0}})) receipt_id(R,"navigation_claim",&x->claim_id);
+            receipt_positions(R,"evidence_positions",&x->evidence_support,st->nocc);
+            receipt_positions(R,"label_positions",&x->label_support,st->nocc);
+            if (!lp_id_eq(&x->label_claim,&(lp_id){{0}})) receipt_id(R,"label_claim",&x->label_claim);
+            if (!lp_id_eq(&x->binding_claim,&(lp_id){{0}})) receipt_id(R,"binding_claim",&x->binding_claim);
+            fprintf(R,",\"label_origin\":%d,\"label_indirect\":%d,\"predicate\":%d",
+                    x->label_origin,x->label_indirect,x->evidence_predicate);
             fprintf(R,",\"path_confidence\":%.17g",x->evidence_conf);
             if (!lp_id_eq(&x->evidence,&(lp_id){{0}})) receipt_id(R,lp_ordered_evidence(x, x->evidence) ? "trajectory_first" : "claim_id",&x->evidence);
         }
@@ -483,6 +498,15 @@ void lp_program_receipt_step(FILE *R, const State *st, int step, const char *kin
     if (claim && cell && lp_id_eq(claim, &cell->evidence) &&
         !lp_id_eq(&cell->binding_claim, &(lp_id){{0}}))
         receipt_id(R, "binding_claim", &cell->binding_claim);
+    if (claim && cell && lp_id_eq(claim,&cell->evidence) && cell->catalog_proof) {
+        fputs(",\"catalog_claims\":[",R);
+        int comma=0;
+        for (size_t k=cell->catalog_proof;k;k=st->catalog.v[k-1].previous) {
+            char hex[33]; id_text(&st->catalog.v[k-1].claim,hex);
+            fprintf(R,"%s\"%s\"",comma++?",":"",hex);
+        }
+        fputc(']',R);
+    }
     if (claim && cell && lp_id_eq(claim, &cell->evidence) &&
         !lp_id_eq(&cell->lexical_source, &(lp_id){{0}})) {
         receipt_id(R, "lexical_concept", &cell->lexical_concept);

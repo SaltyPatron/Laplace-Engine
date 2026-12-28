@@ -94,6 +94,12 @@ for pull
   # directed subtype proof. The linker is grammatical, never a class.
   subclass_reading i67558 i67559 i67565 i79319
   subclass_link of
+  # Dependency arcs can disambiguate an attested auxiliary from a lexical verb.
+  copula_arc cop
+  # Typed catalog operands consume prefixes of this ordered relation chain.
+  catalog_type P31 P279
+  # Separate end-qualified statements from unqualified statements.
+  catalog_end P582
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"
   agreement Gender Masc Gender Fem Number Sing Number Plur
   role_frame "consist of" Inheritance "thematic role" Location Locative_relation Destination Locative_relation Time Temporal_collocation Means Means Cause Reason

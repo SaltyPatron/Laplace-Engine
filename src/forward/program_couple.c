@@ -1020,10 +1020,11 @@ static void push_label_ent(lp_idmap *heads, LabelEntCand **arr, size_t *n, size_
     for (size_t k = *head; k; k = (*arr)[k - 1].previous) {
         size_t i = k - 1;
         if (bit_equal(&(*arr)[i].sup, &sup)) {
-            if (!indirect) (*arr)[i].indirect = 0;
-            if (score > (*arr)[i].score || (score == (*arr)[i].score &&
+            if (indirect > (*arr)[i].indirect) return;
+            if (indirect < (*arr)[i].indirect || score > (*arr)[i].score || (score == (*arr)[i].score &&
                 (conf > (*arr)[i].conf || (conf == (*arr)[i].conf &&
                  memcmp(claim.b, (*arr)[i].claim.b, sizeof claim.b) < 0)))) {
+                (*arr)[i].indirect=indirect;
                 (*arr)[i].r = r; (*arr)[i].conf = conf; (*arr)[i].score = score; (*arr)[i].claim = claim;
             }
             return;
@@ -1316,16 +1317,17 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
         }
         int new_cov = bit_count_and(&ents[i].sup, &anc);
         int old_cov = x->label_origin ? bit_count_and(&x->label_support, &anc) : 0;
+        /* One label proof covers only its own positions. Route support
+         * below still contains the union of all competing nominations. */
         if (!x->label_origin || new_cov > old_cov ||
-            (new_cov == old_cov && ents[i].conf > x->label_conf)) {
+            (new_cov == old_cov && (ents[i].indirect < x->label_indirect ||
+             (ents[i].indirect == x->label_indirect && (ents[i].conf > x->label_conf ||
+              (ents[i].conf == x->label_conf && memcmp(ents[i].claim.b,x->label_claim.b,sizeof x->label_claim.b)<0)))))) {
             x->label_origin = 1;
             x->label_indirect = ents[i].indirect;
             x->label_support = ents[i].sup;
             x->label_conf = ents[i].conf;
             x->label_claim = ents[i].claim;
-        } else if (x->label_origin && !bit_equal(&x->label_support, &ents[i].sup)) {
-            if (!ents[i].indirect) x->label_indirect = 0;
-            bit_union(st->pool, &x->label_support, &ents[i].sup);
         }
         x->bridge = 1;
         x->layer = 0;

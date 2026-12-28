@@ -47,9 +47,6 @@ const char *laplace_ucd(void){
 enum { ABI_FW_CACHE_CAP = 16 };
 typedef struct {
     char      path[4200];
-    int64_t   mtime;
-    int64_t   size;
-    int64_t   sub_mtime;
     Firmware *fw;
 } AbiFwCacheEntry;
 
@@ -62,64 +59,31 @@ struct LpEngineHandle {
     size_t          fw_cache_n;
 };
 
-static void stat_file_sig(const char *path, int64_t *mtime_out, int64_t *size_out){
-    struct stat st;
-    if (path && *path && stat(path, &st) == 0) {
-        *mtime_out = (int64_t)st.st_mtime;
-        *size_out = (int64_t)st.st_size;
-    } else {
-        *mtime_out = 0;
-        *size_out = -1;
-    }
-}
-
-static int64_t sibling_substrate_mtime(const char *fw_path){
-    char cand[4200];
-    snprintf(cand, sizeof cand, "%s", fw_path ? fw_path : "");
-    char *slash = strrchr(cand, '/'), *bslash = strrchr(cand, '\\');
-    if (bslash > slash) slash = bslash;
-    if (!slash) return 0;
-    snprintf(slash + 1, sizeof cand - (size_t)(slash + 1 - cand), "substrate.firmware");
-    int64_t mt = 0, sz = 0;
-    stat_file_sig(cand, &mt, &sz);
-    return mt;
-}
-
 static int load_cached_firmware_locked(LpEngineHandle *h, const char *fw_path, Firmware *out, char *err, size_t err_cap){
-    int64_t mt = 0, sz = 0, sub_mt = sibling_substrate_mtime(fw_path);
-    stat_file_sig(fw_path, &mt, &sz);
-    for (size_t i = 0; i < h->fw_cache_n; i++) {
-        AbiFwCacheEntry *e = &h->fw_cache[i];
-        if (!strcmp(e->path, fw_path)) {
-            if (e->fw && e->mtime == mt && e->size == sz && e->sub_mtime == sub_mt) {
-                *out = *e->fw;
-                return 0;
-            }
-            Firmware *fresh = calloc(1, sizeof *fresh);
-            if (!fresh) { snprintf(err, err_cap, "out of memory allocating firmware"); return 1; }
-            int rc = firmware_load_checked(fw_path, FW_PULL, fresh, err, err_cap);
-            if (!rc) rc = firmware_ids_checked(fresh, err, err_cap);
-            if (rc) { free(fresh); return rc; }
-            free(e->fw);
-            e->fw = fresh; e->mtime = mt; e->size = sz; e->sub_mtime = sub_mt;
-            *out = *fresh;
+    AbiFwCacheEntry *entry=NULL;
+    for (size_t i=0;i<h->fw_cache_n;i++) {
+        if (strcmp(h->fw_cache[i].path,fw_path)) continue;
+        entry=&h->fw_cache[i];
+        char changed[256];
+        if (!firmware_source_image(entry->fw,NULL,NULL,changed,sizeof changed)) {
+            *out=*entry->fw;
             return 0;
         }
+        break;
     }
-    Firmware *fresh = calloc(1, sizeof *fresh);
-    if (!fresh) { snprintf(err, err_cap, "out of memory allocating firmware"); return 1; }
-    int rc = firmware_load_checked(fw_path, FW_PULL, fresh, err, err_cap);
-    if (!rc) rc = firmware_ids_checked(fresh, err, err_cap);
+    Firmware *fresh=calloc(1,sizeof *fresh);
+    if (!fresh) { snprintf(err,err_cap,"out of memory allocating firmware"); return 1; }
+    int rc=firmware_load_checked(fw_path,FW_PULL,fresh,err,err_cap);
     if (rc) { free(fresh); return rc; }
-    if (h->fw_cache_n < ABI_FW_CACHE_CAP) {
-        AbiFwCacheEntry *e = &h->fw_cache[h->fw_cache_n++];
-        snprintf(e->path, sizeof e->path, "%s", fw_path);
-        e->mtime = mt; e->size = sz; e->sub_mtime = sub_mt; e->fw = fresh;
-        *out = *fresh;
-    } else {
-        *out = *fresh;
-        free(fresh);
+    *out=*fresh;
+    if (!entry && h->fw_cache_n<ABI_FW_CACHE_CAP) {
+        entry=h->fw_cache+h->fw_cache_n++;
+        snprintf(entry->path,sizeof entry->path,"%s",fw_path);
     }
+    if (entry) {
+        free(entry->fw);
+        entry->fw=fresh;
+    } else free(fresh);
     return 0;
 }
 

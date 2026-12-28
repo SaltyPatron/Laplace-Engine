@@ -751,6 +751,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     if (st->predicate_ends) { lp_idmap_free(st->predicate_ends); st->predicate_ends = NULL; }
     lp_vec_free(&st->predicate_hits);
+    lp_vec_free(&st->catalog);
+    if (st->end_qualified) lp_idmap_free(st->end_qualified);
     if (hub) lp_free(hub);
     if (uniq) lp_idmap_free(uniq);
     forward_holders_free(&phrases); forward_holders_free(&initial);

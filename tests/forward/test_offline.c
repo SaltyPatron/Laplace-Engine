@@ -519,6 +519,16 @@ void test_standardization_offline(void){
     fclose(f);
     assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)==0);
     assert(fw.hops==27 && fw.breadth==41);
+    /* The cache and receipt must both change on an equal-length edit
+     * inside a repeated transitive include, regardless of filesystem time. */
+    lp_id old_image=fw.id.image_id;
+    assert(firmware_source_image(&fw,NULL,NULL,ferr,sizeof ferr)==0);
+    f=fopen("lp_test_nested_12.firmware","r+b"); assert(f);
+    fputs("hops 28",f);
+    fclose(f);
+    assert(firmware_source_image(&fw,NULL,NULL,ferr,sizeof ferr)!=0);
+    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)==0);
+    assert(fw.hops==28 && !lp_id_eq(&old_image,&fw.id.image_id));
     for (int i=0;i<=12;i++) {
         snprintf(name,sizeof name,"lp_test_nested_%d.firmware",i);
         remove(name);

@@ -36,6 +36,7 @@ void lp_program_positions(State *st, int count){
     st->polarity = lp_zalloc(n * sizeof *st->polarity);
     st->role_read = lp_zalloc(n * sizeof *st->role_read);
     st->role_claim = lp_zalloc(n * sizeof *st->role_claim);
+    st->role_arc = lp_zalloc(n * sizeof *st->role_arc);
     st->role_confidence = lp_zalloc(n * sizeof *st->role_confidence);
     st->role_lower = lp_zalloc(n * sizeof *st->role_lower);
     st->role_tied = lp_zalloc(n * sizeof *st->role_tied);
@@ -160,6 +161,7 @@ void lp_program_positions_free(State *st){
     lp_free(st->polarity);
     lp_free(st->role_read);
     lp_free(st->role_claim);
+    lp_free(st->role_arc);
     lp_free(st->role_confidence);
     lp_free(st->role_lower);
     lp_free(st->role_tied);

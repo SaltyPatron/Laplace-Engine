@@ -180,6 +180,12 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = fw_fail(err,err_cap,2,"%s: subclass_reading and subclass_link must be declared together\n",fw->path);
     for (int i = 0; !rc && i < fw->nsubclass_reading; i++)
         rc = firmware_name_chk(c, fw, fw->subclass_reading[i], &fw->subclass_reading_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ncopula_arc; i++)
+        rc = firmware_name_chk(c, fw, fw->copula_arc[i], &fw->copula_arc_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ncatalog_type; i++)
+        rc = firmware_name_chk(c, fw, fw->catalog_type[i], &fw->catalog_type_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ncatalog_end; i++)
+        rc = firmware_name_chk(c, fw, fw->catalog_end[i], &fw->catalog_end_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nsubclass_link; i++)
         rc = firmware_name_chk(c, fw, fw->subclass_link[i], &fw->subclass_link_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntranslate_reading; i++)
@@ -240,14 +246,7 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     for (int i = 0; i < 2; i++) if (fw->language[i][0]) fw->id.language[i] = NAMED(fw->language[i]);
     if (fw->prevalence[0] && !fw->prevalence_pair) fw->id.prevalence = NAMED(fw->prevalence);
     #undef NAMED
-    if (!rc) {
-        size_t sz = 0; const void *bytes = lp_map_file(fw->path, 0, &sz);
-        if (!bytes) rc = fw_fail(err, err_cap, 1, "%s: cannot map firmware bytes\n", fw->path);
-        else {
-            fw->id.image_id = lp_text_decompose(c, (const uint8_t *)bytes, sz, NULL, NULL).id;
-            lp_unmap_file(bytes, sz);
-        }
-    }
+    if (!rc) rc=firmware_source_image(fw,c,&fw->id.image_id,err,err_cap);
     lp_text_free(c);
     if (!rc) fw->id.ready = 1;
     return rc;
@@ -385,6 +384,10 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("gloss_reading", fw.gloss_reading, fw.ngloss_reading);
     json_str_list("subclass_reading", fw.subclass_reading, fw.nsubclass_reading);
     json_str_list("subclass_link", fw.subclass_link, fw.nsubclass_link);
+    json_str_list("copula_arc", fw.copula_arc, fw.ncopula_arc);
+    json_str_list("catalog_type", fw.catalog_type, fw.ncatalog_type);
+    json_str_list("catalog_end", fw.catalog_end, fw.ncatalog_end);
+    printf(",\"loss_claim_endpoints\":%s",fw.loss_claim_endpoints?"true":"false");
     json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);
     json_str_list("provenance_reading", fw.provenance_reading, fw.nprovenance_reading);
     json_str_list("label_reading", fw.label_reading, fw.nlabel_reading);

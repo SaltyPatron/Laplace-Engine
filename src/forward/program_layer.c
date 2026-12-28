@@ -382,6 +382,15 @@ static int operand_read(const State *st, const lp_highway *hw, const Cell *x, in
             return GLOSS_ENDPOINTS;
         if (x->gen_conf > 0.0) return GEN_ENDPOINTS;
     }
+    if (x->label_origin==2 && x->catalog_proof && !x->evidence_predicate &&
+        (st->lexical.has_gloss || st->fw->ngloss_predicate)) {
+        /* An intersection of independent entity constraints can have
+         * additional positions attested by the entity's definition.
+         * It remains an operand of the conditioned join as well. */
+        int covered=bit_count_and(&x->evidence_support,&LAYER_ANCHORS);
+        if (covered>=2 && covered<bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS))
+            return GLOSS_ENDPOINTS;
+    }
     if (x->label_origin > 0) return CONDITIONED_ENDPOINTS;
     if (x->lexical_conf>0 || x->activity_origin ||
         (x->bridge && (bit_count_and(&x->neg_support,&LAYER_ANCHORS)>0 ||
@@ -533,13 +542,6 @@ static int layer_highway_crosswalk(State *st, Field *fd, const lp_highway *hw, i
     return added;
 }
 
-typedef struct { int src; const Cell *goal; double strength; } GoalMatch;
-static int cmp_goal_match(const void *a, const void *b){
-    const GoalMatch *x = a, *y = b;
-    if (x->src != y->src) return x->src < y->src ? -1 : 1;
-    if (x->strength != y->strength) return x->strength > y->strength ? -1 : 1;
-    return memcmp(x->goal->id.b, y->goal->id.b, sizeof x->goal->id.b);
-}
 
 typedef struct { lp_id id; int cov; double conf, force; } LblCand;
 static int cmp_label_candidate(const void *a, const void *b){
@@ -741,7 +743,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         for (int gi = 0; gi < st->fw->ngloss_predicate; gi++)
             lp_idmap_put(grels, st->fw->id.gloss_rel + gi, NULL);
         if (lp_idmap_count(grels) > 0)
-            gloss_out = read_filtered_endpoints(st, glfetch, ngl, lp_idmap_keys(grels), (int)lp_idmap_count(grels));
+            gloss_out = read_subject_predicates(st, glfetch, ngl, lp_idmap_keys(grels), (int)lp_idmap_count(grels));
         lp_idmap_free(grels);
     }
     lp_free(glfetch);
@@ -768,6 +770,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
             cond_out.rows[qualified++] = *h;
         }
         cond_out.n = qualified;
+        catalog_qualifiers(st,&cond_out);
         cond_slot = l1_slot;
         cond_lim = nl1;
         if (!envelope_hit(st)) incoming = reverse_bindings(st, fd, l1_keys, l1_slot, nl1, &cond_out, &wave, keys);
@@ -783,50 +786,6 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
             const Cell *ic = cell_find(fd, &ikeys[i]);
             isup[i] = ic ? ic->evidence_support : (Bits){0};
         }
-        Ids goals = {0};
-        for (int z = 0; z < fd->n; z++) {
-            const Cell *lc = &fd->c[z];
-            if (lc->label_origin != 1 || lc->label_indirect || !(lc->label_conf > 0.0)) continue;
-            for (int i = 0; i < ninter; i++) {
-                if (bit_count_and(&isup[i], &lc->label_support)) continue;
-                lp_push(&goals, lc->id);
-                break;
-            }
-        }
-        if (goals.n && !envelope_hit(st)) {
-            EndpointRows grows = read_opposite_endpoints(st, ikeys, ninter, goals.v, (int)goals.n);
-            Ids gpts = {0};
-            lp_vec(GoalMatch) hits = {0};
-            for (int r = 0; r < grows.n; r++) {
-                int s = grows.rows[r].src;
-                if (s < 0 || s >= ninter || !grows.rows[r].claim || !grows.rows[r].stood) continue;
-                path_into(&gpts, endpoint_path(&grows.rows[r]));
-                if (gpts.n != 3 || !lp_id_eq(&gpts.v[0], &ikeys[s]) || !head_read(st->fw, gpts.v, 3)) continue;
-                double c = lp_confidence(&grows.rows[r].r, st->fw->k);
-                if (!(c > 0.0)) continue;
-                const Cell *gc = cell_find(fd, &gpts.v[2]);
-                if (!gc || gc->label_origin != 1 || gc->label_indirect || !(gc->label_conf > 0.0) ||
-                    bit_count_and(&isup[s], &gc->label_support)) continue;
-                lp_push(&hits, ((GoalMatch){s, gc, lp_cond_series(gc->label_conf, c)}));
-            }
-            /* Strongest corroboration first. A repeated edge or competing
-             * reading of the same occurrence cannot spend support twice. */
-            if (hits.n > 1) lp_sort(hits.v, hits.n, sizeof *hits.v, cmp_goal_match);
-            for (size_t k = 0; k < hits.n; k++) {
-                const GoalMatch *hit = &hits.v[k];
-                Cell *ic = cell_find(fd, &ikeys[hit->src]);
-                const Bits *sup = &hit->goal->label_support;
-                if (!ic || bit_count_and(&ic->evidence_support, sup)) continue;
-                bit_union(st->pool, &ic->evidence_support, sup);
-                bit_union(st->pool, &ic->direct_support, sup);
-                bit_union(st->pool, &ic->support, sup);
-                ic->evidence_conf = lp_cond_series(ic->evidence_conf, hit->strength);
-                isup[hit->src] = ic->evidence_support;
-            }
-            lp_vec_free(&hits); lp_vec_free(&gpts);
-            release_endpoint_rows(&grows);
-        }
-        lp_vec_free(&goals);
         /* A join needs independent operands. Higher coverage on another
          * path does not disqualify a binding with an open predicate. */
         int nfinter = 0;
@@ -848,6 +807,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         int nupreds = (int)lp_idmap_count(upred_map);
         if (nfinter > 0 && nupreds > 0 && !envelope_hit(st)) {
             cond_out = read_filtered_endpoints(st, ikeys, nfinter, lp_idmap_keys(upred_map), nupreds);
+            catalog_qualifiers(st,&cond_out);
             cond_slot = islot;
             islot = NULL;
             cond_lim = nfinter;
@@ -1078,6 +1038,10 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         fprintf(st->trace_out,"[TIME] layer[%d] evidence_index=%s operands=%d navigation_only=%d sliced_out=%d\n",
                 round,st->predicate_ends?"complete":"unrestricted",m,navigation_only,sliced_out);
     if (!m) { free(c); return 0; }
+    if (round>0) {
+        if (!require_depth(st,(uint32_t)round)) { free(c); return 0; }
+        if (st->work.hops<(uint32_t)round) st->work.hops=(uint32_t)round;
+    }
     LAYER_ST = st;
     lp_sort(c, (size_t)m, sizeof(Cell *), by_force_layer);
     int want_times = lp_program_cli_times || os_config()->times;
@@ -1109,6 +1073,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     Bits *cev_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
     double *cev_conf = calloc((size_t)(m ? m : 1), sizeof(double));
     lp_id *cev_claim = calloc((size_t)(m ? m : 1), sizeof(lp_id));
+    size_t *catalog_basis=lp_zalloc((size_t)(m ? m : 1)*sizeof *catalog_basis);
     uint8_t *chas_ev = calloc((size_t)(m ? m : 1), 1);
     uint8_t *clabel_orig = calloc((size_t)(m ? m : 1), 1);
     Bits *clabel_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
@@ -1181,6 +1146,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             cev_sup[i] = c[i]->evidence_support;
             cev_conf[i] = c[i]->evidence_conf;
             cev_claim[i] = c[i]->evidence;
+            catalog_basis[i]=c[i]->catalog_proof;
             if (c[i]->bridge) lp_push(&ev_bridges, c[i]->id);
         }
     }
@@ -1193,21 +1159,6 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     }
     lp_vec_free(&ev_bridges);
     EndpointRows wave=layer_rows(st,fd,round,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
-    /* Refresh snapped evidence on converged intermediate cells upgraded by layer_rows'
-     * conjunctive goal-constraint probe before reducing round-2 predicate hops. */
-    if (round >= 2) {
-        for (int i = 0; i < m; i++) {
-            if (clabel_orig[i] == 2) {
-                const Cell *ic = cell_find(fd, &keys[i]);
-                if (ic && ic->evidence_conf > 0.0 && !lp_id_eq(&ic->evidence, &(lp_id){{0}})) {
-                    chas_ev[i] = 1;
-                    cev_sup[i] = ic->evidence_support;
-                    cev_conf[i] = ic->evidence_conf;
-                    cev_claim[i] = ic->evidence;
-                }
-            }
-        }
-    }
     int nh=wave.n;
     Hold *h=wave.rows;
     double t_lr1 = now();
@@ -1648,10 +1599,11 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
          *    disjoint anchor sets land on the same target entity X
          *    (e.g. [Q49124, P131, Q49111(Cambridge)] ∩ [Q49124, P31, Q189004(college)]). */
         int cat_converged = 0;
+        const int qualified_end=st->end_qualified && lp_idmap_find(st->end_qualified,&h[r].entity)>=0;
         if (!flip && rn.n == 3 && !rn.property && !internal_head(st, &rel) &&
             !is_label_pred_rel(st, &rel) && !is_language_rel(st, &rel) && !is_gloss_rel(st, &rel) &&
             h[r].r.rating > LP_GLICKO_RATING && sw > 0 && edge_c > 0.0 &&
-            (clabel_orig[s] > 0 || chas_ev[s])) {
+            !qualified_end && (clabel_orig[s] > 0 || chas_ev[s])) {
             Bits src_cat_sup = {0}; double src_cat_conf = 0.0; lp_id src_cat_claim = {{0}};
             if (clabel_orig[s] == 2 && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) >= 2) {
                 src_cat_sup = cev_sup[s]; src_cat_conf = cev_conf[s]; src_cat_claim = cev_claim[s];
@@ -1667,22 +1619,17 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     Bits comb = src_cat_sup;
                     bit_union(st->pool, &comb, &pred_c->label_support);
                     double jconf = cbrt(lp_clamp01(src_cat_conf) * lp_clamp01(pred_c->label_conf) * lp_clamp01(edge_c));
-                    if (other == 2) jconf = lp_cond_parallel(jconf, 0.01 * jconf);
-                    /* If x already holds a distinct attested claim covering another disjoint
-                     * anchor subset, conjunctively merge both statements on x and combine
-                     * independent corroborating statements in parallel. */
-                    if (x->evidence_conf > 0.0 && !lp_id_eq(&x->evidence, &h[r].entity) &&
-                        bit_count_and(&comb, &LAYER_ANCHORS) > bit_count_and(&x->evidence_support, &comb)) {
-                        Bits merged = x->evidence_support;
-                        bit_union(st->pool, &merged, &comb);
-                        if (bit_count_and(&merged, &LAYER_ANCHORS) > bit_count_and(&comb, &LAYER_ANCHORS)) {
-                            comb = merged;
-                            jconf = lp_cond_parallel(x->evidence_conf, jconf);
-                        }
-                    }
+                    /* A statement that binds a predicate must carry its own
+                     * operand. Navigation votes on the destination cannot fill it. */
+                    lp_id predicate_label=pred_c->label_claim;
+                    /* A later hit on the source in this wave cannot
+                     * replace the proof that supplied its input positions. */
+                    size_t prior=clabel_orig[s]==2 ? catalog_basis[s] : 0;
                     cat_converged = 1;
                     if (retain_tuple_support(st, x, h[r].entity, 1, jconf, comb)) {
                         x->binding_claim = src_cat_claim;
+                        size_t label=catalog_append(st,prior,src_cat_claim);
+                        x->catalog_proof=catalog_append(st,label,predicate_label);
                         if (!x->label_origin) x->label_origin = 2;
                         x->lateral_hop = 0; x->onward = ROUTE_OPEN;
                         bit_union(st->pool, &x->direct_support, &comb);
@@ -1693,13 +1640,16 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     /* Reverse entity constraint [X, P, label_origin]: converge two
                      * independent attested constraints landing on X. */
                     double step_cc = sqrt(lp_clamp01(src_cat_conf) * lp_clamp01(edge_c));
-                    if (x->evidence_conf > 0.0 && !lp_id_eq(&x->evidence, &h[r].entity) &&
-                        bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > bit_count_and(&x->evidence_support, &src_cat_sup)) {
+                    if (x->catalog_proof && !x->evidence_predicate && x->evidence_conf > 0.0 &&
+                        !lp_id_eq(&x->evidence,&h[r].entity) && !bit_count_and(&x->evidence_support,&src_cat_sup)) {
+                        size_t prior=x->catalog_proof;
+                        lp_id prior_claim=x->evidence;
                         Bits merged = x->evidence_support;
                         bit_union(st->pool, &merged, &src_cat_sup);
-                        double mconf = lp_cond_parallel(x->evidence_conf, step_cc);
+                        double mconf = lp_cond_series(x->evidence_conf, step_cc);
                         cat_converged = 1;
                         if (retain_tuple_support(st, x, h[r].entity, 0, mconf, merged)) {
+                            x->catalog_proof=catalog_append(st,catalog_append(st,prior,prior_claim),src_cat_claim);
                             x->binding_claim = src_cat_claim;
                             if (!x->label_origin) x->label_origin = 2;
                             x->lateral_hop = 0; x->onward = ROUTE_OPEN;
@@ -1710,6 +1660,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     } else if (total_layer_anc >= 2 && !(x->evidence_conf > 0.0)) {
                         cat_converged = 1;
                         if (retain_tuple_support(st, x, h[r].entity, 0, step_cc, src_cat_sup)) {
+                            x->catalog_proof=catalog_append(st,0,src_cat_claim);
                             x->binding_claim = src_cat_claim;
                             if (!x->label_origin) x->label_origin = 2;
                             x->lateral_hop = 0; x->onward = ROUTE_OPEN;
@@ -1977,12 +1928,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             if (!text_ok[i]) continue;
             const GlossJoin *gj = &gloss_joins.v[i];
             Bits found_occ = {0};
-            const Cell *dc = cell_find(fd, &gj->desc);
-            if (dc) bit_union(st->pool, &found_occ, &dc->support);
-            if (!lp_id_eq(&text_ids[i], &gj->desc)) {
-                const Cell *tc = cell_find(fd, &text_ids[i]);
-                if (tc) bit_union(st->pool, &found_occ, &tc->support);
-            }
+            /* Only the ordered definition itself can add positions.
+             * Navigation support on its tuple or text is not testimony. */
             bool fresh;
             Aligned *item = lp_idmap_get(aligned, &text_ids[i], &fresh);
             if (fresh) {
@@ -2015,7 +1962,10 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     xc->activity_origin = NULL;
                 }
             }
+            size_t prior=xc->catalog_proof;
+            lp_id basis=xc->evidence;
             if (retain_tuple_support(st, xc, gj->claim, 0, jconf, comb)) {
+                if (prior) xc->catalog_proof=catalog_append(st,prior,basis);
                 xc->lateral_hop = 0; xc->onward = ROUTE_OPEN;
                 bit_union(st->pool, &xc->direct_support, &comb);
                 bit_union(st->pool, &xc->support, &comb);
@@ -2463,6 +2413,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     if (fw->nlabel_predicate > 0 && st->nlang > 0 && st->pg && st->rd && !envelope_hit(st)) {
         int need_all = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
         int min_cov = need_all >= 2 ? need_all : 1;
+        catalog_types(st,fd,&LAYER_ANCHORS);
         LblCand *lcands = NULL; size_t nlc = 0, lccap = 0;
         for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
@@ -2480,54 +2431,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         for (int i = 0; i < nl; i++) lids[i] = lcands[i].id;
         lp_free(lcands);
 
-        /* Class-entity corroboration on competing converged catalog entities:
-         * When a prompt anchor names both a property and a class (e.g. "country" ->
-         * P17 "country" AND Q6256 "country"), verify [candidate, *, class_entity]
-         * across competing candidates in 1 batched GIN probe so true instances of
-         * the requested class (Q142 France -> Q6256 country) outrank non-country
-         * historical regimes (Q2748708 military administration) on confidence. */
-        if (nl >= 2 && min_cov >= 2 && require_probes(st, 1)) {
-            lp_idmap *classes = lp_idmap_sized(sizeof(double));
-            for (int z = 0; z < fd->n; z++) {
-                const Cell *gc = &fd->c[z];
-                if (gc->label_origin != 1 || gc->label_indirect || !(gc->label_conf > 0.0)) continue;
-                if (!bit_count_and(&gc->label_support, &LAYER_ANCHORS)) continue;
-                bool fresh;
-                double *conf = lp_idmap_get(classes, &gc->id, &fresh);
-                *conf = gc->label_conf;
-            }
-            int nclass = (int)lp_idmap_count(classes);
-            if (nclass > 0) {
-                EndpointRows crows = read_opposite_endpoints(st, lids, nl, lp_idmap_keys(classes), nclass);
-                Ids cpts = {0};
-                double *best_cc = lp_zalloc((size_t)nl * sizeof *best_cc);
-                for (int r = 0; r < crows.n; r++) {
-                    int s = crows.rows[r].src;
-                    if (s < 0 || s >= nl || !crows.rows[r].claim || !crows.rows[r].stood ||
-                        !(crows.rows[r].r.rating > LP_GLICKO_RATING)) continue;
-                    path_into(&cpts, endpoint_path(&crows.rows[r]));
-                    if (cpts.n != 3 || !lp_id_eq(&cpts.v[0], &lids[s]) || !head_read(fw, cpts.v, 3)) continue;
-                    double ec = lp_confidence(&crows.rows[r].r, fw->k);
-                    if (!(ec > 0.0)) continue;
-                    const double *conf = lp_idmap_lookup(classes, &cpts.v[2]);
-                    if (!conf) continue;
-                    double cc = sqrt(lp_clamp01(*conf) * lp_clamp01(ec));
-                    if (cc > best_cc[s]) best_cc[s] = cc;
-                }
-                for (int s = 0; s < nl; s++) {
-                    if (!(best_cc[s] > 0.0)) continue;
-                    Cell *ic = cell_find(fd, &lids[s]);
-                    if (ic && ic->evidence_conf > 0.0)
-                        ic->evidence_conf = lp_cond_parallel(ic->evidence_conf, best_cc[s]);
-                }
-                lp_free(best_cc);
-                lp_vec_free(&cpts);
-                release_endpoint_rows(&crows);
-            }
-            lp_idmap_free(classes);
-        }
         if (nl > 0 && require_probes(st, 1)) {
-            EndpointRows lrows = read_filtered_endpoints(st, lids, nl, &fw->id.label_rel[0], 1);
+            EndpointRows lrows = read_subject_predicates(st, lids, nl, &fw->id.label_rel[0], 1);
             typedef struct { int src; lp_id tuple, claim; double conf; } LblTup;
             LblTup *tups = NULL; size_t ntup = 0, tcap = 0;
             Ids tpre = {0};
@@ -2582,6 +2487,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 Bits ev_sup = src_c->evidence_support;
                 double ev_conf = src_c->evidence_conf;
                 int ev_pred = src_c->evidence_predicate;
+                size_t proof=src_c->catalog_proof;
                 src_c->bridge = 1; /* Catalog entity has a language-tagged label; never emit raw ID. */
 
                 Cell *sc = cell(fd, &best_surf[i]);
@@ -2597,6 +2503,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 cell_note_head(sc, &rel_id);
                 if (retain_tuple_support(st, sc, ev_id, ev_pred, pconf, ev_sup)) {
                     sc->binding_claim = best_lclaim[i];
+                    sc->catalog_proof=proof;
                     sc->r = src_r; sc->has_r = 1;
                     sc->via = via_id; sc->rel = rel_id; sc->claim_id = ev_id;
                     if (pconf > sc->chain_conf) sc->chain_conf = pconf;
@@ -2618,6 +2525,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     free(cmask); free(clf_bits); free(cwf_bits); free(chas_mask);
     free(clex_sup); free(clex_conf); free(clex_claim);
     free(cev_sup); free(cev_conf); free(cev_claim); free(chas_ev);
+    lp_free(catalog_basis);
     free(gen_sup); free(gen_c);
     free(spec_sup); free(spec_c); free(spec_only);
     lp_free(taxon);
