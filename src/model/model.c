@@ -565,8 +565,8 @@ int cmd_model(int argc, char **argv){
     printf("laplace model %s\ncpu: %s; MKL threads %d\n", dir, lp_cpu_describe(lp_cpu_features()), mkl_get_max_threads());
 
     Ckpt ckpt = lp_model_ckpt_open(dir);
-    size_t D = 0, NH = 0, NKV = 0, NL = 0, FF = 0, HD = 0; double eps = 1e-5;
-    if (lp_model_read_ckpt_geometry(&ckpt, dir, &D, &NH, &NKV, &NL, &FF, &HD, &eps) != 0) {
+    size_t D = 0, NH = 0, NKV = 0, NL = 0, FF = 0, HD = 0; double eps, rope;
+    if (lp_model_read_ckpt_geometry(&ckpt, dir, &D, &NH, &NKV, &NL, &FF, &HD, &eps, &rope) != 0) {
         fprintf(stderr, "%s: missing model geometry\n", dir);
         lp_model_ckpt_close(&ckpt); lp_text_free(tx); return 1;
     }
@@ -910,7 +910,7 @@ int cmd_model(int argc, char **argv){
             .tokens = tok_strs, .token_ids = tok_ids,
             .bos_id = 0, .eos_id = NV > 1 ? 1 : 0,
             .hidden_dim = D, .n_layers = n_exp_layers, .n_heads = NH, .n_kv_heads = NKV, .ffn_dim = FF,
-            .rms_eps = eps, .rope_base = 10000.0, .f16_weights = 0, .format = fmt,
+            .rms_eps = eps, .rope_base = rope, .f16_weights = 0, .format = fmt,
             .n_planes = aexp.n_planes, .planes = mplanes, .layer_specs = lspecs, .lm_head_plane = aexp.lm_plane
         };
         export_rc = lp_mold_export(&sp);

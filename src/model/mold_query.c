@@ -1,5 +1,6 @@
 /* Multi-Channel Substrate Extraction & Glicko-2 Fisher Attribution for Mold-a-Model (Sequence 25 / Export.md §25.2-25.7). */
 #include "mold_internal.h"
+#include "mold_profile.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,16 +106,28 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     }
 
     RecipeSchedule rs;
-    lp_mold_parse_recipe(recipe_src, &rs);
+    if (!lp_mold_parse_recipe(recipe_src, &rs)) {
+        free(loaded_recipe); lp_text_free(tx);
+        out->status_code = 2;
+        snprintf(out->error, sizeof out->error, "invalid mold recipe, vocabulary, dimensions or layer schedule");
+        return 2;
+    }
 
-    uint32_t max_vocab = req->max_vocab ? req->max_vocab : (rs.vocab_size ? rs.vocab_size : 1024u);
-    if (max_vocab < 16u) max_vocab = 16u;
-    uint32_t n_layers = req->n_layers ? req->n_layers : (rs.n_layers ? rs.n_layers : 4u);
-    uint32_t n_heads = req->n_heads ? req->n_heads : (rs.n_heads ? rs.n_heads : 4u);
+    uint32_t max_vocab = req->max_vocab ? req->max_vocab : rs.vocab_size;
+    uint32_t n_layers = req->n_layers ? req->n_layers : (rs.n_layers ? rs.n_layers : MOLD_PROFILE_NUM_LAYERS);
+    uint32_t n_heads = req->n_heads ? req->n_heads : (rs.n_heads ? rs.n_heads : MOLD_PROFILE_NUM_ATTENTION_HEADS);
     uint32_t n_kv_heads = req->n_kv_heads ? req->n_kv_heads : (rs.n_kv_heads ? rs.n_kv_heads : n_heads);
-    uint32_t hidden_dim = req->hidden_dim >= 16u ? req->hidden_dim : (rs.hidden_dim >= 16u ? rs.hidden_dim : 0u);
+    uint32_t hidden_dim = req->hidden_dim ? req->hidden_dim : rs.hidden_dim;
     int auto_hidden = (hidden_dim == 0u);
-    if (auto_hidden) hidden_dim = 128u;
+    uint32_t ffn_dim = req->ffn_dim ? req->ffn_dim : rs.ffn_dim;
+    if (max_vocab<16 || (hidden_dim && hidden_dim<16) || n_layers>MAX_MOLD_LAYERS ||
+        n_heads>MAX_MOLD_HEADS || (!ffn_dim && (auto_hidden ? max_vocab : hidden_dim)>UINT32_MAX/MOLD_PROFILE_FFN_MULTIPLIER) ||
+        (rs.has_explicit_layers && (n_layers!=rs.n_layers || n_heads!=rs.n_heads || n_kv_heads!=rs.n_kv_heads))) {
+        free(loaded_recipe); lp_text_free(tx);
+        out->status_code = 2;
+        snprintf(out->error,sizeof out->error,"mold dimensions violate the schedule or compiler bounds (vocab and explicit width >= 16, layers <= %d, heads <= %d)",MAX_MOLD_LAYERS,MAX_MOLD_HEADS);
+        return 2;
+    }
     if ((n_heads % n_kv_heads) != 0) {
         free(loaded_recipe); lp_text_free(tx);
         out->status_code = 2;
@@ -127,7 +140,6 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         snprintf(out->error, sizeof out->error, "hidden_dim (%u) must be divisible by 2 * n_heads (%u)", hidden_dim, n_heads);
         return 2;
     }
-    uint32_t ffn_dim = req->ffn_dim ? req->ffn_dim : (rs.ffn_dim ? rs.ffn_dim : (hidden_dim * 4u));
     int tied_emb = req->tied_embeddings ? 1 : rs.tied_embeddings;
     int mold_mode = req->mode ? req->mode : rs.mode;
     int is_qa_mode = (mold_mode == LP_MOLD_MODE_QA || mold_mode == LP_MOLD_MODE_QA_HANDLE);
@@ -1486,24 +1498,22 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
 
     LpMoldLayerSpec *mlayers = calloc(n_layers, sizeof(LpMoldLayerSpec));
     for (uint32_t L = 0; L < n_layers; L++) {
-        size_t srcL = L < MAX_MOLD_LAYERS ? L : (MAX_MOLD_LAYERS - 1u);
         mlayers[L].n_heads = n_heads;
         mlayers[L].n_kv_heads = n_kv_heads;
-        mlayers[L].head_planes = rs.layer_heads[srcL];
-        mlayers[L].ffn_plane = rs.layer_ffn[srcL];
+        mlayers[L].head_planes = rs.layer_heads[L];
+        mlayers[L].ffn_plane = rs.layer_ffn[L];
     }
 
     if (auto_hidden) {
-        size_t active_n = nv > seeded_count ? (nv - seeded_count) : 64u;
+        size_t active_n = nv > seeded_count ? (nv - seeded_count) : 0;
+        if (active_n<MOLD_PROFILE_AUTO_WIDTH_FLOOR) active_n=MOLD_PROFILE_AUTO_WIDTH_FLOOR;
         uint32_t align = n_heads * 2u;
-        if (align < 8u) align = 8u;
         uint32_t want_d = (uint32_t)(((active_n + align - 1u) / align) * align);
-        if (want_d < 64u) want_d = 64u;
         if (want_d > (uint32_t)nv) want_d = (uint32_t)((nv / align) * align);
         if (want_d < align) want_d = align;
         hidden_dim = want_d;
-        if (!req->ffn_dim && !rs.ffn_dim) ffn_dim = hidden_dim * 4u;
     }
+    if (!ffn_dim) ffn_dim = hidden_dim * MOLD_PROFILE_FFN_MULTIPLIER;
 
     double *qa_sal = NULL;
     if (is_qa_mode) {
@@ -1520,7 +1530,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         .tokens = (const char **)tokens, .token_ids = token_ids, .coords4d = coords4d,
         .bos_id = 1, .eos_id = nv > 2 ? 2 : 0,
         .hidden_dim = hidden_dim, .n_layers = n_layers, .n_heads = n_heads, .n_kv_heads = n_kv_heads, .ffn_dim = ffn_dim,
-        .rms_eps = 1e-5, .rope_base = 10000.0, .f16_weights = req->f16_weights, .format = req->format,
+        .rms_eps = rs.rms_eps, .rope_base = rs.rope_base, .f16_weights = req->f16_weights, .format = req->format,
         .tied_embeddings = tied_emb, .n_planes = rs.n_planes, .planes = mplanes, .layer_specs = mlayers,
         .lm_head_plane = rs.lm_head_plane, .lm_head_set_mode = rs.lm_head_set_mode,
         .lm_head_max_outside_prob = rs.lm_head_max_outside_prob, .mode = mode_name,

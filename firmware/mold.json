@@ -1,0 +1,11 @@
+{
+  "vocab_size": 1024,
+  "vocab_hops": 2,
+  "vocab_fanout": 64,
+  "num_layers": 4,
+  "num_attention_heads": 4,
+  "ffn_multiplier": 4,
+  "auto_width_floor": 64,
+  "rms_norm_eps": 0.00001,
+  "rope_theta": 10000
+}

@@ -1,5 +1,7 @@
 /* Recipe JSON schedule parser, sparse edge coalescing, 4D Hilbert metric k-NN plane builder, and CLI `laplace mold`. */
 #include "mold_internal.h"
+#include "mold_profile.h"
+#include <limits.h>
 #include "laplace/json.h"
 #include <ctype.h>
 #include <math.h>
@@ -101,15 +103,27 @@ static size_t parse_op_object(const lp_json *j, uint32_t obj, RecipeSchedule *rs
     return lp_mold_schedule_add_plane(rs, LP_MOLD_PLANE_TRAJECTORY, *rtype ? rtype : "trajectory");
 }
 
-void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
+static int positive_integer(const lp_json *j,uint32_t obj,const char *key,uint32_t *dst){
+    if (lp_json_get(j,obj,key)==LP_JSON_NONE) return 1;
+    double value;
+    if (!j_get_num(j,obj,key,&value) || !isfinite(value) || value < 1 ||
+        value > UINT32_MAX || trunc(value)!=value) return 0;
+    *dst=(uint32_t)value;
+    return 1;
+}
+
+int lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     memset(rs, 0, sizeof *rs);
-    rs->vocab_hops = 2;
-    rs->vocab_fanout = 64;
-    if (!json || !*json) return;
+    rs->vocab_hops = MOLD_PROFILE_VOCAB_HOPS;
+    rs->vocab_fanout = MOLD_PROFILE_VOCAB_FANOUT;
+    rs->vocab_size = MOLD_PROFILE_VOCAB_SIZE;
+    rs->rms_eps = MOLD_PROFILE_RMS_NORM_EPS;
+    rs->rope_base = MOLD_PROFILE_ROPE_THETA;
+    if (!json || !*json) return 1;
     lp_json *j = lp_json_parse(json, strlen(json));
     if (!j || lp_json_kind(j, LP_JSON_ROOT) != LP_JSON_OBJECT) {
         if (j) lp_json_free(j);
-        return;
+        return 0;
     }
 
     j_copy_str(j, LP_JSON_ROOT, "name", rs->name, sizeof rs->name);
@@ -122,10 +136,17 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     else if (!strcasecmp(mode_str, "qa")) rs->mode = LP_MOLD_MODE_QA;
     else if (!strcasecmp(mode_str, "qa-handle") || !strcasecmp(mode_str, "qa_handle")) rs->mode = LP_MOLD_MODE_QA_HANDLE;
     else rs->mode = LP_MOLD_MODE_AUTO;
-    double v = 0.0;
-    if (j_get_num(j, LP_JSON_ROOT, "hidden_size", &v) && v > 0) rs->hidden_dim = (uint32_t)v;
-    if (j_get_num(j, LP_JSON_ROOT, "num_layers", &v) && v > 0) rs->n_layers = (uint32_t)v;
-    if (j_get_num(j, LP_JSON_ROOT, "intermediate_size", &v) && v > 0) rs->ffn_dim = (uint32_t)v;
+    if (!positive_integer(j,LP_JSON_ROOT,"hidden_size",&rs->hidden_dim) ||
+        !positive_integer(j,LP_JSON_ROOT,"num_layers",&rs->n_layers) ||
+        !positive_integer(j,LP_JSON_ROOT,"num_attention_heads",&rs->n_heads) ||
+        !positive_integer(j,LP_JSON_ROOT,"num_key_value_heads",&rs->n_kv_heads) ||
+        !positive_integer(j,LP_JSON_ROOT,"intermediate_size",&rs->ffn_dim)) goto invalid;
+    if (lp_json_get(j,LP_JSON_ROOT,"rms_norm_eps")!=LP_JSON_NONE &&
+        (!j_get_num(j,LP_JSON_ROOT,"rms_norm_eps",&rs->rms_eps) ||
+         !isfinite(rs->rms_eps) || rs->rms_eps<=0)) goto invalid;
+    if (lp_json_get(j,LP_JSON_ROOT,"rope_theta")!=LP_JSON_NONE &&
+        (!j_get_num(j,LP_JSON_ROOT,"rope_theta",&rs->rope_base) ||
+         !isfinite(rs->rope_base) || rs->rope_base<=0)) goto invalid;
     int b = 0;
     if (j_get_bool(j, LP_JSON_ROOT, "tie_embeddings", &b)) rs->tied_embeddings = b;
 
@@ -133,31 +154,39 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     if (lmh != LP_JSON_NONE) rs->lm_head_plane = parse_op_object(j, lmh, rs, 1);
 
     uint32_t voc = lp_json_get(j, LP_JSON_ROOT, "vocab");
-    if (voc != LP_JSON_NONE && lp_json_kind(j, voc) == LP_JSON_OBJECT) {
-        if (j_get_num(j, voc, "size", &v) && v > 0) rs->vocab_size = (uint32_t)v;
-        if (j_get_num(j, voc, "hops", &v) && v > 0) rs->vocab_hops = (int)v;
-        if (j_get_num(j, voc, "fanout", &v) && v > 0) rs->vocab_fanout = (int)v;
+    if (voc != LP_JSON_NONE) {
+        uint32_t hops=rs->vocab_hops, fanout=rs->vocab_fanout;
+        if (lp_json_kind(j,voc)!=LP_JSON_OBJECT ||
+            !positive_integer(j,voc,"size",&rs->vocab_size) ||
+            !positive_integer(j,voc,"hops",&hops) || hops>INT_MAX ||
+            !positive_integer(j,voc,"fanout",&fanout) || fanout>INT_MAX) goto invalid;
+        rs->vocab_hops=(int)hops;
+        rs->vocab_fanout=(int)fanout;
         uint32_t seeds = lp_json_get(j, voc, "seeds");
         if (seeds != LP_JSON_NONE && lp_json_kind(j, seeds) == LP_JSON_ARRAY) {
             uint32_t ns = lp_json_count(j, seeds);
-            for (uint32_t i = 0; i < ns && rs->n_seeds < MAX_MOLD_SEEDS; i++) {
+            if (ns>MAX_MOLD_SEEDS) goto invalid;
+            for (uint32_t i = 0; i < ns; i++) {
                 size_t sl = 0;
                 const char *sv = lp_json_string(j, lp_json_item(j, seeds, i), &sl);
-                if (sv && sl > 0) snprintf(rs->seeds[rs->n_seeds++], 96, "%.*s", (int)sl, sv);
+                if (!sv || !sl || sl>=sizeof rs->seeds[0]) goto invalid;
+                memcpy(rs->seeds[rs->n_seeds++],sv,sl);
             }
         }
     }
 
     uint32_t layers = lp_json_get(j, LP_JSON_ROOT, "layers");
-    if (layers != LP_JSON_NONE && lp_json_kind(j, layers) == LP_JSON_ARRAY) {
+    if (layers != LP_JSON_NONE) {
+        if (lp_json_kind(j,layers)!=LP_JSON_ARRAY) goto invalid;
         uint32_t nl = lp_json_count(j, layers);
+        if (!nl || nl>MAX_MOLD_LAYERS || (rs->n_layers && rs->n_layers!=nl)) goto invalid;
         size_t li = 0;
-        for (uint32_t i = 0; i < nl && li < MAX_MOLD_LAYERS; i++) {
+        for (uint32_t i = 0; i < nl; i++) {
             uint32_t lo = lp_json_item(j, layers, i);
-            if (lp_json_kind(j, lo) != LP_JSON_OBJECT) continue;
-            size_t nkv = 1, nh = 0;
-            double kvv = 1.0;
-            if (j_get_num(j, lo, "kv_heads", &kvv) && kvv >= 1.0) nkv = (size_t)kvv;
+            if (lp_json_kind(j, lo) != LP_JSON_OBJECT) goto invalid;
+            size_t nh = 0;
+            uint32_t nkv=rs->n_kv_heads;
+            if (!positive_integer(j,lo,"kv_heads",&nkv)) goto invalid;
             uint32_t ffn = lp_json_get(j, lo, "ffn");
             size_t ffn_p = (ffn != LP_JSON_NONE)
                 ? parse_op_object(j, ffn, rs, 0)
@@ -165,10 +194,13 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
             uint32_t heads = lp_json_get(j, lo, "heads");
             if (heads != LP_JSON_NONE && lp_json_kind(j, heads) == LP_JSON_ARRAY) {
                 uint32_t nheads = lp_json_count(j, heads);
-                for (uint32_t h = 0; h < nheads && nh < MAX_MOLD_HEADS; h++) {
+                if (nheads>MAX_MOLD_HEADS) goto invalid;
+                for (uint32_t h = 0; h < nheads; h++) {
                     rs->layer_heads[li][nh++] = parse_op_object(j, lp_json_item(j, heads, h), rs, 0);
                 }
             }
+            if (!nkv) nkv=(uint32_t)nh;
+            if (!nh || (rs->n_heads && rs->n_heads!=nh) || (rs->n_kv_heads && rs->n_kv_heads!=nkv)) goto invalid;
             rs->layer_nheads[li] = nh;
             rs->layer_nkv[li] = nkv;
             rs->layer_ffn[li] = ffn_p;
@@ -183,6 +215,10 @@ void lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     }
 
     lp_json_free(j);
+    return 1;
+invalid:
+    lp_json_free(j);
+    return 0;
 }
 
 void lp_mold_eb_push_full(EdgeBuf *eb, int r, int c, double w, const lp_id *claim_id,

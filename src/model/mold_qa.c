@@ -45,21 +45,16 @@ static double smooth_anchor_salience(double w_raw, double floor){
 }
 
 int lp_mold_export_qa(const LpMoldSpec *spec){
-    if (!spec || !spec->out_path || !spec->tokens || spec->n_vocab < 8u
-        || spec->hidden_dim < 32u || spec->n_layers < 2u || !spec->n_heads || !spec->n_kv_heads
-        || (spec->n_heads % spec->n_kv_heads) != 0
-        || (spec->hidden_dim % spec->n_heads) != 0
-        || ((spec->hidden_dim / spec->n_heads) % 2u) != 0
-        || (spec->format != 0 && spec->format != 1)) {
+    if (!lp_mold_valid_geometry(spec) || spec->n_vocab < 8u
+        || spec->hidden_dim < 32u || spec->n_layers < 2u) {
         return -1;
     }
     if (!lp_mkl_reproducible()) return -1;
 
     const size_t n = spec->n_vocab, D = spec->hidden_dim, NL = spec->n_layers;
     const size_t NH = spec->n_heads, NKV = spec->n_kv_heads, HD = D / NH;
-    const size_t FF = spec->ffn_dim ? spec->ffn_dim : (D * 4u);
-    const double eps = spec->rms_eps > 0.0 ? spec->rms_eps : 1e-5;
-    const double rope_base = spec->rope_base > 0.0 ? spec->rope_base : 10000.0;
+    const size_t FF = spec->ffn_dim;
+    const double eps = spec->rms_eps, rope_base = spec->rope_base;
     const int is_handle_mode = (spec->mode && (!strcmp(spec->mode, "qa-handle") || !strcmp(spec->mode, "handle")));
     const char *tok_scheme = is_handle_mode ? "laplace-blake3-handle-v1" : "laplace-blake3-v1";
 

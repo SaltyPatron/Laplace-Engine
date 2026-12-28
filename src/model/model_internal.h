@@ -138,7 +138,7 @@ float  *lp_model_decode_f32(const Tensor *t);
 Ref     lp_model_blocks_of(Ref *r, size_t n);
 Tok    *lp_model_load_vocab(const Ckpt *c, const char *dir, lp_text *tx, int do_ingest, size_t *nv, Ref *vocab_trunk);
 int     lp_model_read_ckpt_geometry(Ckpt *ckpt, const char *dir,
-                                    size_t *D, size_t *NH, size_t *NKV, size_t *NL, size_t *FF, size_t *HD, double *eps);
+                                    size_t *D, size_t *NH, size_t *NKV, size_t *NL, size_t *FF, size_t *HD, double *eps, double *rope);
 void    lp_model_rmsnorm_rows(const float *x, float *y, size_t m, size_t d, const float *g, double eps);
 void    lp_model_unit_rows(float *x, size_t m, size_t d);
 void    lp_model_mm_abt(const float *A, const float *B, float *C, size_t m, size_t n, size_t k);

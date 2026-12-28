@@ -40,22 +40,26 @@ void lp_mold_compile_layer_per_head(size_t L, size_t NL, size_t n, size_t D, siz
                                     float *wq, float *wk, float *wv, float *wo,
                                     float *fg, float *fu, float *fd);
 
+int lp_mold_valid_geometry(const LpMoldSpec *spec){
+    return spec && spec->out_path && spec->tokens && spec->n_vocab >= 4u
+        && spec->hidden_dim >= 8u && spec->n_layers && spec->n_heads && spec->n_kv_heads
+        && spec->ffn_dim && spec->n_heads % spec->n_kv_heads == 0
+        && spec->hidden_dim % spec->n_heads == 0 && (spec->hidden_dim / spec->n_heads) % 2u == 0
+        && isfinite(spec->rms_eps) && spec->rms_eps > 0.0
+        && isfinite(spec->rope_base) && spec->rope_base > 0.0
+        && (spec->format == 0 || spec->format == 1);
+}
+
 int lp_mold_export(const LpMoldSpec *spec){
-    if (!spec || !spec->out_path || !spec->tokens || spec->n_vocab < 4u
-        || spec->hidden_dim < 8u || !spec->n_layers || !spec->n_heads || !spec->n_kv_heads
-        || (spec->n_heads % spec->n_kv_heads) != 0
-        || (spec->hidden_dim % spec->n_heads) != 0
-        || ((spec->hidden_dim / spec->n_heads) % 2u) != 0
-        || (spec->format != 0 && spec->format != 1)) {
+    if (!lp_mold_valid_geometry(spec)) {
         return -1;
     }
     if (!lp_mkl_reproducible()) return -1;
 
     const size_t n = spec->n_vocab, D = spec->hidden_dim, NL = spec->n_layers;
     const size_t NH = spec->n_heads, NKV = spec->n_kv_heads, HD = D / NH;
-    const size_t FF = spec->ffn_dim ? spec->ffn_dim : (D * 4u);
-    const double eps = spec->rms_eps > 0.0 ? spec->rms_eps : 1e-5;
-    const double rope_base = spec->rope_base > 0.0 ? spec->rope_base : 10000.0;
+    const size_t FF = spec->ffn_dim;
+    const double eps = spec->rms_eps, rope_base = spec->rope_base;
 
     const lp_tier0_record *t0 = T0 ? T0 : lp_tier0_map(NULL);
     if (!t0) return -1;

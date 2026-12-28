@@ -53,6 +53,7 @@ typedef struct {
     uint32_t n_heads;
     uint32_t n_kv_heads;
     uint32_t ffn_dim;
+    double rms_eps, rope_base;
     int      tied_embeddings;
     uint32_t vocab_size;
     int      vocab_hops;
@@ -111,7 +112,8 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
 
 /* mold_recipe.c */
 size_t lp_mold_schedule_add_plane(RecipeSchedule *rs, LpMoldPlaneKind kind, const char *subtype);
-void   lp_mold_parse_recipe(const char *json, RecipeSchedule *rs);
+int    lp_mold_parse_recipe(const char *json, RecipeSchedule *rs);
+int    lp_mold_valid_geometry(const LpMoldSpec *spec);
 void   lp_mold_eb_push_full(EdgeBuf *eb, int r, int c, double w, const lp_id *claim_id, const char *wit, const char *lin);
 void   lp_mold_eb_push(EdgeBuf *eb, int r, int c, double w, const lp_id *claim_id, const char *wit);
 void   lp_mold_eb_coalesce(EdgeBuf *eb);

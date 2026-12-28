@@ -427,6 +427,15 @@ static void test_mold_gguf_export(void){
         .format = 0,
         .tied_embeddings = 0
     };
+    LpMoldSpec invalid = sp;
+    invalid.ffn_dim = 0;
+    assert(lp_mold_export(&invalid) != 0);
+    invalid = sp;
+    invalid.rms_eps = 0;
+    assert(lp_mold_export(&invalid) != 0);
+    invalid = sp;
+    invalid.rope_base = -1;
+    assert(lp_mold_export(&invalid) != 0);
     assert(lp_mold_export(&sp) == 0);
 
     size_t gsz = 0;

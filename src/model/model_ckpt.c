@@ -1,5 +1,6 @@
 /* Checkpoint loader (GGUF & single/sharded SafeTensors), vocabulary piece decoding, and MKL/Gram-Schmidt tensor helpers. */
 #include "model_internal.h"
+#include "mold_profile.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -426,9 +427,8 @@ static double gguf_arch_f64(const lp_gguf *g, const char *arch, const char *suff
 }
 
 int lp_model_read_ckpt_geometry(Ckpt *ckpt, const char *dir,
-                                size_t *D, size_t *NH, size_t *NKV, size_t *NL, size_t *FF, size_t *HD, double *eps){
+                                size_t *D, size_t *NH, size_t *NKV, size_t *NL, size_t *FF, size_t *HD, double *eps, double *rope){
     *D = *NH = *NKV = *NL = *FF = *HD = 0;
-    *eps = 1e-5;
     if (ckpt->is_gguf) {
         int64_t ai = lp_gguf_find_kv(ckpt->gguf, "general.architecture");
         char abuf[64] = "llama";
@@ -443,7 +443,8 @@ int lp_model_read_ckpt_geometry(Ckpt *ckpt, const char *dir,
         *NL = gguf_arch_u64(ckpt->gguf, abuf, "block_count", 0);
         *FF = gguf_arch_u64(ckpt->gguf, abuf, "feed_forward_length", 0);
         *HD = gguf_arch_u64(ckpt->gguf, abuf, "attention.key_length", 0);
-        *eps = gguf_arch_f64(ckpt->gguf, abuf, "attention.layer_norm_rms_epsilon", 1e-5);
+        *eps = gguf_arch_f64(ckpt->gguf, abuf, "attention.layer_norm_rms_epsilon", MOLD_PROFILE_RMS_NORM_EPS);
+        *rope = gguf_arch_f64(ckpt->gguf, abuf, "rope.freq_base", MOLD_PROFILE_ROPE_THETA);
     } else {
         char p[4096]; size_t len = 0;
         snprintf(p, sizeof p, "%s/config.json", ckpt->dir[0] ? ckpt->dir : dir);
@@ -457,11 +458,12 @@ int lp_model_read_ckpt_geometry(Ckpt *ckpt, const char *dir,
         *NL = (size_t)jnum(cfg, LP_JSON_ROOT, "num_hidden_layers", 0);
         *FF = (size_t)jnum(cfg, LP_JSON_ROOT, "intermediate_size", 0);
         *HD = (size_t)jnum(cfg, LP_JSON_ROOT, "head_dim", 0);
-        *eps = jnum(cfg, LP_JSON_ROOT, "rms_norm_eps", 1e-5);
+        *eps = jnum(cfg, LP_JSON_ROOT, "rms_norm_eps", MOLD_PROFILE_RMS_NORM_EPS);
+        *rope = jnum(cfg, LP_JSON_ROOT, "rope_theta", MOLD_PROFILE_ROPE_THETA);
         lp_json_free(cfg);
         free(cb);
     }
-    if (!*NH || !*D) return -1;
+    if (!*NH || !*D || !isfinite(*eps) || *eps<=0 || !isfinite(*rope) || *rope<=0) return -1;
     if (!*HD) *HD = *D / *NH;
     return 0;
 }
