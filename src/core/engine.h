@@ -368,6 +368,7 @@ int load_register(const char *conninfo, int npg, const LoadWitness *, size_t cou
 int load_window(const char *conninfo, int npg, File *files, int nfiles, File *const *completed, size_t ncomplete, LoadStats *st, int handoff);
 void load_finish(LoadStats *st);
 void load_stop_publisher(LoadStats *st);
+void load_reject(LoadStats *st);
 /* Window-local observations; PostgreSQL retains private cumulative series.
  * Publish authoritative standings atomically with the source witness (db.c). */
 typedef struct Fold Fold;

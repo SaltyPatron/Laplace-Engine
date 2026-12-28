@@ -957,6 +957,25 @@ int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t c
     }
     return 0;
 }
+void load_reject(LoadStats *stats){
+    if(!writer.series)return;
+    PGTransactionStatusType state=PQtransactionStatus(writer.series);
+    if(state==PQTRANS_INTRANS || state==PQTRANS_INERROR){
+        char err[512];
+        if(db_tx_try(writer.series,LP_SQL_TX_ROLLBACK,err,sizeof err)){
+            fprintf(stderr,"ingest rejection: rollback failed before GIN maintenance: %s\n",err);
+            return;
+        }
+    }else if(state!=PQTRANS_IDLE){
+        fputs("ingest rejection: connection unavailable for GIN maintenance\n",stderr);
+        return;
+    }
+    if(!writer.window_index || !writer.touched_partitions.n)return;
+    /* COPY lanes committed these paths independently. Run only index jobs,
+     * without registering witnesses or publishing staged observations. */
+    deduplicate_partitions(&writer.touched_partitions);
+    lp_db_publish_pending(0,stats);
+}
 int merge(const char *conninfo,int npg,LoadStats *stats){
     (void)conninfo;(void)npg;if(!writer.series)return 0;
     if(writer.window_index && writer.touched_partitions.n){

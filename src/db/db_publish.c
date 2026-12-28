@@ -130,6 +130,15 @@ void lp_db_drain_hot_gin(LoadStats *load){
     lp_vec_free(&hot);
 }
 
+static void finish_gin_maintenance(LoadStats *load, size_t partitions, uint64_t pages,
+                                   int cleaners, double elapsed){
+    if(!partitions)return;
+    writer.touched_partitions.n=0;
+    if(load)load->t_index+=elapsed;
+    fprintf(stderr,"GIN maintenance: %llu pending pages, %zu partitions, %d workers, %.3f s\n",
+            (unsigned long long)pages,partitions,cleaners,elapsed);
+}
+
 uint64_t lp_db_publish_pending(int publish, LoadStats *load){
     size_t partitions=writer.window_index ? writer.touched_partitions.n : 0;
     /* Fan out GIN cleanup per individual index OID ordered by pending_pages DESC
@@ -190,7 +199,11 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
         }
     }
     size_t njobs = range_jobs + clean_jobs;
-    if (!njobs) { lp_vec_free(&gin_indexes); return 0; }
+    if (!njobs) {
+        finish_gin_maintenance(load,partitions,0,0,0.0);
+        lp_vec_free(&gin_indexes);
+        return 0;
+    }
 
     PublishJob *queue = calloc(njobs, sizeof *queue);
     if (!queue) { perror("publication job queue"); exit(1); }
@@ -269,13 +282,7 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
             }
         }
     }
-    if(partitions){
-        writer.touched_partitions.n=0;
-        double elapsed=last_clean-first_clean;
-        if(load)load->t_index+=elapsed;
-        fprintf(stderr,"GIN maintenance: %llu pending pages, %zu partitions, %d workers, %.3f s\n",
-                (unsigned long long)pages,partitions,cleaners,elapsed);
-    }
+    finish_gin_maintenance(load,partitions,pages,cleaners,cleaners ? last_clean-first_clean : 0.0);
     if(!publish)return 0;
     uint64_t expected = writer.restored_pending;
     PublishStats total = {0};
