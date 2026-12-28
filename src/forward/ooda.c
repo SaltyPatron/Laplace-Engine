@@ -1,5 +1,7 @@
 /* Unified closed-loop OODA (Talking = InternalMonologue 0.10 = ToolchainVerification 0.90 Coding). */
 #include "ooda.h"
+#include "ooda_experiment.h"
+#include "db/pg_plan.h"
 #include "program_stages.h"
 #include "codecs/codecs.h"
 #include "ingest/structure.h"
@@ -538,6 +540,11 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         free(cur_src); free(orig_src);
         return 2;
     }
+    if(owns_pg && req->fw && req->fw->contrast_relation[0] && !db_read_begin(pg,NULL)){
+        snprintf(out->disposition,sizeof out->disposition,"error: OODA evidence snapshot failed");
+        PQfinish(pg); free(cur_src); free(orig_src);
+        return 2;
+    }
     LpOodaRequest evidence = *req;
     lp_id *owned_scope = NULL;
     if (pg && req->fw && req->fw->nrefuse_witness > 0) {
@@ -558,6 +565,15 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         free(policy);
     }
 
+    LpOodaExperiment experiment={0};
+    if(!lp_ooda_experiment_open(&experiment,&evidence,pg,witness,lang,req->witness_scoped!=0)){
+        lp_experiment_free(&experiment.x);
+        if(owns_pg) PQfinish(pg);
+        free(owned_scope); free(cur_src); free(orig_src);
+        snprintf(out->disposition,sizeof out->disposition,"error: cannot resolve the requested experiment");
+        return 2;
+    }
+
     /* Use a scratch file whenever !write_file or no code_path was supplied so user files are never overwritten in read-only mode
      * and code_text repairs are always materialized on disk for verify_cmd. */
     int use_tmp = (!req->write_file || !req->code_path || !*req->code_path);
@@ -565,6 +581,8 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
 
     /* Never forget a failed hypothesis during a long verifier run. */
     lp_vec(lp_id) tried_roots = {0};
+    char *winning_log=NULL;
+    lp_id winning_id={0};
 
     for (int round = 0; round < max_rounds; round++) {
         out->rounds_run = round + 1;
@@ -592,11 +610,14 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
          * or against this source. Never submit it as a compiler loss. */
         if (!ran || vcode == 124 || vcode == 127) {
             out->unverified_by_toolchain = 1;
+            if(!lp_ooda_observation(&experiment,req,out,cur_src,cur_len,LP_ABSENT,NULL,false,NULL,NULL))
+                snprintf(out->disposition,sizeof out->disposition,"error: cannot report verifier interruption");
             free(ast); free(as); free(ae);
             break;
         }
 
         int passed = (ran && vcode == 0);
+        lp_id trunk, *published=NULL;
         if (!req->read_only && req->conninfo && *req->conninfo) {
             LpToolchainReport rep = {
                 .conninfo = req->conninfo,
@@ -606,28 +627,51 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
                 .constituents = ast,
                 .nconstituents = nast,
                 .passed = passed,
-                .position = (uint32_t)(round + 1)
+                .position = (uint32_t)(round + 1),
+                .protocol = experiment.protocol,
+                .outcome_relation = experiment.x.tx?req->fw->contrast_relation:NULL,
+                .outcome_object = experiment.x.tx?req->fw->contrast_object:NULL,
+                .trunk_out = &trunk
             };
-            lp_toolchain_witness(&rep, NULL, NULL);
+            if(lp_toolchain_witness(&rep, NULL, NULL)){
+                snprintf(out->disposition,sizeof out->disposition,"error: failed to publish toolchain outcome");
+                free(ast); free(as); free(ae);
+                break;
+            }
+            published=&trunk;
         }
 
-        if (passed) {
-            out->verified = 1;
-            out->patched_code = cur_src;
-            out->patched_len = cur_len;
-            snprintf(out->disposition, sizeof out->disposition, "verified: toolchain passed (WIN)");
-            if (tmp_path) { remove(tmp_path); lp_free(tmp_path); }
-            if (!use_tmp && req->write_file && req->code_path && *req->code_path)
-                write_whole_file(req->code_path, cur_src, cur_len);
-            free(orig_src);
+        char *next_src = NULL; size_t next_len = 0;
+        if(!lp_ooda_observation(&experiment,req,out,cur_src,cur_len,passed?LP_POSITIVE:LP_NEGATIVE,
+                                published,round+1<max_rounds,&next_src,&next_len)){
+            snprintf(out->disposition,sizeof out->disposition,"error: cannot record OODA observation");
+            free(next_src); free(ast); free(as); free(ae);
+            break;
+        }
+        /* Preserve the first verified output. Controls may fail by design.
+         * They consume the same firmware budget and use the same verifier,
+         * but never replace that output or drive a new repair branch. */
+        if(passed || out->verified){
+            if(!out->verified){
+                out->verified=1;
+                out->patched_code=cur_src;
+                out->patched_len=cur_len;
+                winning_id=cur_root.id;
+                winning_log=out->verifier_log;
+                out->verifier_log=NULL;
+            }else free(cur_src);
             free(ast); free(as); free(ae);
-            lp_vec_free(&tried_roots);
-            free(owned_scope);
-            if (owns_pg) PQfinish(pg);
-            return 0;
+            cur_src=next_src;
+            cur_len=next_len;
+            if(!cur_src) break;
+            if(!use_tmp){
+                tmp_path=ooda_make_tmp_path(req->code_path,lang);
+                use_tmp=1;
+            }
+            continue;
         }
 
-        if (localize_failure(pg, &evidence, cur_src, cur_len, ast, as, ae, nast, out)) {
+        if (!next_src && localize_failure(pg, &evidence, cur_src, cur_len, ast, as, ae, nast, out)) {
             snprintf(out->disposition, sizeof out->disposition, "error: incomplete OODA salience result");
             free(ast); free(as); free(ae);
             break;
@@ -641,8 +685,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         if (round + 1 == max_rounds) { free(ast); free(as); free(ae); break; }
         lp_push(&tried_roots, cur_root.id);
 
-        char *next_src = NULL; size_t next_len = 0;
-        int patched = lp_ooda_synthesize_delta(pg, &evidence, lang, cur_src, cur_len, out->verifier_log, cul_sb, cul_eb, tried_roots.v, tried_roots.n, &next_src, &next_len);
+        int patched = next_src?0:lp_ooda_synthesize_delta(pg, &evidence, lang, cur_src, cur_len, out->verifier_log, cul_sb, cul_eb, tried_roots.v, tried_roots.n, &next_src, &next_len);
         free(ast); free(as); free(ae);
 
         if (patched < 0)
@@ -657,13 +700,26 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
     }
 
     if (tmp_path) { remove(tmp_path); lp_free(tmp_path); }
-    if (!use_tmp && orig_src && req->code_path && *req->code_path)
-        write_whole_file(req->code_path, orig_src, orig_len);
+    if (!out->verified && !use_tmp && orig_src && req->code_path && *req->code_path &&
+        write_whole_file(req->code_path, orig_src, orig_len))
+        snprintf(out->disposition,sizeof out->disposition,"error: could not restore source");
     free(orig_src);
     lp_vec_free(&tried_roots);
+    lp_experiment_free(&experiment.x);
     free(owned_scope);
     if (owns_pg) PQfinish(pg);
-    out->verified = 0;
+    if(out->verified){
+        free(cur_src);
+        free(out->verifier_log);
+        out->verifier_log=winning_log;
+        out->patched_id=winning_id;
+        out->exit_code=0;
+        if(out->disposition[0]) return 2;
+        snprintf(out->disposition,sizeof out->disposition,out->unverified_by_toolchain?
+                 "verified: toolchain passed (WIN), control interrupted":"verified: toolchain passed (WIN)");
+        out->unverified_by_toolchain=0;
+        return 0;
+    }
     out->patched_code = cur_src;
     out->patched_len = cur_len;
     if (out->disposition[0]) return 2;

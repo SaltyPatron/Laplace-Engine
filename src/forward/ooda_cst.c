@@ -51,17 +51,10 @@ static int find_first_missing_token(TSNode node, uint32_t *byte_out, const char 
     if (ts_node_is_missing(node) && !ts_node_is_named(node)) {
         const char *tp = ts_node_type(node);
         size_t tlen = tp ? strlen(tp) : 0;
-        if (tlen >= 1 && tlen <= 8) {
-            int ok = 1;
-            for (size_t k = 0; k < tlen; k++) {
-                unsigned char ch = (unsigned char)tp[k];
-                if (ch < 0x20 || ch >= 0x7f) { ok = 0; break; }
-            }
-            if (ok) {
-                *byte_out = ts_node_start_byte(node);
-                *tok_out = tp;
-                return 1;
-            }
+        if (tlen) {
+            *byte_out = ts_node_start_byte(node);
+            *tok_out = tp;
+            return 1;
         }
     }
     uint32_t nc = ts_node_child_count(node);
@@ -108,6 +101,79 @@ static int candidate_is_new_and_valid(const char *cand, size_t cand_len, const c
         if (errs > max_allowed_errors) return 0;
     }
     return 1;
+}
+
+/* Parsers usually report a missing terminal where recovery stopped. The
+ * verifier can independently mark an earlier boundary. Try that boundary
+ * first, preserving the input's line ending and checking the entire tree. */
+static bool insert_before_observation(const char *src,size_t len,const char *lang,
+        uint32_t boundary,uint32_t recovered,const char *token,int errors,
+        const lp_id *tried,size_t ntried,char **out,size_t *out_len){
+    if(!boundary || boundary>=len || boundary>=recovered || !token || !*token) return false;
+    uint32_t at=boundary;
+    while(at && isspace((unsigned char)src[at-1])) at--;
+    while(at<boundary && src[at]!='\n') at++;
+    if(at==boundary) return false;
+    bool cr=at && src[at-1]=='\r';
+    at++;
+    lp_buf addition={0};
+    lp_buf_cstr(&addition,token);
+    lp_buf_cstr(&addition,cr?"\r\n":"\n");
+    char *candidate=NULL;
+    size_t n=0;
+    int rc=lp_ooda_splice(src,len,at,at,(const char *)addition.b,addition.n,&candidate,&n);
+    lp_buf_free(&addition);
+    if(!rc && candidate_is_new_and_valid(candidate,n,lang,errors-1,tried,ntried)){
+        *out=candidate; *out_len=n;
+        return true;
+    }
+    free(candidate);
+    return false;
+}
+
+/* When the failing check is outside the source, there may be no source
+ * token to localize. Parallel subtrees supply alternatives at the same
+ * grammar slot. Keep named operands intact and let the verifier decide. */
+static bool transfer_terminal(TSNode parent,const char *src,size_t len,const char *lang,
+        const lp_id *tried,size_t ntried,char **out,size_t *out_len){
+    if(ts_node_is_null(parent) || is_string_or_comment_type(ts_node_type(parent))) return false;
+    uint32_t n=ts_node_named_child_count(parent);
+    for(uint32_t i=0;i<n;i++){
+        TSNode a=ts_node_named_child(parent,i);
+        uint32_t arity=ts_node_child_count(a);
+        if(!arity || !ts_node_named_child_count(a) || is_string_or_comment_type(ts_node_type(a))) continue;
+        for(uint32_t j=0;j<n;j++){
+            if(i==j) continue;
+            TSNode b=ts_node_named_child(parent,j);
+            if(ts_node_symbol(a)!=ts_node_symbol(b) || arity!=ts_node_child_count(b)) continue;
+            uint32_t variant=UINT32_MAX;
+            bool compatible=true;
+            for(uint32_t k=0;k<arity;k++){
+                TSNode left=ts_node_child(a,k),right=ts_node_child(b,k);
+                if(ts_node_is_named(left)!=ts_node_is_named(right)){ compatible=false; break; }
+                if(ts_node_is_named(left) || ts_node_symbol(left)==ts_node_symbol(right)) continue;
+                if(variant!=UINT32_MAX || ts_node_child_count(left) || ts_node_child_count(right)){
+                    compatible=false; break;
+                }
+                variant=k;
+            }
+            if(!compatible || variant==UINT32_MAX) continue;
+            TSNode slot=ts_node_child(a,variant), donor=ts_node_child(b,variant);
+            uint32_t start=ts_node_start_byte(donor),end=ts_node_end_byte(donor);
+            if(end<=start || end>len) continue;
+            char *candidate=NULL;
+            size_t bytes=0;
+            if(lp_ooda_splice(src,len,ts_node_start_byte(slot),ts_node_end_byte(slot),
+                              src+start,end-start,&candidate,&bytes)) continue;
+            if(candidate_is_new_and_valid(candidate,bytes,lang,0,tried,ntried)){
+                *out=candidate; *out_len=bytes;
+                return true;
+            }
+            free(candidate);
+        }
+        if(transfer_terminal(a,src,len,lang,tried,ntried,out,out_len)) return true;
+    }
+    return false;
 }
 
 /* A declaration is indexed by its complete source bytes. A use is an
@@ -384,6 +450,11 @@ int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const cha
         TSNode root = ts_tree_root_node(tree);
         uint32_t ins_byte = 0; const char *tok = NULL;
         if (find_first_missing_token(root, &ins_byte, &tok) && tok) {
+            if(err_line>0 && insert_before_observation(src,len,lang,lsb,ins_byte,tok,orig_errors,
+                                                        tried,ntried,patched_out,patched_len_out)){
+                ts_tree_delete(tree);
+                return 0;
+            }
             char *cand = NULL; size_t cand_len = 0;
             if (lp_ooda_splice(src, len, ins_byte, ins_byte, tok, strlen(tok), &cand, &cand_len) == 0) {
                 if (candidate_is_new_and_valid(cand, cand_len, lang, orig_errors - 1, tried, ntried)) {
@@ -400,6 +471,11 @@ int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const cha
         lp_buf_free(&stack);
         if (open_ch) {
             const char *closer = (open_ch == '(') ? ")" : (open_ch == '[') ? "]" : "\n}\n";
+            if(err_line>0 && insert_before_observation(src,len,lang,lsb,(uint32_t)len,
+                    open_ch=='{'?"}":closer,orig_errors,tried,ntried,patched_out,patched_len_out)){
+                ts_tree_delete(tree);
+                return 0;
+            }
             uint32_t pos = (open_ch == '{') ? (uint32_t)len : leb;
             if (open_ch != '{' && pos > lsb) {
                 while (pos > lsb && (src[pos - 1] == ' ' || src[pos - 1] == ';' || src[pos - 1] == '\t')) pos--;
@@ -497,6 +573,8 @@ int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const cha
         for (size_t i = 0; i < uses.n; i++) lp_free(uses.v[i].name);
         lp_vec_free(&uses);
         lp_strmap_free(decls);
+        if(!resolved && !read_error && !orig_errors && err_line>0 && lsb>=len)
+            resolved=transfer_terminal(root,src,len,lang,tried,ntried,patched_out,patched_len_out);
         ts_tree_delete(tree);
         if (read_error) return -1;
         if (resolved) return 0;

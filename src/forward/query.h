@@ -49,6 +49,8 @@ typedef struct {
     double novelty_anchor, novelty_floor;             /* QR residual thresholds for multi-step anti-repetition */
     double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor; /* closed-loop deficit planner weights */
     char ask_ambiguous[192], ask_tie[192];            /* voice strings for ambiguous/tie clarification (Sequence/Firmware.md 18.13) */
+    int contrast_controls;
+    char contrast_relation[96], contrast_object[96]; /* witnessed outcome to contrast */
     char declaration_relation[96]; /* identifier binding for code synthesis */
     char operation_notation[96], operation_definition[96]; /* recipe-declared notation & definition relations for APPLY */
     char refuse_predicate[FW_NAMES][96], refuse_witness[FW_NAMES][96]; int nrefuse_predicate, nrefuse_witness;

@@ -2,6 +2,8 @@
 #include "engine_abi.h"
 #include "program_internal.h"
 #include "ooda.h"
+#include "experiment.h"
+#include "db/pg_plan.h"
 #include "codecs/codecs.h"
 #include "chess/chess_search.h"
 #include "chess/chess_tablebase.h"
@@ -638,6 +640,64 @@ int32_t lp_engine_mold_checkpoint(LpEngineHandle *h, const LpEngineMoldRequest *
     }
     return rc;
 }
+
+int32_t lp_engine_contrast(LpEngineHandle *h,const char *witness_ids,const char *relation,
+                            const char *object,const char *subject_ids,int32_t paths,
+                            const LpEngineAuthorityScope *authority,char **json,char *error,size_t error_cap){
+    if(!json || !error || !error_cap) return 2;
+    *json=NULL;
+    error[0]=0;
+    char disp[160]={0};
+    if(authority_preflight(authority,LP_CAP_READ,0,disp,sizeof disp,error,error_cap)) return 2;
+    int ns=0,n=0,rc=2;
+    lp_id *scope=witness_ids?lp_parse_id_selection(witness_ids,&ns):NULL;
+    lp_id *subjects=subject_ids?lp_parse_id_selection(subject_ids,&n):NULL;
+    bool direct=!relation && !object;
+    if(!h || !scope || (paths!=0 && paths!=1) || (subject_ids && !subjects) ||
+       (direct && !subjects) || (!direct && (!relation || !*relation || !object || !*object))){
+        snprintf(error,error_cap,"expected distinct witness IDs and an outcome pair or subject IDs");
+        goto done;
+    }
+    if(authority && authority->scoped){
+        for(int i=0;i<ns;i++){
+            bool allowed=false;
+            for(uint32_t j=0;authority->witnesses && j<authority->nwitnesses;j++)
+                if(lp_id_eq(scope+i,authority->witnesses+j)){allowed=true;break;}
+            if(!allowed){snprintf(error,error_cap,"witness outside authority scope");goto done;}
+        }
+    }
+    pthread_mutex_lock(&h->mu);
+    PGconn *pg=ensure_pg_locked(h);
+    if(!pg || !db_read_begin(pg,NULL)){
+        snprintf(error,error_cap,"contrast snapshot unavailable");
+    }else{
+        tier0_open(NULL);
+        LpExperiment x={.tx=lp_text_new(T0),.paths=paths!=0,.direct=direct,
+                        .min_trust=authority?authority->min_trust:0};
+        bool ok=direct || (lp_text_id(x.tx,relation,strlen(relation),&x.rel) &&
+                           lp_text_id(x.tx,object,strlen(object),&x.obj));
+        if(ok) ok=lp_experiment_load(&x,pg,scope,ns,subjects,(size_t)n,NULL);
+        if(!db_read_end(pg)) ok=false;
+        /* Do not expose any text or path from a caller-supplied handle
+         * without testimony about it in the requested scope. */
+        for(size_t i=0;i<x.rows.n;i++) if(!x.rows.v[i].evidence) ok=false;
+        if(ok){
+            LpContrast r=lp_contrast(x.rows.v,x.rows.n);
+            lp_buf b={0};
+            lp_experiment_json(&b,&x,&r,relation,object);
+            *json=lp_buf_take(&b);
+            lp_contrast_free(&r);
+            rc=0;
+        }else snprintf(error,error_cap,"incomplete or out-of-scope contrast inputs");
+        lp_experiment_free(&x);
+    }
+    pthread_mutex_unlock(&h->mu);
+done:
+    free(scope); free(subjects);
+    return rc;
+}
+
+void lp_engine_contrast_free(char *json){lp_free(json);}
 
 void lp_engine_free(LpEngineHandle *h){
     if (!h) return;

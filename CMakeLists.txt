@@ -77,6 +77,9 @@ set(ENGINE_QUERY_SOURCES
     src/forward/ooda.c
     src/forward/contrast.c
     src/forward/contrast_query.c
+    src/forward/experiment.c
+    src/forward/experiment_json.c
+    src/forward/ooda_experiment.c
     src/forward/ooda_cst.c
     src/chess/chess_ooda.h
     src/chess/chess_ooda.c

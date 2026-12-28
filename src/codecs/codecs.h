@@ -115,6 +115,9 @@ typedef struct {
     size_t      nconstituents;
     int         passed;         /* nonzero -> WIN (1.0), 0 -> LOSS (0.0) */
     uint32_t    position;       /* monotonic ordinal inside witness stream */
+    const char *outcome_relation, *outcome_object;
+    const char *protocol;       /* digest of the declared verification context, never the command */
+    lp_id *trunk_out;
 } LpToolchainReport;
 
 int lp_toolchain_witness(const LpToolchainReport *rep, lp_id *claim_out, LoadStats *stats);

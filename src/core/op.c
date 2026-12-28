@@ -141,6 +141,8 @@ static const Param
     RUN_ID     = { "run_id", "--run-id", ARG_TEXT, NULL, "explicit ingest run UUID for journal tracking" },
     CONTRAST_REL = { "relation", "--relation", ARG_TEXT, NULL, "relation of the observed state, relation, object claim" },
     CONTRAST_OBJ = { "object", "--object", ARG_TEXT, NULL, "outcome object shared by all observations" },
+    CONTRAST_SUBJ = { "subject_ids", "--subject-ids", ARG_TEXT, NULL, "ordered-path subjects by ID, direct testimony if relation and object are omitted" },
+    CONTRAST_PATH = { "paths", "--paths", ARG_FLAG, NULL, "compare immediate children as identities without rendering text" },
     CONTRAST_FILE = { "state", NULL, ARG_PATH, NULL, "optional UTF-8 states, otherwise discover them from scoped claims" },
     PROGRESS   = { "progress", "--progress", ARG_PATH, NULL, "explicit JSONL progress journal output path" },
     DEDUCE_PIV = { "max_pivot_degree", "--max-pivot-degree", ARG_INT, "512", "maximum claim degree of an intermediate bridge pivot" },
@@ -153,7 +155,7 @@ static const Param
 #define O(p) { &(p), 0, NULL, NULL }
 static const Arg A_NONE[] = { END };
 static const Arg A_CONTRAST[] = { O(CONNINFO), { &WITNESS_IDS, ARG_REQUIRED, NULL, NULL },
-    { &CONTRAST_REL, ARG_REQUIRED, NULL, NULL }, { &CONTRAST_OBJ, ARG_REQUIRED, NULL, NULL },
+    O(CONTRAST_REL), O(CONTRAST_OBJ), O(CONTRAST_SUBJ), O(CONTRAST_PATH),
     { &CONTRAST_FILE, ARG_MANY, NULL, NULL }, END };
 static const Arg A_SOURCES[] = { O(CATALOG), END };
 static const Arg A_TIER0[] = { O(UCD), O(OUT_T0), END };

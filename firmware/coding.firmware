@@ -30,6 +30,7 @@ for pull
   tie first
   seed observation
   ooda 3
+  contrast ToolchainVerification verified controls
   salience 0.15
   multitier on
   combine on

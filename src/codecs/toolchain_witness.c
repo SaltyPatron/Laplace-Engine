@@ -28,8 +28,10 @@ int lp_toolchain_witness(const LpToolchainReport *rep, lp_id *claim_out, LoadSta
     }
 
     Ref wref   = text_ref(CTX[0], (const uint8_t *)rep->witness_name, strlen(rep->witness_name));
-    Ref domain = text_ref(CTX[0], (const uint8_t *)"ToolchainVerification", 21);
-    Ref vref   = text_ref(CTX[0], (const uint8_t *)"verified", 8);
+    const char *relation=rep->outcome_relation?rep->outcome_relation:"ToolchainVerification";
+    const char *object=rep->outcome_object?rep->outcome_object:"verified";
+    Ref domain = text_ref(CTX[0], (const uint8_t *)relation, strlen(relation));
+    Ref vref   = text_ref(CTX[0], (const uint8_t *)object, strlen(object));
 
     Ref subj = *rep->subject;
     subj.said = subj.outcome = subj.position = subj.spare = 0;
@@ -100,14 +102,26 @@ int lp_toolchain_witness(const LpToolchainReport *rep, lp_id *claim_out, LoadSta
         body = said_record(compose(env, 2, ref_above(env, 2)));
     }
 
-    /* Keep said_metadata(wref) as vertex 0 of trunk so LP_SQL_FORGET_WITNESSES matches cleanly. */
-    Ref tr[2] = { said_metadata(wref), body };
+    /* Outcome bits live on occurrences and do not change content identity.
+     * Bind the observation to the verdict too, so a changed outcome under
+     * the same protocol cannot collide with the earlier witness trunk. */
+    Ref record=wref;
+    if(rep->protocol && *rep->protocol){
+        Ref tag=text_ref(CTX[0],(const uint8_t *)rep->protocol,strlen(rep->protocol));
+        Ref binding[]={wref,tag};
+        record=compose(binding,2,ref_above(binding,2));
+        Ref verdict=text_ref(CTX[0],(const uint8_t *)(rep->passed?"1":"0"),1);
+        Ref observation[]={said_metadata(verdict),body};
+        body=said_record(compose(observation,2,ref_above(observation,2)));
+    }
+    Ref tr[2] = { said_metadata(record), body };
     Ref trunk = compose(tr, 2, ref_above(tr, 2));
     f.trunk = trunk;
     f.file = trunk;
     f.has_file = 1;
 
     if (claim_out) *claim_out = cl.id;
+    if (rep->trunk_out) *rep->trunk_out=trunk.id;
 
     if (!rep->conninfo || !*rep->conninfo) {
         free(f.ev.e);

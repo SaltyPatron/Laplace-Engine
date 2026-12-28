@@ -28,6 +28,19 @@ void test_contrast(void){
         for(unsigned i=0;i<8;i++) o[i].evidence=(truth & (1u<<i))?LP_POSITIVE:LP_NEGATIVE;
         LpContrast r=lp_contrast(o,8);
         assert(r.complete && r.n==3 && r.observed==8 && r.combinations==8);
+        /* For every outcome verify sufficiency, and a falsifying control
+         * for dropping each retained condition, even on disjunctive grids. */
+        for(size_t row=0;row<8;row++){
+            size_t controls[3];
+            assert(lp_contrast_reason(&r,o,8,row,controls));
+            size_t mask=0;
+            for(size_t j=0;j<3;j++) if(controls[j]!=SIZE_MAX) mask|=1u<<j;
+            for(size_t i=0;i<8;i++) if(((i^row)&mask)==0) assert(o[i].evidence==o[row].evidence);
+            for(size_t j=0;j<3;j++) if(controls[j]!=SIZE_MAX){
+                assert(((controls[j]^row)&mask)==(1u<<j));
+                assert(o[controls[j]].evidence!=o[row].evidence);
+            }
+        }
         unsigned required=0;
         if(!truth) assert(!r.wins && r.success==SIZE_MAX);
         else for(unsigned j=0;j<3;j++){
@@ -50,6 +63,23 @@ void test_contrast(void){
         assert(r.jointly_sufficient==joint && !r.missing);
         lp_contrast_free(&r);
     }
+    /* With only the baseline and one change at a time, the unknown
+     * combination of the least explored alternatives is the first probe. */
+    LpObservation single[]={o[0],o[1],o[2],o[4]};
+    for(size_t i=0;i<4;i++) single[i].evidence=LP_NEGATIVE;
+    LpContrast sparse=lp_contrast(single,4);
+    assert(sparse.missing && sparse.n==3 && sparse.observed==4);
+    for(size_t j=0;j<3;j++){
+        const LpFactor *f=&sparse.factors[j];
+        assert(sparse.missing[j]!=f->rows[0].value);
+        assert(f->support[sparse.missing[j]].negative==1);
+    }
+    lp_contrast_free(&sparse);
+    single[0].evidence=LP_SCORED;
+    sparse=lp_contrast(single,4);
+    assert(sparse.scored==1 && !sparse.conflicts && !sparse.missing && !sparse.complete);
+    lp_contrast_free(&sparse);
+
     o[8]=o[0];
     LpContrast r=lp_contrast(o,9);
     assert(r.complete && r.observed==8 && r.wins==8);

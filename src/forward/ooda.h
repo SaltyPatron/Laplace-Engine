@@ -19,6 +19,7 @@ typedef struct {
     const char *witness_name;
     const char *session;
     const char *user;
+    FILE       *receipt_out;
     int         max_rounds;
     int         write_file;
     int         read_only;

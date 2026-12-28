@@ -571,6 +571,13 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, char
                 if (fw.nforbid_mask >= FW_NAMES) rc = fw_fail(err, err_cap, 2, "%s:%d: too many forbid mask directives\n", file_path, line);
                 else { FIELD(fw.forbid_mask_bank[fw.nforbid_mask],bk); FIELD(fw.forbid_mask_val[fw.nforbid_mask],val); fw.nforbid_mask++; }
             }
+        } else if (!strcmp(tok, "contrast")) {
+            char *rel = strtok(NULL, " \t\r\n"), *obj = strtok(NULL, " \t\r\n"), *extra = strtok(NULL, " \t\r\n");
+            bool controls=extra && !strcmp(extra,"controls");
+            if(controls) extra=strtok(NULL," \t\r\n");
+            if (in != FW_PULL || !rel || !obj || *obj == '#' || (extra && *extra != '#') || fw.contrast_relation[0])
+                rc = fw_fail(err, err_cap, 2, "%s:%d: expected one contrast RELATION OBJECT [controls] under for pull\n", file_path, line);
+            else { FIELD(fw.contrast_relation,rel); FIELD(fw.contrast_object,obj); fw.contrast_controls=controls; }
         } else if (!strcmp(tok, "declaration")) {
             char *binding = strtok(NULL, " \t\r\n"), *extra = strtok(NULL, " \t\r\n");
             if (in != FW_PULL || !binding || binding[0] != '@' || (extra && *extra != '#') || fw.declaration_relation[0])

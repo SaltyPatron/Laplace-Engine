@@ -656,12 +656,12 @@ int cmd_turn(int argc, char **argv){
         fprintf(stderr, "turn: unknown or incomplete option %s\n", argv[a]);
         return 2;
     }
-    if (a + 1 != argc || (stream_receipt && (receipt || code_file || verify_cmd))) {
+    if (a + 1 != argc || (stream_receipt && receipt)) {
         fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read [--witness-ids ID,ID,...] [--watch-ids ID,ID,...]] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
         return 2;
     }
     if (!user || !*user) user = "user";
-    if (!session) session = "session";
+    if (!session && !code_file && !verify_cmd) session = "session";
     if (watch_ids && (!read_only || (!receipt && !stream_receipt) || code_file || verify_cmd || write_back)) {
         fprintf(stderr,"turn: --watch-ids requires a read-only turn with a receipt\n");
         return 2;
@@ -711,7 +711,21 @@ int cmd_turn(int argc, char **argv){
     };
     LpForwardResult res;
     int rc = lp_forward_execute(&req, &res);
-    if (!rc && stream_receipt) {
+    if (req.receipt_out && (code_file || verify_cmd)) {
+        lp_buf event={0};
+        lp_buf_fmt(&event,"{\"event\":\"ooda_result\",\"rounds\":%d,\"verified\":%s,\"disposition\":",
+                   res.ooda_rounds_run,res.ooda_verified?"true":"false");
+        lp_json_cstr(&event,res.error[0]?res.error:res.disposition);
+        if(res.ooda_verified){
+            char id[33];
+            lp_id_hex(&res.response_id,id);
+            lp_buf_fmt(&event,",\"accepted_id\":\"%s\"",id);
+        }
+        lp_buf_cstr(&event,"}\n");
+        if(fwrite(event.b,1,event.n,req.receipt_out)!=event.n || fflush(req.receipt_out)) rc=2;
+        lp_buf_free(&event);
+    }
+    if (!rc && stream_receipt && !code_file && !verify_cmd) {
         const lp_work_counters *w = &res.work;
         /* Keep the reproducible file receipt independent of elapsed time. */
         printf("{\"event\":\"work\",\"wall_us\":%llu,\"db_probes\":%llu,\"rows_scanned\":%llu,"
@@ -732,7 +746,7 @@ int cmd_turn(int argc, char **argv){
                (unsigned long long)w->bytes_alloc,
                w->hops, w->tokens_out, w->truncated ? "true" : "false", w->exhausted_reason);
         if (fflush(stdout) || ferror(stdout)) rc = 1;
-    } else if (code_file || verify_cmd) {
+    } else if (!stream_receipt && (code_file || verify_cmd)) {
         printf("OODA       rounds %d   verified %d   %s\n", res.ooda_rounds_run, res.ooda_verified, res.disposition);
     } else if (rc && res.error[0]) {
         fputs(res.error, stderr);

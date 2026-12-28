@@ -202,6 +202,13 @@ LP_ENGINE_API int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnReques
 LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
 LP_ENGINE_API int32_t lp_engine_mold_checkpoint(LpEngineHandle *h, const LpEngineMoldRequest *req, LpEngineMoldResponse *out);
+/* Read-only comparison. The caller owns the returned JSON until released.
+ * Exactly one of a scoped selection or an unrestricted read with explicit
+ * IDs is required. No file paths or executable callbacks cross this API. */
+LP_ENGINE_API int32_t lp_engine_contrast(LpEngineHandle *h, const char *witness_ids,
+    const char *relation, const char *object, const char *subject_ids, int32_t paths,
+    const LpEngineAuthorityScope *authority, char **json, char *error, size_t error_cap);
+LP_ENGINE_API void lp_engine_contrast_free(char *json);
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus

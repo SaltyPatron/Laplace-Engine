@@ -6,7 +6,7 @@
 /* Paths can be from any modality. Lengths count occurrences, never distinct IDs.
  * The caller supplies observations of the same outcome under the same conditions.
  * Missing evidence is not a loss. Repeated states never increase coverage. */
-enum { LP_ABSENT = 0, LP_NEGATIVE = 1, LP_POSITIVE = 2, LP_CONFLICT = 3 };
+enum { LP_ABSENT = 0, LP_NEGATIVE = 1, LP_POSITIVE = 2, LP_CONFLICT = 3, LP_SCORED = 4 };
 typedef struct {
     const lp_id *path;
     size_t n;
@@ -16,7 +16,11 @@ typedef struct {
     size_t first, end, value; /* half-open occurrence span, local value index */
 } LpVariant;
 typedef struct {
+    size_t positive,negative,conflict,scored;
+} LpLevelSupport;
+typedef struct {
     LpVariant *rows;
+    LpLevelSupport *support;
     size_t levels;
     size_t alternative;  /* another successful level, or SIZE_MAX */
     size_t control;      /* same as the selected success except this factor */
@@ -24,7 +28,7 @@ typedef struct {
 } LpFactor;
 typedef struct {
     LpFactor *factors;
-    size_t n, combinations, observed, success, conflicts, wins;
+    size_t n, combinations, observed, success, conflicts, scored, wins;
     size_t required;
     size_t *missing; /* one unobserved setting, indexed by factor, never evidence */
     bool overflow, complete, jointly_sufficient;
@@ -35,6 +39,10 @@ LpContrast lp_contrast(const LpObservation *observations, size_t n);
 typedef void (*LpContrastSpan)(void *ctx, size_t row, size_t first, size_t end);
 bool lp_contrast_propose(const LpContrast *result, const LpObservation *observations,
                          size_t n, LpContrastSpan emit, void *ctx);
+/* One inclusion-minimal conjunction per observed setting. A non-null
+ * control at j witnesses why that condition could not be eliminated. */
+bool lp_contrast_reason(const LpContrast *r, const LpObservation *o, size_t n,
+                        size_t row, size_t *controls);
 void lp_contrast_free(LpContrast *result);
 
 #endif

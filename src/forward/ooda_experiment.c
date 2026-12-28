@@ -1,0 +1,158 @@
+/* Native feedback. Separate where a hypothesis came from, what a verifier
+ * measured and what the admissible observations together establish. */
+#include "ooda_experiment.h"
+#include "db/pg_contract.h"
+#include <stdlib.h>
+#include <string.h>
+
+/* A named series is local to the actor, target, language, verifier and
+ * asserted outcome. Do not publish the command or credentials as text. */
+static bool protocol_key(LpOodaExperiment *e, const LpOodaRequest *req, const char *lang,
+                         const char *name, lp_id *record){
+    const char *parts[]={req->session,req->user,req->code_path,lang,req->verify_cmd};
+    lp_id ids[sizeof parts/sizeof *parts+2], digest, pair[2];
+    size_t n=0;
+    for(size_t i=0;i<sizeof parts/sizeof *parts;i++){
+        if(!parts[i] || !*parts[i] || !lp_text_id(e->x.tx,parts[i],strlen(parts[i]),ids+n)) return false;
+        n++;
+    }
+    ids[n++]=e->x.rel;
+    ids[n++]=e->x.obj;
+    lp_id_compose(ids,n,&digest);
+    lp_id_hex(&digest,e->protocol);
+    if(!lp_text_id(e->x.tx,name,strlen(name),pair) ||
+       !lp_text_id(e->x.tx,e->protocol,32,pair+1)) return false;
+    lp_id_compose(pair,2,record);
+    return true;
+}
+
+static Ids selected_trunks(PGconn *pg, const LpOodaRequest *req, const lp_id *record){
+    Ids scope={0};
+    if(req->witness_scoped){
+        for(int i=0;i<req->nwitness_scope;i++) lp_push(&scope,req->witness_scope[i]);
+    }
+    if(scope.n>1) lp_sort(scope.v,scope.n,sizeof(lp_id),lp_id_cmp);
+    if(!record) return scope;
+    Args args={0};
+    PGresult *q=db_call(pg,LP_SQL_WITNESS_TRUST_ALL,&args);
+    args_free(&args);
+    Reader *rd=reader_new(pg);
+    RegisteredWitness *reg=reader_witness_records(rd,q);
+    Ids matched={0};
+    for(int i=0;i<PQntuples(q);i++){
+        if(!reg[i].has_record || !lp_id_eq(&reg[i].record,record)) continue;
+        if(req->witness_scoped && (!scope.n ||
+           !bsearch(&reg[i].trunk,scope.v,scope.n,sizeof(lp_id),lp_id_cmp))) continue;
+        lp_push(&matched,reg[i].trunk);
+    }
+    lp_free(reg);
+    reader_free(rd);
+    PQclear(q);
+    lp_vec_free(&scope);
+    if(matched.n>1) lp_sort(matched.v,matched.n,sizeof(lp_id),lp_id_cmp);
+    return matched;
+}
+
+bool lp_ooda_experiment_open(LpOodaExperiment *e, const LpOodaRequest *req, PGconn *pg,
+                             const char *witness, const char *lang, bool explicit_scope){
+    e->origin="input";
+    if(!req->fw || !req->fw->contrast_relation[0]) return true;
+    tier0_open(NULL);
+    LpExperiment *x=&e->x;
+    x->tx=lp_text_new(T0);
+    const char *rel=req->fw->contrast_relation,*obj=req->fw->contrast_object;
+    if(!lp_text_id(x->tx,rel,strlen(rel),&x->rel) || !lp_text_id(x->tx,obj,strlen(obj),&x->obj)) return false;
+    e->explicit_scope=explicit_scope;
+    lp_id record;
+    bool named=req->session && *req->session && req->user && *req->user && req->code_path && *req->code_path;
+    if(named && !protocol_key(e,req,lang,witness,&record)) return false;
+    if(!pg || (!named && !explicit_scope)) return true;
+    /* Do not promote a firmware refusal's allow-list to a task cohort. */
+    Ids scope=selected_trunks(pg,req,named?&record:NULL);
+    bool ok=!scope.n || lp_experiment_load(x,pg,scope.v,(int)scope.n,NULL,0,NULL);
+    lp_vec_free(&scope);
+    e->prior=x->states.n;
+    return ok;
+}
+
+static void propose(LpOodaExperiment *e,const LpContrast *r,bool control,char **next,size_t *len){
+    if(r->conflicts || r->scored) return;
+    LpExperiment *x=&e->x;
+    if(!control && r->success!=SIZE_MAX){
+        /* A historical win is a proposal only. Run it again here. */
+        const StateInput *s=x->states.v+r->success;
+        *next=malloc(s->len+1);
+        if(!*next){perror("proposal");exit(2);}
+        memcpy(*next,s->bytes,s->len+1);
+        *len=s->len;
+        e->origin="recheck";
+    }else if(r->missing){
+        LpProposal p=lp_experiment_next(x,r);
+        if(p.valid){
+            *len=p.text.n;
+            *next=malloc(*len+1);
+            if(!*next){perror("proposal");exit(2);}
+            memcpy(*next,p.text.b,*len);
+            (*next)[*len]=0;
+            e->origin=control?"control":"contrast";
+        }
+        lp_proposal_free(&p);
+    }
+}
+
+bool lp_ooda_observation(LpOodaExperiment *e, const LpOodaRequest *req, const LpOodaResult *out,
+                         const char *src, size_t len, unsigned outcome, const lp_id *published,
+                         bool can_propose, char **next, size_t *next_len){
+    LpExperiment *x=&e->x;
+    const char *origin=e->origin;
+    e->origin="synthesis";
+    LpContrast r={0};
+    if(x->tx && outcome){
+        size_t row=lp_experiment_observe(x,src,len,outcome);
+        if(row==SIZE_MAX) return false;
+        /* A caller-selected set might be a general corpus. Foreign
+         * experiments are ineligible unless the starting state belongs. */
+        if(out->rounds_run==1 && e->explicit_scope && e->prior && row>=e->prior){
+            lp_id rel=x->rel, obj=x->obj;
+            lp_experiment_free(x);
+            x->tx=lp_text_new(T0); x->rel=rel; x->obj=obj;
+            e->prior=0;
+            row=lp_experiment_observe(x,src,len,outcome);
+            if(row==SIZE_MAX) return false;
+        }
+        if(published){
+            Ids *w=&x->states.v[row].witnesses;
+            size_t i=0;
+            while(i<w->n && !lp_id_eq(w->v+i,published)) i++;
+            if(i==w->n) lp_push(w,*published);
+        }
+        r=lp_contrast(x->rows.v,x->rows.n);
+        bool control=out->verified || outcome==LP_POSITIVE;
+        if(can_propose && (!control || req->fw->contrast_controls))
+            propose(e,&r,control,next,next_len);
+    }
+    bool ok=true;
+    if(req->receipt_out){
+        char id[33],trunk[33];
+        lp_id_hex(&out->patched_id,id);
+        lp_buf b={0};
+        lp_buf_fmt(&b,"{\"event\":\"observation\",\"round\":%d,\"origin\":\"%s\",\"id\":\"%s\","
+                   "\"exit\":%d,\"outcome\":\"%s\",\"prior_states\":%zu",
+                   out->rounds_run,origin,id,out->exit_code,
+                   !outcome?"unobserved":outcome==LP_POSITIVE?"positive":"negative",e->prior);
+        if(published){
+            lp_id_hex(published,trunk);
+            lp_buf_fmt(&b,",\"witness\":\"%s\"",trunk);
+        }
+        if(e->protocol[0]) lp_buf_fmt(&b,",\"protocol\":\"%s\"",e->protocol);
+        if(x->tx && outcome){
+            lp_buf_cstr(&b,",\"contrast\":");
+            lp_experiment_json(&b,x,&r,req->fw->contrast_relation,req->fw->contrast_object);
+        }
+        lp_buf_cstr(&b,"}\n");
+        ok=fwrite(b.b,1,b.n,req->receipt_out)==b.n && !fflush(req->receipt_out);
+        lp_buf_free(&b);
+    }
+    lp_contrast_free(&r);
+    return ok;
+}
