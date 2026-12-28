@@ -268,6 +268,10 @@ void test_predicate_policy(void){
     assert(lp_work_exceeded(&local, &elapsed) == LP_LIMIT_NONE);
     lp_envelope explicit_budget=lp_envelope_preset(LP_ENVELOPE_STANDARD);
     assert(explicit_budget.max_db_probes && explicit_budget.max_rows_scanned);
+    assert(!explicit_budget.max_wall_us);
+    elapsed.hops=0;
+    assert(lp_work_exceeded(&explicit_budget, &elapsed) == LP_LIMIT_NONE);
+    explicit_budget.max_wall_us=elapsed.wall_us-1;
     assert(lp_work_exceeded(&explicit_budget, &elapsed) == LP_LIMIT_WALL_US);
     Claim last_position={.position=INT_MAX}, absent={0};
     assert(claim_by_position(&last_position,&absent)<0);
