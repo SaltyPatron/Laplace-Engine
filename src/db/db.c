@@ -856,7 +856,7 @@ static int apply_window(Loader *pool,Publication *job){
                 maintenance[lane].n=0;
             }
             deduplicate_partitions(&pool->touched_partitions);
-            if(!pool->team)lp_db_drain_hot_gin(st);
+            if(!pool->team)lp_db_drain_wave(st);
         }
         waves++;lo=hi;
     }

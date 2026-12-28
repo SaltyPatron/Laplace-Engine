@@ -59,9 +59,11 @@ def main():
                 if 'attestation publication:' in output:
                     raise SystemExit(f'failed-file-replay: {name}: rejection ran publication\n{output}')
                 if prefix and attempt == 0:
+                    waves = [line for line in output.splitlines() if 'GIN window maintenance:' in line]
                     maintenance = [line for line in output.splitlines() if line.startswith('GIN maintenance:')]
-                    if len(maintenance) != 1:
-                        raise SystemExit(f'failed-file-replay: {name}: expected one final GIN drain\n{output}')
+                    if not waves or len(maintenance) != 1:
+                        raise SystemExit(f'failed-file-replay: {name}: expected wave maintenance and a final sweep\n{output}')
+                    print(waves[-1].split('GIN window maintenance:')[-1].strip())
                     print(maintenance[0])
             path.write_text(prefix + corrected, encoding='utf-8', newline='\n')
             ingest(name, 0)

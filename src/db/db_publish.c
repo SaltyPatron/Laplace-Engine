@@ -81,53 +81,18 @@ static uint64_t clean_gin_index(PGconn *pg, uint32_t index_oid){
     return pages;
 }
 
-void lp_db_drain_hot_gin(LoadStats *load){
-    if (!writer.window_index || !writer.has_pending_gin_probe ||
-        !writer.touched_partitions.n || !writer.gin_pending_limit_pages) return;
-    uint64_t trigger = (writer.gin_pending_limit_pages * 3u) / 4u;
-    if (trigger < 512u) trigger = 512u;
-    uint64_t floor = writer.gin_pending_limit_pages / 2u;
-    if (floor < 256u) floor = 256u;
-    if (floor > trigger) floor = trigger;
-    Args a = {0};
-    arg_oid_array(&a, writer.touched_partitions.v, writer.touched_partitions.n);
-    arg_i32(&a, (int32_t)(floor > (uint64_t)INT32_MAX ? INT32_MAX : floor));
-    PGresult *q = db_call(writer.copy[0], LP_SQL_PENDING_GIN_INDEXES, &a);
-    args_free(&a);
-    int n = PQntuples(q);
-    if (n <= 0 || PQgetisnull(q, 0, 1) || (uint64_t)col_i64(q, 0, 1) < trigger) {
-        PQclear(q);
-        return;
-    }
-    IndexPartitions hot = {0};
-    for (int r = 0; r < n; r++) {
-        if (!PQgetisnull(q, r, 0) && PQgetlength(q, r, 0) == 4)
-            lp_push(&hot, (uint32_t)lp_be((const uint8_t *)PQgetvalue(q, r, 0), 4));
-    }
-    PQclear(q);
-    if (!hot.n) { lp_vec_free(&hot); return; }
-    int lanes = (size_t)writer.ncopy < hot.n ? writer.ncopy : (int)hot.n;
-    if (lanes < 1) lanes = 1;
-    int cleaners = 0;
-    uint64_t pages = 0;
-    double start = now();
-    #pragma omp parallel num_threads(lanes) reduction(+:cleaners,pages)
-    {
-        int lane = omp_get_thread_num(), cleaned = 0;
-        PGconn *pg = lp_db_lane(&writer,lane);
-        #pragma omp for schedule(dynamic,1)
-        for (size_t j = 0; j < hot.n; j++) {
-            pages += clean_gin_index(pg, hot.v[j]);
-            cleaned = 1;
-        }
-        cleaners += cleaned;
-    }
-    double elapsed = now() - start;
-    if (load) load->t_index += elapsed;
-    fprintf(stderr, "GIN window maintenance: %llu pending pages, %zu indexes, %d workers, %.3f s\n",
-            (unsigned long long)pages, hot.n, cleaners, elapsed);
-    fflush(stderr);
-    lp_vec_free(&hot);
+/* A structural wave runs on its owning COPY lanes while the series
+ * connection may be in use by the foreground. Only the final sweep can
+ * clear the accumulated set of touched partitions. */
+static uint64_t schedule_publication(int publish, int wave, LoadStats *load);
+
+void lp_db_drain_wave(LoadStats *load){
+    if (writer.window_index && writer.touched_partitions.n)
+        schedule_publication(0,1,load);
+}
+
+uint64_t lp_db_publish_pending(int publish, LoadStats *load){
+    return schedule_publication(publish,0,load);
 }
 
 static void finish_gin_maintenance(LoadStats *load, size_t partitions, uint64_t pages,
@@ -139,7 +104,8 @@ static void finish_gin_maintenance(LoadStats *load, size_t partitions, uint64_t 
             (unsigned long long)pages,partitions,cleaners,elapsed);
 }
 
-uint64_t lp_db_publish_pending(int publish, LoadStats *load){
+static uint64_t schedule_publication(int publish, int wave, LoadStats *load){
+    PGconn *probe=wave ? writer.copy[0] : writer.series;
     size_t partitions=writer.window_index ? writer.touched_partitions.n : 0;
     /* Fan out GIN cleanup per individual index OID ordered by pending_pages DESC
      * (when laplace_pending_gin_indexes is available, skipping 0-pending indexes
@@ -151,7 +117,7 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
             Args ga = {0};
             arg_oid_array(&ga, writer.touched_partitions.v, partitions);
             arg_i32(&ga, 1);
-            PGresult *gq = db_call(writer.series, LP_SQL_PENDING_GIN_INDEXES, &ga);
+            PGresult *gq = db_call(probe, LP_SQL_PENDING_GIN_INDEXES, &ga);
             args_free(&ga);
             for (int r = 0; r < PQntuples(gq); r++) {
                 if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
@@ -162,7 +128,7 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
         } else {
             Args ga = {0};
             arg_oid_array(&ga, writer.touched_partitions.v, partitions);
-            PGresult *gq = db_call(writer.series, LP_SQL_PARTITION_GIN_INDEXES, &ga);
+            PGresult *gq = db_call(probe, LP_SQL_PARTITION_GIN_INDEXES, &ga);
             args_free(&ga);
             for (int r = 0; r < PQntuples(gq); r++) {
                 if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
@@ -200,7 +166,7 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
     }
     size_t njobs = range_jobs + clean_jobs;
     if (!njobs) {
-        finish_gin_maintenance(load,partitions,0,0,0.0);
+        if (!wave) finish_gin_maintenance(load,partitions,0,0,0.0);
         lp_vec_free(&gin_indexes);
         return 0;
     }
@@ -282,7 +248,13 @@ uint64_t lp_db_publish_pending(int publish, LoadStats *load){
             }
         }
     }
-    finish_gin_maintenance(load,partitions,pages,cleaners,cleaners ? last_clean-first_clean : 0.0);
+    double elapsed=cleaners ? last_clean-first_clean : 0.0;
+    if (wave) {
+        if (load) load->t_index+=elapsed;
+        fprintf(stderr,"GIN window maintenance: %llu pending pages, %zu jobs, %d workers, %.3f s\n",
+                (unsigned long long)pages,clean_jobs,cleaners,elapsed);
+        fflush(stderr);
+    } else finish_gin_maintenance(load,partitions,pages,cleaners,elapsed);
     if(!publish)return 0;
     uint64_t expected = writer.restored_pending;
     PublishStats total = {0};
