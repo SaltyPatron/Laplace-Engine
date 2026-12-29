@@ -1187,13 +1187,10 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
     }
     free(c);
-    if (ev_bridges.n > 0 && st->rd) {
-        uint64_t r0 = reader_trips(st->rd);
-        reader_prefetch_direct(st->rd, ev_bridges.v, ev_bridges.n);
-        uint64_t rt = reader_trips(st->rd) - r0;
-        st->trips += rt; st->work.db_probes += rt;
-    }
-    lp_vec_free(&ev_bridges);
+    /* Evidence bridges and candidate layouts use the same reader. Let
+     * the first shape request of the wave resolve both sets together. */
+    if (st->rd) for (size_t i=0;i<ev_bridges.n;i++)
+        reader_want(st->rd,ev_bridges.v+i);
     EndpointRows wave=layer_rows(st,fd,round,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
@@ -1224,7 +1221,28 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
         lp_free(counts);
     }
+    /* A directed gloss can contribute a language tuple. Queue its root
+     * alongside the relation heads, leaving the later support and
+     * language checks in control of which subtrees are traversed. */
+    if (st->rd && multi_anchor && !lp_program_anchors_coordinated(st,hw)) {
+        for (int r=0;r<nh;r++) {
+            int s=h[r].src;
+            if (!(spec_c[s]>0.0 || chas_ev[s] || clabel_orig[s]==1) ||
+                !h[r].path || h[r].matches<=0 || h[r].r.rating<=LP_GLICKO_RATING) continue;
+            lp_claim_parts parts;
+            if (lp_claim_decode(lp_path_of(h[r].path,(size_t)h[r].path_len),&parts) &&
+                parts.arity==3 && lp_id_eq(&parts.subj,keys+s) && is_gloss_rel(st,&parts.rel))
+                reader_want(st->rd,&parts.obj);
+        }
+    }
     lp_index_internal_heads(st, h, nh);
+    if (ev_bridges.n && st->rd) {
+        uint64_t r0=reader_trips(st->rd);
+        reader_prefetch_direct(st->rd,ev_bridges.v,ev_bridges.n);
+        uint64_t rt=reader_trips(st->rd)-r0;
+        st->trips+=rt; st->work.db_probes+=rt;
+    }
+    lp_vec_free(&ev_bridges);
     if (nh > 0 && !envelope_hit(st)) {
         lp_idmap *lrels = lp_idmap_new();
         for (int r = 0; r < nh; r++) {

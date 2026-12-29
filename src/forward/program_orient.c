@@ -105,6 +105,26 @@ static void scan_update_bound(const State *st, const lp_highway *hw, const Bits 
 
 /* Best-first A* from centres across rated strands & highway crosswalks with admissible
  * 4D angle4 + spectral heuristic and shortest-path lowest-cost optimality pruning. */
+/* Keep the original occurrence order, including repetitions. An ID can
+ * share one lookup with a frontier target and contribute at several weights. */
+static int scan_goal(const State *st, const double *points, const uint8_t *found,
+                     const lp_idmap *index, double goal[4]){
+    double weight=0.0;
+    for (int i=0;i<st->nocc;i++) {
+        if (!st->composed[i]) continue;
+        size_t at=index ? (size_t)lp_idmap_find(index,st->occ+i) : (size_t)i;
+        if (!found[at]) continue;
+        double w=st->salience[i]>0.0 ? st->salience[i] : st->role[i];
+        if (w>0.0) {
+            for (int d=0;d<4;d++) goal[d]+=w*points[4*at+d];
+            weight+=w;
+        }
+    }
+    if (!(weight>0.0)) return 0;
+    for (int d=0;d<4;d++) goal[d]/=weight;
+    return 1;
+}
+
 void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bits *req_ops, int coordinated){
     const Firmware *fw = st->fw; const lp_highway *hw = lp_highway_map(NULL);
     if (nc <= 0 || envelope_hit(st)) return;
@@ -239,15 +259,8 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                                 goal_checked = 1;
                                 double *pc = lp_alloc((size_t)st->nocc * 4 * sizeof *pc);
                                 uint8_t *hc = lp_alloc((size_t)st->nocc);
-                                if (program_coords(st, st->occ, st->nocc, pc, hc)) {
-                                    double wsum = 0.0;
-                                    for (int qi = 0; qi < st->nocc; qi++) {
-                                        if (!hc[qi] || !st->composed[qi]) continue;
-                                        double qw = st->salience[qi] > 0.0 ? st->salience[qi] : st->role[qi];
-                                        if (qw > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] += qw * pc[4 * qi + d]; wsum += qw; }
-                                    }
-                                    if (wsum > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] /= wsum; has_goal = 1; }
-                                }
+                                if (program_coords(st, st->occ, st->nocc, pc, hc))
+                                    has_goal=scan_goal(st,pc,hc,NULL,goal_c);
                                 lp_free(pc); lp_free(hc);
                             }
                             double ang_keep = 1.0;
@@ -464,24 +477,10 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
         if (lp_program_cli_times && st->trace_out)
             fprintf(st->trace_out,"[TIME] scan[%d] project=%.1fms inputs=%d paths=%d routes=%d workers=%d\n",
                     rounds,(now()-project_start)*1000.0,m,nh,npush,workers);
-        if (nneed_h > 0 && !goal_checked && st->nocc > 0) {
-            goal_checked = 1;
-            double *pc = lp_alloc((size_t)st->nocc * 4 * sizeof *pc);
-            uint8_t *hc = lp_alloc((size_t)st->nocc);
-            if (program_coords(st, st->occ, st->nocc, pc, hc)) {
-                double wsum = 0.0;
-                for (int qi = 0; qi < st->nocc; qi++) {
-                    if (!hc[qi] || !st->composed[qi]) continue;
-                    double qw = st->salience[qi] > 0.0 ? st->salience[qi] : st->role[qi];
-                    if (qw > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] += qw * pc[4 * qi + d]; wsum += qw; }
-                }
-                if (wsum > 0.0) { for (int d = 0; d < 4; d++) goal_c[d] /= wsum; has_goal = 1; }
-            }
-            lp_free(pc); lp_free(hc);
-        }
+        bool need_goal=!goal_checked && st->nocc>0;
         double *pts = NULL, *angles = NULL;
         uint8_t *has = NULL;
-        if (has_goal && nneed_h > 0) {
+        if ((has_goal || need_goal) && nneed_h > 0) {
             lp_idmap *hm = lp_idmap_new();
             for (int i = 0; i < npush; i++) {
                 ScanPush *sp=pushes+i;
@@ -496,13 +495,23 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                     (sp->g==known->cost && sp->hops>=known->hops))) continue;
                 sp->coord=(int)lp_idmap_put(hm,&sp->target,NULL);
             }
+            size_t targets=lp_idmap_count(hm);
+            if (need_goal) {
+                goal_checked=1;
+                for (int i=0;i<st->nocc;i++)
+                    if (st->composed[i]) lp_idmap_put(hm,st->occ+i,NULL);
+            }
             size_t nu = lp_idmap_count(hm);
-            if (nu) {
+            if (nu>INT_MAX) st->path_error=1;
+            else if (nu) {
                 pts=lp_alloc(sizeof(double)*4*nu);
                 has=lp_zalloc(nu);
                 if (program_coords(st,lp_idmap_keys(hm),(int)nu,pts,has)) {
-                    angles=lp_alloc(sizeof(double)*nu);
-                    lp_angle4_batch(goal_c, pts, nu, angles);
+                    if (need_goal) has_goal=scan_goal(st,pts,has,hm,goal_c);
+                    if (has_goal && targets) {
+                        angles=lp_alloc(sizeof(double)*targets);
+                        lp_angle4_batch(goal_c, pts, targets, angles);
+                    }
                 }
             }
             if (lp_program_cli_times && st->trace_out)
