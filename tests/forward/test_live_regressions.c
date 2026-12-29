@@ -620,7 +620,9 @@ int test_live_mold(const AbiVtable *abi){
                 .f16_weights = 0, .format = 0, .tied_embeddings = 0, .recipe_json = recipe_json
             };
             LpEngineMoldResponse g_res = { 0 };
+            double start_gguf = now();
             int grc = abi->mold_checkpoint(h, &g_req, &g_res);
+            fprintf(stderr,"[DIAG] GGUF checkpoint wall_ms=%.3f\n",(now()-start_gguf)*1000.0);
             if (grc != 0) fprintf(stderr, "[DIAG] live GGUF mold failed: rc=%d status=%d err=%s\n", grc, g_res.status_code, g_res.error);
             assert(grc == 0 && g_res.status_code == 0 && g_res.raw_weight_bytes_retained == 0 && g_res.n_vocab > 8 && g_res.n_edges > 0);
             assert(os_exists(gguf_out));
@@ -631,7 +633,9 @@ int test_live_mold(const AbiVtable *abi){
             s_req.out_path = st_out;
             s_req.format = 1;
             LpEngineMoldResponse s_res = { 0 };
+            double start_safe = now();
             int src = abi->mold_checkpoint(h, &s_req, &s_res);
+            fprintf(stderr,"[DIAG] SafeTensors checkpoint wall_ms=%.3f\n",(now()-start_safe)*1000.0);
             if (src != 0) fprintf(stderr, "[DIAG] live SafeTensors mold failed: rc=%d status=%d err=%s\n", src, s_res.status_code, s_res.error);
             assert(src == 0 && s_res.status_code == 0 && s_res.raw_weight_bytes_retained == 0 && s_res.n_vocab > 8 && s_res.n_edges > 0);
             assert(os_exists(st_out));

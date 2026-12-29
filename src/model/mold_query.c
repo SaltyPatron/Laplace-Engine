@@ -1,6 +1,7 @@
 /* Multi-Channel Substrate Extraction & Glicko-2 Fisher Attribution for Mold-a-Model (Sequence 25 / Export.md §25.2-25.7). */
 #include "mold_internal.h"
 #include "db/handle_path.h"
+#include "db/pg_plan.h"
 #include "mold_profile.h"
 #include <math.h>
 #include <stdio.h>
@@ -63,6 +64,8 @@ int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineM
     return lp_engine_mold_execute_fw(pg, req, NULL, out);
 }
 
+static int mold_from_snapshot(PGconn *, const LpEngineMoldRequest *, const char *, LpEngineMoldResponse *);
+
 int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const char *firmware_override, LpEngineMoldResponse *out){
     if (!pg) {
         out->status_code = 1;
@@ -70,6 +73,22 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         return 1;
     }
 
+    /* The vocabulary, planes and attribution must describe one publication,
+     * even when a different lane admits new testimony during an export. */
+    bool own = !db_read_snapshot(pg);
+    if (own && !db_read_begin(pg, NULL)) {
+        snprintf(out->error, sizeof out->error, "unable to start Mold read snapshot");
+        return out->status_code = 1;
+    }
+    int rc = mold_from_snapshot(pg, req, firmware_override, out);
+    if (own && !db_read_end(pg)) {
+        snprintf(out->error, sizeof out->error, "unable to release Mold read snapshot");
+        return out->status_code = 1;
+    }
+    return rc;
+}
+
+static int mold_from_snapshot(PGconn *pg, const LpEngineMoldRequest *req, const char *firmware_override, LpEngineMoldResponse *out){
     const lp_tier0_record *t0 = T0 ? T0 : lp_tier0_map(NULL);
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *tx = t0 ? lp_text_new(t0) : NULL;
