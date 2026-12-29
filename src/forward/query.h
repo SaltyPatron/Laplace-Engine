@@ -169,6 +169,8 @@ typedef struct { lp_rating r; int64_t matches; lp_id claim; } ClaimStanding;
 const char *firmware_path(void);                     /* LAPLACE_FIRMWARE, or firmware/program.firmware beside the recipes */
 Firmware firmware_for(const char *path, int op);
 int firmware_collect_internal(const Firmware *fw, const lp_highway *hw, lp_idmap *ids);
+int firmware_loss_exclusions(const Firmware *fw,lp_idmap *ids);
+void firmware_standalone_predicates(const Firmware *fw,lp_idmap *middle);
 int firmware_routes(const Firmware *fw, const char *path);
 int firmware_load_checked(const char *path, int op, Firmware *out, char *err, size_t err_cap);
 int firmware_take_count(const Firmware *fw, int what, int fallback);

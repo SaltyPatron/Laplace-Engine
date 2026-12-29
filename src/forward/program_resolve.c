@@ -433,11 +433,7 @@ int resolve_salience(State *st){
         st->nocc==1 && st->composed[0] && !st->witness_scoped && !nvariants;
     if (!st->unary_normalization && policy && (policy->loss_exclude_refused || policy->loss_exclude_internal)) {
         exclude = lp_idmap_new();
-        if (policy->loss_exclude_refused)
-            for (int i=0; i<policy->nrefuse_predicate; i++)
-                lp_idmap_put(exclude,policy->id.refuse+i,NULL);
-        if (policy->loss_exclude_internal && policy->ninternal_bank &&
-            !firmware_collect_internal(policy,lp_highway_map(NULL),exclude)) {
+        if (!firmware_loss_exclusions(policy,exclude)) {
             lp_idmap_free(exclude);
             lp_idmap_free(forms); lp_free(exact); lp_free(lower); lp_free(frequencies);
             return -1;
