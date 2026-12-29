@@ -284,6 +284,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     int hops = is_qa_mode ? 1 : (rs.vocab_hops > 0 ? rs.vocab_hops : 2);
     int fan = rs.vocab_fanout > 0 ? rs.vocab_fanout : 64;
     size_t expanded_upto = seeded_count;
+    bool suffix_failed = false;
 
     Lexicalization mold_lx;
     memset(&mold_lx, 0, sizeof mold_lx);
@@ -811,84 +812,51 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                 }
             }
 
-            if (!is_qa_mode) for (size_t sk = 0; sk < batch_n; sk++) {
-                Args fa = { 0 };
-                arg_ids(&fa, &bkeys[sk], 1u);
+            if (!is_qa_mode) {
+                /* Every key is an independent start. The operator orders each
+                 * start's direct results before the individual layout runs. */
+                Args fa = {0};
+                arg_ids(&fa, bkeys, batch_n);
                 arg_i64(&fa, (int64_t)traj_fan);
-                if (scoped) arg_ids(&fa, wscope, (size_t)nwscope);
-                PGresult *fq = db_call_try(pg, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &fa, NULL, 0);
+                if (scoped) arg_ids(&fa, wscope, (size_t)nwscope); else arg_null(&fa);
+                PGresult *fq = db_call_try(pg, LP_SQL_FORWARD_BATCH, &fa, out->error, sizeof out->error);
                 args_free(&fa);
-                if (!fq) continue;
-
-                int64_t i0 = (int64_t)(base_vidx + sk);
-                Ids seps = { 0 };
+                if (!fq) { suffix_failed = true; goto finish_expansion; }
                 int fnr = PQntuples(fq);
-                if (t1_cache && fnr > 0) {
-                    Ids fc = { 0 };
-                    for (int r = 0; r < fnr; r++) {
-                        if (!PQgetisnull(fq, r, 2)) lp_push(&fc, *col_id(fq, r, 2));
-                    }
-                    causal_prefetch_tiers(pg, t1_cache, fc.v, fc.n);
-                    lp_vec_free(&fc);
-                }
+                Ids candidates = {0};
+                int previous = 0;
                 for (int r = 0; r < fnr; r++) {
-                    if (PQgetisnull(fq, r, 2)) continue;
-                    const lp_id *nxt = col_id(fq, r, 2);
-                    int64_t times = col_i64(fq, r, 3);
-                    if (times <= 0 || !nxt) continue;
-                    if (lp_mold_is_valid_vocab_entity(t0, hw, nxt)) {
-                        if (t1_cache && !causal_is_surface(pg, t1_cache, nxt)) continue;
-                        int64_t i1 = lp_idmap_find(vmap, nxt);
-                        if (i1 < 0 && lp_idmap_count(vmap) < max_vocab) i1 = (int64_t)lp_idmap_put(vmap, nxt, NULL);
-                        if (i1 >= 0 && i0 != i1) {
-                            lp_mold_eb_push_full(&ebufs[traj_plane_idx], (int)i0, (int)i1, log1p((double)times), NULL, "trajectory", "trajectory");
-                            if (traj_precedes_idx >= 0)
-                                lp_mold_eb_push_full(&ebufs[traj_precedes_idx], (int)i1, (int)i0, log1p((double)times), NULL, "trajectory", "trajectory");
-                        }
-                    } else if (lp_mold_is_separator_entity(t0, nxt)) {
-                        int seen_sep = 0;
-                        for (size_t z = 0; z < seps.n; z++) if (lp_id_eq(&seps.v[z], nxt)) { seen_sep = 1; break; }
-                        if (!seen_sep) lp_push(&seps, *nxt);
+                    int ordinal = PQgetlength(fq,r,0) == 4 ? col_i32(fq,r,0) : 0;
+                    if (ordinal < 1 || ordinal < previous || (size_t)ordinal > batch_n ||
+                        PQgetlength(fq,r,2) != 16 || PQgetlength(fq,r,3) != 8 || col_i64(fq,r,3) <= 0 ||
+                        (!PQgetisnull(fq,r,1) && (PQgetlength(fq,r,1) != 16 ||
+                         !lp_mold_is_separator_entity(t0,col_id(fq,r,1))))) {
+                        snprintf(out->error, sizeof out->error, "invalid suffix batch row %d", r + 1);
+                        suffix_failed = true;
+                        break;
                     }
+                    previous = ordinal;
+                    if (t1_cache && lp_mold_is_valid_vocab_entity(t0, hw, col_id(fq,r,2)))
+                        lp_push(&candidates, *col_id(fq,r,2));
+                }
+                if (!suffix_failed && candidates.n)
+                    causal_prefetch_tiers(pg, t1_cache, candidates.v, candidates.n);
+                lp_vec_free(&candidates);
+                for (int r = 0; !suffix_failed && r < fnr; r++) {
+                    int64_t i0 = (int64_t)base_vidx + col_i32(fq,r,0) - 1;
+                    const lp_id *nxt = col_id(fq,r,2);
+                    if (!lp_mold_is_valid_vocab_entity(t0, hw, nxt)) continue;
+                    if (t1_cache && !causal_is_surface(pg, t1_cache, nxt)) continue;
+                    int64_t i1 = lp_idmap_find(vmap, nxt);
+                    if (i1 < 0 && lp_idmap_count(vmap) < max_vocab) i1 = (int64_t)lp_idmap_put(vmap, nxt, NULL);
+                    if (i1 < 0 || i0 == i1) continue;
+                    double weight = log1p((double)col_i64(fq,r,3));
+                    lp_mold_eb_push_full(&ebufs[traj_plane_idx], (int)i0, (int)i1, weight, NULL, "trajectory", "trajectory");
+                    if (traj_precedes_idx >= 0)
+                        lp_mold_eb_push_full(&ebufs[traj_precedes_idx], (int)i1, (int)i0, weight, NULL, "trajectory", "trajectory");
                 }
                 PQclear(fq);
-
-                for (size_t z = 0; z < seps.n; z++) {
-                    lp_id pair2[2] = { bkeys[sk], seps.v[z] };
-                    Args sa = { 0 };
-                    arg_ids(&sa, pair2, 2u);
-                    arg_i64(&sa, (int64_t)traj_fan);
-                    if (scoped) arg_ids(&sa, wscope, (size_t)nwscope);
-                    PGresult *sq = db_call_try(pg, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &sa, NULL, 0);
-                    args_free(&sa);
-                    if (!sq) continue;
-                    int snr = PQntuples(sq);
-                    if (t1_cache && snr > 0) {
-                        Ids sc = { 0 };
-                        for (int r = 0; r < snr; r++) {
-                            if (col_i32(sq, r, 0) == 1 && !PQgetisnull(sq, r, 2)) lp_push(&sc, *col_id(sq, r, 2));
-                        }
-                        causal_prefetch_tiers(pg, t1_cache, sc.v, sc.n);
-                        lp_vec_free(&sc);
-                    }
-                    for (int r = 0; r < snr; r++) {
-                        int32_t si_col = col_i32(sq, r, 0);
-                        if (si_col != 1 || PQgetisnull(sq, r, 2)) continue;
-                        const lp_id *nxt = col_id(sq, r, 2);
-                        int64_t times = col_i64(sq, r, 3);
-                        if (times <= 0 || !nxt || !lp_mold_is_valid_vocab_entity(t0, hw, nxt)) continue;
-                        if (t1_cache && !causal_is_surface(pg, t1_cache, nxt)) continue;
-                        int64_t i1 = lp_idmap_find(vmap, nxt);
-                        if (i1 < 0 && lp_idmap_count(vmap) < max_vocab) i1 = (int64_t)lp_idmap_put(vmap, nxt, NULL);
-                        if (i1 >= 0 && i0 != i1) {
-                            lp_mold_eb_push_full(&ebufs[traj_plane_idx], (int)i0, (int)i1, log1p((double)times), NULL, "trajectory", "trajectory");
-                            if (traj_precedes_idx >= 0)
-                                lp_mold_eb_push_full(&ebufs[traj_precedes_idx], (int)i1, (int)i0, log1p((double)times), NULL, "trajectory", "trajectory");
-                        }
-                    }
-                    PQclear(sq);
-                }
-                lp_vec_free(&seps);
+                if (suffix_failed) goto finish_expansion;
             }
         }
 
@@ -1163,9 +1131,11 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
             free(hub);
         }
 
+finish_expansion:
         lp_idmap_free(uniq_syn_map);
         free(syn_keys); free(syn_src_vidx); free(syn_lang); free(syn_prior); free(syn_to_uniq);
         free(bkeys);
+        if (suffix_failed) break;
     }
 
     LpMoldFact *qa_facts = NULL;
@@ -1210,7 +1180,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     if (qa_traj_freq) lp_idmap_free(qa_traj_freq);
 
     size_t nv = lp_idmap_count(vmap);
-    if (nv <= seeded_count) {
+    if (suffix_failed || nv <= seeded_count) {
         lp_idmap_free(seed_coords); reader_free(rd); free(qa_facts);
         for (size_t p = 0; p < rs.n_planes; p++) lp_mold_eb_free(&ebufs[p]);
         free(ebufs); lp_idmap_free(unary_feats); lp_idmap_free(touched_claims); lp_idmap_free(seed_langs);
@@ -1218,7 +1188,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         for (size_t si = 0; si < seeded_count; si++) free(seeded_strs[si]);
         free(seeded_strs); lp_idmap_free(vmap); free(loaded_recipe); free(mold_fw); lp_text_free(tx);
         out->status_code = 1;
-        snprintf(out->error, sizeof out->error, "mold export found zero vocabulary entities in scope");
+        if (!suffix_failed) snprintf(out->error, sizeof out->error, "mold export found zero vocabulary entities in scope");
         return 1;
     }
 

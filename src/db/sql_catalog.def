@@ -906,3 +906,6 @@ LP_SQL(BAND_LEADERS, 3,
     "SELECT band, band_name, id, parts_json, confidence, witnesses, label"
     " FROM @extschema@.laplace_leaderboard($1::int4[], $2::int4, 0, 1::bigint, 160, $3::text, NULL::smallint, false)"
     " ORDER BY band, confidence DESC, matches DESC, id")
+LP_SQL(FORWARD_BATCH, 3,
+    "SELECT ordinal, separator, next, times FROM @extschema@.laplace_forward_batch("
+    " $1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
