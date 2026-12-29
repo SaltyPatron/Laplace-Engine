@@ -393,7 +393,8 @@ int resolve_salience(State *st){
     }
     LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
         st->witness_scope, st->nwitness_scope, st->witness_scoped,
-        keys + nexact, nvariants, frequencies + nexact, exclude, policy && policy->loss_claim_endpoints, &nsal);
+        keys + nexact, nvariants, frequencies + nexact, exclude, policy && policy->loss_claim_endpoints,
+        policy && policy->loss_windows ? st->sentence : NULL, &nsal);
     lp_idmap_free(exclude);
     st->trips++; st->work.db_probes++;
     if (!rows || nsal != st->nocc) {

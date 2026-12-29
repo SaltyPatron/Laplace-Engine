@@ -155,6 +155,9 @@ for pull
   # Score testimony on a claim's subject and object. Predicates still
   # bind the query, and all positions still contribute to df and lift.
   loss_claim_endpoints on
+  # Assign local testimony to exact adjacent spans inside each UAX
+  # sentence. Keep independent testimony wherever no span is witnessed.
+  loss_windows on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
   observation_witness @id:d47bd28801935bc182d29b6bcd9802e3
