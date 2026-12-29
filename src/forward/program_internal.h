@@ -1111,7 +1111,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                                   const Hold *rows, int nrows, FILE *receipt_out);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
 int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
-int lp_program_suffix_first(const State *, Bits);
+bool lp_program_suffix_plan(const State *, Bits, int *first);
 uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);
 int lp_program_suffix_counts(lp_idmap *,lp_path,lp_id,int,const lp_id *,const uint8_t *,int,int,Ids *);
 int follows(State *st, Next **result, int first);

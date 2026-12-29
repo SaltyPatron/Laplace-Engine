@@ -140,8 +140,8 @@ void lp_joint_unknown_suffix(State *st,JointPlan *p,Bits *unknown){
         if (bit_test(&st->open,i) && lp_is_anchor_occ(st,i,mean)) bit_set(st->pool,&anchors,i);
     }
     if (lp_program_anchors_coordinated(st,lp_highway_map(NULL))) return;
-    int first=lp_program_suffix_first(st,anchors);
-    if (first<0 || first>=st->ntraj-1) return;
+    int first;
+    if (!lp_program_suffix_plan(st,anchors,&first) || first<0 || first>=st->ntraj-1) return;
     if (p->first<0){
         p->first=first;
         p->count=follows(st,&p->next,first);

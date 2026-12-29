@@ -850,6 +850,9 @@ void test_predicate_policy(void){
     state->witness_positions=NULL;
     assert(lp_program_joint_proposals(state, &field, &proposal, 1, single));
     state->polarity[3]=-1;
+    int suffix_start;
+    assert(!lp_program_suffix_plan(state,single,&suffix_start) && suffix_start==0);
+    assert(!lp_program_suffix_plan(state,(Bits){0},&suffix_start) && suffix_start==-1);
     assert(!lp_program_joint_proposals(state,&field,&proposal,1,single));
     bit_set(state->pool, &candidate->support,3);
     assert(lp_program_joint_proposals(state,&field,&proposal,1,single));
@@ -910,8 +913,8 @@ void test_predicate_policy(void){
     lp_program_index_occurrences(state);
     assert(lp_program_joint_first(state,anchors,NULL,NULL,NULL)==0);
     assert(lp_program_joint_first(state,single,NULL,NULL,NULL)==-1);
-    assert(lp_program_suffix_first(state,single)==0);
-    assert(lp_program_suffix_first(state,anchors)==0);
+    assert(lp_program_suffix_plan(state,single,&suffix_start) && suffix_start==0);
+    assert(lp_program_suffix_plan(state,anchors,&suffix_start) && suffix_start==0);
     {
         Bits part=lp_follow_positions(state,state->ntraj,4);
         assert(!bit_test(&part,0) && bit_test(&part,3));
