@@ -177,6 +177,7 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
         "LEADER_HANDLES": (7, "laplace_leaderboard", 7),
         "HELD_FILES": (4, "laplace_held_files_scoped", 4),
         "PUBLISH_BATCH": (4, "laplace_publish_batch", 4),
+        "PUBLISH_CHECKED": (5, "laplace_publish_batch", 5),
         "STORED_PATH_MASKS": (2, "laplace_path_masks", 2),
         "LAYER_ENDPOINTS": (16, "laplace_claims_each", 12),
         "FORWARD_SUFFIX_SOURCES": (2, "laplace_forward_suffix_sources", 3),

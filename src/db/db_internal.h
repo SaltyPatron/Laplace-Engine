@@ -2,6 +2,7 @@
 #define LAPLACE_DB_INTERNAL_H
 
 #include "engine.h"
+#include "read_cache.h"
 #include "laplace/tier0.h"
 #include "laplace/highway.h"
 #include "laplace/geometry.h"
@@ -24,6 +25,8 @@ typedef struct {
     char (*entity)[96], (*path)[96];
     char delta[96], pending[96], pending_part[16][96], witnesses[96], affected[96];
     lp_idmap *known;
+    DbReadCache *presence;
+    int64_t epoch;
     uint64_t known_budget;
     lp_idmap *registered, *new_witnesses;
     IndexPartitions touched_partitions;

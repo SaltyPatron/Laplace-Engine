@@ -63,6 +63,10 @@ static ReadConnection *connection_state(PGconn *pg){
     return state;
 }
 void db_cache_bind(PGconn *pg,DbReadCache *cache){connection_state(pg)->scope.cache=cache;}
+DbReadCache *db_cache_bound(PGconn *pg){
+    ReadConnection *state=PQinstanceData(pg,prepared_event);
+    return state?state->scope.cache:NULL;
+}
 const DbReadScope *db_cache_active(PGconn *pg){
     ReadConnection *state=PQinstanceData(pg,prepared_event);
     return state && state->snapshot && state->stamped && PQtransactionStatus(pg)==PQTRANS_INTRANS ?

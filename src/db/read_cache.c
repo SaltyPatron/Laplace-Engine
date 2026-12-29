@@ -108,7 +108,7 @@ PGresult *db_cache_lookup(const DbReadScope *scope,int id,int n,const char **val
     pthread_mutex_lock(&s->lock);
     Entry *e=*locate(s,key);
     PGresult *r=NULL;
-    if(e){
+    if(e && e->rows){
         unlink_entry(s,e);promote(s,e);
         r=PQcopyResult(e->rows,PG_COPYRES_ATTRS|PG_COPYRES_TUPLES);
     }
@@ -124,23 +124,55 @@ PGresult *db_cache_lookup(const DbReadScope *scope,int id,int n,const char **val
     pthread_mutex_unlock(&s->lock);
     return r;
 }
-void db_cache_store(const DbReadScope *scope,const lp_id *key,PGresult *rows){
-    if(!scope || lp_id_eq(key,&(lp_id){{0}}) || PQresultStatus(rows)!=PGRES_TUPLES_OK ||
-       PQresultMemorySize(rows)>scope->cache->limit)return;
-    PGresult *copy=PQcopyResult(rows,PG_COPYRES_ATTRS|PG_COPYRES_TUPLES);
-    if(!copy)return;
-    size_t charge=PQresultMemorySize(copy)+sizeof(Entry);
-    Entry *e=charge<=scope->cache->limit?calloc(1,sizeof *e):NULL;
+static void insert(DbReadCache *cache,const lp_id *key,PGresult *copy){
+    size_t charge=(copy?PQresultMemorySize(copy):0)+sizeof(Entry);
+    Entry *e=charge<=cache->limit?calloc(1,sizeof *e):NULL;
     if(!e){PQclear(copy);return;}
     e->key=*key;e->rows=copy;e->charge=charge;
-    Shard *s=shard(scope->cache,key);
+    Shard *s=shard(cache,key);
     pthread_mutex_lock(&s->lock);
     if(*locate(s,key)){
         pthread_mutex_unlock(&s->lock);
         PQclear(copy);free(e);return;
     }
-    while(s->metrics.bytes>scope->cache->limit-charge)evict(s);
+    while(s->metrics.bytes>cache->limit-charge)evict(s);
     *locate(s,key)=e;
     promote(s,e);s->metrics.bytes+=charge;s->metrics.entries++;
     pthread_mutex_unlock(&s->lock);
+}
+void db_cache_store(const DbReadScope *scope,const lp_id *key,PGresult *rows){
+    if(!scope || lp_id_eq(key,&(lp_id){{0}}) || PQresultStatus(rows)!=PGRES_TUPLES_OK ||
+       PQresultMemorySize(rows)>scope->cache->limit)return;
+    PGresult *copy=PQcopyResult(rows,PG_COPYRES_ATTRS|PG_COPYRES_TUPLES);
+    if(!copy)return;
+    insert(scope->cache,key,copy);
+}
+
+/* Positive proofs only. The deletion epoch can advance with unchanged
+ * total population. Never use a presence hit to suppress mask enrichment. */
+static lp_id presence_key(int64_t epoch,const lp_id *id,uint8_t tier){
+    uint8_t bytes[sizeof *id+sizeof epoch+1];
+    memcpy(bytes,id,sizeof *id);
+    memcpy(bytes+sizeof *id,&epoch,sizeof epoch);
+    bytes[sizeof bytes-1]=tier;
+    lp_id key;
+    lp_blake3_128(bytes,sizeof bytes,&key);
+    return key;
+}
+bool db_known_path(DbReadCache *cache,int64_t epoch,const lp_id *id,uint8_t tier){
+    if(!cache)return false;
+    lp_id key=presence_key(epoch,id,tier);
+    Shard *s=shard(cache,&key);
+    pthread_mutex_lock(&s->lock);
+    Entry *e=*locate(s,&key);
+    bool hit=e && !e->rows;
+    if(hit){unlink_entry(s,e);promote(s,e);s->metrics.hits++;}
+    else s->metrics.misses++;
+    pthread_mutex_unlock(&s->lock);
+    return hit;
+}
+void db_remember_path(DbReadCache *cache,int64_t epoch,const lp_id *id,uint8_t tier){
+    if(!cache)return;
+    lp_id key=presence_key(epoch,id,tier);
+    insert(cache,&key,NULL);
 }

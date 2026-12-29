@@ -109,6 +109,7 @@ static void prune(Loader *pool,File *files,int nfiles,File *const *completed,siz
             Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
             const Published *seen=lp_idmap_lookup(pool->known,&x->id);
             if((seen && seen->metadata && seen->tier<=x->tier) ||
+                db_known_path(pool->presence,pool->epoch,&x->id,x->tier) ||
                 lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) || math_cache_admitted(&x->id)){
                 known_tree(&todo,x,record_root(x)?COVERED:STORED);
                 st->cached++;
@@ -133,7 +134,10 @@ static void prune(Loader *pool,File *files,int nfiles,File *const *completed,siz
             for(size_t i=0;i<count;i++){
                 Node *x=candidates->item[i];
                 if(x->keep!=QUEUED)continue;
-                if(hit[i]){known_tree(&todo,x,record_root(x)?COVERED:STORED);st->found++;}
+                if(hit[i]){
+                    db_remember_path(pool->presence,pool->epoch,&x->id,x->tier);
+                    known_tree(&todo,x,record_root(x)?COVERED:STORED);st->found++;
+                }
                 else{x->keep=INSERT_NODE;st->new_nodes++;for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);}
             }
             free(hit);free(ids);
@@ -1101,7 +1105,17 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         fputs("publication requires an idle connection after ending its read snapshot\n",stderr);
         return 1;
     }
-    Loader pool={.ncopy=1,.copy=&pg,.series=pg,.known=lp_idmap_sized(sizeof(Published))};
+    Loader pool={.ncopy=1,.copy=&pg,.series=pg,.presence=db_cache_bound(pg)};
+    if(pool.presence){
+        char message[512]={0};
+        PGresult *epoch=db_call_try(pg,LP_SQL_PUBLICATION_EPOCH,NULL,message,sizeof message);
+        if(!epoch || PQntuples(epoch)!=1 || PQnfields(epoch)!=1 || PQgetlength(epoch,0,0)!=8){
+            fprintf(stderr,"Cannot establish publication generation: %s\n",message);
+            PQclear(epoch);return 1;
+        }
+        pool.epoch=col_i64(epoch,0,0);PQclear(epoch);
+    }
+    pool.known=lp_idmap_sized(sizeof(Published));
     table_kinds();
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
         const Event *event=&files[i].ev.e[j];Node *node=table_find_active(&event->claim);
@@ -1140,7 +1154,8 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         arg_take_binary(&args,&streams[i].buf);
     }
     char err[512]={0};
-    PGresult *q=db_call_try(pg,LP_SQL_PUBLISH_BATCH,&args,err,sizeof err);
+    if(pool.presence)arg_i64(&args,pool.epoch);
+    PGresult *q=db_call_try(pg,pool.presence?LP_SQL_PUBLISH_CHECKED:LP_SQL_PUBLISH_BATCH,&args,err,sizeof err);
     if(!q || PQntuples(q)!=1 || PQnfields(q)!=5){
         fprintf(stderr,"interactive publication failed: %s\n",err[0]?err:"invalid counter result");
         if(q)PQclear(q);
@@ -1156,6 +1171,15 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     st->attestations+=(uint64_t)col_i64(q,0,3);
     st->attestations_measured=1;
     PQclear(q);
+    /* Cache only committed paths we actually sent. Covered descendants
+     * do not acquire an independent existence proof from their parent. */
+    if(pool.presence && PQtransactionStatus(pg)==PQTRANS_IDLE){
+        for(size_t i=0;i<count;i++){
+            const Node *x=rows[i].node;
+            if(x->keep==INSERT_NODE && x->tier)
+                db_remember_path(pool.presence,pool.epoch,&x->id,x->tier);
+        }
+    }
     failed=0;
 done:
     args_free(&args);
