@@ -67,9 +67,12 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
  * scope has no solutions. */
 typedef enum { BOTH_ENDS, INCOMING, EQUIVALENCES, LAYER, GENERALIZE_OUT, FILTERED, OPPOSITE_OUT, SUBJECT_PREDICATE } EndpointMode;
 static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool need_matches,
-                                   const lp_id *goal, size_t ngoals, EndpointMode mode, const lp_id *objects, int nd){
+                                   const lp_id *goal, size_t ngoals, EndpointMode mode, const lp_id *objects, int nd,
+                                   const Ids *operands){
     EndpointRows result={0};
-    if ((!nk && !nd) || (st->witness_scoped && !st->nwitness_scope)) return result;
+    size_t extra=operands ? operands->n : 0;
+    if ((!nk && !nd && !extra) || (st->witness_scoped && !st->nwitness_scope)) return result;
+    if (mode==LAYER && (size_t)nk+(size_t)nd+extra>INT_MAX) { st->path_error=1; return result; }
     if (!require_probes(st,1)) return result;
     const Firmware *fw=st->fw;
     lp_mask256 required=fw->id.require_mask_bits;
@@ -98,7 +101,7 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     else arg_null(&args);
     arg_form_bounds(&args,program_form(fw),false);
     LpSqlId sql=mode==BOTH_ENDS && goal && fw->fan ? LP_SQL_CLAIMS_EACH_TO_GOAL : LP_SQL_PROGRAM_ENDPOINTS;
-    if (nd && mode==LAYER) {
+    if ((nd || extra) && mode==LAYER) {
         lp_idmap *middle=lp_idmap_new();
         if (st->lexical.has_gloss) lp_idmap_put(middle,&st->lexical.gloss,NULL);
         for (int i=0;i<fw->ngloss_predicate;i++)
@@ -106,9 +109,15 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
         arg_ids(&args,objects,(size_t)nd);
         arg_ids(&args,lp_idmap_keys(middle),lp_idmap_count(middle));
         lp_idmap_free(middle);
+        /* Only join unread middles against the actual layer operands.
+         * Their logical middle can belong to any arity, including a run. */
+        arg_ids(&args,operands->v,extra);
+        arg_ids(&args,st->missing_predicates.v,st->missing_predicates.n);
         sql=LP_SQL_LAYER_ENDPOINTS;
     }
     const int trace=lp_program_cli_times && st->trace_out;
+    if (trace) fprintf(st->trace_out,"[TIME] endpoint_query mode=%d keys=%d objects=%d goals=%zu predicate_operands=%zu\n",
+                       mode,nk,nd,ngoals,extra);
     double started=trace ? now() : 0.0;
     PGresult *q=db_call(st->pg,sql,&args);
     double received=trace ? now() : 0.0;
@@ -119,7 +128,7 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
     if (!result.n) return result;
     result.rows=lp_alloc((size_t)result.n*sizeof *result.rows);
     int invalid=0;
-    int max_ord = (mode == LAYER) ? (nk + nd) : nk;
+    int max_ord = (mode == LAYER) ? nk + nd + (int)extra : nk;
     #pragma omp parallel for schedule(static) reduction(|:invalid)
     for (int r=0;r<result.n;r++){
         int64_t ordinal=col_i64(q,r,0);
@@ -129,7 +138,7 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
         }
         result.rows[r]=(Hold){.src=(int)ordinal-1,.entity=*col_id(q,r,1),.tier=col_i16(q,r,7),.claim=1,.stood=1,.has_mask=1,
             .path=(uint8_t *)PQgetvalue(q,r,2),.path_len=PQgetlength(q,r,2),
-            .r=col_rating(q,r,3),.matches=need_matches?col_i64(q,r,6):0};
+            .r=col_rating(q,r,3),.matches=(need_matches || (mode==LAYER && ordinal>nk+nd))?col_i64(q,r,6):0};
         memcpy(&result.rows[r].form,PQgetvalue(q,r,8),sizeof(lp_mask256));
     }
     if (invalid){
@@ -146,13 +155,13 @@ static EndpointRows endpoint_query(State *st, const lp_id *keys, int nk, bool ne
         size_t bytes=0;
         for (int i=0;i<result.n;i++) bytes+=(size_t)result.rows[i].path_len;
         fprintf(st->trace_out,"[TIME] endpoint_read keys=%d rows=%d path_bytes=%zu query=%.1fms decode=%.1fms order=%.1fms\n",
-                nk+nd,result.n,bytes,(received-started)*1000,(decoded-received)*1000,(ordered-decoded)*1000);
+                max_ord,result.n,bytes,(received-started)*1000,(decoded-received)*1000,(ordered-decoded)*1000);
     }
     return result;
 }
 
 EndpointRows read_endpoints(State *st, const lp_id *keys, int nk, bool need_matches){
-    return endpoint_query(st,keys,nk,need_matches,NULL,0,BOTH_ENDS,NULL,0);
+    return endpoint_query(st,keys,nk,need_matches,NULL,0,BOTH_ENDS,NULL,0,NULL);
 }
 
 EndpointRows read_incoming_edges(State *st, const lp_idmap *labels, const lp_idmap *subjects){
@@ -160,20 +169,19 @@ EndpointRows read_incoming_edges(State *st, const lp_idmap *labels, const lp_idm
     if (!n || (subjects && !ns)) return (EndpointRows){0};
     if (n>INT_MAX || ns>INT_MAX) { st->path_error=1; return (EndpointRows){0}; }
     return endpoint_query(st,lp_idmap_keys(labels),(int)n,true,NULL,0,INCOMING,
-                          subjects ? lp_idmap_keys(subjects) : NULL,(int)ns);
+                          subjects ? lp_idmap_keys(subjects) : NULL,(int)ns,NULL);
 }
 
 EndpointRows read_equivalences(State *st,const lp_id *keys,int n){
     if (!st->lexical.neq) return (EndpointRows){0};
-    return endpoint_query(st,keys,n,true,NULL,0,EQUIVALENCES,NULL,0);
+    return endpoint_query(st,keys,n,true,NULL,0,EQUIVALENCES,NULL,0,NULL);
 }
 
 /* The activity operator consumes descriptions whose object is a supported
  * operand. Intersect the relation and last-position postings in the same
  * probe. project_endpoints still checks the program's complete policy. */
-EndpointRows read_layer_endpoints(State *st,const lp_id *keys,int n,const lp_id *objects,int nd,bool matches){
-    if (!st->lexical.has_gloss && !st->fw->ngloss_predicate) nd=0;
-    return endpoint_query(st,keys,n,matches,NULL,0,LAYER,objects,nd);
+EndpointRows read_layer_endpoints(State *st,const lp_id *keys,int n,const lp_id *objects,int nd,bool matches,const Ids *operands){
+    return endpoint_query(st,keys,n,matches,NULL,0,LAYER,objects,nd,operands);
 }
 
 /* Lateral taxonomic ancestors traverse strictly outward (subject-only,
@@ -181,12 +189,12 @@ EndpointRows read_layer_endpoints(State *st,const lp_id *keys,int n,const lp_id 
  * Filtering to fw->id.generalize happens in C after the small subject-side
  * fetch (~20 rows), avoiding incoming hyponym/translation hub scans. */
 EndpointRows read_generalize_out(State *st, const lp_id *keys, int nk){
-    return endpoint_query(st,keys,nk,true,NULL,0,GENERALIZE_OUT,NULL,0);
+    return endpoint_query(st,keys,nk,true,NULL,0,GENERALIZE_OUT,NULL,0,NULL);
 }
 
 EndpointRows read_filtered_endpoints(State *st, const lp_id *keys, int nk, const lp_id *only_preds, int nonly){
     if (!nk || !only_preds || nonly <= 0) return (EndpointRows){0};
-    return endpoint_query(st,keys,nk,true,NULL,0,FILTERED,only_preds,nonly);
+    return endpoint_query(st,keys,nk,true,NULL,0,FILTERED,only_preds,nonly,NULL);
 }
 
 EndpointRows read_subject_targets(State *st, const lp_id *keys, int nk, const lp_id *preds, int np,
@@ -195,7 +203,7 @@ EndpointRows read_subject_targets(State *st, const lp_id *keys, int nk, const lp
     if (targets && !count) return (EndpointRows){0};
     if (!nk || !np) return (EndpointRows){0};
     return endpoint_query(st,keys,nk,true,targets ? lp_idmap_keys(targets) : NULL,count,
-                          SUBJECT_PREDICATE,preds,np);
+                          SUBJECT_PREDICATE,preds,np,NULL);
 }
 
 EndpointRows read_subject_predicates(State *st, const lp_id *keys, int nk, const lp_id *preds, int np){
@@ -204,11 +212,11 @@ EndpointRows read_subject_predicates(State *st, const lp_id *keys, int nk, const
 
 EndpointRows read_opposite_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goals, int ngoal){
     if (!nk || !goals || ngoal <= 0) return (EndpointRows){0};
-    return endpoint_query(st,keys,nk,false,NULL,0,OPPOSITE_OUT,goals,ngoal);
+    return endpoint_query(st,keys,nk,false,NULL,0,OPPOSITE_OUT,goals,ngoal,NULL);
 }
 
 EndpointRows read_goal_endpoints(State *st, const lp_id *keys, int nk, const lp_id *goal){
-    return endpoint_query(st,keys,nk,false,goal,1,BOTH_ENDS,NULL,0);
+    return endpoint_query(st,keys,nk,false,goal,1,BOTH_ENDS,NULL,0,NULL);
 }
 
 void release_endpoint_rows(EndpointRows *rows){

@@ -190,12 +190,20 @@ void test_session_projection(lp_text *text){
     Hold hits[2]={{.claim=1,.stood=1,.path=ewkb,.path_len=(int)len}};
     hits[1]=hits[0]; hits[1].src=1;
     int hubs[4]={0,1,0,1};
-    assert(!lp_layer_predicate_ends(st,keys,hubs,hits,2));
+    assert(!lp_layer_predicate_ends(st,keys,hubs,hits,2,NULL));
     lp_idmap_put(keys,&control,NULL);
     hubs[2]=1;
-    assert(!lp_layer_predicate_ends(st,keys,hubs,hits,2));
+    assert(!lp_layer_predicate_ends(st,keys,hubs,hits,2,NULL));
+    for (int type=1;type<=2;type++) {
+        hubs[2]=type;
+        Ids pending={0};
+        lp_idmap *positive_index=lp_layer_predicate_ends(st,keys,hubs,hits,2,&pending);
+        assert(positive_index && lp_idmap_count(positive_index)==2 && st->predicate_hits.n==2);
+        assert(pending.n==1 && lp_id_eq(&pending.v[0],&control));
+        lp_idmap_free(positive_index); lp_vec_free(&pending); lp_vec_free(&st->predicate_hits);
+    }
     hubs[2]=0;
-    lp_idmap *ends=lp_layer_predicate_ends(st,keys,hubs,hits,2);
+    lp_idmap *ends=lp_layer_predicate_ends(st,keys,hubs,hits,2,NULL);
     assert(ends && lp_idmap_count(ends)==2 && st->predicate_hits.n==2);
     assert(lp_idmap_find(ends,&response)>=0 && lp_idmap_find(ends,&control)>=0);
     lp_idmap_free(ends); lp_idmap_free(keys); lp_vec_free(&st->predicate_hits);

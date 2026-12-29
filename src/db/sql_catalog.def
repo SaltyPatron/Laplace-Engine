@@ -767,13 +767,16 @@ LP_SQL(LEXICAL_HOLDERS, 5,
     " AND ($5::bigint<>$4 OR @extschema@.laplace_path_ends(h.path, ($1::@extschema@.blake3[])[h.ordinal::int]))")
 /* The two operand sets share the layer snapshot and scope. Offset the
  * second set's ordinals so unpacking never depends on execution order. */
-LP_SQL(LAYER_ENDPOINTS, 14,
+LP_SQL(LAYER_ENDPOINTS, 16,
     "SELECT i, entity, path, rating, deviation, volatility, matches, tier, mask"
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
     " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[])"
     " UNION ALL SELECT i+cardinality($1), entity, path, rating, deviation, volatility, matches, tier, mask"
     " FROM @extschema@.laplace_claims_each($13::@extschema@.blake3[], $2, $3, $4, 2::smallint,"
-    " $14::@extschema@.blake3[], 3::bigint, $8, $9, $10, $11, $12)")
+    " $14::@extschema@.blake3[], 3::bigint, $8, $9, $10, $11, $12)"
+    " UNION ALL SELECT i+cardinality($1)+cardinality($13), entity, path, rating, deviation, volatility, matches, tier, mask"
+    " FROM @extschema@.laplace_claims_each($15::@extschema@.blake3[], NULL::bigint, $3, $4, 3::smallint,"
+    " $16::@extschema@.blake3[], 0::bigint, $8, $9, $10, $11, $12)")
 /* A bridge may lack either a rating or a physicality. Keep the two sets
  * independent, in one snapshot, without multiplying the paths by joins. */
 LP_SQL(BRIDGE_EVIDENCE, 3,

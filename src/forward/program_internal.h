@@ -206,6 +206,7 @@ typedef struct {
     lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
     lp_idmap *predicate_ends; /* endpoints joined against non-saturated prompt predicates during EXPAND */
     lp_vec(PredicateHit) predicate_hits;
+    Ids missing_predicates; /* Unread middles must be joined to each layer's eligible operands. */
     lp_idmap *forms; /* witnessed alternate handle -> prompt occurrence bits */
     lp_id prompt, handle, program_id;
     const uint8_t *prompt_text; size_t prompt_len;
@@ -1049,6 +1050,7 @@ static inline bool hold_passes_fw_filters(const Firmware *fw,const Hold *h){
 typedef enum { COUPLE_ALL, COUPLE_SCAN, COUPLE_STRANDS } CoupleProjection;
 PGresult *lp_program_couple_query(State *,const lp_id *,int,int,CoupleProjection);
 ForwardHolders lp_program_inputs(State *,const lp_id *,int,int *,int);
+void lp_program_context_sources(const State *,const lp_id *,int,int *);
 int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result);
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 bool lp_first_claim_credit(lp_strmap *credited, const lp_id *source, const lp_id *claim);
@@ -1104,7 +1106,7 @@ void lp_program_predicate_obligations(State *,const lp_highway *);
 int lp_program_lexical_coverage(const State *,const Field *,Bits);
 /* program_layer.c */
 void lp_layer_sort_cells(const State *st, const Field *fd, const Cell **sorted);
-lp_idmap *lp_layer_predicate_ends(State *,const lp_idmap *,const int *,const Hold *,int);
+lp_idmap *lp_layer_predicate_ends(State *,const lp_idmap *,const int *,const Hold *,int,Ids *);
 int layer_round(State *st, Field *fd, int round, lp_idmap *heads_out);
 int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *heads_out, const Bits *target_occ);
 void heads_say(State *st, lp_idmap *hm, const char *label);

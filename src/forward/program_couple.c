@@ -473,7 +473,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         lp_id *hk = malloc(capacity*sizeof *hk);
         int *hof = malloc(capacity*sizeof *hof), nhk = 0;
         for (int k = 0; k < nk; k++) {
-            if (hub[2 * k] && lp_tier0_codepoint(T0, &keys[k]) < 0) {
+            if (hub[2 * k] == 1 && lp_tier0_codepoint(T0, &keys[k]) < 0) {
                 hk[nhk] = keys[k];
                 hof[nhk++] = of[k];
             }
@@ -656,7 +656,33 @@ static bool strand_tuple(PGresult *rows,int r,const lp_id *key,Ids *tuple,lp_id 
     return true;
 }
 
-/* Every key gets the same bounded packed prefetch. On claim overflow
+/* A contextual role contributes to a witnessed binding, not a second,
+ * independent search frontier. Use firmware anchor eligibility, never a
+ * frequency threshold. Leave positions intact for spans, joint paths,
+ * role evidence, and exact interior-predicate recovery at LAYER. An
+ * independent reading at ANY occurrence keeps the entire key active. */
+void lp_program_context_sources(const State *st,const lp_id *keys,int n,int *hub){
+    if (!st->df_ready || st->witness_scoped || !st->occurrence_keys) return;
+    Bits context={0};
+    bool anchor=false;
+    for (int j=0;j<st->nocc;j++) {
+        if (!st->composed[j] || !bit_test(&st->open,j)) continue;
+        if (lp_is_anchor_occ(st,j,0.0)) {
+            if (st->polarity[j]>=0 && !st->oov_occ[j]) anchor=true;
+        } else if (st->polarity[j]>=0 && !st->oov_occ[j] && st->role[j]>0.0 &&
+                   st->role_confidence[j]>0.0 && !lp_id_eq(&st->role_claim[j],&(lp_id){{0}}))
+            bit_set(st->pool,&context,j);
+    }
+    if (!anchor || !bit_any(&context)) return;
+    for (int i=0;i<n;i++) {
+        const Bits *p=lp_idmap_lookup(st->occurrence_keys,keys+i);
+        if (!p || !bit_any(p) || bit_count_and(p,p)!=bit_count_and(p,&context)) continue;
+        if (lp_id_eq(keys+i,&st->prompt)) continue;
+        hub[2*i]=hub[2*i+1]=2;
+    }
+}
+
+/* Every independent key gets the same bounded packed prefetch. On claim overflow
  * the holder operator discards the entire posting prefix. Elect from
  * the complete eligible set, then hydrate those claims alone so BIND,
  * JOIN, context, role and evidence readers retain the real occurrences. */
@@ -664,15 +690,27 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
     if (!n || !require_probes(st,1)) return (ForwardHolders){0};
     const Firmware *fw=st->fw;
     LpFormFilter form=program_form(fw);
-    ForwardHolders out=forward_holders(st->pg,keys,n,fw->fan,
-        st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,kinds,form);
+    Ids origins={0};
+    lp_vec(int) ordinal={0};
+    for (int i=0;i<n;i++) if (hub[2*i]!=2) {
+        lp_push(&origins,keys[i]);
+        lp_push(&ordinal,i);
+    }
+    if (!origins.n) return (ForwardHolders){0};
+    int *flags=lp_zalloc(2*origins.n*sizeof *flags);
+    ForwardHolders out=forward_holders(st->pg,origins.v,(int)origins.n,fw->fan,
+        st->witness_scope,st->nwitness_scope,st->witness_scoped,flags,kinds,form);
+    for (size_t i=0;i<origins.n;i++)
+        memcpy(hub+2*ordinal.v[i],flags+2*i,2*sizeof *flags);
+    for (int r=0;r<out.n;r++) out.rows[r].src=ordinal.v[out.rows[r].src];
+    lp_free(flags); lp_vec_free(&origins); lp_vec_free(&ordinal);
     if (!out.owner) return out;
     st->trips++; st->work.db_probes++;
     st->work.rows_scanned+=(uint64_t)PQntuples(out.owner);
     if (!(kinds&1)) return out;
     Ids saturated={0},tuple={0},elected={0};
     lp_vec(int) index={0},source={0};
-    for (int i=0;i<n;i++) if (hub[2*i]) {
+    for (int i=0;i<n;i++) if (hub[2*i]==1) {
         lp_push(&saturated,keys[i]);
         lp_push(&index,i);
     }

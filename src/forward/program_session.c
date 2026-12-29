@@ -257,6 +257,7 @@ static void receipt_postings(FILE *R,const Retrieval *batch){
         fprintf(R,"%s{\"claims\":%d,\"standing_claims\":%d,\"observations\":%d,\"claim_saturated\":%s,\"observation_saturated\":%s",
                 comma++?",":"",c->claims,c->stood,c->observations,
                 batch->hub[2*i]?"true":"false",batch->hub[2*i+1]?"true":"false");
+        if (batch->hub[2*i]==2) fputs(",\"contextual\":true",R);
         receipt_id(R,"id",lp_idmap_key(batch->keys,(size_t)i));
         fputc('}',R);
     }

@@ -332,10 +332,11 @@ uint64_t lp_program_record_place(const Hold *h,const lp_id *subject,const lp_id 
 
 /* A non-prompt source can supply tuple evidence only through an interior
  * prompt occurrence (note_run_evidence). Index both ends while the initial
- * claim postings are still alive. Claim saturation invalidates the index,
- * observation saturation does not. Never use a prefix as a negative. */
+ * claim postings are still alive. A partial positive index is safe only
+ * when its missing middles will be looked up against the actual operands.
+ * A caller requiring a complete local index still gets NULL on overflow. */
 lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
-                                  const Hold *rows,int n){
+                                  const Hold *rows,int n,Ids *missing){
     if (!st->occurrence_keys || !st->witness_positions || !keys || !hub) return NULL;
     for (size_t i=0;i<lp_idmap_count(st->occurrence_keys);i++){
         const Bits *positions=lp_idmap_at(st->occurrence_keys,i);
@@ -345,7 +346,10 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
                 if (st->role[w*64+__builtin_ctzll(live)]>0.0) { active=1; break; }
         if (!active) continue;
         int64_t k=lp_idmap_find(keys,lp_idmap_key(st->occurrence_keys,i));
-        if (k<0 || hub[2*k]==1) return NULL;
+        if (k<0 || hub[2*k]) {
+            if (!missing) return NULL;
+            lp_push(missing,*lp_idmap_key(st->occurrence_keys,i));
+        }
     }
     lp_idmap *ends=lp_idmap_sized(sizeof(size_t)),*seen=lp_idmap_new();
     for (int i=0;i<n;i++){
@@ -689,6 +693,8 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
     InterRank *l2_ranks = lp_alloc((size_t)(n ? n : 1) * sizeof *l2_ranks);
     int nl2 = 0;
     size_t reuse=0;
+    Ids operands={0},tuple={0};
+    lp_vec(int) predicate_slot={0};
     for (int i=0;i<n;i++) {
         const Cell *cx = cell_find(fd, &keys[i]);
         if (cx && cx->label_origin == 1) {
@@ -707,6 +713,10 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
             continue;
         }
         if (partial[2*i] == GEN_ENDPOINTS) { gslot[ng]=i; gfetch[ng++]=keys[i]; continue; }
+        if (st->missing_predicates.n) {
+            lp_push(&operands,keys[i]);
+            lp_push(&predicate_slot,i);
+        }
         if (partial[2*i] == DESCRIPTION_ENDPOINTS) {
             ++nd;
             slot[n-nd]=i;
@@ -715,11 +725,23 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         const size_t *head=lp_idmap_lookup(st->predicate_ends,keys+i);
         for (size_t k=head?*head:0;k;k=st->predicate_hits.v[k-1].next) reuse++;
     }
-    EndpointRows wave=read_layer_endpoints(st,fetch,nf,fetch+(n-nd),nd,matches);
+    if (!st->lexical.has_gloss && !st->fw->ngloss_predicate) nd=0;
+    EndpointRows wave=read_layer_endpoints(st,fetch,nf,fetch+(n-nd),nd,matches,&operands);
     lp_free(fetch);
     int kept=0,described=0;
     for (int r=0;r<wave.n;r++){
         Hold hit=wave.rows[r];
+        if (hit.src>=nf+nd) {
+            lp_path path=endpoint_path(&hit);
+            if (!path.n || !lp_match_predicate_runs(st,tuple_packed(path),NULL,NULL,NULL)) continue;
+            if (st->fw->nonly_predicate) {
+                path_into(&tuple,path);
+                if (!head_read(st->fw,tuple.v,tuple.n)) continue;
+            }
+            hit.src=predicate_slot.v[hit.src-nf-nd];
+            wave.rows[kept++]=hit;
+            continue;
+        }
         if (hit.src>=nf) {
             described++;
             /* The complete predicate posting below already owns this binding. */
@@ -730,6 +752,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         wave.rows[kept++]=hit;
     }
     wave.n = kept;
+    lp_vec_free(&operands); lp_vec_free(&predicate_slot); lp_vec_free(&tuple);
     EndpointRows gen_out={0};
     if (ng>0) gen_out=read_generalize_out(st,gfetch,ng);
     lp_free(gfetch);
@@ -877,7 +900,7 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
     }
     lp_free(slot);
     size_t extra=reuse + (size_t)incoming.n + (size_t)gen_out.n + (size_t)gloss_out.n + (size_t)resp_out.n + (size_t)cond_out.n;
-    if (!extra && !described) {
+    if (!extra && !described && !st->missing_predicates.n) {
         release_endpoint_rows(&gen_out); release_endpoint_rows(&gloss_out);
         release_endpoint_rows(&resp_out); release_endpoint_rows(&cond_out);
         release_endpoint_rows(&incoming);
@@ -1044,14 +1067,14 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                                      bit_count_and(&x->support, &st->open) >= 2);
                 if (!touches_slice) { sliced_out++; continue; }
             }
-            if (operand_read(st,hw,x,round)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
+            if (!st->missing_predicates.n && operand_read(st,hw,x,round)==PREDICATE_ENDPOINTS && lp_idmap_find(st->predicate_ends,&x->id)<0) { navigation_only++; continue; }
             c[m++] = x;
         }
         if (m > 0 || !enforce_slice) break;
     }
     if (lp_program_cli_times && st->trace_out)
         fprintf(st->trace_out,"[TIME] layer[%d] evidence_index=%s operands=%d navigation_only=%d sliced_out=%d\n",
-                round,st->predicate_ends?"complete":"unrestricted",m,navigation_only,sliced_out);
+                round,st->missing_predicates.n?"partial":st->predicate_ends?"complete":"unrestricted",m,navigation_only,sliced_out);
     if (!m) { free(c); return 0; }
     if (round>0) {
         if (!require_depth(st,(uint32_t)round)) { free(c); return 0; }

@@ -381,13 +381,14 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         const lp_id *bkeys = lp_idmap_keys(uniq);
         hub=lp_zalloc((size_t)(nb ? nb * 2 : 2)*sizeof *hub);
         double t_holders=now();
+        lp_program_context_sources(st,bkeys,nb,hub);
         initial=lp_program_inputs(st,bkeys,nb,hub,3);
         int nh=initial.n;
         Hold *hh=initial.rows;
         if (lp_program_cli_times && st->trace_out) {
             int claims=0,stood=0,obs_hubs=0,claim_hubs=0;
             for (int r=0;r<nh;r++) if (hh[r].claim) { claims++; stood+=hh[r].stood; }
-            for (int k=0;k<nb;k++){ claim_hubs+=hub[2*k]; obs_hubs+=hub[2*k+1]; }
+            for (int k=0;k<nb;k++){ claim_hubs+=!!hub[2*k]; obs_hubs+=!!hub[2*k+1]; }
             fprintf(st->trace_out,"[TIME] initial holders=%0.1fms keys=%d rows=%d claims=%d stood=%d observations=%d claim_hubs=%d observation_hubs=%d\n",
                     (now()-t_holders)*1000.0,nb,nh,claims,stood,nh-claims,claim_hubs,obs_hubs);
         }
@@ -465,7 +466,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             }
         }
         if (fw.evidence_layers && !projection.active && !plan.impossible && !envelope_hit(st))
-            st->predicate_ends=lp_layer_predicate_ends(st,uniq,hub,hh,nh);
+            st->predicate_ends=lp_layer_predicate_ends(st,uniq,hub,hh,nh,&st->missing_predicates);
         lp_free(seq_of);
         lp_free(bocc);
 
@@ -659,6 +660,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     }
     if (st->predicate_ends) { lp_idmap_free(st->predicate_ends); st->predicate_ends = NULL; }
     lp_vec_free(&st->predicate_hits);
+    lp_vec_free(&st->missing_predicates);
     lp_vec_free(&st->catalog);
     if (st->end_qualified) lp_idmap_free(st->end_qualified);
     if (hub) lp_free(hub);
