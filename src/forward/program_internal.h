@@ -1108,7 +1108,7 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
 void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const int *hub,
-                                  const Hold *rows, int nrows, FILE *receipt_out);
+                                  const Hold *rows, int nrows, const LpForwardRequest *req);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);
 int lp_program_joint_first(const State *, Bits, Bits *, Bits *, int *);
 bool lp_program_suffix_plan(const State *, Bits, int *first);
