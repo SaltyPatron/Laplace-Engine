@@ -840,6 +840,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     if (has_root_coord) lp_coord_xyzm(&root_coord, root_xyzm);
 
     LpTrajField *tf = lp_traj_field_new();
+    if(!tf)return 3;
 
     /* Bounded batched root COUPLE probes (fail-closed on empty scoped witness sets; zero DB round trips in search). */
     if (pg && pol.book_weight > 0 && (is_std || has_var_id) && !(scoped && (!witnesses || nwitnesses <= 0))) {
@@ -974,13 +975,18 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         free(alt_ev); free(pov_rats); free(matches); free(has);
     }
 
-    if (pol.prepare_only) { lp_traj_field_free(tf); return 0; }
+    if (pol.prepare_only) {
+        if(pol.prepared)*pol.prepared=tf;
+        else lp_traj_field_free(tf);
+        return 0;
+    }
+    if(pol.started>0)t0=pol.started;
     SearchCtx ctx = {
-        .pol = pol, .tb = tb, .tf = tf,
+        .pol = pol, .tb = tb, .tf = pol.prior ? pol.prior : tf,
         .history_hashes = history_hashes,
         .n_history = n_history,
         .has_line_coords = has_root_coord,
-        .nodes = 0, .start_s = t0, .aborted = 0,
+        .nodes = pol.prior_nodes, .start_s = t0, .aborted = 0,
         .tt = calloc(TT_SIZE, sizeof(TTEntry))
     };
     if(!ctx.tt){lp_traj_field_free(tf);return 3;}
@@ -1054,11 +1060,9 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         if (abs(best_score) >= SCORE_MATE - 100) break;
     }
 
-    int knn_hits = tf ? tf->knn_hits : 0;
+    int knn_hits = ctx.tf->knn_hits;
     int traj_curves = 0;
-    if (tf) {
-        for (int ci = 0; ci < tf->ncurves; ci++) if (tf->curves[ci].plen >= 2) traj_curves++;
-    }
+    for (int ci = 0; ci < ctx.tf->ncurves; ci++) if (ctx.tf->curves[ci].plen >= 2) traj_curves++;
     lp_traj_field_free(tf);
     free(ctx.tt);
     if(!depth_done)return 4;

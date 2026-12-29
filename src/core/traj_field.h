@@ -33,7 +33,8 @@ typedef struct {
     int64_t matches;
 } LpTrajState;
 
-typedef struct {
+typedef struct LpTrajField {
+    uint32_t refs;
     LpTrajCurve curves[LP_TRAJ_MAX_CURVES];
     int         ncurves;
     lp_idmap   *states;   /* lp_id -> LpTrajState */
@@ -42,6 +43,7 @@ typedef struct {
 } LpTrajField;
 
 LpTrajField *lp_traj_field_new(void);
+LpTrajField *lp_traj_field_retain(LpTrajField *tf);
 void         lp_traj_field_free(LpTrajField *tf);
 void         lp_traj_field_add_state(LpTrajField *tf, const lp_id *id, double value, double weight, int64_t matches);
 int          lp_traj_field_lookup_state(const LpTrajField *tf, const lp_id *id, double *value_out, double *weight_out);

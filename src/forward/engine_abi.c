@@ -9,6 +9,7 @@
 #include "db/read_cache.h"
 #include "codecs/codecs.h"
 #include "chess/chess_search.h"
+#include "core/traj_field.h"
 #include "chess/chess_tablebase.h"
 #include "laplace_config.h"
 #include "laplace/os.h"
@@ -62,6 +63,10 @@ typedef struct {
 
 struct LpEngineHandle {
     pthread_mutex_t firmware_mu;
+    pthread_mutex_t chess_mu;
+    LpTrajField *opening;
+    const LpChessLaw *opening_law;
+    lp_id opening_generation,opening_id;
     char *conninfo;
     LpLanePool *pool;
     DbReadCache *cache;
@@ -302,6 +307,7 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
     }
     h->pool=pool;
     pthread_mutex_init(&h->firmware_mu,NULL);
+    pthread_mutex_init(&h->chess_mu,NULL);
     h->cache=db_cache_new(os_config()->batch_mb*UINT64_C(1048576));
     if(!h->cache){
         if(err && err_cap)snprintf(err,err_cap,"Cannot allocate Engine read cache");
@@ -790,16 +796,38 @@ typedef struct {
     const char *fen,*variant;
     LpEngineCancelled cancel;
     void *ctx;
+    LpEngineHandle *handle;
 } PrepareRoot;
 
 static int prepare_root(PGconn *pg,void *data,char *error,size_t capacity){
     PrepareRoot *p=data;
     LpChessSearchPolicy policy=lp_chess_search_policy();
+    LpTrajField *field=NULL;
     policy.prepare_only=true;
+    policy.prepared=&field;
     policy.cancelled=p->cancel;
     policy.cancel_context=p->ctx;
     LpChessSearchResult result={0};
     int rc=lp_chess_search(pg,p->fen,p->variant,NULL,0,0,&policy,&result);
+    const DbReadScope *scope=db_cache_active(pg);
+    const LpChessLaw *law=lp_chess_law_named(p->variant,p->variant?strlen(p->variant):0);
+    Bd start;
+    if(!rc && !*error && scope && field && law && lp_chess_board_law_start(&start,law)){
+        lp_id id;
+        lp_chess_id_position(&start,&id);
+        if(lp_id_eq(&result.position_id,&id)){
+            LpEngineHandle *h=p->handle;
+            pthread_mutex_lock(&h->chess_mu);
+            LpTrajField *old=h->opening;
+            h->opening=field;
+            h->opening_id=id;
+            h->opening_law=law;
+            h->opening_generation=scope->generation;
+            pthread_mutex_unlock(&h->chess_mu);
+            field=old;
+        }
+    }
+    lp_traj_field_free(field);
     if(rc && !*error)snprintf(error,capacity,"Cannot prepare chess root (status %d)",rc);
     return rc?-1:1;
 }
@@ -808,8 +836,28 @@ int32_t lp_engine_chess_prepare(LpEngineHandle *h,const char *fen,const char *va
     LpEngineCancelled cancel,void *context,char *error,size_t capacity){
     if(!fen || !*fen || !error || capacity<2)return 2;
     *error=0;
-    PrepareRoot p={fen,variant,cancel,context};
+    PrepareRoot p={fen,variant,cancel,context,h};
     return lp_engine_lane_page(LP_CHESS,h,NULL,NULL,cancel,context,prepare_root,&p,error,capacity);
+}
+
+/* A UCI driver can advance the position without another isready. The first
+ * clocked iteration can evaluate a witnessed descendant using the exact
+ * game trajectories already read for this law. A scoped request cannot
+ * inherit unrestricted evidence, even in the same transaction generation. */
+static LpTrajField *opening_evidence(LpEngineHandle *h,PGconn *pg,const char *fen,const char *variant){
+    const DbReadScope *scope=db_cache_active(pg);
+    const LpChessLaw *law=lp_chess_law_named(variant,variant?strlen(variant):0);
+    Bd board;
+    if(!scope || !law || !lp_chess_board_law_fen(&board,fen,strlen(fen),law))return NULL;
+    lp_id id;
+    lp_chess_id_position(&board,&id);
+    LpTrajField *field=NULL;
+    pthread_mutex_lock(&h->chess_mu);
+    if(h->opening && h->opening_law==law && lp_id_eq(&scope->generation,&h->opening_generation) &&
+       !lp_id_eq(&id,&h->opening_id) && lp_traj_field_lookup_state(h->opening,&id,NULL,NULL))
+        field=lp_traj_field_retain(h->opening);
+    pthread_mutex_unlock(&h->chess_mu);
+    return field;
 }
 
 int32_t lp_engine_chess_play(LpEngineHandle *h,const LpEngineChessRequest *req,LpEngineChessResponse *out){
@@ -893,14 +941,44 @@ int32_t lp_engine_chess_analyse(LpEngineHandle *h,const LpEngineChessRequestV2 *
         db_contract_turn_guard(pg,failure,sizeof failure);
         db_contract_cancel_hook(pg,check,&guard);
     }
+    LpChessSearchResult iteration={0};
+    pol.started=guard.start;
+    if(pg && progress && !req->authority && pol.max_wall_us && pol.book_weight>0){
+        LpTrajField *field=opening_evidence(h,pg,fen,req->variant);
+        if(field){
+            LpChessSearchPolicy first=pol;
+            first.prior=field;
+            first.max_depth=1;
+            first.quiesce_depth=0;
+            int first_rc=lp_chess_search_with_history(NULL,fen,req->variant,NULL,0,0,
+                history,(int)input->nuci_moves,&first,&iteration);
+            lp_traj_field_free(field);
+            if(!first_rc)pol.prior_nodes=iteration.nodes_searched;
+        }
+    }
     rc = lp_chess_search_with_history(pg, fen, req->variant,
         req->authority ? req->authority->witnesses : NULL,
         req->authority ? (int)req->authority->nwitnesses : 0,
         req->authority ? req->authority->scoped : 0,
         history,(int)input->nuci_moves,&pol,&sr);
     if(pg){
-        if(!db_read_end(pg) || failure[0])rc=3;
-        if(failure[0])snprintf(out->error,sizeof out->error,"%s",failure);
+        int released=db_read_end(pg);
+        /* A transport error, failed rollback or invalid row invalidates the
+         * decision. Only an explicit stop or clock expiry can end iterative
+         * deepening at the last completed principal variation. */
+        bool stopped=(guard.expired || guard.cancelled) &&
+            ((rc==4 && !failure[0]) || (rc==3 && strstr(failure,"request cancelled")));
+        if(released && stopped && iteration.depth_reached>0){
+            uint64_t probes=sr.db_probes;
+            sr=iteration;
+            sr.db_probes+=probes;
+            sr.wall_us=(uint64_t)((now()-guard.start)*1e6);
+            snprintf(sr.source,sizeof sr.source,"opening-curves+%s",guard.expired?"clock":"stop");
+            rc=0;
+        }else if(!released || failure[0]){
+            rc=3;
+            snprintf(out->error,sizeof out->error,"%s",failure[0]?failure:"Chess snapshot release failed");
+        }
     }
 finish_chess:
     free(history);
@@ -1094,6 +1172,8 @@ void lp_engine_free(LpEngineHandle *h){
     db_cache_free(h->cache);
     for(size_t i=0;i<h->fw_cache_n;i++)free(h->fw_cache[i].fw);
     free(h->conninfo);
+    lp_traj_field_free(h->opening);
+    pthread_mutex_destroy(&h->chess_mu);
     pthread_mutex_destroy(&h->firmware_mu);
     free(h);
 }

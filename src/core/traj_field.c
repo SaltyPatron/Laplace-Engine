@@ -7,13 +7,19 @@
 LpTrajField *lp_traj_field_new(void){
     LpTrajField *tf = calloc(1, sizeof *tf);
     if (!tf) return NULL;
+    tf->refs=1;
     tf->states = lp_idmap_sized(sizeof(LpTrajState));
     if (!tf->states) { free(tf); return NULL; }
     return tf;
 }
 
+LpTrajField *lp_traj_field_retain(LpTrajField *tf){
+    if(tf)__atomic_add_fetch(&tf->refs,1,__ATOMIC_RELAXED);
+    return tf;
+}
+
 void lp_traj_field_free(LpTrajField *tf){
-    if (!tf) return;
+    if (!tf || __atomic_sub_fetch(&tf->refs,1,__ATOMIC_ACQ_REL)) return;
     lp_idmap_free(tf->states);
     free(tf);
 }
