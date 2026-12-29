@@ -549,7 +549,7 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
 
     int *hub = lp_zalloc((size_t)nk * 2 * sizeof *hub);
     int nh = 0;
-    ForwardHolders batch=lp_program_inputs(st,gid,nk,hub,nanc==1 ? 1 : 2);
+    ForwardHolders batch=lp_program_inputs(st,gid,nk,hub,nanc==1 ? 1 : 2,false);
     Hold *h=batch.rows;
     nh=batch.n;
     int added = 0;

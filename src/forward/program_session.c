@@ -256,8 +256,8 @@ static void receipt_postings(FILE *R,const Retrieval *batch){
         const Counts *c=counts+i;
         fprintf(R,"%s{\"claims\":%d,\"standing_claims\":%d,\"observations\":%d,\"claim_saturated\":%s,\"observation_saturated\":%s",
                 comma++?",":"",c->claims,c->stood,c->observations,
-                batch->hub[2*i]?"true":"false",batch->hub[2*i+1]?"true":"false");
-        if (batch->hub[2*i]==2) fputs(",\"contextual\":true",R);
+                batch->hub[2*i]==LP_INPUT_SATURATED?"true":"false",batch->hub[2*i+1]==LP_INPUT_SATURATED?"true":"false");
+        if (batch->hub[2*i]==LP_INPUT_CONTEXT) fputs(",\"contextual\":true",R);
         receipt_id(R,"id",lp_idmap_key(batch->keys,(size_t)i));
         fputc('}',R);
     }
@@ -290,12 +290,15 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             fprintf(R, "{\"index\":%d,\"offset\":%zu,\"length\":%zu,\"sentence\":%u", i, st->occ_off[i], st->occ_len[i], st->sentence[i]);
             receipt_id(R, "id", &st->occ[i]);
             fprintf(R, ",\"tier\":%u,\"exact_probed\":%s,\"salience\":%.17g,\"info_bits\":%.17g",
-                    st->occ_tier[i], k>=0 ? "true" : "false", st->salience[i], st->info_bits[i]);
+                    st->occ_tier[i], k>=0 && batch->hub[2*k]!=LP_INPUT_CONTEXT ? "true" : "false", st->salience[i], st->info_bits[i]);
             if (i < st->nsalience && st->salience_rows) {
                 const LpSalienceRow *row = &st->salience_rows[i];
                 fprintf(R, ",\"span_lift\":%.17g,\"loss_contrast\":%.17g", row->span_lift, row->loss_contrast);
             }
-            if (k>=0) fprintf(R, ",\"claim_saturated\":%s", batch->hub[2*k] ? "true" : "false");
+            if (k>=0) {
+                fprintf(R, ",\"claim_saturated\":%s", batch->hub[2*k]==LP_INPUT_SATURATED ? "true" : "false");
+                if (batch->hub[2*k]==LP_INPUT_CONTEXT) fputs(",\"contextual\":true",R);
+            }
             if (st->df_ready) fprintf(R, ",\"exact_df\":%" PRId64, st->df_exact[i]);
             if (st->has_occ_lower[i]) {
                 receipt_id(R, "alternative_id", &st->occ_lower[i]);
@@ -419,7 +422,8 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
             receipt_id(R,"reading",&fd->c[bind[i].choice].id);
             fprintf(R,",\"ambiguous\":%s",bind[i].level?"true":"false");
         }
-        if (st->ctx_hub && st->ctx_hub[i] && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
+        if (st->ctx_hub && st->ctx_hub[i]==LP_INPUT_SATURATED && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
+        if (st->ctx_hub && st->ctx_hub[i]==LP_INPUT_CONTEXT) fputs(",\"contextual\":true",R);
         if (reason) { fputs(",\"exclusion\":", R); lp_fput_json(R, reason); }
         if (x) {
             fprintf(R, ",\"open_support\":%d,\"direct_support\":%d",

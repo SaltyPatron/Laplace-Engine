@@ -73,6 +73,32 @@ void test_predicate_policy(void){
      * Explicit firmware eligibility and caller work limits stay distinct. */
     double original_floor = fw->salience_floor;
     fw->salience_floor = 0.125;
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,3);
+        s->nocc=3; s->fw=fw; s->df_ready=1;
+        const lp_id keys[2]={{{1}},{{2}}};
+        for (int j=0;j<3;j++) {
+            s->occ[j]=keys[j==1];
+            s->composed[j]=1; s->role[j]=j==1 ? 0.25 : 0.0625;
+            s->role_confidence[j]=1.0; s->role_claim[j]=(lp_id){{3}};
+            bit_set(s->pool,&s->open,j);
+        }
+        lp_program_index_occurrences(s);
+        int flags[]={2,2,2,2};
+        lp_program_prepare_sources(s,keys,2,flags,false);
+        assert(!flags[0] && !flags[1] && !flags[2] && !flags[3]);
+        lp_program_prepare_sources(s,keys,2,flags,true);
+        assert(flags[0]==LP_INPUT_CONTEXT && flags[1]==LP_INPUT_CONTEXT && !flags[2]);
+        s->polarity[2]=-1;
+        lp_program_prepare_sources(s,keys,2,flags,true);
+        assert(!flags[0] && !flags[1]);
+        s->polarity[2]=1;
+        lp_push(&s->disc,keys[0]);
+        lp_program_prepare_sources(s,keys,2,flags,true);
+        assert(!flags[0] && !flags[1] && s->disc.n==1);
+        state_free(s);
+    }
     state->nocc=1; state->composed[0]=1; state->role[0]=0.25;
     assert(lp_is_anchor_occ(state,0,0.2));
     assert(lp_is_anchor_occ(state,0,0.9));

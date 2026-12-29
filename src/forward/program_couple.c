@@ -125,7 +125,7 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
     }
     for (int i = from; i < to; i++) {
         int k = at[i - from]; if (k < 0) continue;
-        if (hub[2 * k + 1]) { st->ctx_hub[i] = 1; continue; }
+        if (hub[2 * k + 1]) { st->ctx_hub[i] = hub[2 * k + 1]; continue; }
         st->ctx[i] = km[k]; st->ctx_n[i] = kn[k];
     }
     free(km); free(kn); lp_vec_free(&ids); (void)keys;
@@ -473,7 +473,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         lp_id *hk = malloc(capacity*sizeof *hk);
         int *hof = malloc(capacity*sizeof *hof), nhk = 0;
         for (int k = 0; k < nk; k++) {
-            if (hub[2 * k] == 1 && lp_tier0_codepoint(T0, &keys[k]) < 0) {
+            if (hub[2 * k] == LP_INPUT_SATURATED && lp_tier0_codepoint(T0, &keys[k]) < 0) {
                 hk[nhk] = keys[k];
                 hof[nhk++] = of[k];
             }
@@ -661,8 +661,12 @@ static bool strand_tuple(PGresult *rows,int r,const lp_id *key,Ids *tuple,lp_id 
  * frequency threshold. Leave positions intact for spans, joint paths,
  * role evidence, and exact interior-predicate recovery at LAYER. An
  * independent reading at ANY occurrence keeps the entire key active. */
-void lp_program_context_sources(const State *st,const lp_id *keys,int n,int *hub){
-    if (!st->df_ready || st->witness_scoped || !st->occurrence_keys) return;
+void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub,bool initial){
+    if (n<=0) return;
+    /* Packed-span additions can occupy newly allocated memory. The
+     * output flags for this batch never inherit an earlier projection. */
+    memset(hub,0,(size_t)n*2*sizeof *hub);
+    if (!initial || !st->df_ready || st->witness_scoped || !st->occurrence_keys) return;
     Bits context={0};
     bool anchor=false;
     for (int j=0;j<st->nocc;j++) {
@@ -674,25 +678,31 @@ void lp_program_context_sources(const State *st,const lp_id *keys,int n,int *hub
             bit_set(st->pool,&context,j);
     }
     if (!anchor || !bit_any(&context)) return;
+    lp_idmap *history=st->disc.n ? lp_idmap_new() : NULL;
+    for (size_t j=0;j<st->disc.n;j++) lp_idmap_put(history,&st->disc.v[j],NULL);
     for (int i=0;i<n;i++) {
         const Bits *p=lp_idmap_lookup(st->occurrence_keys,keys+i);
         if (!p || !bit_any(p) || bit_count_and(p,p)!=bit_count_and(p,&context)) continue;
-        if (lp_id_eq(keys+i,&st->prompt)) continue;
-        hub[2*i]=hub[2*i+1]=2;
+        if (lp_id_eq(keys+i,&st->prompt) || (history && lp_idmap_find(history,keys+i)>=0)) continue;
+        const WitnessPositions *w=lp_idmap_lookup(st->witness_positions,keys+i);
+        if (w && bit_any(&w->span)) continue;
+        hub[2*i]=hub[2*i+1]=LP_INPUT_CONTEXT;
     }
+    lp_idmap_free(history);
 }
 
 /* Every independent key gets the same bounded packed prefetch. On claim overflow
  * the holder operator discards the entire posting prefix. Elect from
  * the complete eligible set, then hydrate those claims alone so BIND,
  * JOIN, context, role and evidence readers retain the real occurrences. */
-ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int kinds){
-    if (!n || !require_probes(st,1)) return (ForwardHolders){0};
+ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int kinds,bool initial){
+    lp_program_prepare_sources(st,keys,n,hub,initial);
+    if (n<=0 || !require_probes(st,1)) return (ForwardHolders){0};
     const Firmware *fw=st->fw;
     LpFormFilter form=program_form(fw);
     Ids origins={0};
     lp_vec(int) ordinal={0};
-    for (int i=0;i<n;i++) if (hub[2*i]!=2) {
+    for (int i=0;i<n;i++) if (hub[2*i]!=LP_INPUT_CONTEXT) {
         lp_push(&origins,keys[i]);
         lp_push(&ordinal,i);
     }
@@ -710,7 +720,7 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
     if (!(kinds&1)) return out;
     Ids saturated={0},tuple={0},elected={0};
     lp_vec(int) index={0},source={0};
-    for (int i=0;i<n;i++) if (hub[2*i]==1) {
+    for (int i=0;i<n;i++) if (hub[2*i]==LP_INPUT_SATURATED) {
         lp_push(&saturated,keys[i]);
         lp_push(&index,i);
     }

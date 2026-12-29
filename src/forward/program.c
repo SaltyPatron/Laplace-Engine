@@ -381,14 +381,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         const lp_id *bkeys = lp_idmap_keys(uniq);
         hub=lp_zalloc((size_t)(nb ? nb * 2 : 2)*sizeof *hub);
         double t_holders=now();
-        lp_program_context_sources(st,bkeys,nb,hub);
-        initial=lp_program_inputs(st,bkeys,nb,hub,3);
+        initial=lp_program_inputs(st,bkeys,nb,hub,3,true);
         int nh=initial.n;
         Hold *hh=initial.rows;
         if (lp_program_cli_times && st->trace_out) {
             int claims=0,stood=0,obs_hubs=0,claim_hubs=0;
             for (int r=0;r<nh;r++) if (hh[r].claim) { claims++; stood+=hh[r].stood; }
-            for (int k=0;k<nb;k++){ claim_hubs+=!!hub[2*k]; obs_hubs+=!!hub[2*k+1]; }
+            for (int k=0;k<nb;k++){ claim_hubs+=hub[2*k]==LP_INPUT_SATURATED; obs_hubs+=hub[2*k+1]==LP_INPUT_SATURATED; }
             fprintf(st->trace_out,"[TIME] initial holders=%0.1fms keys=%d rows=%d claims=%d stood=%d observations=%d claim_hubs=%d observation_hubs=%d\n",
                     (now()-t_holders)*1000.0,nb,nh,claims,stood,nh-claims,claim_hubs,obs_hubs);
         }
@@ -411,7 +410,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             bocc=lp_realloc(bocc,(size_t)(nb+added)*sizeof *bocc);
             for (int k=0;k<nb;k++) if (bocc[k]<=-old_base) bocc[k]-=added;
             for (int k=0;k<added;k++) bocc[nb+k]=-3-first_span-k;
-            phrases=lp_program_inputs(st,bkeys+nb,added,hub+2*nb,3);
+            phrases=lp_program_inputs(st,bkeys+nb,added,hub+2*nb,3,false);
             if (phrases.n<=INT_MAX-nh && phrases.n) {
                 initial.rows=hh=lp_realloc(hh,(size_t)(nh+phrases.n)*sizeof *hh);
                 for (int r=0;r<phrases.n;r++){
