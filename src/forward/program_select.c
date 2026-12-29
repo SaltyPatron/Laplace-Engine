@@ -142,12 +142,9 @@ int lp_stage_steer(StepState *ss){
                     if (!lp_id_eq(&top_ids[z], &pp[z].id))
                         lp_idmap_put(concepts, &pp[z].id, NULL);
                 }
-                st->work.db_probes++;
                 int ncsal = (int)lp_idmap_count(concepts);
                 LpPostingStats *csal = lp_alloc((size_t)ncsal * sizeof *csal);
-                posting_stats_of(st->pg, lp_idmap_keys(concepts), ncsal, NULL, NULL, csal);
-                st->trips++;
-                st->work.rows_scanned += (uint64_t)ncsal;
+                lp_program_posting_stats(st, lp_idmap_keys(concepts), ncsal, NULL, NULL, csal);
                 if (ss->want_times && st->trace_out && ss->step == 0)
                     fprintf(st->trace_out, "[TIME] cand_salience(%zu)=%.1fms\n", tied_shared, (now() - t_cs0) * 1000.0);
                 for (size_t z = 0; z < tied_shared; z++) {

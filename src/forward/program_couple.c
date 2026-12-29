@@ -1107,9 +1107,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
                     return;
                 }
                 double posting_start=now();
-                posting_stats_of(st->pg,vids,ntopv,vmask,NULL,NULL);
-                st->trips++; st->work.db_probes++;
-                st->work.rows_scanned+=(uint64_t)ntopv;
+                lp_program_posting_stats(st,vids,ntopv,vmask,NULL,NULL);
                 if (lp_program_cli_times && st->trace_out)
                     fprintf(st->trace_out,"[TIME] joint candidate masks=%0.1fms keys=%d\n",
                             (now()-posting_start)*1000.0,ntopv);
@@ -1373,8 +1371,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
         lp_id *pids = lp_alloc(npropn_lat * sizeof *pids);
         lp_mask *pmasks = lp_zalloc(npropn_lat * sizeof *pmasks);
         for (size_t i = 0; i < npropn_lat; i++) pids[i] = propn_lat[i].id;
-        posting_stats_of(st->pg, pids, (int)npropn_lat, pmasks, NULL, NULL);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npropn_lat;
+        lp_program_posting_stats(st, pids, (int)npropn_lat, pmasks, NULL, NULL);
         for (size_t i = 0; i < npropn_lat; i++) {
             fd->c[propn_lat[i].cell_idx].mask = pmasks[i];
             fd->c[propn_lat[i].cell_idx].has_mask = 1;
@@ -1435,8 +1432,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     size_t nlive = nlbl;
     if (!st->witness_scoped && nlbl > 16u && require_probes(st, 1)) {
         uint8_t *lbl_has = lp_zalloc(nlbl);
-        posting_stats_of(st->pg, lbl_ids, (int)nlbl, NULL, lbl_has, NULL);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nlbl;
+        lp_program_posting_stats(st, lbl_ids, (int)nlbl, NULL, lbl_has, NULL);
         nlive = 0;
         for (size_t k = 0; k < nlbl; k++) {
             if (lbl_has[k]) {
@@ -1498,8 +1494,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     LpPostingStats *stats = lp_zalloc(nu * sizeof *stats);
     int have_stats = 0;
     if (!st->witness_scoped && nu > 0 && require_probes(st, 1)) {
-        posting_stats_of(st->pg, lp_idmap_keys(emap), (int)nu, emasks, NULL, stats);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nu;
+        lp_program_posting_stats(st, lp_idmap_keys(emap), (int)nu, emasks, NULL, stats);
         have_stats = 1;
     }
 
@@ -1654,8 +1649,7 @@ int lp_program_couple_concepts(State *st, Field *fd, const lp_highway *hw){
     lp_id *cids = lp_alloc(nck * sizeof *cids);
     for (size_t k = 0; k < nck; k++) cids[k] = ck[k].id;
     uint8_t *chas = lp_zalloc(nck);
-    posting_stats_of(st->pg, cids, (int)nck, NULL, chas, NULL);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nck;
+    lp_program_posting_stats(st, cids, (int)nck, NULL, chas, NULL);
 
     ConceptKey *live = lp_alloc(nck * sizeof *live);
     lp_id *live_ids = lp_alloc(nck * sizeof *live_ids);

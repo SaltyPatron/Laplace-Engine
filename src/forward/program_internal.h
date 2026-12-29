@@ -1065,6 +1065,7 @@ void contextual_salience_lift(State *st, const Field *fd);
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
 typedef struct { bool known, matches; } WordLanguage;
 void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
+void lp_program_posting_stats(State *,const lp_id *,size_t,lp_mask *,uint8_t *,LpPostingStats *);
 void lp_program_entity_masks(State *,const lp_id *,size_t,lp_mask *,uint8_t *);
 void expand_lang_equivalences(State *st, lp_id **langs, size_t *cap, int *nlang);
 void lp_program_resolve_lang_witnesses(State *st, bool need_lexical);

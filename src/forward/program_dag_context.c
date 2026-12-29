@@ -727,8 +727,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
             for (size_t i = 0; i < nkeep; i++) cids[i] = all[i].id;
             lp_mask *cmasks = lp_zalloc(nkeep * sizeof *cmasks);
             LpPostingStats *cstats = lp_zalloc(nkeep * sizeof *cstats);
-            posting_stats_of(st->pg, cids, (int)nkeep, cmasks, NULL, cstats);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nkeep;
+            lp_program_posting_stats(st, cids, (int)nkeep, cmasks, NULL, cstats);
 
             /* Since the pivot is strictly a verified PROPN individual, require narrative
              * co-occurrence answers to also be verified named individuals (PROPN, excluding

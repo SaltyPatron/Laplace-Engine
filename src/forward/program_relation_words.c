@@ -85,8 +85,7 @@ static void project_forms(State *st,const lp_highway *hw,int occ,lp_idmap *syn_w
     if (n && require_probes(st,1)) {
         LpPostingStats *stats=lp_zalloc(n*sizeof *stats);
         lp_mask *masks=lp_zalloc(n*sizeof *masks);
-        posting_stats_of(st->pg,lp_idmap_keys(words),(int)n,masks,NULL,stats);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned+=n;
+        lp_program_posting_stats(st,lp_idmap_keys(words),(int)n,masks,NULL,stats);
         qualify_roles(st,hw,occ,words,masks);
         for (size_t i=0;i<n;i++) {
             double *w=lp_idmap_at(words,i);
@@ -191,8 +190,7 @@ void lp_program_relation_words(State *st,const Field *fd,const lp_highway *hw,in
         int64_t occ_upos_slot = (upos_bk && !lp_id_eq(&st->role_read[occ], &(lp_id){{0}}))
             ? lp_highway_slot(hw, upos_bk->list, &st->role_read[occ]) : -1;
         if (require_probes(st, 1)) {
-            posting_stats_of(st->pg, bk, (int)chk_n, bmasks, NULL, bs);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)chk_n;
+            lp_program_posting_stats(st, bk, (int)chk_n, bmasks, NULL, bs);
             /* Filter base synsets to match the prompt anchor's resolved UPOS (e.g. capital[NOUN]
              * excludes capital[ADJ]="principal/major" cross-POS sense drift). */
             for (size_t i = 0; i < chk_n; i++) {

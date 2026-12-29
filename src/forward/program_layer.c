@@ -1126,7 +1126,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
      * change direction, remove an operand, or close an obligation. */
     for (int i = 0; i < m; i++)
         partial[2*i] = operand_read(st, hw, c[i], round);
-    if (!st->witness_scoped && st->pg && m > 0 && require_probes(st, 1)) {
+    if (!st->witness_scoped && st->pg && m > 0) {
         lp_id *pk_ids = lp_alloc((size_t)m * sizeof *pk_ids);
         int *pk_map = lp_alloc((size_t)m * sizeof *pk_map);
         int npk = 0;
@@ -1139,13 +1139,13 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         }
         if (npk > 0) {
             lp_mask *pkm = lp_zalloc((size_t)npk * sizeof *pkm);
-            posting_stats_of(st->pg, pk_ids, npk, pkm, NULL, NULL);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)npk;
+            uint8_t *present = lp_zalloc((size_t)npk);
+            lp_program_entity_masks(st, pk_ids, (size_t)npk, pkm, present);
             for (int u = 0; u < npk; u++) {
                 Cell *uc = c[pk_map[u]];
-                uc->mask = pkm[u]; uc->has_mask = 1;
+                uc->mask = pkm[u]; uc->has_mask = present[u];
             }
-            lp_free(pkm);
+            lp_free(present); lp_free(pkm);
         }
         lp_free(pk_ids); lp_free(pk_map);
     }

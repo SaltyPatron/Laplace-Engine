@@ -218,8 +218,7 @@ void lp_program_walk(State *st, int from, int to){
             if (fw->fan > 0 && st->pg && !st->witness_scoped) {
                 uint8_t *nhas=lp_zalloc((size_t)nn);
                 LpPostingStats *nstats=lp_zalloc((size_t)nn*sizeof *nstats);
-                posting_stats_of(st->pg,need,nn,NULL,nhas,nstats);
-                st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)nn;
+                lp_program_posting_stats(st,need,nn,NULL,nhas,nstats);
                 fetch=lp_alloc((size_t)nn*sizeof *fetch);
                 for (int j=0;j<nn;j++){
                     if (!nhas[j] || nstats[j].df > fw->fan) {

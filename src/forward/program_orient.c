@@ -310,16 +310,16 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                 if (!ec || !ec->has_mask) lp_push(&uncached, ids[e]);
                 else if (ec->mask & ~UINT64_C(0xFF)) lp_push(&anchor_masks, ec->mask & ~UINT64_C(0xFF));
             }
-            if (uncached.n && require_probes(st, 1)) {
+            if (uncached.n) {
                 lp_mask *um = lp_zalloc(uncached.n * sizeof *um);
-                posting_stats_of(st->pg, uncached.v, (int)uncached.n, um, NULL, NULL);
-                st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)uncached.n;
+                uint8_t *present = lp_zalloc(uncached.n);
+                lp_program_entity_masks(st, uncached.v, uncached.n, um, present);
                 for (size_t u = 0; u < uncached.n; u++) {
                     Cell *uc = cell_find(fd, &uncached.v[u]);
-                    if (uc) { uc->mask = um[u]; uc->has_mask = 1; }
+                    if (uc) { uc->mask = um[u]; uc->has_mask = present[u]; }
                     if (um[u] & ~UINT64_C(0xFF)) lp_push(&anchor_masks, um[u] & ~UINT64_C(0xFF));
                 }
-                lp_free(um);
+                lp_free(present); lp_free(um);
             }
             lp_vec_free(&uncached);
         }
