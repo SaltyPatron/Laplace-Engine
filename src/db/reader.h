@@ -194,6 +194,7 @@ void    reader_prefetch_direct(Reader *, const lp_id *ids, size_t count); /* fet
 typedef struct { lp_id trunk, record; int has_record; } RegisteredWitness;
 /* One entry per registration, in query order. The caller frees the array. */
 RegisteredWitness *reader_witness_records(Reader *, const PGresult *);
+lp_ref  reader_cache_input(Reader *,lp_text *,const uint8_t *,size_t);
 void    reader_prefetch_closure(Reader *, const lp_id *ids, size_t count, int max_depth, uint32_t said_skip_mask); /* BFS prefetch of child subtrees skipping said bits */
 /* No I/O. False means the set read did not cover this key. A known
  * absent key or virtual codepoint has an empty span. */

@@ -39,6 +39,11 @@ static lp_ref cached_compose(void *context,const lp_ref *children,uint32_t count
     for(uint32_t i=0;i<count;i++)lp_push(&reader->children,((lp_realize_child){children[i].id,1,0}));
     return value;
 }
+/* The caller owns the exact input, e.g. a recipe seed. Cache only its
+ * deterministic decomposition, never claims, masks or standings. */
+lp_ref reader_cache_input(Reader *reader,lp_text *ctx,const uint8_t *input,size_t len){
+    return lp_text_decompose(ctx,input,len,cached_compose,reader);
+}
 static int cached_content(Reader *reader,const lp_id *id){
     if(!lp_highway_contains(reader->highway,id))return 0;
     if(!reader->text)reader->text=lp_text_new(T0);

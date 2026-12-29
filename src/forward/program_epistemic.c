@@ -20,6 +20,7 @@
  *      LP_SQL_WITNESSES_NAMED display names (zero hardcoded English templates
  *      or trigger word lists in C). */
 #include "program_internal.h"
+#include "db/handle_path.h"
 #include "program_evidence.h"
 #include <math.h>
 #include <stdio.h>
@@ -843,35 +844,31 @@ FrameProjection lp_program_epistemic(State *st, const LpForwardRequest *req, con
             lp_free(hub);
 
             /* Inspect candidate glosses of core concepts in one batched prefetch,
-             * decomposing each gloss locally (zero DB trips, script-agnostic) to check
+             * reading stored segment handles without extra DB trips to check
              * exact BLAKE3 anchor coverage against req_mask. */
             if (n_gcands > 0 && n_matched < 32 && !envelope_hit(st)) {
                 lp_id gids[64];
                 for (int g = 0; g < n_gcands; g++) gids[g] = gcands[g].gloss_id;
                 uint64_t r0 = reader_trips(st->rd);
-                reader_prefetch(st->rd, gids, (size_t)n_gcands, 512);
+                lp_handle_prefetch(st->rd, gids, (size_t)n_gcands);
                 uint64_t rt = reader_trips(st->rd) - r0;
                 st->trips += rt; st->work.db_probes += rt;
 
                 for (int g = 0; g < n_gcands && n_matched < 32; g++) {
-                    char *gtxt = reader_text(st->rd, &gcands[g].gloss_id, 512);
-                    if (!gtxt || !*gtxt) { free(gtxt); continue; }
-                    PromptSegments gparts = {0};
-                    PromptParents gnodes = {0};
-                    Ref groot = {0};
+                    Ids gparts = {0};
+                    if (!lp_handle_segments(st->rd, &gcands[g].gloss_id, &gparts)) {
+                        lp_vec_free(&gparts);
+                        continue;
+                    }
                     uint64_t cov = gcands[g].base_cov;
-                    if (lp_program_text_parts(st->c, (const uint8_t *)gtxt, strlen(gtxt), 0, &groot, &gparts, &gnodes)) {
-                        for (size_t p = 0; p < gparts.n; p++) {
-                            for (int e = 0; e < n_pair_anc; e++) {
-                                if (lp_id_eq(&gparts.v[p].id, &emb[e].id) ||
-                                    (emb[e].has_alt && lp_id_eq(&gparts.v[p].id, &emb[e].alt_id)))
-                                    cov |= (1ull << (unsigned)e);
-                            }
+                    for (size_t p = 0; p < gparts.n; p++) {
+                        for (int e = 0; e < n_pair_anc; e++) {
+                            if (lp_id_eq(&gparts.v[p], &emb[e].id) ||
+                                (emb[e].has_alt && lp_id_eq(&gparts.v[p], &emb[e].alt_id)))
+                                cov |= (1ull << (unsigned)e);
                         }
                     }
-                    lp_vec_free(&gnodes);
                     lp_vec_free(&gparts);
-                    free(gtxt);
                     if ((cov & req_mask) == req_mask) {
                         bool fresh = false;
                         lp_idmap_put(seen_claims, &gcands[g].claim_id, &fresh);

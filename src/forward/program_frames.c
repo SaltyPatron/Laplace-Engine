@@ -1,4 +1,5 @@
 #include "program_frames_internal.h"
+#include "db/handle_path.h"
 #include <unicode/uchar.h>
 
 /* Keep mandatory claims in series, once per distinct ID. Re-entering a
@@ -1329,34 +1330,32 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
 
                         if (ngids > 0) {
                             uint64_t r0 = reader_trips(e->st->rd);
-                            reader_prefetch(e->st->rd, gids, (size_t)ngids, 256);
+                            lp_handle_prefetch(e->st->rd, gids, (size_t)ngids);
                             uint64_t rt = reader_trips(e->st->rd) - r0;
                             e->st->trips += rt; e->st->work.db_probes += rt;
                             for (int g = 0; g < ngids && !ambig; g++) {
-                                char *gtxt = reader_text(e->st->rd, &gids[g], 256);
-                                if (!gtxt || !*gtxt) { free(gtxt); continue; }
-                                PromptSegments gparts = {0}; PromptParents gnodes = {0}; Ref groot = {0};
-                                if (lp_program_text_parts(e->st->c, (const uint8_t *)gtxt, strlen(gtxt), 0, &groot, &gparts, &gnodes)) {
-                                    lp_id gwords[64]; int ngw = 0;
-                                    for (size_t p = 0; p < gparts.n && ngw < 64; p++) {
-                                        if (gparts.v[p].tier > 0) gwords[ngw++] = gparts.v[p].id;
+                                Ids gwords = {0};
+                                if (lp_handle_segments(e->st->rd, &gids[g], &gwords)) {
+                                    size_t ngw = 0;
+                                    for (size_t p = 0; p < gwords.n; p++) {
+                                        if (lp_tier0_codepoint(T0, &gwords.v[p]) < 0) gwords.v[ngw++] = gwords.v[p];
                                     }
                                     for (int c = 0; c < ncands && !ambig; c++) {
                                         lp_id r1 = e->words[redges[cands[c].e1].rel].id;
                                         lp_id r2 = e->words[redges[cands[c].e2].rel].id;
-                                        int p1 = -1, p2 = -1;
-                                        for (int w = 0; w < ngw && w <= 3; w++) if (eq(gwords[w], r1)) { p1 = w; break; }
-                                        if (p1 >= 0) {
-                                            for (int w = p1 + 2; w < ngw; w++) if (eq(gwords[w], r2)) { p2 = w; break; }
+                                        size_t p1 = SIZE_MAX, p2 = SIZE_MAX;
+                                        for (size_t w = 0; w < ngw && w <= 3; w++) if (eq(gwords.v[w], r1)) { p1 = w; break; }
+                                        if (p1 != SIZE_MAX) {
+                                            for (size_t w = p1 + 2; w < ngw; w++) if (eq(gwords.v[w], r2)) { p2 = w; break; }
                                         }
-                                        if (p1 >= 0 && p2 >= 0) {
+                                        if (p1 != SIZE_MAX && p2 != SIZE_MAX) {
                                             if (verified_idx >= 0 && !frame_word_ci_eq(e, cands[verified_idx].ans_occ, cands[c].ans_occ))
                                                 ambig = 1;
                                             else if (verified_idx < 0) verified_idx = c;
                                         }
                                     }
                                 }
-                                lp_vec_free(&gnodes); lp_vec_free(&gparts); free(gtxt);
+                                lp_vec_free(&gwords);
                             }
                         }
                     }

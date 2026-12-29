@@ -58,6 +58,44 @@ static void test_handle_arithmetic(void){
     reader_free(rd);
 }
 
+static void collect_segment(void *ctx, size_t off, size_t len, const lp_ref *v){
+    (void)off; (void)len;
+    Ids *segments = ctx;
+    lp_push(segments, v->id);
+}
+
+static void test_handle_segments(void){
+    Reader *rd = reader_new(NULL);
+    lp_text *ctx = lp_text_new(T0);
+    Ids expected = {0}, actual = {0};
+    const char *cases[] = {
+        "alpha alpha beta; alpha alpha beta.", "a,b:7 1,234.56 don't", "ababcde",
+        "e\u0301lan, \U0001F680 \u4E2D\u6587\u5206\u8BCD", "\u65E5\u672C\u8A9E\u306E\u6587\u7AE0",
+        "\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22", "\u0915\u094D\u0937\u092E\u093E",
+        "a  b  c \n\n x. y.", "ab_ab:foo/bar!", "ab\u200Ccd \u0915\u094D\u200D\u0937\u092E\u093E",
+        "\U0001F469\u200D\U0001F4BB works", "l\u2019arbre 12:01 \u0623\u064E\u0647\u0652\u0644\u064B\u0627"
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        const uint8_t *s = (const uint8_t *)cases[i];
+        size_t len = strlen(cases[i]);
+        expected.n = 0;
+        lp_ref root = lp_text_segments(ctx,s,len,collect_segment,&expected);
+        lp_ref cached = reader_cache_input(rd,ctx,s,len);
+        assert(lp_id_eq(&root.id,&cached.id));
+        assert(lp_handle_segments(rd,&root.id,&actual));
+        if (actual.n != expected.n || memcmp(actual.v,expected.v,actual.n*sizeof(lp_id))) {
+            fprintf(stderr,"path segment mismatch on input %zu: actual %zu expected %zu\n",i,actual.n,expected.n);
+            assert(0);
+        }
+    }
+    assert(!reader_trips(rd) && !reader_render_trips(rd));
+    puts("[PASS] Cached UAX segment identities, Unicode digits, repeated and hidden occurrences without I/O");
+    lp_vec_free(&expected);
+    lp_vec_free(&actual);
+    lp_text_free(ctx);
+    reader_free(rd);
+}
+
 static void test_local_refs(void){
     lp_id square;
     lp_chess_id_square(0,&square);
@@ -120,6 +158,7 @@ static void test_highway_codes(Firmware *fw){
 void test_firmware_suite(void){
     test_local_refs();
     test_handle_arithmetic();
+    test_handle_segments();
     InternalFirmware image;
     char error[192];
     assert(!lp_internal_load(CTX[0],&image,error,sizeof error));
