@@ -55,6 +55,21 @@ static void test_ordered_windows(Firmware *fw){
     assert(entry && entry->count==3);
     assert(bit_test(&entry->span,0) && bit_test(&entry->span,120) && bit_test(&entry->span,140));
     assert(!bit_test(&entry->span,1));
+    /* Last word is the sole active anchor. Its window includes the
+     * preceding word and the exact intervening separator. */
+    Bits last={0};
+    int first=-1,old_policy=fw->standalone_readings;
+    fw->standalone_readings=1;
+    int original_length=s->ntraj;
+    s->ntraj=s->nocc=159;
+    bit_set(s->pool,&last,158);
+    s->open=last;
+    assert(lp_program_suffix_plan(s,last,&first) && first==156);
+    s->sentence[158]++;
+    assert(lp_program_suffix_plan(s,last,&first) && first==158);
+    s->nocc=160;
+    s->ntraj=original_length;
+    fw->standalone_readings=old_policy;
     assert(!s->path_error && !s->work.db_probes);
     state_free(s);
     fw->window=old_window;

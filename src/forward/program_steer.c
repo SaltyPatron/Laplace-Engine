@@ -448,6 +448,19 @@ static int required_suffix(const State *st, Bits anchors, Bits *positive, Bits *
         else if (st->sentence[i] != st->sentence[first_open]) multiple = 1;
     }
     if (multiple && (first < 0 || st->sentence[first] != st->sentence[first_open])) first = first_open;
+    /* A final anchor alone would send the unconditioned tail to the
+     * suffix reader. Use its shortest ordered prompt window, including
+     * all separators. The window may itself be the prompt root (omitted
+     * from the list of additional span keys). Longer suffixes still vote
+     * through lp_program_suffix_counts. Never bridge a sentence boundary. */
+    if (st->fw && st->fw->standalone_readings && st->fw->multi_tier && st->fw->window>=2 &&
+        !multiple && first>0 && first==st->nocc-1 && st->ntraj==st->nocc) {
+        for (int k=first-1;k>=0 && st->sentence[k]==st->sentence[first];k--) {
+            if (!st->composed[k]) continue;
+            if (st->polarity[k]>=0) first=k;
+            break;
+        }
+    }
     if (positive) *positive=anchors;
     if (negative) *negative=negated;
     if (spans) *spans=multiple;
