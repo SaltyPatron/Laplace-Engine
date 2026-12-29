@@ -93,15 +93,14 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
     uint8_t *ids16 = malloc(16u * n);
     double *anchors = malloc(sizeof(double) * 4u * n);
     for (size_t i = 0; i < n; i++) {
-        const char *ts = spec->tokens[i] ? spec->tokens[i] : "";
-        lp_ref tr = lp_text_decompose(tx, (const uint8_t *)ts, strlen(ts), NULL, NULL);
-        if (spec->token_ids) {
-            static const lp_id zero = { { 0 } };
-            lp_id id = lp_id_eq(&spec->token_ids[i], &zero) ? tr.id : spec->token_ids[i];
-            memcpy(ids16 + i * 16u, id.b, 16u);
-        } else {
-            memcpy(ids16 + i * 16u, tr.id.b, 16u);
+        static const lp_id zero = { { 0 } };
+        bool identified = spec->token_ids && !lp_id_eq(&spec->token_ids[i], &zero);
+        lp_ref tr = {0};
+        if (!identified || !spec->coords4d) {
+            const char *ts = spec->tokens[i] ? spec->tokens[i] : "";
+            tr = lp_text_decompose(tx, (const uint8_t *)ts, strlen(ts), NULL, NULL);
         }
+        memcpy(ids16 + i * 16u, identified ? spec->token_ids[i].b : tr.id.b, 16u);
         if (spec->coords4d) {
             for (size_t c = 0; c < 4; c++) anchors[i * 4u + c] = spec->coords4d[i * 4u + c];
         } else {
@@ -1329,7 +1328,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
 }
 
 double *lp_mold_qa_compute_salience(PGconn *pg, const lp_highway *hw, const Firmware *fw, int has_fw,
-                                    const lp_id *token_ids, const char *const *tokens, size_t nv,
+                                    const lp_id *token_ids, size_t nv,
                                     size_t bos_id, size_t eos_id){
     double *sal = calloc(nv ? nv : 1u, sizeof(double));
     if (!nv) return sal;
@@ -1434,12 +1433,12 @@ double *lp_mold_qa_compute_salience(PGconn *pg, const lp_highway *hw, const Firm
     }
 
     for (size_t i = 0; i < nv; i++) {
-        const char *ts = tokens[i] ? tokens[i] : "";
-        if (i == bos_id || i == eos_id || !strcmp(ts, "<s>") || !strcmp(ts, "</s>") || is_bare_punct_token(ts)) {
+        int32_t cp = lp_tier0_codepoint(T0,&token_ids[i]);
+        if (i == bos_id || i == eos_id || (cp >= 0 && u_ispunct(cp))) {
             sal[i] = 0.0;
             continue;
         }
-        if (!strcmp(ts, "<unk>") || (bos_id != 0 && i == 0u)) {
+        if (bos_id != 0 && i == 0u) {
             sal[i] = 1.0;
             continue;
         }
@@ -1455,13 +1454,15 @@ double *lp_mold_qa_compute_salience(PGconn *pg, const lp_highway *hw, const Firm
     if (getenv("LAPLACE_MOLD_QA_TRACE") != NULL) {
         double sf = (has_fw && fw && fw->salience_floor > 0.0 && fw->salience_floor < 0.9) ? fw->salience_floor : 0.20;
         for (size_t i = 0; i < nv && i < 20u; i++) {
+            char hex[33]; lp_id_hex(&token_ids[i],hex);
             fprintf(stderr, "  SAL[%zu] '%s': df=%lld role=%.2f sal=%.3f w_anc=%.3f\n",
-                    i, tokens[i] ? tokens[i] : "", (long long)dfs[i],
+                    i, hex, (long long)dfs[i],
                     win_role[i], sal[i], smooth_anchor_salience(sal[i], sf));
         }
         for (size_t i = nv > 20u ? nv - 20u : 20u; i < nv; i++) {
+            char hex[33]; lp_id_hex(&token_ids[i],hex);
             fprintf(stderr, "  SAL[%zu] '%s': df=%lld role=%.2f sal=%.3f w_anc=%.3f\n",
-                    i, tokens[i] ? tokens[i] : "", (long long)dfs[i],
+                    i, hex, (long long)dfs[i],
                     win_role[i], sal[i], smooth_anchor_salience(sal[i], sf));
         }
     }

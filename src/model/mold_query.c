@@ -231,6 +231,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     int scoped = (req->authority && req->authority->scoped) ? 1 : 0;
 
     lp_idmap *vmap = lp_idmap_new();
+    Reader *rd = reader_new(pg);
+    lp_idmap *seed_coords = lp_idmap_sized(sizeof(lp_coord));
     size_t seeded_count = (mold_mode == LP_MOLD_MODE_HANDLE || mold_mode == LP_MOLD_MODE_QA_HANDLE)
         ? 3u : ((max_vocab >= 320u && !is_qa_mode) ? 259u : 3u);
     char **seeded_strs = calloc(seeded_count, sizeof(char *));
@@ -241,7 +243,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         else if (si == 2) snprintf(buf, sizeof buf, "</s>");
         else snprintf(buf, sizeof buf, "<0x%02X>", (unsigned)(si - 3u));
         seeded_strs[si] = strdup(buf);
-        lp_ref sr = lp_text_decompose(tx, (const uint8_t *)buf, strlen(buf), NULL, NULL);
+        lp_ref sr = reader_cache_input(rd, tx, (const uint8_t *)buf, strlen(buf));
+        *(lp_coord *)lp_idmap_get(seed_coords, &sr.id, NULL) = sr.c;
         lp_idmap_put(vmap, &sr.id, NULL);
     }
 
@@ -254,7 +257,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         } else if (slen == 32u && lp_id_unhex(sw, &sid)) {
             lp_idmap_put(vmap, &sid, NULL);
         } else {
-            lp_ref r = lp_text_decompose(tx, (const uint8_t *)sw, slen, NULL, NULL);
+            lp_ref r = reader_cache_input(rd, tx, (const uint8_t *)sw, slen);
+            *(lp_coord *)lp_idmap_get(seed_coords, &r.id, NULL) = r.c;
             lp_idmap_put(vmap, &r.id, NULL);
         }
     }
@@ -1226,6 +1230,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
 
     size_t nv = lp_idmap_count(vmap);
     if (nv <= seeded_count) {
+        lp_idmap_free(seed_coords); reader_free(rd); free(qa_facts);
         for (size_t p = 0; p < rs.n_planes; p++) lp_mold_eb_free(&ebufs[p]);
         free(ebufs); lp_idmap_free(unary_feats); lp_idmap_free(touched_claims); lp_idmap_free(seed_langs);
         if (t1_cache) lp_idmap_free(t1_cache);
@@ -1237,38 +1242,33 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     }
 
     lp_id *token_ids = malloc(sizeof(lp_id) * nv);
-    char **tokens = calloc(nv, sizeof(char *));
     memcpy(token_ids, lp_idmap_keys(vmap), sizeof(lp_id) * nv);
-    for (size_t i = 0; i < seeded_count && i < nv; i++) tokens[i] = strdup(seeded_strs[i]);
-    Reader *rd = reader_new(pg);
-    if (rd) {
-        if (nv > seeded_count) reader_prefetch(rd, token_ids + seeded_count, nv - seeded_count, 512);
-        for (size_t i = seeded_count; i < nv; i++) tokens[i] = reader_text(rd, &token_ids[i], 512);
-        reader_free(rd);
-    } else {
-        for (size_t i = seeded_count; i < nv; i++) { tokens[i] = malloc(33); lp_id_hex(&token_ids[i], tokens[i]); }
-    }
-
     double *coords4d = calloc(nv * 4u, sizeof(double));
     uint8_t *has_c = calloc(nv, 1);
     coords_of(pg, token_ids, (int)nv, coords4d, has_c);
+    const char *failure = NULL;
     for (size_t i = 0; i < nv; i++) {
-        if (!has_c[i]) {
-            const char *ts = tokens[i] ? tokens[i] : "";
-            lp_ref tr = lp_text_decompose(tx, (const uint8_t *)ts, strlen(ts), NULL, NULL);
-            lp_coord_xyzm(&tr.c, coords4d + i * 4u);
-        }
+        if (has_c[i]) continue;
+        const lp_coord *seed = lp_idmap_lookup(seed_coords, token_ids+i);
+        if (!seed) { failure = "missing entity coordinate"; break; }
+        lp_coord_xyzm(seed, coords4d + i * 4u);
     }
     free(has_c);
+    lp_idmap_free(seed_coords);
 
+    MoldCurves curves = {0};
     if (!is_qa_mode) {
-    for (size_t p = 0; p < rs.n_planes; p++) {
-        if (rs.planes[p].kind == LP_MOLD_PLANE_METRIC)
-            lp_mold_build_metric_plane(&ebufs[p], rs.planes[p].subtype, t0, (const char *const *)tokens, coords4d, seeded_count, nv);
-        if (rs.planes[p].kind == LP_MOLD_PLANE_UNARY)
-            ebufs[p].n_features = lp_idmap_count(unary_feats);
+        for (size_t p = 0; p < rs.n_planes && !failure; p++) {
+            if (rs.planes[p].kind == LP_MOLD_PLANE_METRIC &&
+                !lp_mold_build_metric_plane(&ebufs[p], rs.planes[p].subtype, rd, token_ids,
+                                            coords4d, seeded_count, nv, &curves))
+                failure = "incomplete metric curve";
+            if (rs.planes[p].kind == LP_MOLD_PLANE_UNARY)
+                ebufs[p].n_features = lp_idmap_count(unary_feats);
+        }
     }
-    }
+    lp_mold_free_curves(&curves,nv);
+    if (failure) goto invalid_vocabulary;
 
     /* Intrinsic UPOS mask plane (entity.mask bits 8..24 Jaccard overlap). */
     if (mask_upos_idx >= 0 && nv > seeded_count + 1u) {
@@ -1441,15 +1441,16 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         free(used); free(picked); free(ord); free(nov); free(basis); free(vecs);
     }
     if (total_edges == 0) {
+        failure = "zero substrate edges in scope";
+invalid_vocabulary:
         for (size_t p = 0; p < rs.n_planes; p++) lp_mold_eb_free(&ebufs[p]);
         free(ebufs); lp_idmap_free(unary_feats); lp_idmap_free(touched_claims); lp_idmap_free(seed_langs);
         if (t1_cache) lp_idmap_free(t1_cache);
-        for (size_t i = 0; i < nv; i++) free(tokens[i]);
-        free(tokens); free(token_ids); free(coords4d);
+        reader_free(rd); free(qa_facts); free(token_ids); free(coords4d);
         for (size_t si = 0; si < seeded_count; si++) free(seeded_strs[si]);
         free(seeded_strs); lp_idmap_free(vmap); free(loaded_recipe); free(mold_fw); lp_text_free(tx);
         out->status_code = 1;
-        snprintf(out->error, sizeof out->error, "mold export found zero substrate edges across %zu planes in scope", rs.n_planes);
+        snprintf(out->error, sizeof out->error, "mold export failed across %zu planes: %s", rs.n_planes, failure);
         return 1;
     }
 
@@ -1502,9 +1503,16 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     double *qa_sal = NULL;
     if (is_qa_mode) {
         qa_sal = lp_mold_qa_compute_salience(pg, hw, mold_fw, has_fw,
-                                             token_ids, (const char *const *)tokens, nv,
+                                             token_ids, nv,
                                              1u, nv > 2u ? 2u : 0u);
     }
+
+    /* REALIZE comes after the last evidence or salience read. */
+    char **tokens = calloc(nv, sizeof *tokens);
+    for (size_t i = 0; i < seeded_count; i++) tokens[i] = strdup(seeded_strs[i]);
+    bool handles = mold_mode == LP_MOLD_MODE_HANDLE || mold_mode == LP_MOLD_MODE_QA_HANDLE;
+    bool realized = lp_mold_realize_tokens(rd, token_ids, tokens, seeded_count, nv, handles);
+    reader_free(rd);
 
     double fw_bin_pw = (sem_claim_idx >= 0 && (size_t)sem_claim_idx < rs.n_planes) ? plane_w[sem_claim_idx] : 1.0;
     double fw_def_pw = (def_plane_idx >= 0 && (size_t)def_plane_idx < rs.n_planes) ? plane_w[def_plane_idx] : 1.0;
@@ -1528,7 +1536,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         .fw_def_plane_w = fw_def_pw
     };
 
-    int rc = is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export(&spec);
+    int rc = !realized ? 1 : is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export(&spec);
     free(qa_sal);
     free(qa_facts);
 
@@ -1550,6 +1558,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     out->hidden_dim = hidden_dim;
     out->raw_weight_bytes_retained = 0;
     snprintf(out->out_path, sizeof out->out_path, "%s", req->out_path);
-    if (rc) snprintf(out->error, sizeof out->error, "lp_mold_export failed (rc=%d)", rc);
+    if (!realized) snprintf(out->error, sizeof out->error, "missing, empty or NUL-containing tokenizer label");
+    else if (rc) snprintf(out->error, sizeof out->error, "lp_mold_export failed (rc=%d)", rc);
     return rc;
 }

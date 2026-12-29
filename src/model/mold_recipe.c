@@ -1,5 +1,6 @@
 /* Recipe JSON schedule parser, sparse edge coalescing, 4D Hilbert metric k-NN plane builder, and CLI `laplace mold`. */
 #include "mold_internal.h"
+#include "db/handle_path.h"
 #include "mold_profile.h"
 #include <limits.h>
 #include "laplace/json.h"
@@ -517,10 +518,45 @@ static int cmp_hilb_slot(const void *a, const void *b){
     return x->idx < y->idx ? -1 : (x->idx > y->idx ? 1 : 0);
 }
 
-void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0_record *t0,
-                                const char *const *tokens, const double *coords4d,
-                                size_t seeded_count, size_t nv){
-    if (nv <= seeded_count + 1u) return;
+void lp_mold_free_curves(MoldCurves *cache,size_t nv){
+    if (cache->points) for (size_t i = 0; i < nv; i++) free(cache->points[i]);
+    free(cache->points);
+    free(cache->lengths);
+    *cache = (MoldCurves){0};
+}
+
+/* Every curve plane sees the same complete, ordered scalar occurrences.
+ * Identity lookup is local to the ROM and never consumes display labels. */
+static bool project_curves(MoldCurves *cache,Reader *rd,const lp_id *ids,size_t first,size_t nv){
+    if (cache->points) return true;
+    lp_handle_prefetch(rd,ids+first,nv-first);
+    cache->points = calloc(nv,sizeof *cache->points);
+    cache->lengths = calloc(nv,sizeof *cache->lengths);
+    Ids path = {0};
+    if (!cache->points || !cache->lengths) goto fail;
+    for (size_t i = first; i < nv; i++) {
+        if (!lp_handle_scalars(rd,ids+i,SIZE_MAX/(4*sizeof(double)),&path)) goto fail;
+        cache->lengths[i] = path.n;
+        cache->points[i] = malloc(4*sizeof(double)*path.n);
+        if (!cache->points[i]) goto fail;
+        for (size_t j = 0; j < path.n; j++) {
+            int32_t cp = lp_tier0_codepoint(T0,&path.v[j]);
+            lp_ref atom = lp_ref_atom(T0,(uint32_t)cp);
+            lp_coord_xyzm(&atom.c,cache->points[i]+4*j);
+        }
+    }
+    lp_vec_free(&path);
+    return true;
+fail:
+    lp_vec_free(&path);
+    lp_mold_free_curves(cache,nv);
+    return false;
+}
+
+bool lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, Reader *rd,
+                                const lp_id *ids, const double *coords4d,
+                                size_t seeded_count, size_t nv, MoldCurves *cache){
+    if (nv <= seeded_count + 1u) return true;
     size_t nc = nv - seeded_count;
     enum { M_ANGULAR, M_RADIAL, M_FRECHET, M_FRECHET_OUT, M_FRECHET_SUB, M_DTW, M_EDR, M_HAUSDORFF } mode = M_ANGULAR;
     if (subtype) {
@@ -533,6 +569,7 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
         else if (!strcmp(subtype, "hausdorff")) mode = M_HAUSDORFF;
     }
     int need_curves = (mode >= M_FRECHET);
+    if (need_curves && !project_curves(cache,rd,ids,seeded_count,nv)) return false;
 
     HilbSlot *order = malloc(sizeof(HilbSlot) * nc);
     double *radii = (mode == M_RADIAL) ? malloc(sizeof(double) * nv) : NULL;
@@ -549,23 +586,8 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
     }
     lp_sort(order, nc, sizeof(HilbSlot), cmp_hilb_slot);
 
-    double **curves = NULL;
-    size_t *clens = NULL;
-    if (need_curves && t0) {
-        curves = calloc(nv, sizeof(double *));
-        clens = calloc(nv, sizeof(size_t));
-        for (size_t i = seeded_count; i < nv; i++) {
-            const char *s = tokens[i] ? tokens[i] : "";
-            size_t slen = strlen(s);
-            size_t cap = slen ? slen : 1u;
-            double *pts = malloc(sizeof(double) * 4u * cap);
-            size_t m = slen ? lp_text_scalar_curve(t0, (const uint8_t *)s, slen, pts, cap) : 0u;
-            if (m == 0) { memcpy(pts, coords4d + i * 4u, sizeof(double) * 4u); m = 1; }
-            curves[i] = pts;
-            clens[i] = m;
-        }
-    }
-
+    double **curves = cache->points;
+    size_t *clens = cache->lengths;
     const size_t WIN = 24u, TOPK = 6u;
     for (size_t p = 0; p < nc; p++) {
         size_t i = order[p].idx;
@@ -611,12 +633,9 @@ void lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0
         }
     }
 
-    if (curves) {
-        for (size_t i = seeded_count; i < nv; i++) free(curves[i]);
-        free(curves); free(clens);
-    }
     free(radii);
     free(order);
+    return true;
 }
 
 int lp_mold_cmp_def_cand(const void *a, const void *b){
