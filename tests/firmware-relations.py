@@ -84,6 +84,10 @@ with tempfile.TemporaryDirectory(prefix="firmware-relations-", dir=env.get("LAPL
     run("firmware", "--firmware", str(fw), expected=2)
     fw.write_text("for pull\ninternal bank unknown-bank\n", encoding="utf-8")
     run("firmware", "--firmware", str(fw), expected=2)
+    for directive in ("polar_concepts i1 i1", "polar_terminals ??", "polar_evidence Degree Cmp",
+                      "kinship_gender Gender X X", "genitive Case Gen", "chess_concepts i1 i2 i3 i4 i5 i6 i6"):
+        fw.write_text(f"for pull\n{directive}\n", encoding="utf-8")
+        run("firmware", "--firmware", str(fw), expected=2)
     for invalid in ("@wn-lmf/missing", "@missing/Sense", "@wn-lmf", "@/Sense", "@wn-lmf/"):
         fw.write_text(f"for pull\nup {invalid}\n", encoding="utf-8")
         run("firmware", "--firmware", str(fw), expected=2)

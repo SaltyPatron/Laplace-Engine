@@ -228,6 +228,25 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc=firmware_name_chk(c,fw,fw->chess_kingside[i],&fw->chess_kingside_id[i],err,err_cap);
     for (int i = 0; !rc && i < fw->npolar; i++)
         rc = firmware_name_chk(c,fw,fw->polar[i],&fw->polar_id[i],err,err_cap);
+    if (!rc && fw->npolar_evidence==3){
+        lp_id feature[2]={NAMED(fw->polar_evidence[0]),NAMED(fw->polar_evidence[1])};
+        lp_id_compose(feature,2,&fw->comparative_feature_id);
+        rc=firmware_name_chk(c,fw,fw->polar_evidence[2],&fw->example_relation_id,err,err_cap);
+    }
+    for (int i=0;!rc && i<fw->npolar_terminals;i++)
+        rc=firmware_name_chk(c,fw,fw->polar_terminals[i],fw->polar_terminal_id+i,err,err_cap);
+    if (!rc && fw->nkinship_gender==3) {
+        lp_id feature[2]={NAMED(fw->kinship_gender[0]),{{0}}};
+        for (int i=0;!rc && i<2;i++) {
+            feature[1]=NAMED(fw->kinship_gender[i+1]);
+            lp_id_compose(feature,2,fw->kinship_gender_id+i);
+        }
+    }
+    if (!rc && fw->ngenitive==3) {
+        lp_id feature[2]={NAMED(fw->genitive[0]),NAMED(fw->genitive[1])};
+        lp_id_compose(feature,2,&fw->genitive_feature_id);
+        fw->genitive_relation_id=NAMED(fw->genitive[2]);
+    }
     if (!rc && fw->npossessive_feature == 2) {
         lp_id pf[2] = { NAMED(fw->possessive_feature[0]), NAMED(fw->possessive_feature[1]) };
         lp_id_compose(pf, 2, &fw->possessive_feature_id);

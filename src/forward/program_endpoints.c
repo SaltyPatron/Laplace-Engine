@@ -119,6 +119,41 @@ int lexicalize_concept(State *st,lp_id concept,AttestedReading *best){
     return found;
 }
 
+/* Both ordered language assertions occur in the substrate. Resolve them
+ * in bounded windows for terminal proposals and explanatory glosses. */
+void lp_program_language_matches(State *st,const lp_id *ids,size_t count,uint8_t *matched){
+    if (!count) return;
+    memset(matched,0,count);
+    if (!st->pg || !st->nlang || !st->fw->language[0][0]) return;
+    const lp_id relation=st->fw->id.language[0];
+    size_t per=(size_t)st->nlang*2;
+    size_t window=per*count;
+    if (window>DB_ID_WINDOW) window=DB_ID_WINDOW;
+    lp_id *claims=lp_alloc(window*sizeof *claims);
+    lp_rating *ratings=lp_alloc(window*sizeof *ratings);
+    uint8_t *present=lp_alloc(window);
+    for (size_t at=0;at<per*count && require_probes(st,1);){
+        size_t n=per*count-at;
+        if (n>window) n=window;
+        for (size_t i=0;i<n;i++){
+            size_t pos=at+i;
+            lp_id text=ids[pos/per],lang=st->lang[(pos%per)/2];
+            lp_id tuple[3]={relation,lang,text};
+            if (pos%2){ tuple[0]=text; tuple[1]=relation; tuple[2]=lang; }
+            lp_id_compose(tuple,3,claims+i);
+        }
+        standings_of_ids(st->pg,claims,(int)n,st->witness_scope,st->nwitness_scope,
+                         st->witness_scoped,ratings,NULL,present);
+        st->trips++; st->work.db_probes++;
+        for (size_t i=0;i<n;i++) if (present[i]){
+            st->work.rows_scanned++;
+            if (ratings[i].rating>LP_GLICKO_RATING) matched[(at+i)/per]=1;
+        }
+        at+=n;
+    }
+    lp_free(claims); lp_free(ratings); lp_free(present);
+}
+
 /* Let the endpoint operator qualify the claim bit and requested end(s),
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized

@@ -133,6 +133,14 @@ typedef struct {
     lp_id chess_queenside_id[FW_CHAIN], chess_kingside_id[FW_CHAIN];
     char polar[2][96]; int npolar;
     lp_id polar_id[2];
+    char polar_evidence[3][96]; int npolar_evidence;
+    lp_id comparative_feature_id, example_relation_id;
+    char polar_terminals[FW_CHAIN][96]; int npolar_terminals;
+    lp_id polar_terminal_id[FW_CHAIN];
+    char kinship_gender[3][96]; int nkinship_gender;
+    lp_id kinship_gender_id[2];
+    char genitive[3][96]; int ngenitive;
+    lp_id genitive_feature_id, genitive_relation_id;
     char possessive_feature[2][32]; int npossessive_feature;
     lp_id possessive_feature_id;
     char article_feature[2][32]; int narticle_feature;
