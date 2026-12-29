@@ -359,7 +359,7 @@ set_target_properties(laplace_engine PROPERTIES EXPORT_NAME engine)
 # LaplaceNative package the Engine was built against.
 if(PROJECT_IS_TOP_LEVEL)
   include(CMakePackageConfigHelpers)
-  add_library(laplace_engine_abi SHARED src/forward/engine_abi.c src/forward/engine_abi_reads.c
+  add_library(laplace_engine_abi SHARED src/forward/engine_abi.c src/forward/engine_abi_reads.c src/forward/engine_abi_field.c
     src/forward/engine_abi_name_keys.c $<TARGET_OBJECTS:laplace_engine_core>)
   set_target_properties(laplace_engine_abi PROPERTIES EXPORT_NAME engine_abi POSITION_INDEPENDENT_CODE ON)
   target_compile_definitions(laplace_engine_abi PRIVATE LP_ENGINE_ABI_EXPORTS)

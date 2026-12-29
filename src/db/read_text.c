@@ -280,6 +280,42 @@ void reader_file_meta_free(ReaderFileMeta *m){
     memset(m,0,sizeof *m);
 }
 
+/* Filename agreement distinguishes a sequence of path components from
+ * an ordinary text path. Cache the component IDs before expanding any of
+ * them, since expansion can relocate the reader's child arena. */
+static char *file_path_text(Reader *r,const lp_id *path,const lp_id *filename){
+    if(!filename || lp_id_eq(path,filename)) return reader_text(r,path,0);
+    size_t count=0;
+    const lp_realize_child *v=reader_children(r,path,&count,NULL);
+    size_t last=0,segments=0;
+    for(size_t i=0;i<count;i++) if(reader_part_visible(v+i)){last=i;segments++;}
+    if(segments<2 || !lp_id_eq(&v[last].id,filename)) return reader_text(r,path,0);
+    lp_realize_child *parts=xrealloc(NULL,segments*sizeof *parts);
+    for(size_t i=0,k=0;i<count;i++) if(reader_part_visible(v+i))parts[k++]=v[i];
+    size_t length=0;
+    char *joined=NULL;
+    for(size_t i=0;i<segments;i++){
+        size_t bytes=0;
+        char *text=reader_full_text(r,&parts[i].id,&bytes);
+        if(!text){free(joined);free(parts);return NULL;}
+        uint32_t runs=parts[i].run?parts[i].run:1;
+        if(bytes>=SIZE_MAX-1 || runs>(SIZE_MAX-length-1)/(bytes+1)){
+            free(joined); free(text); free(parts);
+            if(r->error)snprintf(r->error,r->error_cap,"File path length overflow");
+            r->blocked=1;return NULL;
+        }
+        joined=xrealloc(joined,length+(bytes+1)*runs+1);
+        while(runs--){
+            if(i || length) joined[length++]='/';
+            memcpy(joined+length,text,bytes); length+=bytes;
+        }
+        free(text);
+    }
+    joined[length]=0;
+    free(parts);
+    return joined;
+}
+
 /* The PG reader follows the metadata role and actual packaging records.
  * Batch by distinct file, then replay occurrences in request order. Avoid
  * reading source bodies to find names. DB_ID_WINDOW only sizes transport. */
@@ -295,7 +331,7 @@ int reader_file_meta_many(Reader *r, const lp_id *ids, size_t n, ReaderFileMeta 
         if (fresh) memset(m, 0, sizeof *m);
     }
     size_t count = lp_idmap_count(distinct);
-    for (size_t start = 0; start < count;) {
+    for (size_t start = 0; start < count && !r->blocked;) {
         if (r->allow && !r->allow(r->guard_context)) { r->blocked = 1; break; }
         size_t amount = count - start;
         if (amount > DB_ID_WINDOW) amount = DB_ID_WINDOW;
@@ -304,13 +340,27 @@ int reader_file_meta_many(Reader *r, const lp_id *ids, size_t n, ReaderFileMeta 
         PGresult *rows = reader_query(r, LP_SQL_FILE_METADATA, &args);
         r->trips++;
         if (!rows) { args_free(&args); break; }
-        for (int row = 0; row < PQntuples(rows); row++) {
-            ReaderFileMeta *m = lp_idmap_lookup(distinct, col_id(rows, row, 0));
-            if (!m) continue;
-            if (!PQgetisnull(rows, row, 1)) m->pathname = strdup(col_str(rows, row, 1));
-            if (!PQgetisnull(rows, row, 2)) m->filename = strdup(col_str(rows, row, 2));
-            if (!PQgetisnull(rows, row, 3)) m->syntax = strdup(col_str(rows, row, 3));
-            m->is_file = col_bool(rows, row, 4);
+        lp_idmap *display=lp_idmap_new();
+        if(PQnfields(rows)!=5 || (size_t)PQntuples(rows)!=amount)r->blocked=1;
+        for(int row=0;row<PQntuples(rows) && !r->blocked;row++){
+            for(int c=0;c<4;c++){
+                if(c && PQgetisnull(rows,row,c))continue;
+                if(PQgetlength(rows,row,c)!=sizeof(lp_id)){r->blocked=1;break;}
+                if(c)lp_idmap_put(display,col_id(rows,row,c),NULL);
+            }
+            if(PQgetlength(rows,row,4)!=1 || (!r->blocked &&
+               !lp_id_eq(col_id(rows,row,0),lp_idmap_key(distinct,start+(size_t)row))))r->blocked=1;
+        }
+        if(r->blocked && r->error)snprintf(r->error,r->error_cap,"Invalid file metadata result");
+        if(!r->blocked)reader_prefetch(r,lp_idmap_keys(display),lp_idmap_count(display),0);
+        lp_idmap_free(display);
+        for(int row=0;row<PQntuples(rows) && !r->blocked;row++){
+            ReaderFileMeta *m=lp_idmap_at(distinct,start+(size_t)row);
+            const lp_id *filename=PQgetisnull(rows,row,2)?NULL:col_id(rows,row,2);
+            if(!PQgetisnull(rows,row,1)) m->pathname=file_path_text(r,col_id(rows,row,1),filename);
+            if(filename) m->filename=reader_text(r,filename,0);
+            if(!PQgetisnull(rows,row,3)) m->syntax=reader_text(r,col_id(rows,row,3),0);
+            m->is_file=col_bool(rows,row,4);
         }
         PQclear(rows);
         args_free(&args);

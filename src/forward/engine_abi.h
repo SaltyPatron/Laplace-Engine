@@ -1,6 +1,24 @@
 #ifndef LAPLACE_ENGINE_ABI_H
 #define LAPLACE_ENGINE_ABI_H
 
+typedef struct {
+    lp_id source, target, claim, relation;
+    char *source_label, *target_label, *relation_label;
+    size_t source_bytes, target_bytes, relation_bytes;
+    double rating, deviation, volatility, distance;
+    int64_t matches, witnesses;
+    int32_t *origins, *targets;
+    lp_id *bindings;
+    int32_t round, occurrence, norigins, ntargets, nbindings;
+    int16_t route, tier;
+    uint8_t has_source, has_claim, has_relation, rated, has_distance, has_direction, outbound;
+} LpEngineField;
+LP_ENGINE_API int32_t lp_engine_response_field(LpEngineHandle *, const lp_id *seeds,
+    int32_t count, int32_t keep, int32_t rounds, int32_t nearest, const char *language,
+    const LpEngineAuthorityScope *, LpEngineCancelled, void *, LpEngineField **, int32_t *,
+    char *error, size_t capacity);
+LP_ENGINE_API void lp_engine_response_field_free(LpEngineField *, int32_t);
+
 #include "laplace/laplace.h"
 #include "laplace/consensus.h"
 #include "laplace/envelope.h"

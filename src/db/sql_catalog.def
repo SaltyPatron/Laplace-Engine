@@ -785,7 +785,17 @@ LP_SQL(FACT_TESTIMONY, 2,
     "SELECT games, score, trust FROM @extschema@.laplace_attested($1::@extschema@.blake3[])"
     " WHERE witness AND ($2::@extschema@.blake3[] IS NULL OR trunk=ANY($2::@extschema@.blake3[]))")
 LP_SQL(FILE_METADATA, 1,
-    "SELECT entity, pathname, filename, syntax, is_file FROM @extschema@.laplace_file_metadata($1::@extschema@.blake3[])")
+    "SELECT entity, pathname, filename, syntax, is_file FROM @extschema@.laplace_file_handles($1::@extschema@.blake3[])")
+LP_SQL(RESPONSE_HANDLES, 5,
+    "SELECT round, occ, source, target, route, claim, relation, rating, deviation, volatility,"
+    " matches, witnesses, tier, distance, outbound, origins, targets, binding_claims"
+    " FROM @extschema@.laplace_response_field($1::@extschema@.blake3[], $2::int, $3::int, $4::int, $5::text)")
+LP_SQL(CODE_SPANS, 3,
+    "SELECT file_ord, file, decl_ord, kind_id, name_id, source_id, part_ord, part_id, runs"
+    " FROM @extschema@.laplace_code_symbols($1::@extschema@.blake3[], $2::boolean, $3::@extschema@.blake3)")
+LP_SQL(CODE_HANDLES, 3,
+    "SELECT file, unit, unit_tier, matched_keys, total_hits, excerpt"
+    " FROM @extschema@.laplace_search_code($1::@extschema@.blake3[], $2::int, $3::int)")
 /* Keep each language ordinal. The client derives the other two standing
  * keys only after checking the logical positions in the packed path.
  * With a scope, authorization precedes returning even a structural path. */
