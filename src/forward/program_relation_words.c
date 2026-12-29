@@ -55,7 +55,7 @@ static void qualify_roles(State *st,const lp_highway *hw,int occ,lp_idmap *words
             for (size_t j=ends[i];j<ends[i+1];j++) if (has[j]) {
                 st->work.rows_scanned++;
                 lp_program_role_vote(fw,roles.v[j],claims.v[j],ratings+j,
-                                     &winner,&proof,&best,&lower,NULL);
+                                     &winner,&proof,&best,&lower,NULL,NULL);
             }
             if (!lp_id_eq(&winner,tag)) *(double *)lp_idmap_at(words,i)=0.0;
         }

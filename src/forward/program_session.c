@@ -340,7 +340,8 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
                 if (st->role_arc && !lp_id_eq(st->role_arc+i,&(lp_id){{0}}))
                     receipt_id(R, "role_arc", st->role_arc+i);
                 fprintf(R, ",\"role_confidence\":%.17g", st->role_confidence[i]);
-            } else if (st->role_confidence[i] > 0.0) fputs(",\"role_tied\":true", R);
+            } else if (st->role_confidence[i] > 0.0)
+                fprintf(R,",\"role_tied\":true,\"possible_weight\":%.17g",st->possible_weight[i]);
             fprintf(R, ",\"weight\":%.17g}", st->role[i]);
         }
         fputs("],\"parents\":[",R);

@@ -580,6 +580,7 @@ static double role_salience(const State *st, int i){
 }
 
 static void apply_salience_roles(State *st, const double *best_upos_score){
+    memset(st->possible_weight,0,(size_t)st->nocc*sizeof *st->possible_weight);
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return;
     double max_w = 0.0;
     for (int i = 0; i < st->nocc; i++) {
@@ -602,6 +603,15 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
         }
         int has_upos = best_upos_score && best_upos_score[i] > 0.0;
         double sn = role_salience_scored(st, i, st->role[i], max_w);
+        /* Equally supported readings can have different firmware weights.
+         * Keep the upper bound for nomination so the lighter reading cannot
+         * hide a possible operand. Neither reading supplies proof, and the
+         * weight used for scoring remains their common lower bound. */
+        if (has_upos && st->role_upper[i]>st->role_tied[i] &&
+            lp_id_eq(st->role_read+i,&(lp_id){{0}})) {
+            double prior=st->role_upper[i];
+            st->possible_weight[i]=lp_cond_series(prior,role_salience_scored(st,i,prior,max_w));
+        }
         /* The server already combines posting frequency, neighbouring
          * spans and loss contrast in salience. Its information bits come
          * from the same postings, not an independent vote. Preserve the
@@ -682,7 +692,7 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
  * COUPLE. A firmware weight applies after selection. It is not evidence.
  * Equal support for different tags leaves the occurrence unresolved. */
 void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_rating *rating,
-                          lp_id *winner, lp_id *proof, double *best, double *lower, double *tied_role){
+                          lp_id *winner, lp_id *proof, double *best, double *lower, double *tied_role, double *upper){
     /* Even a refuted role has a nonzero logistic probability. */
     if (!(rating->rating > LP_GLICKO_RATING)) return;
     double confidence = lp_confidence(rating, fw->k);
@@ -691,6 +701,7 @@ void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_ra
     double support=lp_cond_series(confidence,fw->role[role]);
     if ((*best)==0.0 || support<(*lower)) (*lower)=support;
     if (confidence < (*best)) return;
+    if (upper && (confidence>(*best) || fw->role[role]>*upper)) *upper=fw->role[role];
     if (confidence == (*best)) {
         if (!lp_id_eq(&tag, &(*winner))) {
             (*winner) = (lp_id){{0}};
@@ -707,7 +718,7 @@ void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_ra
 }
 static void consider_role(State *st, int i, int role, lp_id claim, const lp_rating *rating){
     lp_program_role_vote(st->fw,role,claim,rating,&st->role_read[i],&st->role_claim[i],
-                         &st->role_confidence[i],&st->role_lower[i],&st->role_tied[i]);
+                         &st->role_confidence[i],&st->role_lower[i],&st->role_tied[i],&st->role_upper[i]);
 }
 
 static void weight_roles(State *st, double *resolved){
@@ -962,6 +973,7 @@ void resolve_roles(State *st){
         st->role_confidence[i] = 0.0;
         st->role_lower[i] = 0.0;
         st->role_tied[i] = 0.0;
+        st->role_upper[i] = 0.0;
         if (!st->composed[i]) continue;
         for (int j=0;j<neligible;j++) {
             int z=eligible[j];
