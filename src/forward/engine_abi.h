@@ -228,6 +228,16 @@ LP_ENGINE_API int32_t lp_engine_claim_subjects(LpEngineHandle *h,
     const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
     LpEngineSubject **page, int32_t *count, char *error, size_t capacity);
 LP_ENGINE_API void lp_engine_claim_subjects_free(LpEngineSubject *page, int32_t count);
+typedef struct {
+    lp_id root;
+    lp_id *variants, *members;
+    int32_t nvariants, nmembers;
+} LpEngineNameKeys;
+/* Use on an initialized Engine. No database access. */
+LP_ENGINE_API int32_t lp_engine_name_keys(const uint8_t *text,size_t bytes,int32_t discover,
+    LpEngineNameKeys *keys,char *error,size_t capacity);
+LP_ENGINE_API void lp_engine_name_keys_free(LpEngineNameKeys *keys);
+
 /* The byte length is authoritative, including embedded NULs. Label storage
  * and all rows belong to the returned page until lp_engine_names_free. */
 typedef struct {
