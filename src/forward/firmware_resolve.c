@@ -184,6 +184,10 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->copula_arc[i], &fw->copula_arc_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ncatalog_type; i++)
         rc = firmware_name_chk(c, fw, fw->catalog_type[i], &fw->catalog_type_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->ncatalog_start; i++)
+        rc = firmware_name_chk(c, fw, fw->catalog_start[i], &fw->catalog_start_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nobservation_witness; i++)
+        rc = firmware_name_chk(c, fw, fw->observation_witness[i], &fw->observation_witness_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ncatalog_end; i++)
         rc = firmware_name_chk(c, fw, fw->catalog_end[i], &fw->catalog_end_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nsubclass_link; i++)
@@ -386,6 +390,8 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("subclass_link", fw.subclass_link, fw.nsubclass_link);
     json_str_list("copula_arc", fw.copula_arc, fw.ncopula_arc);
     json_str_list("catalog_type", fw.catalog_type, fw.ncatalog_type);
+    json_str_list("catalog_start", fw.catalog_start, fw.ncatalog_start);
+    json_str_list("observation_witness", fw.observation_witness, fw.nobservation_witness);
     json_str_list("catalog_end", fw.catalog_end, fw.ncatalog_end);
     printf(",\"loss_claim_endpoints\":%s",fw.loss_claim_endpoints?"true":"false");
     json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);

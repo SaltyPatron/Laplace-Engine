@@ -8,33 +8,6 @@ size_t catalog_append(State *st, size_t previous, lp_id claim){
     return st->catalog.n;
 }
 
-static int statement(const Hold *row, lp_claim_parts *p){
-    return row->claim && row->stood && row->r.rating>LP_GLICKO_RATING &&
-           lp_claim_decode(endpoint_path(row),p) && p->arity==3;
-}
-
-/* The firmware can require an open statement. Qualifiers are testimony
- * about the exact claim. Never classify the subject or object as closed. */
-void catalog_qualifiers(State *st, const EndpointRows *rows){
-    const Firmware *fw=st->fw;
-    if (!fw->ncatalog_end || !rows->n) return;
-    lp_idmap *claims=lp_idmap_new();
-    for (int i=0;i<rows->n;i++) {
-        lp_claim_parts p;
-        if (statement(rows->rows+i,&p)) lp_idmap_put(claims,&rows->rows[i].entity,NULL);
-    }
-    EndpointRows q=read_subject_predicates(st,lp_idmap_keys(claims),(int)lp_idmap_count(claims),
-                                             fw->catalog_end_id,fw->ncatalog_end);
-    for (int i=0;i<q.n;i++) {
-        lp_claim_parts p;
-        if (!statement(q.rows+i,&p) || lp_idmap_find(claims,&p.subj)<0) continue;
-        if (!st->end_qualified) st->end_qualified=lp_idmap_new();
-        lp_idmap_put(st->end_qualified,&p.subj,NULL);
-    }
-    release_endpoint_rows(&q);
-    lp_idmap_free(claims);
-}
-
 typedef struct {
     int root;
     size_t previous, proof;
@@ -111,18 +84,19 @@ void catalog_types(State *st, Field *fd, const Bits *anchors){
         for (int j=0;j<rows.n;j++) {
             const Hold *h=rows.rows+j;
             lp_claim_parts p;
-            if (!statement(h,&p) || !lp_id_eq(&p.rel,fw->catalog_type_id+depth)) continue;
-            if (st->end_qualified && lp_idmap_find(st->end_qualified,&h->entity)>=0) continue;
+            if (!catalog_statement(h,&p) || !lp_id_eq(&p.rel,fw->catalog_type_id+depth)) continue;
             const size_t *head=lp_idmap_lookup(keys,&p.subj);
             const Cell *goal=cell_find(fd,&p.obj);
             double edge=lp_confidence(&h->r,fw->k);
             for (size_t k=head?*head:0;k;k=links.v[k-1].previous) {
                 Reach r=links.v[k-1];
                 Cell *x=fd->c+r.root;
+                if (!catalog_time(st,&h->entity,&x->evidence_support,NULL)) continue;
                 if (bit_count_and(&x->evidence_support,anchors)>=need) continue;
                 double conf=lp_cond_series(r.strength,edge);
                 if (!(conf>0.0)) continue;
                 size_t proof=catalog_append(st,r.proof,h->entity);
+                proof=catalog_dates_proof(st,proof,&h->entity);
                 if (goal && goal->label_origin==1 && !goal->label_indirect && goal->label_conf>0 &&
                     bit_count_and(&goal->label_support,anchors) &&
                     !bit_count_and(&goal->label_support,&x->evidence_support)) {

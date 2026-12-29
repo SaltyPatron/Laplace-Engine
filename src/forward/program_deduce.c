@@ -67,7 +67,7 @@ static int cmp_derived_cand(const void *a, const void *b){
 typedef struct { int begin, end; } WitRange;
 
 /* Mark candidates whose premise1 and premise2 have at least one distinct positive witness. */
-static void score_cross_source(PGconn *pg, DerivedCandidate *cands, size_t n){
+static void score_cross_source(PGconn *pg, const Firmware *fw, DerivedCandidate *cands, size_t n){
     if (!pg || !n) return;
     lp_idmap *claims = lp_idmap_sized(sizeof(WitRange));
     for (size_t i = 0; i < n; i++) {
@@ -86,6 +86,7 @@ static void score_cross_source(PGconn *pg, DerivedCandidate *cands, size_t n){
     lp_id *wits = lp_alloc((size_t)(rows ? rows : 1) * sizeof *wits);
     int nw = 0;
     for (int r = 0; r < rows; r++) {
+        if (lp_observation_source(fw,col_id(q,r,1))) continue;
         double games = col_f64(q, r, 2);
         if (!(games > 0.0 && col_f64(q, r, 4) * 2.0 > games && col_f64(q, r, 6) > 0.0)) continue;
         WitRange *rg = lp_idmap_lookup(claims, col_id(q, r, 0));
@@ -556,7 +557,7 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
 
     /* 6. Score cross-source witness independence, sort deterministically, enforce per-anchor & total budgets. */
     if (cands.n > 0) {
-        score_cross_source(pg, cands.v, cands.n);
+        score_cross_source(pg, &fw, cands.v, cands.n);
         if (cross_only) {
             size_t kept = 0;
             for (size_t i = 0; i < cands.n; i++)

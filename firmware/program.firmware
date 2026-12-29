@@ -157,6 +157,7 @@ for pull
   loss_claim_endpoints on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
+  observation_witness @id:d47bd28801935bc182d29b6bcd9802e3
   combine on
   # strands of a kind the pull does not navigate (Sequence: Web 15.x): a sentence's tag layers and an example's marked
   # arguments pull back their tags, not what the sentence is about. A default to be ruled on; the firmware is the inventor's.

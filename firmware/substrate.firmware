@@ -99,7 +99,8 @@ for pull
   copula_arc cop
   # Typed catalog operands consume prefixes of this ordered relation chain.
   catalog_type P31 P279
-  # Separate end-qualified statements from unqualified statements.
+  # Date bounds qualify the exact statement handle.
+  catalog_start P580
   catalog_end P582
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"
   agreement Gender Masc Gender Fem Number Sing Number Plur

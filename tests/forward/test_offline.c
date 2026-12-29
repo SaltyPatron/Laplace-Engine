@@ -560,11 +560,11 @@ void test_standardization_offline(void){
     fputs("include lp_test_inc_cycle.firmware\n", f);
     fclose(f);
 
-    Firmware fw = { 0 };
+    Firmware *fw=lp_zalloc(sizeof *fw);
     char ferr[256] = "";
-    assert(firmware_load_checked(child_f, FW_PULL, &fw, ferr, sizeof ferr) == 0);
-    assert(fabs(fw.k - 2.5) < 1e-9 && fw.rounds == 4 && fw.breadth == 32);
-    assert(firmware_load_checked(cyc_f, FW_PULL, &fw, ferr, sizeof ferr) != 0);
+    assert(firmware_load_checked(child_f, FW_PULL, fw, ferr, sizeof ferr) == 0);
+    assert(fabs(fw->k - 2.5) < 1e-9 && fw->rounds == 4 && fw->breadth == 32);
+    assert(firmware_load_checked(cyc_f, FW_PULL, fw, ferr, sizeof ferr) != 0);
     /* Include scope is stack-local. A long comment remains one record,
      * even when a valid directive starts at the old buffer boundary. */
     char name[64];
@@ -582,18 +582,18 @@ void test_standardization_offline(void){
     f=fopen(child_f,"wb"); assert(f);
     fputs("for pull\ninclude lp_test_nested_0.firmware\ninclude lp_test_nested_0.firmware\nbreadth 41\n",f);
     fclose(f);
-    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)==0);
-    assert(fw.hops==27 && fw.breadth==41);
+    assert(firmware_load_checked(child_f,FW_PULL,fw,ferr,sizeof ferr)==0);
+    assert(fw->hops==27 && fw->breadth==41);
     /* The cache and receipt must both change on an equal-length edit
      * inside a repeated transitive include, regardless of filesystem time. */
-    lp_id old_image=fw.id.image_id;
-    assert(firmware_source_image(&fw,NULL,NULL,ferr,sizeof ferr)==0);
+    lp_id old_image=fw->id.image_id;
+    assert(firmware_source_image(fw,NULL,NULL,ferr,sizeof ferr)==0);
     f=fopen("lp_test_nested_12.firmware","r+b"); assert(f);
     fputs("hops 28",f);
     fclose(f);
-    assert(firmware_source_image(&fw,NULL,NULL,ferr,sizeof ferr)!=0);
-    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)==0);
-    assert(fw.hops==28 && !lp_id_eq(&old_image,&fw.id.image_id));
+    assert(firmware_source_image(fw,NULL,NULL,ferr,sizeof ferr)!=0);
+    assert(firmware_load_checked(child_f,FW_PULL,fw,ferr,sizeof ferr)==0);
+    assert(fw->hops==28 && !lp_id_eq(&old_image,&fw->id.image_id));
     for (int i=0;i<=12;i++) {
         snprintf(name,sizeof name,"lp_test_nested_%d.firmware",i);
         remove(name);
@@ -610,18 +610,19 @@ void test_standardization_offline(void){
         f=fopen(child_f,"wb"); assert(f);
         fprintf(f,"for pull\n%s\n",invalid[i]);
         fclose(f);
-        assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+        assert(firmware_load_checked(child_f,FW_PULL,fw,ferr,sizeof ferr)!=0);
     }
     f=fopen(child_f,"wb"); assert(f);
     fputs("for pull\ntake chain 1",f);
     for (int i=0;i<=FW_CHAIN;i++) fputs(" x",f);
     fclose(f);
-    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    assert(firmware_load_checked(child_f,FW_PULL,fw,ferr,sizeof ferr)!=0);
     f=fopen(child_f,"wb"); assert(f);
     fputs("for pull\nrole by ",f);
-    for (size_t i=0;i<sizeof fw.role_by;i++) fputc('z',f);
+    for (size_t i=0;i<sizeof fw->role_by;i++) fputc('z',f);
     fclose(f);
-    assert(firmware_load_checked(child_f,FW_PULL,&fw,ferr,sizeof ferr)!=0);
+    assert(firmware_load_checked(child_f,FW_PULL,fw,ferr,sizeof ferr)!=0);
+    lp_free(fw);
     remove(base_f); remove(child_f); remove(cyc_f);
 
     /* 4. Formal proof-state search fail-closed contract & JSON serialization offline */
@@ -690,12 +691,13 @@ void test_standardization_offline(void){
         const char *shape_f = "lp_test_shape_geom.firmware";
         FILE *sf = fopen(shape_f, "wb"); assert(sf);
         fputs("for pull\nshape sub\n", sf); fclose(sf);
-        Firmware sfw = {0}; char serr[256] = "";
-        assert(firmware_load_checked(shape_f, FW_PULL, &sfw, serr, sizeof serr) == 0 && sfw.shape == FW_FRECHET_SUB);
+        Firmware *sfw=lp_zalloc(sizeof *sfw); char serr[256] = "";
+        assert(firmware_load_checked(shape_f, FW_PULL, sfw, serr, sizeof serr) == 0 && sfw->shape == FW_FRECHET_SUB);
         sf = fopen(shape_f, "wb"); assert(sf);
         fputs("for pull\nshape hausdorff\n", sf); fclose(sf);
-        memset(&sfw, 0, sizeof sfw);
-        assert(firmware_load_checked(shape_f, FW_PULL, &sfw, serr, sizeof serr) == 0 && sfw.shape == FW_HAUSDORFF);
+        memset(sfw, 0, sizeof *sfw);
+        assert(firmware_load_checked(shape_f, FW_PULL, sfw, serr, sizeof serr) == 0 && sfw->shape == FW_HAUSDORFF);
+        lp_free(sfw);
         remove(shape_f);
 
         const double pts[12] = {

@@ -514,6 +514,10 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             rc = names_chk(fw.copula_arc, &fw.ncopula_arc, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "catalog_type") && in == FW_PULL) {
             rc = names_chk(fw.catalog_type, &fw.ncatalog_type, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "catalog_start") && in == FW_PULL) {
+            rc = names_chk(fw.catalog_start, &fw.ncatalog_start, FW_CHAIN, file_path, line, err, err_cap);
+        } else if (!strcmp(tok, "observation_witness") && in == FW_PULL) {
+            rc = names_chk(fw.observation_witness, &fw.nobservation_witness, FW_NAMES, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "catalog_end") && in == FW_PULL) {
             rc = names_chk(fw.catalog_end, &fw.ncatalog_end, FW_CHAIN, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "subclass_link") && in == FW_PULL) {

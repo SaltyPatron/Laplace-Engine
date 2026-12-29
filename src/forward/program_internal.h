@@ -56,6 +56,8 @@ typedef struct {
 } TaxonProof;
 
 typedef struct { size_t previous; lp_id claim; } CatalogProof;
+typedef struct { size_t previous; lp_id claim; int year; bool end,known; } CatalogDate;
+typedef struct { int occurrence, year; } YearPosition;
 
 typedef struct {
     lp_id id;
@@ -200,7 +202,10 @@ typedef struct {
     lp_vec(ActivityProof *) activities;
     lp_vec(TaxonProof) taxon;
     lp_vec(CatalogProof) catalog;
-    lp_idmap *end_qualified;
+    lp_idmap *catalog_dates;
+    lp_vec(CatalogDate) boundaries;
+    lp_vec(YearPosition) years;
+    lp_idmap *registered_sources, *testimony_scope;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
     lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
@@ -287,6 +292,15 @@ static inline void lp_morph_scope(const State *st, const lp_id **w, int *nw, int
     }
 }
 
+/* Observation sources can supply code and case material but cannot
+ * contribute an independent vote on a factual proposition. */
+static inline bool lp_observation_source(const Firmware *fw,const lp_id *source){
+    for (int i=0;i<fw->nobservation_witness;i++)
+        if (lp_id_eq(source,fw->observation_witness_id+i)) return true;
+    return false;
+}
+bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scoped);
+const lp_idmap *lp_program_witnesses(State *st);
 void lp_program_positions(State *st, int count);
 void lp_program_positions_free(State *st);
 static inline int position_words(const State *st){

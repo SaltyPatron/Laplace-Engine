@@ -95,6 +95,10 @@ typedef struct {
     lp_id copula_arc_id[FW_CHAIN];
     char catalog_type[FW_CHAIN][96]; int ncatalog_type;
     lp_id catalog_type_id[FW_CHAIN];
+    char catalog_start[FW_CHAIN][96]; int ncatalog_start;
+    lp_id catalog_start_id[FW_CHAIN];
+    char observation_witness[FW_NAMES][96]; int nobservation_witness;
+    lp_id observation_witness_id[FW_NAMES];
     char catalog_end[FW_CHAIN][96]; int ncatalog_end;
     lp_id catalog_end_id[FW_CHAIN];
     char translate_reading[FW_CHAIN * 2][96]; int ntranslate_reading;

@@ -1,5 +1,6 @@
 #include "test_common.h"
 #include "program_evidence.h"
+#include "program_endpoints.h"
 
 void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
@@ -35,6 +36,54 @@ void test_predicate_policy(void){
     char error[512] = "";
     assert(firmware_load_checked("program", FW_PULL, fw, error, sizeof error) == 0);
     state->fw = fw;
+    {
+        State *s=calloc(1,sizeof *s);
+        lp_program_positions(s,5);
+        s->fw=fw;
+        lp_id claim={{1}},other={{2}};
+        Bits source={0},support={0};
+        bit_set(s->pool,&source,1);
+        s->catalog_dates=lp_idmap_sized(sizeof(size_t));
+        size_t *head=lp_idmap_get(s->catalog_dates,&claim,NULL);
+        lp_push(&s->boundaries,((CatalogDate){.year=1940,.known=true}));
+        lp_push(&s->boundaries,((CatalogDate){.year=1942,.known=true,.end=true,.previous=1}));
+        *head=2;
+        assert(!catalog_time(s,&claim,&source,NULL) && catalog_time(s,&other,&source,NULL));
+        assert(!lp_terminal_admitted(s,NULL,claim));
+        lp_push(&s->years,((YearPosition){3,1941}));
+        s->sentence[3]=1;
+        assert(!catalog_time(s,&claim,&source,&support) && !bit_any(&support));
+        s->sentence[3]=s->sentence[1];
+        for (int y=1939;y<=1943;y++) {
+            s->years.v[0].year=y;
+            support=(Bits){0};
+            int ok=(y>=1940 && y<=1942);
+            assert(catalog_time(s,&claim,&source,&support)==ok);
+            assert(!!bit_test(&support,3)==ok);
+        }
+        lp_push(&s->boundaries,((CatalogDate){.year=1945,.known=true,.previous=2}));
+        *head=3;
+        assert(!catalog_time(s,&claim,&source,NULL));
+        s->years.v[0].year=1946;
+        assert(catalog_time(s,&claim,&source,NULL));
+        s->boundaries.v[2].known=false;
+        assert(!catalog_time(s,&claim,&source,NULL));
+        assert(fw->nobservation_witness>0);
+        lp_id sources[]={fw->observation_witness_id[0],other};
+        s->witness_scoped=1;
+        s->witness_scope=sources;
+        s->nwitness_scope=2;
+        const lp_id *allowed=NULL;
+        int count=0,scoped=0;
+        assert(lp_program_testimony_scope(s,&allowed,&count,&scoped));
+        assert(scoped && count==1 && eq(allowed[0],other));
+        assert(s->nwitness_scope==2 && s->witness_scope==sources);
+        lp_idmap_free(s->testimony_scope);
+        s->testimony_scope=NULL;
+        s->nwitness_scope=1;
+        assert(!lp_program_testimony_scope(s,&allowed,&count,&scoped) && scoped && !count);
+        state_free(s);
+    }
     test_spectral_field(fw);
     test_property_policy(fw,hw,text);
     /* Native sentence and paragraph operands, including punctuation and

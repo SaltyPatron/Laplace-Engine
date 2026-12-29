@@ -15,19 +15,33 @@ static struct {
     size_t n;
 } lp_wit_lang_cache;
 
+/* One ordered registry read per turn serves both language and testimony.
+ * Reuse across turns would require a matching registry generation. */
+const lp_idmap *lp_program_witnesses(State *st){
+    if (st->registered_sources) return st->registered_sources;
+    if (!require_probes(st,1)) return NULL;
+    Args args={0};
+    PGresult *q=call_st(st,LP_SQL_WITNESS_TRUST_ID_ORDERED,&args);
+    args_free(&args);
+    if (!q) { st->path_error=1; return NULL; }
+    st->registered_sources=lp_idmap_new();
+    int n=PQntuples(q);
+    for (int i=0;i<n;i++) lp_idmap_put(st->registered_sources,col_id(q,i,0),NULL);
+    PQclear(q);
+    return st->registered_sources;
+}
+
 static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
     if (!st || !st->pg) return;
-    PGresult *wr = db_call(st->pg, LP_SQL_WITNESS_TRUST_ID_ORDERED, NULL);
+    const lp_idmap *wr=lp_program_witnesses(st);
     if (!wr) return;
-    int nw = PQntuples(wr);
-    lp_id *wids = nw > 0 ? lp_alloc((size_t)nw * sizeof *wids) : NULL;
+    int nw=(int)lp_idmap_count(wr);
+    const lp_id *wids=lp_idmap_keys(wr);
     blake3_hasher bh; blake3_hasher_init(&bh);
     int64_t nw64 = nw; blake3_hasher_update(&bh, &nw64, sizeof nw64);
     for (int i = 0; i < nw; i++) {
-        wids[i] = *col_id(wr, i, 0);
         blake3_hasher_update(&bh, wids[i].b, sizeof(lp_id));
     }
-    PQclear(wr);
     lp_id digest = {{0}};
     blake3_hasher_finalize(&bh, digest.b, sizeof digest.b);
 
@@ -35,7 +49,6 @@ static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
     if (lp_wit_lang_cache.ready && lp_id_eq(&lp_wit_lang_cache.digest, &digest)) {
         for (size_t i = 0; i < lp_wit_lang_cache.n; i++) lp_push(out, lp_wit_lang_cache.pairs[i]);
         pthread_mutex_unlock(&lp_wit_lang_mu);
-        lp_free(wids);
         return;
     }
     pthread_mutex_unlock(&lp_wit_lang_mu);
@@ -69,7 +82,6 @@ static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
             PQclear(lr);
         }
     }
-    lp_free(wids);
 
     pthread_mutex_lock(&lp_wit_lang_mu);
     free(lp_wit_lang_cache.pairs);
@@ -1521,6 +1533,11 @@ void state_free(State *st){
     lp_idmap_free(st->forms);
     lp_idmap_free(st->internal_heads);
     lp_idmap_free(st->terminal_confidence);
+    lp_idmap_free(st->catalog_dates);
+    lp_vec_free(&st->boundaries);
+    lp_vec_free(&st->years);
+    lp_idmap_free(st->registered_sources);
+    lp_idmap_free(st->testimony_scope);
     lp_idmap_free(st->pred_bridge);
     lp_vec_free(&st->ooda_rejected);
     for (size_t i = 0; i < st->ooda_rejected_text_n; i++) free(st->ooda_rejected_text[i]);
