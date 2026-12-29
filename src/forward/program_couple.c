@@ -733,18 +733,8 @@ void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub
  * paths, scope, form and standing. The source remains saturated for any
  * later obligation that names another predicate. */
 static void standalone_strands(State *st,ForwardHolders *out,const lp_id *key,int origin){
-    const Firmware *fw=st->fw;
     lp_idmap *middle=lp_idmap_new();
-    if (fw->nonly_predicate) {
-        for (int i=0;i<fw->nonly_predicate;i++) lp_idmap_put(middle,fw->id.only+i,NULL);
-    } else {
-        for (int i=0;i<fw->nsense_predicate;i++) lp_idmap_put(middle,fw->id.sense_rel+i,NULL);
-        for (int i=0;i<fw->ngloss_predicate;i++) lp_idmap_put(middle,fw->id.gloss_rel+i,NULL);
-        for (int i=0;i<fw->nlabel_predicate;i++) lp_idmap_put(middle,fw->id.label_rel+i,NULL);
-        for (int i=0;i<fw->nresponse_predicate;i++) lp_idmap_put(middle,fw->id.response_rel+i,NULL);
-        for (int i=0;i<fw->nup;i++) lp_idmap_put(middle,fw->id.up+i,NULL);
-        for (int i=0;i<fw->nalt;i++) if (fw->nchain[i]) lp_idmap_put(middle,fw->id.chain[i],NULL);
-    }
+    firmware_standalone_predicates(st->fw,middle);
     EndpointRows rows=read_filtered_endpoints(st,key,1,lp_idmap_keys(middle),(int)lp_idmap_count(middle));
     lp_idmap_free(middle);
     if (rows.n>INT_MAX-out->n) st->path_error=1;

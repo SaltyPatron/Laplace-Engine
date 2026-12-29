@@ -67,6 +67,26 @@ int firmware_collect_internal(const Firmware *fw,const lp_highway *hw,lp_idmap *
     return 1;
 }
 
+int firmware_loss_exclusions(const Firmware *fw,lp_idmap *ids){
+    if (fw->loss_exclude_refused)
+        for (int i=0;i<fw->nrefuse_predicate;i++) lp_idmap_put(ids,fw->id.refuse+i,NULL);
+    return !fw->loss_exclude_internal || !fw->ninternal_bank ||
+           firmware_collect_internal(fw,lp_highway_map(NULL),ids);
+}
+
+void firmware_standalone_predicates(const Firmware *fw,lp_idmap *middle){
+    if (fw->nonly_predicate) {
+        for (int i=0;i<fw->nonly_predicate;i++) lp_idmap_put(middle,fw->id.only+i,NULL);
+    } else {
+        for (int i=0;i<fw->nsense_predicate;i++) lp_idmap_put(middle,fw->id.sense_rel+i,NULL);
+        for (int i=0;i<fw->ngloss_predicate;i++) lp_idmap_put(middle,fw->id.gloss_rel+i,NULL);
+        for (int i=0;i<fw->nlabel_predicate;i++) lp_idmap_put(middle,fw->id.label_rel+i,NULL);
+        for (int i=0;i<fw->nresponse_predicate;i++) lp_idmap_put(middle,fw->id.response_rel+i,NULL);
+        for (int i=0;i<fw->nup;i++) lp_idmap_put(middle,fw->id.up+i,NULL);
+        for (int i=0;i<fw->nalt;i++) if (fw->nchain[i]) lp_idmap_put(middle,fw->id.chain[i],NULL);
+    }
+}
+
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     if (fw->id.ready) return 0;
     lp_text *c = lp_text_new(lp_tier0_map(NULL));
@@ -339,6 +359,16 @@ static void json_str_list(const char *key, char (*items)[96], int n){
     putchar(']');
 }
 
+static void json_handles(const char *name,const lp_idmap *ids){
+    printf(",\"%s\":[",name);
+    for (size_t i=0;i<lp_idmap_count(ids);i++) {
+        char hex[33];
+        lp_id_hex(lp_idmap_key(ids,i),hex);
+        printf("%s\"%s\"",i?",":"",hex);
+    }
+    putchar(']');
+}
+
 int cmd_firmware(int argc, char **argv){
     const char *path = NULL, *operation = "pull";
     const char *routes = NULL;
@@ -347,7 +377,6 @@ int cmd_firmware(int argc, char **argv){
         { .flag="--operation", .kind='s', .at=&operation },
         { .flag="--routes", .kind='s', .at=&routes },
         { .flag="--json", .kind='b', .at=&want_json }, { 0 } });
-    (void)want_json;
     int op = 0; while (op < FW_OPS && strcmp(OPS[op], operation)) op++;
     if (a != argc || op == FW_OPS || (routes && op != FW_PULL)) { fprintf(stderr, "usage: laplace firmware [--firmware FILE] [--operation hop|search|translate|follows|pull] [--routes FILE (pull only)] [--json]\n"); return 2; }
     Firmware fw = firmware_for(path, op); tier0_open(NULL); firmware_ids(&fw);
@@ -356,6 +385,19 @@ int cmd_firmware(int argc, char **argv){
     static const char *const TIES[] = { "first", "draw", "ask" };
     char fid[33]; lp_id_hex(&fw.id.image_id, fid);
     printf("{\"firmware_id\":\"%s\"", fid);
+    if (want_json && op==FW_PULL) {
+        lp_idmap *selectors=lp_idmap_new();
+        if (!firmware_loss_exclusions(&fw,selectors)) {
+            lp_idmap_free(selectors);
+            fputs("Cannot resolve salience predicate exclusions\n",stderr);
+            return 1;
+        }
+        json_handles("loss_excluded_ids",selectors);
+        lp_idmap_clear(selectors);
+        firmware_standalone_predicates(&fw,selectors);
+        json_handles("standalone_predicate_ids",selectors);
+        lp_idmap_free(selectors);
+    }
     if(fw.discovery_rounds) printf(",\"discovery_rounds\":%d",fw.discovery_rounds);
     if(fw.discover) printf(",\"discover\":\"%s\"",fw.discover_paths?"children":"text");
     if(fw.contrast_relation[0]){
