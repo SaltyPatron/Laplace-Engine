@@ -2,11 +2,12 @@
 
 Usage: python tests/live-forward-evidence.py ENGINE CONNINFO OUTPUT_DIR PROMPT ...
        python tests/live-forward-evidence.py --salience ENGINE CONNINFO PROMPT ...
+       python tests/live-forward-evidence.py --ordered-receipt RECEIPT.jsonl -d CONNINFO
        python tests/live-forward-evidence.py --gloss --engine ENGINE -d CONNINFO
        python tests/live-forward-evidence.py --geonames WITNESS --engine ENGINE -d CONNINFO
        python tests/live-forward-evidence.py --subtags WITNESS --engine ENGINE -d CONNINFO
 Use libpq authentication outside CONNINFO. Requires auto_explain preloaded and
-permission to set its session parameters except in --salience mode.
+permission to set its session parameters except in --salience and --ordered-receipt modes.
 Traces contain the supplied prompts.
 """
 import json
@@ -189,6 +190,56 @@ def inspect(conn, entity):
     """
     result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
     return [json.loads(line) for line in result.stdout.splitlines()]
+
+
+def check_ordered_receipt(conn, receipt):
+    """Replay a continuous read-only sequence against its stored source paths.
+
+    Each step may have a different supplier. Every supplier must contain the
+    entire credited prompt suffix followed by the actual successive outputs.
+    This checks the trajectory, not a source's authority to make a claim.
+    """
+    events = list(map(json.loads, receipt.read_text(encoding="utf-8-sig").splitlines()))
+    resolution, = (e for e in events if e["event"] == "resolve")
+    work, = (e for e in events if e["event"] == "work")
+    witness, = (e for e in events if e["event"] == "witness")
+    steps = [e for e in events if e["event"] == "step"]
+    if not steps or len(steps) != work["tokens_out"] or work["truncated"] or witness["witnessed"]:
+        raise ValueError("Expected a complete, read-only ordered continuation")
+    trajectory = [r["id"] for r in resolution["roles"]]
+    sources = set()
+    for i, step in enumerate(steps, 1):
+        source = step.get("ordered_path", "")
+        if (step["step"] != i or step["kind"] != "follows" or step.get("ordered_matches", 0) < 1
+                or step["claim_id"] is not None or not re.fullmatch("[0-9a-f]{32}", source)):
+            raise ValueError(f"Missing ordered supplier on step {i}")
+        sources.add(source)
+    ids = ",".join(f"'{v}'" for v in sorted(sources))
+    sql = f"""
+    SELECT json_build_object('id',entity::text,'parts',laplace_parts(path)::text[],
+                             'exact',laplace_compose(laplace_parts(path))=entity)
+    FROM laplace_paths(ARRAY[{ids}]::blake3[]);
+    """
+    result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn],
+                 "-c statement_timeout=20000 -c lock_timeout=3000", sql)
+    paths = {p["id"]: p["parts"] for p in map(json.loads, result.stdout.splitlines()) if p["exact"]}
+    if sources != paths.keys():
+        raise ValueError("An ordered supplier was absent or failed recomposition")
+    matched = 0
+    for step in steps:
+        length = step["continuity"]
+        if not matched < length <= len(trajectory):
+            raise ValueError(f"Lost ordered context on step {step['step']}")
+        expected = trajectory[-length:] + [step["id"]]
+        parts = paths[step["ordered_path"]]
+        starts = [i for i in range(len(parts) - length) if parts[i:i + length + 1] == expected]
+        if not starts:
+            raise ValueError(f"Step {step['step']} does not follow its credited sequence")
+        print(json.dumps(dict(step=step["step"], source=step["ordered_path"],
+                              starts=starts, continuity=length)), flush=True)
+        trajectory.append(step["id"])
+        matched = length
+    return 0
 
 
 def check_ordered(engine, conn):
@@ -577,6 +628,7 @@ if __name__ == "__main__":
     parser.add_argument("--salience", action="store_true", help="Run salience-only verification")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--gloss", action="store_true", help="Check glossary readings and unsupported prompts")
+    modes.add_argument("--ordered-receipt", type=Path, help="Replay a saved continuous ordered receipt")
     modes.add_argument("--ordered", action="store_true", help="Check ordered continuations and a reversed control")
     modes.add_argument("--geonames", metavar="WITNESS", help="Check country properties and unsupported combinations")
     modes.add_argument("--subtags", metavar="WITNESS", help="Check language subtag properties and scope isolation")
@@ -587,9 +639,9 @@ if __name__ == "__main__":
         parser.error("Select a live witness for the dialogue test")
     if selected and (args.salience or args.prompts):
         parser.error("Witness checks supply their own prompts")
-    if (args.gloss or args.ordered) and (args.salience or args.prompts):
+    if (args.gloss or args.ordered or args.ordered_receipt) and (args.salience or args.prompts):
         parser.error("Gloss and ordered checks supply their own prompts")
-    if not selected and not args.gloss and not args.ordered and not args.prompts:
+    if not selected and not args.gloss and not args.ordered and not args.ordered_receipt and not args.prompts:
         parser.error("Supply prompts, --geonames WITNESS or --subtags WITNESS")
 
     executable = args.engine or discover_engine()
@@ -601,6 +653,8 @@ if __name__ == "__main__":
         sys.exit(bool(check_bindings(executable, database, selected, bool(args.subtags), args.dialogue)))
     if args.gloss:
         sys.exit(check_gloss(executable, database))
+    if args.ordered_receipt:
+        sys.exit(check_ordered_receipt(database, args.ordered_receipt))
     if args.ordered:
         sys.exit(check_ordered(executable, database))
     if args.salience:
