@@ -37,12 +37,21 @@ void lp_index_internal_heads(State *st, const Hold *holds, int count){
     const lp_highway *hw = lp_highway_map(NULL);
     if (!st->internal_heads) st->internal_heads = lp_idmap_new();
     lp_idmap *pending = lp_idmap_new();
+    /* Scoped claims have already passed the caller's authority check.
+     * Their endpoint layouts and compound predicate heads share one binary
+     * projection. Preserve the demand-driven reader on wide transfers. */
+    lp_idmap *endpoints = st->rd && st->witness_scoped ? lp_idmap_new() : NULL;
     for (int i = 0; i < count; i++) {
         const Hold *h = &holds[i];
         if (!h->claim || !h->stood || !h->path || h->path_len <= 0) continue;
         lp_path path = lp_path_of(h->path, (size_t)h->path_len);
         lp_claim_parts parts;
-        if (!lp_claim_decode(path,&parts) || !parts.has_relation) continue;
+        if (!lp_claim_decode(path,&parts)) continue;
+        if (endpoints && lp_idmap_count(endpoints)<DB_ID_WINDOW) {
+            if (reader_needs_path(st->rd,&parts.subj)) lp_idmap_put(endpoints,&parts.subj,NULL);
+            if (reader_needs_path(st->rd,&parts.obj)) lp_idmap_put(endpoints,&parts.obj,NULL);
+        }
+        if (!parts.has_relation) continue;
         lp_id id=parts.rel;
         if (internal_head(st, &id)) continue;
         if (firmware_internal_bank(st->fw, hw, &id)) lp_idmap_put(st->internal_heads, &id, NULL);
@@ -51,6 +60,10 @@ void lp_index_internal_heads(State *st, const Hold *holds, int count){
     /* The producer can retain [base, subtype] or [base, ':', subtype].
      * Inspect the ordered children, without splitting or normalizing text. */
     size_t n = lp_idmap_count(pending);
+    if (n && endpoints && n+lp_idmap_count(endpoints)<=DB_ID_WINDOW)
+        for (size_t i=0;i<lp_idmap_count(endpoints);i++)
+            reader_want(st->rd,lp_idmap_key(endpoints,i));
+    lp_idmap_free(endpoints);
     if (n) reader_prefetch_direct(st->rd, lp_idmap_keys(pending), n);
     for (size_t i = 0; i < n; i++) {
         const lp_id *id = lp_idmap_key(pending, i);
