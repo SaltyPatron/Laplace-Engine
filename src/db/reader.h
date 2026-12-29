@@ -62,12 +62,13 @@ Hold *holds_capped_scoped(PGconn *pg,const lp_id *keys,int nkeys,int cap,int sta
 Hold *holds_relations_scoped(PGconn *,const lp_id *,int,const lp_id *,
                               const lp_id *,int,int,int *);
 /* Paths are owned by the result and live until forward_holders_free. */
-typedef struct { PGresult *owner; Hold *rows; int n; } ForwardHolders;
+typedef struct { PGresult *owner; Hold *rows; int n; lp_vec(PGresult *) elected; } ForwardHolders;
 typedef struct {
     int min_tier, max_tier;
     const lp_mask256 *required, *forbidden;
 } LpFormFilter;
 ForwardHolders forward_holders(PGconn *,const lp_id *,int,int,const lp_id *,int,int,int *,int,LpFormFilter);
+ForwardHolders elected_holders(PGconn *,const lp_id *,int,const lp_id *,int,int,LpFormFilter);
 void forward_holders_free(ForwardHolders *);
 Hold *holds_both_scoped(PGconn *pg,const lp_id *keys,int nkeys,const lp_id *with,
                         const lp_id *witnesses,int nwitnesses,int scoped,int *nout);

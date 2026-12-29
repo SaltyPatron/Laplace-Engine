@@ -471,7 +471,14 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_ || a_[0] == '#' || b_[0] == '#') rc = fw_fail(err, err_cap, 2, "%s:%d: usages RECIPE NAME\n", file_path, line);
             else { FIELD(fw.usages[0],a_); FIELD(fw.usages[1],b_); }
+        } else if (!strcmp(tok, "equivalent_keys") && (in == FW_TRANSLATE || in == FW_PULL)) {
+            char *name=strtok(NULL," \t\r\n");
+            char *extra=strtok(NULL," \t\r\n");
+            if (!name || *name=='#' || strlen(name)>=sizeof fw.equivalent_keys || (extra && *extra!='#') || !fw.nequiv)
+                rc=fw_fail(err,err_cap,2,"%s:%d: equivalent_keys NAMESPACE must follow equivalent\n",file_path,line);
+            else strcpy(fw.equivalent_keys,name);
         } else if (!strcmp(tok, "equivalent") && (in == FW_TRANSLATE || in == FW_PULL)) {
+            fw.equivalent_keys[0]=0;
             char *nm; int k_ = 0;
             /* Reject declarations outside the firmware representation. A prefix
              * would change which languages resolve without an error. */

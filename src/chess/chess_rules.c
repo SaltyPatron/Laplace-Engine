@@ -296,6 +296,7 @@ LpChessLaw lp_chess_laws[32]; int lp_chess_nlaws = 0;
 #define LAWS lp_chess_laws
 #define NLAWS lp_chess_nlaws
 static int laws_state = 0; static char LDEFAULT[64] = "Standard";
+static int32_t trajectory_cap,curve_fan;
 static LpChessSearchPolicy LSEARCH = {
     .max_depth = 6,
     .quiesce_depth = 4,
@@ -331,6 +332,7 @@ int lp_chess_laws_load(const char *path){
     if (!__atomic_compare_exchange_n(&laws_state, &expect, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         while (__atomic_load_n(&laws_state, __ATOMIC_ACQUIRE) != 2) ;
         return NLAWS; }
+    trajectory_cap=curve_fan=0;
     FILE *f = path ? fopen(path, "r") : NULL; int n = 0;
     if (!f) { if (path) fprintf(stderr, "chess: %s: no laws (LAPLACE_CHESS_FIRMWARE names them): records are read under Standard and Chess960 alone\n", path);
         memset(LAWS, 0, sizeof LAWS[0] * 2); snprintf(LAWS[0].name, sizeof LAWS[0].name, "Standard"); LAWS[0].castles = 1; LAWS[1] = CHESS960;
@@ -354,6 +356,11 @@ int lp_chess_laws_load(const char *path){
                 else if (!strcmp(k_, "book_weight")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.book_weight = (int32_t)x; }
                 else if (!strcmp(k_, "eval_scale")) { double x = strtod(v_, &e_); if (!*e_ && x >= 0.0) LSEARCH.eval_scale = x; }
                 else if (!strcmp(k_, "knn_k")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.knn_k = (int32_t)x; }
+                else if (!strcmp(k_, "trajectory_cap") || !strcmp(k_, "curve_fan")) {
+                    long long x=strtoll(v_,&e_,10);
+                    int32_t *out=!strcmp(k_,"trajectory_cap") ? &trajectory_cap : &curve_fan;
+                    *out=!*e_ && x>0 && x<=INT32_MAX ? (int32_t)x : 0;
+                }
                 else if (!strcmp(k_, "frechet_weight")) { long x = strtol(v_, &e_, 10); if (!*e_ && x >= 0) LSEARCH.frechet_weight = (int32_t)x; }
                 else fprintf(stderr, "chess: %s: search: \"%s\" is not a search policy key\n", path, k_);
             }
@@ -444,6 +451,12 @@ const LpChessLaw *lp_chess_law_named(const char *v, size_t l){
     return NULL;
 }
 const char *lp_chess_law_name(int i){ lp_chess_law_named(NULL, 0); return i >= 0 && i < NNAMES ? NAMES[i] : NULL; }
+int lp_chess_trajectory_limits(int32_t *cap,int32_t *fan){
+    lp_chess_law_named(NULL,0);
+    *cap=trajectory_cap;
+    *fan=curve_fan;
+    return *cap>0 && *fan>0;
+}
 LpChessSearchPolicy lp_chess_search_policy(void){ lp_chess_law_named(NULL, 0); return LSEARCH; }
 int lp_chess_is_standard_law(const LpChessLaw *law){
     if (!law) return 1;

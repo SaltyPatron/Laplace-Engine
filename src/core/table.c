@@ -18,6 +18,7 @@
 #include "laplace/tier0.h"
 #include "laplace_reader_source.h"
 #include "chess_cache.h"
+#include "math_cache.h"
 
 NodeTable shared_table;
 __thread NodeTable *file_table;
@@ -668,6 +669,7 @@ Ref table_image_ref(const TableImage *image,const lp_id *id,int *ok){
     Node *x = table_image_find(image,id); if (x) { r.id = *id; memcpy(r.c.m, x->m, 32); r.tier = x->tier; return r; }
     int64_t cp = lp_tier0_codepoint(T0, id); if (cp >= 0) return atom((uint32_t)cp);
     const lp_tier0_record *cached=lp_highway_find(HW,id);
+    if (!cached) cached=math_cache_find(id,NULL);
     if (cached) { r.id=*id; memcpy(r.c.m,cached->m,sizeof r.c.m); r.tier=(uint8_t)cached->pad; return r; }
     if (chess_cache_ref(id, &r)) return r;                                 /* chess vocabulary the table never composed */
     *ok = 0; r.id = *id; return r;

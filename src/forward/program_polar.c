@@ -432,10 +432,7 @@ static size_t collect_copular_concepts(State *st, const lp_highway *hw, int occ,
     if (!nc) { lp_idmap_free(cmap); return 0; }
     lp_mask *cmasks = lp_zalloc(nc * sizeof *cmasks);
     uint8_t *chas = lp_zalloc(nc);
-    if (require_probes(st, 1)) {
-        posting_stats_of(st->pg, lp_idmap_keys(cmap), (int)nc, cmasks, chas, NULL);
-        st->trips++; st->work.db_probes++;
-    }
+    lp_program_entity_masks(st,lp_idmap_keys(cmap),nc,cmasks,chas);
     size_t nout = 0;
     CopConcept *out = *result = lp_alloc(nc * sizeof *out);
     for (size_t i = 0; i < nc; i++) {
@@ -587,20 +584,17 @@ static void ancestor_lexfiles(State *st, const lp_highway *hw, lp_idmap *anc){
     if (!bank) return;
     size_t count = lp_idmap_count(anc);
     for (size_t at = 0; at < count; ) {
-        if (!require_probes(st, 1)) return;
         size_t n = count - at;
         if (n > DB_ID_WINDOW) n = DB_ID_WINDOW;
         const lp_id *ids = lp_idmap_keys(anc) + at;
         lp_mask *masks = lp_zalloc(n * sizeof *masks);
         uint8_t *has = lp_zalloc(n);
         int *lfs = lp_alloc(n * sizeof *lfs);
-        posting_stats_of(st->pg, ids, (int)n, masks, has, NULL);
-        st->trips++; st->work.db_probes++;
+        lp_program_entity_masks(st,ids,n,masks,has);
         for (size_t i = 0; i < n; i++) {
             const TaxAncInfo *ti = lp_idmap_at(anc, at+i);
             lfs[i] = ti->lexfile;
             if (!has[i]) continue;
-            st->work.rows_scanned++;
             int ms = lp_mask_get(masks[i], bank);
             if (ms >= 0) lfs[i] = ms + 1;
         }
@@ -1496,11 +1490,10 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
             lp_idmap_free(sdefs);
             /* Filter to ADJ modifiers using entity.mask UPOS (1 ms PK lookup!). */
             size_t nmw = lp_idmap_count(mod_words);
-            if (nmw > 0 && require_probes(st, 1)) {
+            if (nmw > 0) {
                 lp_mask *mm = lp_zalloc(nmw * sizeof *mm);
                 uint8_t *mh = lp_zalloc(nmw);
-                posting_stats_of(st->pg, lp_idmap_keys(mod_words), (int)nmw, mm, mh, NULL);
-                st->trips++; st->work.db_probes++;
+                lp_program_entity_masks(st,lp_idmap_keys(mod_words),nmw,mm,mh);
                 lp_id *adjs = lp_alloc(nmw * sizeof *adjs);
                 int nadj = 0;
                 for (size_t k = 0; k < nmw && nadj < 24; k++) {

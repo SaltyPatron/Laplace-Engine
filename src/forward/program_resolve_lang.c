@@ -54,9 +54,22 @@ typedef struct {
     lp_rating r; int has_r; uint64_t pos; int64_t uses;
 } ResolvedSense;
 
-static void expand_lang_equivalences(State *st, lp_id **langs, size_t *cap, int *nlang){
+void expand_lang_equivalences(State *st, lp_id **langs, size_t *cap, int *nlang){
     const Lexicalization *lx = &st->lexical;
-    if (*nlang <= 0 || lx->neq <= 0 || !st->pg) return;
+    if (*nlang <= 0 || lx->neq <= 0) return;
+    if (!st->witness_scoped && lx->aliases) {
+        lp_idmap *codes=lp_idmap_new();
+        for (int i=0;i<*nlang;i++) lp_idmap_put(codes,*langs+i,NULL);
+        size_t before=lp_idmap_count(codes);
+        lp_code_aliases(lx,codes);
+        size_t added=lp_idmap_count(codes)-before;
+        lp_reserve((void **)langs,cap,(size_t)*nlang+added,sizeof **langs);
+        if (added) memcpy(*langs+*nlang,lp_idmap_keys(codes)+before,added*sizeof **langs);
+        *nlang+=(int)added;
+        lp_idmap_free(codes);
+        return;
+    }
+    if (!st->pg) return;
     int base_nl = *nlang;
     /* A firmware equivalence is an interior predicate on a witnessed
      * claim. Intersect all the declared heads with the original language

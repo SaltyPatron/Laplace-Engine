@@ -15,6 +15,7 @@ for translate
   lexicalization wn-lmf Sense language synset
   gloss wn-lmf Definition
   equivalent iso-639-3 Part1 Part2b Part2t
+  equivalent_keys language
   usages wordnet-cntlist tag_cnt
 
 for pull
@@ -164,6 +165,7 @@ for pull
   response_predicate guiding_utterance
   language language language
   equivalent iso-639-3 Part1 Part2b Part2t
+  equivalent_keys language
   up @wn-lmf/Sense
   usages wordnet-cntlist tag_cnt
   evidence_layers on

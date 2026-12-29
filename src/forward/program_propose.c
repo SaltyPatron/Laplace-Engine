@@ -172,7 +172,7 @@ int lp_stage_propose(StepState *ss){
             int wn = (int)st->pass.n;
             const lp_id *win = st->pass.v;
             Curve *an = NULL;
-            int na = shape_near(st, win, wn, NULL, NULL, 0, &an);
+            int na = shape_near(st, win, wn, &an);
             lp_reserve((void **)&pp, &allocated, (size_t)np + (size_t)na, sizeof *pp);
             lp_idmap *indices = lp_idmap_new();
             for (int z = 0; z < np; z++) *lp_idmap_value(indices, lp_idmap_put(indices, &pp[z].id, NULL)) = (uint32_t)z;

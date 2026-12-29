@@ -379,94 +379,9 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (fresh) bocc[nb++] = -2;
         }
         const lp_id *bkeys = lp_idmap_keys(uniq);
-        int ndisc_keys = nb - before_discourse;
-        LpPostingStats *disc_stats = NULL;
-        if (!st->witness_scoped && ndisc_keys > 0 && require_probes(st, 1)) {
-            disc_stats = lp_zalloc((size_t)ndisc_keys * sizeof *disc_stats);
-            for (int off = 0; off < ndisc_keys; ) {
-                int chunk = ndisc_keys - off;
-                if (chunk > DB_ID_WINDOW) chunk = DB_ID_WINDOW;
-                posting_stats_of(st->pg, bkeys + before_discourse + off, chunk, NULL, NULL, disc_stats + off);
-                st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)chunk;
-                off += chunk;
-            }
-        }
-
-        hub = lp_zalloc((size_t)(nb ? nb * 2 : 2) * sizeof(int));
+        hub=lp_zalloc((size_t)(nb ? nb * 2 : 2)*sizeof *hub);
         double t_holders=now();
-        /* Query-conditioned coupling: when the prompt has higher-information anchors,
-         * do NOT dump unbounded single-key claim stars for high-df non-anchor operator
-         * tokens (e.g. 'a' with 137k foreign deprel claims). They remain bound through
-         * verified multi-token prompt windows (st->spans), anchor-incident claims
-         * (e.g. [a, det, dog], [is, cop, dog]), and lexical sense recovery (fw->id.up).
-         * Mark conditioned keys honestly as saturated in hub[] and the receipt. */
-        double q_mean_r = lp_mean_composed_role(st);
-        int q_n_anchors = 0;
-        int64_t min_anc_df = INT64_MAX;
-        for (int i = 0; i < st->nocc; i++) {
-            if (st->composed[i] && bit_test(&st->open, i) &&
-                !(st->polarity[i] < 0 && lp_is_negate_op_occ(st, i)) &&
-                lp_is_anchor_occ(st, i, q_mean_r)) {
-                q_n_anchors++;
-                if (st->df_ready && st->df_exact[i] > 0 && st->df_exact[i] < min_anc_df)
-                    min_anc_df = st->df_exact[i];
-            }
-        }
-        int has_selective_anchor = (q_n_anchors >= 2 && min_anc_df > 0 && min_anc_df <= (int64_t)fw.fan);
-        lp_id *probe_keys = lp_alloc((size_t)(nb ? nb : 1) * sizeof *probe_keys);
-        int *probe_map = lp_alloc((size_t)(nb ? nb : 1) * sizeof *probe_map);
-        int nprobe = 0;
-        for (int k = 0; k < nb; k++) {
-            int raw_o = bocc[k];
-            int occ = -1;
-            int is_case = 0;
-            if (raw_o >= 0 && raw_o < st->nocc) occ = raw_o;
-            else if (raw_o <= -case_slot_base(st)) {
-                int vo = -(raw_o + case_slot_base(st));
-                if (vo >= 0 && vo < st->nocc) { occ = vo; is_case = 1; }
-            }
-            int defer_aux = 0;
-            if (!st->witness_scoped && q_n_anchors >= 1 && occ >= 0) {
-                int64_t eff_df = is_case ? st->df[occ] : st->df_exact[occ];
-                if (!lp_is_anchor_occ(st, occ, q_mean_r)) {
-                    if (eff_df > (int64_t)fw.fan) defer_aux = 1;
-                } else if (st->polarity[occ] >= 0 && has_selective_anchor && eff_df > (int64_t)fw.fan * 2 && eff_df > min_anc_df * 4) {
-                    /* Set-theoretic anchor hub deferral: when a strictly more
-                     * selective anchor (df <= fw.fan) is probed exhaustively,
-                     * every claim linking it to this mega-hub (e.g. a year
-                     * numeral "2010" with 86K claims) already arrives from the
-                     * selective anchor's star, while hub-hub pairs intersect
-                     * positively via lp_joint_paths. */
-                    defer_aux = 1;
-                }
-            } else if (!st->witness_scoped && raw_o == -2 && disc_stats) {
-                int64_t d_df = disc_stats[k - before_discourse].df;
-                if (d_df > (int64_t)fw.fan) defer_aux = 1;
-            }
-            if (defer_aux) {
-                /* 2 = query-conditioned deferral (distinct from 1 = DB claim truncation):
-                 * allows lexical sense recovery (fw->id.up) and honest receipt reporting
-                 * without invalidating lp_layer_predicate_ends over probed anchors. */
-                hub[2 * k] = 2;
-                hub[2 * k + 1] = 2;
-            } else {
-                probe_keys[nprobe] = bkeys[k];
-                probe_map[nprobe++] = k;
-            }
-        }
-        lp_free(disc_stats);
-        int *phub = lp_zalloc((size_t)(nprobe ? nprobe * 2 : 2) * sizeof(int));
-        initial=forward_holders(st->pg,probe_keys,nprobe,fw.fan,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,phub,3,program_form(&fw));
-        for (int p = 0; p < nprobe; p++) {
-            hub[2 * probe_map[p]] = phub[2 * p];
-            hub[2 * probe_map[p] + 1] = phub[2 * p + 1];
-        }
-        for (int r = 0; r < initial.n; r++) {
-            if (initial.rows[r].src >= 0 && initial.rows[r].src < nprobe)
-                initial.rows[r].src = probe_map[initial.rows[r].src];
-        }
-        lp_free(phub); lp_free(probe_map); lp_free(probe_keys);
+        initial=lp_program_inputs(st,bkeys,nb,hub,3);
         int nh=initial.n;
         Hold *hh=initial.rows;
         if (lp_program_cli_times && st->trace_out) {
@@ -476,7 +391,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             fprintf(st->trace_out,"[TIME] initial holders=%0.1fms keys=%d rows=%d claims=%d stood=%d observations=%d claim_hubs=%d observation_hubs=%d\n",
                     (now()-t_holders)*1000.0,nb,nh,claims,stood,nh-claims,claim_hubs,obs_hubs);
         }
-        if (initial.owner) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)PQntuples(initial.owner); }
         if (st->trace_out && st->disc.n) {
             int hits = 0;
             for (int i = 0; i < nh; i++) hits += hh[i].src >= before_discourse;
@@ -496,12 +410,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             bocc=lp_realloc(bocc,(size_t)(nb+added)*sizeof *bocc);
             for (int k=0;k<nb;k++) if (bocc[k]<=-old_base) bocc[k]-=added;
             for (int k=0;k<added;k++) bocc[nb+k]=-3-first_span-k;
-            phrases=forward_holders(st->pg,bkeys+nb,added,fw.fan,
-                st->witness_scope,st->nwitness_scope,st->witness_scoped,hub+2*nb,3,program_form(&fw));
-            if (phrases.owner) {
-                st->trips++; st->work.db_probes++;
-                st->work.rows_scanned+=(uint64_t)PQntuples(phrases.owner);
-            }
+            phrases=lp_program_inputs(st,bkeys+nb,added,hub+2*nb,3);
             if (phrases.n<=INT_MAX-nh && phrases.n) {
                 initial.rows=hh=lp_realloc(hh,(size_t)(nh+phrases.n)*sizeof *hh);
                 for (int r=0;r<phrases.n;r++){
@@ -509,6 +418,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                     hh[nh+r].src+=nb;
                 }
                 nh+=phrases.n;
+                initial.n=nh;
             } else if (phrases.n) added=-1;
             if (added>0) nb+=added;
         }
@@ -546,9 +456,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         nnear=retrieval.nnear;
         receipt_resolve(req->receipt_out, &fw.id.image_id, &st->program_id, &pr.id, NULL, user, session, ordinal, nturn, st,
                         initial.owner ? &retrieval : NULL);
-        /* Propagate claim-saturation and query-conditioned deferral onto cells
-         * created during COUPLE (e.g. a capitalized auxiliary linking to its
-         * deferred lowercase hub) so later LAYER rounds never defeat deferral. */
+        /* A ranked subset cannot establish absence in a later layer. */
         bkeys = lp_idmap_keys(uniq);
         for (int k = 0; k < nb; k++) {
             if (hub[2 * k] > 0) {

@@ -1,7 +1,69 @@
 #include "test_common.h"
 #include "chess/syzygy_position.h"
+#include "chess/chess_cache.h"
+#include "math/math_cache.h"
+
+static void test_local_refs(void){
+    lp_id square;
+    lp_chess_id_square(0,&square);
+    Ref first={0},dense={0};
+    if (os_exists(chess_cache_path()) || getenv("LAPLACE_CHESS")) {
+        assert(chess_cache_ref(&square,&first));
+        assert(chess_square(0,&dense) && lp_id_eq(&square,&dense.id));
+        assert(first.tier==dense.tier && !memcmp(first.c.m,dense.c.m,sizeof first.c.m));
+        assert(!chess_cache_admitted(&square));
+    }
+    if (os_exists(math_cache_path()) || getenv("LAPLACE_MATH_CACHE")) {
+        const lp_perfcache *math=math_cache_map();
+        assert(math && math->nrec);
+        const lp_tier0_record *record=NULL;
+        for (size_t i=0;i<math->nrec;i++) if (math->rec[i].pad) { record=math->rec+i; break; }
+        assert(record);
+        int ok=0;
+        Ref ref=ref_of_id(&record->id,&ok);
+        assert(ok && lp_id_eq(&ref.id,&record->id) && ref.tier==record->pad);
+        assert(!memcmp(ref.c.m,record->m,sizeof ref.c.m) && !math_cache_admitted(&record->id));
+    }
+}
+
+static void test_highway_codes(Firmware *fw){
+    Lexicalization lx;
+    assert(lexicalization_of(CTX[0],fw,&lx) && lx.aliases);
+    const lp_highway *hw=lp_highway_map(NULL);
+    const lp_bank *bank=lp_role_bank(hw,fw);
+    assert(bank && bank->flags && bank->list && fw->nrole>1);
+    int64_t slot=lp_highway_slot(hw,bank->list,&fw->id.role[0]);
+    lp_mask mask=0;
+    assert(slot>=0 && lp_mask_put(&mask,bank,(uint32_t)slot));
+    assert(lp_mask_role(hw,bank,fw,mask)==0);
+    double weight=-1;
+    uint8_t word=1;
+    uint64_t trips=0;
+    roles_of(NULL,fw,&fw->id.role[0],&word,&mask,1,&weight,NULL,NULL,NULL,&trips);
+    assert(!trips && weight==fw->role[0]);
+    assert(lp_mask_put(&mask,bank,(uint32_t)((slot+1)%bank->list->count)));
+    assert(lp_mask_role(hw,bank,fw,mask)<0);
+    const char *spellings[]={"eng","en","fra","fre","fr","not-a-language-code"};
+    lp_id code[6];
+    for (size_t i=0;i<6;i++) assert(lp_text_id(CTX[0],spellings[i],strlen(spellings[i]),code+i));
+    for (size_t i=0;i<6;i++) {
+        lp_idmap *codes=lp_idmap_new();
+        lp_idmap_put(codes,code+i,NULL);
+        int probes=0;
+        lp_language_codes(NULL,&lx,codes,fw->k,&probes,NULL,0,0);
+        assert(!probes && lp_idmap_count(codes)==(i<2 ? 2 : i<5 ? 3 : 1));
+        for (size_t j=0;j<6;j++)
+            assert((lp_idmap_find(codes,code+j)>=0)==((i<2 && j<2) || (i>=2 && i<5 && j>=2 && j<5) || i==j));
+        lp_idmap_clear(codes);
+        lp_idmap_put(codes,code+i,NULL);
+        lp_language_codes(NULL,&lx,codes,fw->k,&probes,NULL,0,1);
+        assert(!probes && lp_idmap_count(codes)==1);
+        lp_idmap_free(codes);
+    }
+}
 
 void test_firmware_suite(void){
+    test_local_refs();
     InternalFirmware image;
     char error[192];
     assert(!lp_internal_load(CTX[0],&image,error,sizeof error));
@@ -58,6 +120,7 @@ void test_firmware_suite(void){
         assert(fw.shape == CASES[i].shape);
         assert(fw.nearest<0 && fw.walk_fan==0);
         assert(fw.multi_tier == 1);
+        if (!i) test_highway_codes(&fw);
         assert(fw.combine_clauses == 1);
         assert(fw.nrole_frame >= 5 && ((fw.nrole_frame - 3) % 2) == 0);
         for (int rf = 0; rf < fw.nrole_frame; rf++)
@@ -78,6 +141,8 @@ void test_firmware_suite(void){
     assert(lp_chess_laws_load(chess_fw) >= 2);
     LpChessSearchPolicy pol = lp_chess_search_policy();
     assert(pol.max_depth > 0 && pol.max_nodes > 0 && pol.max_wall_us > 0);
+    int32_t cap,fan;
+    assert(lp_chess_trajectory_limits(&cap,&fan) && cap==200000 && fan==24);
     assert(pol.eval_scale == 0.0 && pol.knn_k == 12 && pol.frechet_weight == 100);
     printf("[PASS] Shipped 10-firmware suite & chess search policy validated offline (eval_scale=%.1f, knn_k=%d, frechet=%d)\n",
            pol.eval_scale, pol.knn_k, pol.frechet_weight);

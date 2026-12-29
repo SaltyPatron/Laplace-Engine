@@ -327,33 +327,14 @@ static int shape_successors(State *st,const lp_id *ids,int n,Curve **result){
     return count;
 }
 
-int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result){
+int shape_near(State *st, const lp_id *ids, int n, Curve **result){
     *result = NULL;
     if (n < 2 || !st->fw->nearest || (st->witness_scoped && !st->nwitness_scope)) return 0;
+    /* The unranked continuation request requires a successor after the
+     * final matching position. A prefix of nearest curves cannot answer it. */
     if (st->fw->nearest<0) return shape_successors(st,ids,n,result);
-    if (occ_of && !os_config()->couple_sql)
-        return lp_program_shape_measured(st, ids, n, occ_of, initial, nh_initial, result);
-    const Firmware *fw = st->fw;
-    if (!os_config()->couple_sql) {
-        lp_id *keys = malloc(sizeof(lp_id) * (size_t)n); int nk = 0;
-        for (int i = 0; i < n; i++) if (lp_tier0_codepoint(T0, &ids[i]) < 0) keys[nk++] = ids[i];
-        if (nk && !require_probes(st,1)) { free(keys); return 0; }
-        int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1)), nh = 0;
-        ForwardHolders batch=forward_holders(st->pg,keys,nk,fw->fan,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,2,program_form(fw));
-        Hold *h=batch.rows;
-        nh=batch.n;
-        if (nk) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh; }
-        int k = lp_program_shape_measured(st, ids, n, NULL, h, nh, result);
-        forward_holders_free(&batch); free(hub); free(keys);
-        return k;
-    }
-    if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
-    if (!require_probes(st,1)) return 0;
-    Args a = { 0 }; arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
-    arg_i16(&a, (int16_t)fw->shape); arg_f64_bin(&a, fw->shape_n); arg_i32(&a, fw->nearest);
-    lp_program_couple_scope_args(&a,st);
-    PGresult *q = call_st(st, LP_SQL_COUPLE_SCAN, &a);
+    PGresult *q=lp_program_couple_query(st,ids,n,st->fw->nearest,COUPLE_SCAN);
+    if (!q) return 0;
     int m = PQntuples(q), nn = 0;
     Curve *all = malloc(sizeof(Curve) * (size_t)(m ? m : 1));
     for (int r = 0; r < m; r++) {
@@ -364,7 +345,7 @@ int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold
     }
     lp_sort(all, (size_t)nn, sizeof(Curve), curve_order);
     *result = all;
-    PQclear(q); args_free(&a);
+    PQclear(q);
     return nn;
 }
 
@@ -568,11 +549,9 @@ int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits
 
     int *hub = lp_zalloc((size_t)nk * 2 * sizeof *hub);
     int nh = 0;
-    ForwardHolders batch=forward_holders(st->pg,gid,nk,fw->fan,
-        st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,nanc==1 ? 1 : 2,form);
+    ForwardHolders batch=lp_program_inputs(st,gid,nk,hub,nanc==1 ? 1 : 2);
     Hold *h=batch.rows;
     nh=batch.n;
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nh;
     int added = 0;
     if (nh > 0) {
         int before = fd->n;

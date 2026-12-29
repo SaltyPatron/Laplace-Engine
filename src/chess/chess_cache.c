@@ -219,15 +219,23 @@ int chess_cache_admitted(const lp_id *id){
     return x && x->pad && h[x - PC->rec];
 }
 int chess_cache_ref(const lp_id *id, Ref *out){
-    if (!__atomic_load_n(&mapped_done, __ATOMIC_ACQUIRE) || !PC) return 0;
-    const lp_tier0_record *x = lp_perfcache_find(PC, id, NULL); if (!x) return 0;
+    const lp_perfcache *pc = chess_cache();
+    if (!pc) return 0;
+    const lp_tier0_record *x = lp_perfcache_find(pc, id, NULL); if (!x) return 0;
     *out = ref_of(x); return 1;
 }
 static int vocabulary(int s, int64_t slot, Ref *out){
-    if (!loading || slot < 0 || !chess_cache()) return 0;
-    const uint8_t *h = held_records(); if (!h) return 0;
-    const lp_tier0_record *x = lp_perfcache_at(PC, SEC[s], (uint32_t)slot);
-    if (!x || !h[x - PC->rec]) return 0;
+    if (slot < 0) return 0;
+    const lp_perfcache *pc = chess_cache();
+    if (!pc) return 0;
+    const lp_tier0_record *x = lp_perfcache_at(pc, SEC[s], (uint32_t)slot);
+    if (!x) return 0;
+    /* Reading needs only canonical geometry. A first admission must still
+     * compose and stage missing descendants before the enclosing position. */
+    if (loading) {
+        const uint8_t *h = held_records();
+        if (!h || !h[x - pc->rec]) return 0;
+    }
     *out = ref_of(x); return 1;
 }
 int chess_square(int s, Ref *out){ return s >= 0 && s < 64 && vocabulary(S_SQUARE, s, out); }

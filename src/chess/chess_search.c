@@ -156,7 +156,7 @@ static void probe_game_altitude_standings(
     const lp_id *child_ids, int nm,
     const lp_id *witnesses, int nwitnesses, int scoped,
     double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out,
-    LpTrajField *tf)
+    LpTrajField *tf, int32_t curve_fan)
 {
     if (!pg || !pid || !child_ids || nm <= 0) return;
     if (!is_std && !var_id) return;
@@ -165,7 +165,7 @@ static void probe_game_altitude_standings(
     int16_t claim_bit = 0;
     Args a = { 0 };
     arg_ids(&a, child_ids, (size_t)nm);
-    arg_i64(&a, 24);                     /* fan = top 24 attested game trajectories per candidate move (no hub discard) */
+    arg_i64(&a, curve_fan);
     arg_i16_array(&a, &claim_bit, 1);    /* bits = {LP_KIND_CLAIM} */
     arg_ids(&a, NULL, 0);                /* refuse = {} */
     if (scoped) {
@@ -615,13 +615,51 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
     return best_score;
 }
 
+/* Match in logical positions, with repeated board runs expanded only in
+ * the window consumed by the trajectory field. */
+static bool add_continuation_curve(LpTrajField *tf, lp_path p, const lp_id *parent,
+                                   const lp_id *child, lp_rating rating, int64_t matches){
+    if (p.n<2 || matches<=0) return false;
+    lp_id first=lp_path_id(p,0);
+    if (lp_chess_is_variant_tag_id(&first)) return false;
+    lp_vertex window[LP_TRAJ_MAX_LEN+2]={0};
+    size_t used=0,match=0;
+    bool found=false;
+    for (size_t k=0;k<p.n && used<sizeof window/sizeof *window;k++) {
+        lp_id v=lp_path_id(p,k);
+        uint32_t run=lp_path_run(p,k);
+        for (uint32_t j=0;j<run && used<sizeof window/sizeof *window;j++) {
+            if (!found && used && lp_id_eq(&window[used-1].id,parent) && lp_id_eq(&v,child)) {
+                found=true;
+                match=used-1;
+            }
+            if (!found && used==3) {
+                window[0]=window[1];
+                window[1]=window[2];
+                used=2;
+            }
+            window[used++].id=v;
+        }
+    }
+    if (!found) return false;
+    double conf=lp_confidence(&rating,2.0);
+    double weight=(conf>0.0 ? conf : 0.5)*log1p((double)matches);
+    tf->exact_hits++;
+    chess_traj_add_curve(tf,window,used,match,rating.rating,weight,matches,0.0,0);
+    return true;
+}
+
 /* The move standing requires every contributing trajectory. A failed
  * database read cannot be interpreted as an unsupported move. */
 static bool probe_continuations(
     PGconn *pg, const lp_id *pid, int side, const lp_id *child_ids, int nm,
-    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out)
+    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out,
+    LpTrajField *tf, int32_t cap, int32_t curve_fan)
 {
-    if (!pg || !pid || !child_ids || nm<=0) return false;
+    if (!pg || !pid || !child_ids || nm<=0 || !tf) return false;
+    const lp_id *tags=NULL;
+    int ntags=lp_chess_variant_tags(&tags);
+    if (ntags<=0) return false;
     const uint8_t **ptrs=malloc((size_t)nm*sizeof *ptrs);
     size_t *lens=malloc((size_t)nm*sizeof *lens);
     if (!ptrs || !lens) { free(ptrs); free(lens); return false; }
@@ -632,21 +670,33 @@ static bool probe_continuations(
     Args a = { 0 };
     arg_raw(&a, pid->b, sizeof(lp_id));
     arg_bytea_array(&a, ptrs, lens, (size_t)nm);
-    arg_null(&a); /* no per-child evidence ceiling */
+    arg_i32(&a,cap);
+    arg_i32(&a,curve_fan);
+    arg_ids(&a,tags,(size_t)ntags);
     free(ptrs);
     free(lens);
-    PGresult *q = db_call_try(pg, LP_SQL_CHESS_CONTINUATIONS, &a, NULL, 0);
+    PGresult *q = db_call_try(pg, LP_SQL_CHESS_CONTINUATION_CURVES, &a, NULL, 0);
     args_free(&a);
     if (!q) return false;
     double side_sign = (side == 0) ? 1.0 : -1.0;
     int nr = PQntuples(q);
     for (int r = 0; r < nr; r++) {
         int ord = col_i32(q, r, 0);
-        if (ord < 1 || ord > nm) continue;
+        if (ord < 1 || ord > nm || PQgetlength(q,r,1)!=sizeof(lp_id) ||
+            memcmp(PQgetvalue(q,r,1),child_ids[ord-1].b,sizeof(lp_id))) {
+            PQclear(q);
+            return false;
+        }
         int idx = ord - 1;
         int64_t g = col_i64(q, r, 2);
         double avg_white = col_f64(q, r, 3);
-        if (g <= 0 || !isfinite(avg_white)) continue;
+        if (g<=0 || !isfinite(avg_white) || !add_continuation_curve(tf,col_path(q,r,4),pid,
+                child_ids+idx,col_rating(q,r,5),col_i64(q,r,8))) {
+            PQclear(q);
+            return false;
+        }
+        /* Every elected trajectory carries the same full aggregate. */
+        if (has_out[idx]) continue;
         double pov_rating = LP_GLICKO_RATING + side_sign * (avg_white - LP_GLICKO_RATING);
         matches_out[idx] = g;
         rating_out[idx] = pov_rating;
@@ -742,6 +792,12 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
 
     /* Bounded batched root COUPLE probes (fail-closed on empty scoped witness sets; zero DB round trips in search). */
     if (pg && pol.book_weight > 0 && (is_std || has_var_id) && !(scoped && (!witnesses || nwitnesses <= 0))) {
+        int32_t cap,curve_fan;
+        if (!lp_chess_trajectory_limits(&cap,&curve_fan)) {
+            fputs("chess: positive trajectory_cap and curve_fan are required in search firmware\n",stderr);
+            lp_traj_field_free(tf);
+            return 2;
+        }
         lp_id *child_ids = malloc(sizeof(lp_id) * (size_t)nm);
         double *child_xyzm = calloc((size_t)nm * 4u, sizeof(double));
         uint8_t *child_has_c = calloc((size_t)nm, 1);
@@ -763,24 +819,18 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         uint8_t *has = calloc((size_t)nm, 1);
         if (is_std && !scoped) {
             if (!probe_continuations(pg,&out->position_id,root.side,child_ids,nm,
-                                     alt_ev,matches,pov_rats,has)) {
+                                     alt_ev,matches,pov_rats,has,tf,cap,curve_fan)) {
                 free(child_ids); free(child_xyzm); free(child_has_c);
                 free(alt_ev); free(pov_rats); free(matches); free(has);
                 lp_traj_field_free(tf);
                 return 3;
             }
             out->db_probes++;
-            /* Also populate LpTrajField with attested game-altitude curves so multi-ply Fréchet/DTW
-             * leaf evaluation runs on real trajectories for in-book standard positions too. */
-            probe_game_altitude_standings(pg, &out->position_id, root.side, 1, NULL,
-                                          child_ids, nm, NULL, 0, 0,
-                                          NULL, NULL, NULL, NULL, tf);
-            out->db_probes++;
         } else {
             probe_game_altitude_standings(pg, &out->position_id, root.side, is_std, has_var_id ? &var_id : NULL,
                                           child_ids, nm,
                                           witnesses, nwitnesses, scoped,
-                                          alt_ev, matches, pov_rats, has, tf);
+                                          alt_ev, matches, pov_rats, has, tf, curve_fan);
             out->db_probes++;
         }
 

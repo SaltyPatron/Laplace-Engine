@@ -41,33 +41,6 @@ static void extract_handles_from_text(const char *s, size_t len, Ids *out){
     }
 }
 
-static void collect_equiv_codes(PGconn *pg, const Lexicalization *lx, const lp_id *code, lp_idmap *out){
-    lp_idmap_put(out, code, NULL);
-    if (!lx || lx->neq <= 0) return;
-    Ids q = { 0 };
-    lp_push(&q, *code);
-    Ids pts = { 0 };
-    for (size_t qi = 0; qi < q.n && qi < 16u; qi++) {
-        for (int e = 0; e < lx->neq; e++) {
-            int nh = 0;
-            Hold *h = holds_both_scoped(pg, &q.v[qi], 1, &lx->eq[e], NULL, 0, 0, &nh);
-            for (int r = 0; r < nh; r++) {
-                if (!h[r].claim || !h[r].stood) continue;
-                path_into(&pts, lp_path_of(h[r].path, (size_t)h[r].path_len));
-                if (pts.n < 3) continue;
-                int o = lp_tuple_other(pts.v, pts.n, &q.v[qi]);
-                if (o < 0) continue;
-                bool fresh = false;
-                lp_idmap_put(out, &pts.v[o], &fresh);
-                if (fresh) lp_push(&q, pts.v[o]);
-            }
-            holds_free(h, nh);
-        }
-    }
-    lp_vec_free(&pts);
-    lp_vec_free(&q);
-}
-
 static char *localize_via_cili(PGconn *pg, Reader *rd, const Firmware *fw, const Lexicalization *lx,
                                const lp_idmap *target_langs, const lp_id *handle,
                                const lp_id *wscope, int nwscope, int scoped){
@@ -332,12 +305,13 @@ int cmd_realize(int argc, char **argv){
     if (!scoped) {
         memcpy(auth_ok, exists, nh);
     } else {
-        /* Strict witness-scoped authorization: only rows attested by or structurally
-         * held within scoped_wits grant access (never treat unscoped hub flags as auth). */
-        int *hub = calloc(nh * 2u, sizeof(int));
-        ForwardHolders fh = forward_holders(pg, handles.v, (int)nh, 16, scoped_wits, (int)n_wit_args, 1, hub, 3, (LpFormFilter){0});
-        for (int r = 0; r < fh.n; r++) {
-            if (fh.rows[r].src >= 0 && (size_t)fh.rows[r].src < nh) auth_ok[fh.rows[r].src] = 1;
+        /* A one-row bound is sufficient for membership. A marker on
+         * this projection means multiple already-authorized holders. */
+        int *hub=calloc(nh*2u,sizeof(int));
+        ForwardHolders fh=forward_holders(pg,handles.v,(int)nh,1,scoped_wits,(int)n_wit_args,1,hub,3,(LpFormFilter){0});
+        for (size_t i=0;i<nh;i++) auth_ok[i]=hub[2*i] || hub[2*i+1];
+        for (int r=0;r<fh.n;r++) {
+            if (fh.rows[r].src>=0 && (size_t)fh.rows[r].src<nh) auth_ok[fh.rows[r].src]=1;
         }
         forward_holders_free(&fh);
         free(hub);
@@ -374,7 +348,8 @@ int cmd_realize(int argc, char **argv){
             lexicalization_of(tx, &tfw, &lx)) {
             target_langs = lp_idmap_new();
             lp_id lcode = lp_text_decompose(tx, (const uint8_t *)lang_arg, strlen(lang_arg), NULL, NULL).id;
-            collect_equiv_codes(pg, &lx, &lcode, target_langs);
+            lp_idmap_put(target_langs,&lcode,NULL);
+            lp_language_codes(pg,&lx,target_langs,tfw.k,NULL,scoped_wits,(int)n_wit_args,scoped);
         }
     }
 

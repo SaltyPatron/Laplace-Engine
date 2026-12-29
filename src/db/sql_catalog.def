@@ -46,11 +46,20 @@ LP_SQL(HOLDERS, 8,
 LP_SQL(HOLDERS_WITH_STANDINGS, 8,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::boolean, $4::smallint, $5::bigint, $6::smallint, $7::smallint[], $8::smallint)")
-/* Single-pass forward holders: unbounded claims (bit 0) with standings
- * plus fan-capped observations (bit 1) without standings. */
+/* Prefetch packed inputs for BIND, JOIN and ATTEND. Both kinds are
+ * bounded per ordinal, applying all form and scope constraints first. */
 LP_SQL(FORWARD_HOLDERS, 8,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
-    " FROM @extschema@.laplace_forward_holders($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::smallint, $5::smallint, $6::smallint[], $7::smallint[], $8::smallint)")
+    " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], true,"
+    " (COALESCE($4::smallint,0)-1)::smallint, $2::bigint, $8::smallint, $6::smallint[], 0::smallint,"
+    " $3::@extschema@.blake3[], $5::smallint, $7::smallint[])")
+/* Hydrate only elected claims. Join by request ordinal so repeated
+ * contributors and their original packed roles remain distinguishable. */
+LP_SQL(ELECTED_HOLDERS, 4,
+    "SELECT p.ordinal, p.entity, p.path, p.tier, p.mask, 1::smallint, false,"
+    " s.rating, s.deviation, s.volatility, s.matches"
+    " FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[],$3::smallint,$4::smallint) p"
+    " JOIN @extschema@.laplace_standings_scoped($1,$2::@extschema@.blake3[]) s USING (ordinal)")
 LP_SQL(JOINT_HOLDERS, 3,
     "SELECT ordinal, entity, path, tier, mask, kind, hub, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], '{}'::@extschema@.blake3[], false,"
@@ -522,8 +531,9 @@ LP_SQL(CHESS_PLAYER, 5,
     "SELECT @extschema@.laplace_chess_player($1::bytea[], $2::bytea, $3::int4, $4::int4, $5::int4)")
 LP_SQL(CHESS_PLAYERS, 3,
     "SELECT @extschema@.laplace_chess_players($1::text, $2::int4, $3::int4)")
-LP_SQL(CHESS_CONTINUATIONS, 3,
-    "SELECT ordinal, child_pos, games, rating, deviation, confidence FROM @extschema@.laplace_chess_continuations($1::bytea, $2::bytea[], $3::int4)")
+LP_SQL(CHESS_CONTINUATION_CURVES, 5,
+    "SELECT ordinal, child_pos, games, rating, path, game_rating, game_deviation, game_volatility, game_matches"
+    " FROM @extschema@.laplace_chess_continuation_curves($1::bytea, $2::bytea[], $3::int4, $4::int4, $5::@extschema@.blake3[])")
 LP_SQL(CLAIMS_EACH_MATCHES, 4,
     "SELECT i, entity, path, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[])")

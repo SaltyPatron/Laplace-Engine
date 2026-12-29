@@ -32,17 +32,48 @@ static int is_word(const lp_id *id, const lp_layout *fl, const lp_field *alpha, 
     int64_t cp = lp_tier0_codepoint(T0, id); if (cp < 0) return 1;            /* a composition is a word; a letter or digit is one */
     return (alpha && lp_flags_get(fl, (uint32_t)cp, alpha)) || (gc && nd >= 0 && lp_flags_get(fl, (uint32_t)cp, gc) == (uint32_t)nd);
 }
-void roles_of(PGconn *pg, Firmware *fw, const lp_id *seq, const uint8_t *word, int n, double *out, lp_id *reading, int *votes, int *seen, uint64_t *trips){
+const lp_bank *lp_role_bank(const lp_highway *hw, const Firmware *fw){
+    if (!hw || !fw || !fw->role_by[0]) return NULL;
+    char bn[96]; size_t bi = 0;
+    for (; fw->role_by[bi] && bi + 1 < sizeof bn; bi++) {
+        unsigned char ch = (unsigned char)fw->role_by[bi];
+        bn[bi] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 'a' - 'A') : (char)ch;
+    }
+    bn[bi] = 0;
+    return lp_highway_bank(hw, bn);
+}
+
+/* Resolve a unique structural hint, without assigning a claim or vote. */
+int lp_mask_role(const lp_highway *hw,const lp_bank *bank,const Firmware *fw,lp_mask mask){
+    if (!bank || !bank->flags || !bank->list || !hw) return -1;
+    lp_mask field=mask&lp_mask_field(bank);
+    if (!field || (field&(field-1))) return -1;
+    for (int z=0;z<fw->nrole;z++) {
+        int64_t slot=lp_highway_slot(hw,bank->list,&fw->id.role[z]);
+        if (slot>=0 && lp_mask_has(mask,bank,(uint32_t)slot)) return z;
+    }
+    return -1;
+}
+
+void roles_of(PGconn *pg, Firmware *fw, const lp_id *seq, const uint8_t *word, const lp_mask *masks, int n, double *out, lp_id *reading, int *votes, int *seen, uint64_t *trips){
     for (int i = 0; i < n; i++) { out[i] = -1.0; if (reading) memset(&reading[i], 0, sizeof(lp_id)); if (votes) votes[i] = 0; if (seen) seen[i] = 0; }
     if (!n || !fw->role_by[0]) return;
     firmware_ids(fw);
-    char bank_name[sizeof fw->role_by]; size_t b = 0;
-    for (; fw->role_by[b] && b + 1 < sizeof bank_name; b++) {
-        unsigned char ch = (unsigned char)fw->role_by[b]; bank_name[b] = ch >= 'A' && ch <= 'Z' ? (char)(ch + 'a' - 'A') : (char)ch;
+    const lp_highway *highway=lp_highway_map(NULL);
+    const lp_bank *bank=lp_role_bank(highway,fw);
+    if (!bank || !bank->list || !bank->list->count) return;
+    /* A mask-only weight request has no testimonial output. If any token
+     * needs context, preserve the full ordered run for junction matching. */
+    if (masks && !reading && !votes && !seen) {
+        bool complete=true;
+        for (int i=0;i<n;i++) if (word[i]) {
+            int z=lp_mask_role(highway,bank,fw,masks[i]);
+            if (z<0) { complete=false; break; }
+            out[i]=fw->role[z];
+        }
+        if (complete) return;
+        for (int i=0;i<n;i++) out[i]=-1.0;
     }
-    bank_name[b] = 0; const lp_highway *highway = lp_highway_map(NULL);
-    const lp_bank *bank = highway ? lp_highway_bank(highway, bank_name) : NULL;
-    if (!bank || !bank->list || !bank->list->count) return;                                                        /* a role kind no bank types: nothing can be read as one of its values */
     const lp_layout *fl = lp_flags_map(NULL); const lp_field *alpha = fl ? lp_flags_field(fl, "Alphabetic") : NULL, *gc = fl ? lp_flags_field(fl, "General_Category") : NULL;
     int32_t nd = gc ? lp_flags_value(fl, gc, "Nd") : -1;
     int *at = malloc(sizeof(int) * (size_t)n), nw = 0; for (int i = 0; i < n; i++) if (word[i]) at[nw++] = i;

@@ -218,24 +218,9 @@ void lp_program_resolve_lang_witnesses(State *st, bool need_lexical){
     lp_idmap_free(lscores);
 
     if (langs.n > 0 && lx->neq > 0) {
-        int base_nl = (int)langs.n;
-        EndpointRows aliases = read_equivalences(st, langs.v, base_nl);
-        Ids eq_pts = {0};
-        for (int k = 0; k < lx->neq; k++) {
-            for (int r = 0; r < aliases.n; r++) {
-                int s_ = aliases.rows[r].src;
-                lp_path path = endpoint_path(aliases.rows + r);
-                if (!lp_path_middle_any(path, lx->eq + k, 1)) continue;
-                path_into(&eq_pts, path);
-                int o = lp_tuple_other(eq_pts.v, eq_pts.n, &langs.v[s_]);
-                if (o < 0) continue;
-                int dup = 0;
-                for (size_t y = 0; y < langs.n && !dup; y++) dup = lp_id_eq(&langs.v[y], &eq_pts.v[o]);
-                if (!dup) lp_push(&langs, eq_pts.v[o]);
-            }
-        }
-        lp_vec_free(&eq_pts);
-        release_endpoint_rows(&aliases);
+        int nlang=(int)langs.n;
+        expand_lang_equivalences(st,&langs.v,&langs.cap,&nlang);
+        langs.n=(size_t)nlang;
     }
 
     if (langs.n > 0) {
@@ -523,6 +508,42 @@ int lp_program_case_key(State *st, int i, int title, lp_id *key){
     return !lp_id_eq(key,&st->occ[i]);
 }
 
+/* Exact masks are immutable for this turn. Keep them separate from the
+ * occurrence mask, which can select a variant or a language-specific vote. */
+typedef struct { lp_mask mask; uint8_t present; } EntityMask;
+void lp_program_entity_masks(State *st,const lp_id *ids,size_t count,lp_mask *masks,uint8_t *has){
+    if (!count) return;
+    memset(masks,0,count*sizeof *masks);
+    memset(has,0,count);
+    if (st->witness_scoped) {
+        /* The global lexical union cannot qualify a scoped reading. */
+        if (count>INT_MAX || (st->fw->nrole>0 && count>(size_t)(INT_MAX/st->fw->nrole))) { st->path_error=1; return; }
+        if (lp_program_candidate_roles(st,lp_highway_map(NULL),ids,(int)count,masks))
+            for (size_t i=0;i<count;i++) has[i]=masks[i]!=0;
+        return;
+    }
+    if (!st->entity_masks) st->entity_masks=lp_idmap_sized(sizeof(EntityMask));
+    lp_idmap *missing=lp_idmap_new();
+    for (size_t i=0;i<count;i++)
+        if (lp_idmap_find(st->entity_masks,ids+i)<0) lp_idmap_put(missing,ids+i,NULL);
+    for (size_t start=0;start<lp_idmap_count(missing) && require_probes(st,1);) {
+        size_t n=lp_idmap_count(missing)-start;
+        if (n>DB_ID_WINDOW) n=DB_ID_WINDOW;
+        const lp_id *batch=lp_idmap_keys(missing)+start;
+        posting_stats_of(st->pg,batch,(int)n,masks,has,NULL);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=n;
+        for (size_t j=0;j<n;j++)
+            *(EntityMask *)lp_idmap_get(st->entity_masks,batch+j,NULL)=(EntityMask){masks[j],has[j]};
+        start+=n;
+    }
+    lp_idmap_free(missing);
+    for (size_t i=0;i<count;i++) {
+        const EntityMask *v=lp_idmap_lookup(st->entity_masks,ids+i);
+        masks[i]=v?v->mask:0;
+        has[i]=v?v->present:0;
+    }
+}
+
 /* Each lookup set shares exact keys. The salience input retains every
  * position and sentence boundary, including repeated IDs. */
 int resolve_salience(State *st){
@@ -648,20 +669,16 @@ int resolve_salience(State *st){
             uint8_t *all_h = lp_zalloc((size_t)total_k);
             memcpy(all_k, keys, (size_t)nkeys * sizeof *all_k);
             memcpy(all_k + nkeys, lp_idmap_keys(win_map), nwin * sizeof *all_k);
-            posting_stats_of(st->pg, all_k, total_k, all_m, all_h, NULL);
+            lp_program_entity_masks(st,all_k,(size_t)total_k,all_m,all_h);
             memcpy(masks, all_m, (size_t)nkeys * sizeof *masks);
             memcpy(masked, all_h, (size_t)nkeys);
             st->span_present = lp_idmap_new();
             for (size_t w = 0; w < nwin; w++) {
                 if (all_h[nkeys + (int)w]) lp_idmap_put(st->span_present, &all_k[nkeys + (int)w], NULL);
             }
-            st->trips++; st->work.db_probes++;
-            st->work.rows_scanned += (uint64_t)total_k;
             lp_free(all_h); lp_free(all_m); lp_free(all_k);
         } else {
-            posting_stats_of(st->pg, keys, nkeys, masks, masked, NULL);
-            st->trips++; st->work.db_probes++;
-            st->work.rows_scanned += (uint64_t)nkeys;
+            lp_program_entity_masks(st,keys,(size_t)nkeys,masks,masked);
         }
         lp_idmap_free(win_map);
     }
@@ -837,24 +854,13 @@ static double firmware_mean_role(const Firmware *fw){
     return lp_clamp01(sum / (double)fw->nrole);
 }
 
-static const lp_bank *resolve_role_bank(const lp_highway *hw, const Firmware *fw){
-    if (!hw || !fw || !fw->role_by[0]) return NULL;
-    char bn[96]; size_t bi = 0;
-    for (; fw->role_by[bi] && bi + 1 < sizeof bn; bi++) {
-        unsigned char ch = (unsigned char)fw->role_by[bi];
-        bn[bi] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 'a' - 'A') : (char)ch;
-    }
-    bn[bi] = 0;
-    return lp_highway_bank(hw, bn);
-}
-
 /* Trajectory candidates obey the same witness selection as the prompt.
  * Only unrestricted reads can use the persisted union. Scoped reads build
  * a transient role mask from the selected witnesses' positive claims. */
 const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
         const lp_id *ids, int n, lp_mask *masks){
     const Firmware *fw=st->fw;
-    const lp_bank *bank=resolve_role_bank(hw,fw);
+    const lp_bank *bank=lp_role_bank(hw,fw);
     if (n<=0) return bank;
     if (!bank || fw->nrole<=0) return NULL;
     /* The unrestricted mask arrives with the posting statistics. */
@@ -921,7 +927,7 @@ static void consider_role(State *st, int i, int role, lp_id claim, const lp_rati
 static void weight_roles(State *st, double *resolved){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
-    const lp_bank *upos_bank = resolve_role_bank(hw, fw);
+    const lp_bank *upos_bank = lp_role_bank(hw, fw);
     double neutral = fw->role_by[0] ? firmware_mean_role(fw) : 1.0;
     double max_fw_role = 0.0, min_fw_role = 1.0;
     for (int z = 0; z < fw->nrole; z++) {
@@ -959,6 +965,14 @@ static void weight_roles(State *st, double *resolved){
                 st->role[i] = st->role_tied[i];
                 resolved[i] = 1.0;
             }
+            continue;
+        }
+        /* A single declared flag can locate the firmware weight directly.
+         * Keep the independently witnessed reading authoritative. */
+        int selected=st->has_occ_mask[i] ? lp_mask_role(hw,upos_bank,fw,st->occ_mask[i]) : -1;
+        if (selected>=0 && lp_id_eq(&fw->id.role[selected],&st->role_read[i])) {
+            st->role[i]=fw->role[selected];
+            resolved[i]=1.0;
             continue;
         }
         for (int z = 0; z < fw->nrole; z++) {
@@ -1084,7 +1098,7 @@ static void weight_roles(State *st, double *resolved){
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
-    const lp_bank *upos_bank = resolve_role_bank(hw, fw);
+    const lp_bank *upos_bank = lp_role_bank(hw, fw);
     double *best_score=lp_alloc((size_t)st->nocc * sizeof *best_score);
     for (int r = 0; h && r < nh; r++) {
         int s = h[r].src;
@@ -1139,7 +1153,7 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
 void resolve_roles(State *st){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
-    const lp_bank *upos_bank = resolve_role_bank(hw, fw);
+    const lp_bank *upos_bank = lp_role_bank(hw, fw);
     if (!st->df_ready) init_content_positions(st);
     double *mask_score=lp_alloc((size_t)st->nocc * sizeof *mask_score);
     /* A stored lexical union may be partial and belongs to one exact
@@ -1177,11 +1191,10 @@ void resolve_roles(State *st){
         /* Even a single mask bit only nominates a reading. Its claim must
          * have a standing in the effective scope, just like an ambiguous one. */
     }
-    /* On witness-scoped turns, FORWARD_HOLDERS (kinds=4, claims unbounded)
-     * immediately fetches every [word, UPOS] claim in scope with its standing,
-     * and lp_program_roles_fallback resolves them without a separate round trip. */
-    if (!st->witness_scoped && nrcands > 0 && st->pg && require_probes(st,1)) {
-        lp_program_resolve_lang_witnesses(st, false);
+    /* Verify role claims in the effective witness scope, independent of
+     * whether COUPLE later elects the role among its ranked endpoints. */
+    if (nrcands>0 && st->pg && (!st->witness_scoped || st->nwitness_scope>0) && require_probes(st,1)) {
+        if (!st->witness_scoped) lp_program_resolve_lang_witnesses(st, false);
         const lp_id *rscope = NULL; int nrscope = 0, is_rscoped = 0;
         lp_morph_scope(st, &rscope, &nrscope, &is_rscoped);
         lp_rating *crats = malloc(sizeof(lp_rating) * (size_t)nrcands);
@@ -1217,7 +1230,7 @@ void resolve_roles(State *st){
         /* For any occurrence absent from the prompt language's treebanks (e.g.
          * rare proper nouns / loanwords), fall back strictly for that occurrence
          * to unscoped global standings so valid UPOS tags are never dropped. */
-        if (is_rscoped && require_probes(st, 1)) {
+        if (!st->witness_scoped && is_rscoped && require_probes(st, 1)) {
             int nfb = 0;
             for (int k = 0; k < nrcands; k++) if (!occ_has_lang[rcands[k].occ]) nfb++;
             if (nfb > 0) {
@@ -1490,6 +1503,7 @@ void state_free(State *st){
     lp_free(st->target_lang);
     lp_free(st->spans);
     lp_idmap_free(st->span_present);
+    lp_idmap_free(st->entity_masks);
     lp_vec_free(&st->span_readings);
     lp_vec_free(&st->disc);
     lp_free(st->stored_assistant);

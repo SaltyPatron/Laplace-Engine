@@ -14,15 +14,15 @@ const char *chess_cache_path(void);
 const lp_perfcache *chess_cache(void);
 /* The load's database (NULL: the connection's defaults), before anything is decomposed. Which records it already
  * holds is asked once, set-wise, the first time a chess composition wants one; never per row. Not called: nothing is
- * held (a load-free run composes everything). */
+ * held. Serving can read the ROM independently of this admission check. */
 void chess_cache_database(const char *conninfo);
 /* Whether a composed record of the module, by ID, is held by the load's database, and its closure with it: the
  * top-down prune need not ask. 0 when there is no module or no load, or nothing chess was composed. */
 int chess_cache_admitted(const lp_id *id);
-/* The record of an already mapped module with this ID as a Ref (its coordinate and tier): 0 when none. */
+/* Map on first use and return the record's identity, coordinate and tier. */
 int chess_cache_ref(const lp_id *id, Ref *out);
-/* The vocabulary from the dense ROM by direct address, for a record the load's database holds (or a codepoint): 1 and
- * *out, or 0 to compose it (and so stage it on its first admission). */
+/* Address the dense vocabulary directly. During ingest a missing database
+ * record returns 0 so the decomposer stages it and its full closure. */
 int chess_square(int s, Ref *out);
 int chess_piece_square(int8_t piece, int s, Ref *out);
 int chess_castling(unsigned white, unsigned black, Ref *out);

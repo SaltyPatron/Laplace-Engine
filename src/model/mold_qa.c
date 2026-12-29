@@ -894,37 +894,18 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
         lp_id lbl_rel = fw->id.label_rel[0];
         lp_id lang_eng = lp_text_decompose(tx, (const uint8_t *)"eng", 3, NULL, NULL).id;
         lp_id lang_en  = lp_text_decompose(tx, (const uint8_t *)"en", 2, NULL, NULL).id;
-        lp_id lang_codes[4];
-        size_t n_lc = 0;
-        if (seed_langs && lp_idmap_count(seed_langs) > 0) {
-            const lp_id *slk = lp_idmap_keys(seed_langs);
-            size_t nsl = lp_idmap_count(seed_langs);
-            for (size_t y = 0; y < nsl && n_lc < 4u; y++) lang_codes[n_lc++] = slk[y];
+        lp_idmap *languages=lp_idmap_new();
+        if (seed_langs) for (size_t i=0;i<lp_idmap_count(seed_langs);i++)
+            lp_idmap_put(languages,lp_idmap_key(seed_langs,i),NULL);
+        if (!lp_idmap_count(languages)) {
+            lp_idmap_put(languages,&lang_eng,NULL);
+            lp_idmap_put(languages,&lang_en,NULL);
         }
-        if (n_lc > 0) {
-            Lexicalization lx;
-            if (lexicalization_of(tx, fw, &lx) && lx.neq > 0) {
-                size_t orig_n = n_lc;
-                for (size_t y = 0; y < orig_n && n_lc < 4u; y++) {
-                    for (int e = 0; e < lx.neq && n_lc < 4u; e++) {
-                        int neh = 0;
-                        Hold *eh = holds_both_scoped(pg, &lang_codes[y], 1, &lx.eq[e], NULL, 0, 0, &neh);
-                        for (int r = 0; r < neh && n_lc < 4u; r++) {
-                            if (!eh[r].claim || !eh[r].stood) continue;
-                            path_into(&pts, lp_path_of(eh[r].path, (size_t)eh[r].path_len));
-                            if (pts.n < 3u) continue;
-                            int o = lp_tuple_other(pts.v, pts.n, &lang_codes[y]);
-                            if (o < 0) continue;
-                            int dup = 0;
-                            for (size_t k = 0; k < n_lc; k++) if (lp_id_eq(&lang_codes[k], &pts.v[o])) { dup = 1; break; }
-                            if (!dup) lang_codes[n_lc++] = pts.v[o];
-                        }
-                        holds_free(eh, neh);
-                    }
-                }
-            }
-        }
-        if (n_lc == 0) { lang_codes[n_lc++] = lang_eng; lang_codes[n_lc++] = lang_en; }
+        Lexicalization lx;
+        if (lexicalization_of(tx,fw,&lx))
+            lp_language_codes(pg,&lx,languages,fw_k,NULL,wscope,nwscope,scoped);
+        size_t n_lc=lp_idmap_count(languages);
+        const lp_id *lang_codes=lp_idmap_keys(languages);
 
         /* Compose [lang, anchor] pairs and pre-filter via entity PK before probing GIN claims. */
         size_t n_pairs = n_anc * n_lc;
@@ -1309,6 +1290,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
             free(sel_q_anc); free(sel_q_rank_w); free(best_q); free(best_df); free(qdf);
         }
         lp_idmap_free(q_map);
+        lp_idmap_free(languages);
         free(q_src_anc); free(q_uidx);
     }
 

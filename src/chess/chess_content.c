@@ -156,6 +156,12 @@ static int chess_var_tags_ensure(void){
     return g_nknown_var_ids > 0;
 }
 
+int lp_chess_variant_tags(const lp_id **tags){
+    if (!chess_var_tags_ensure()) return 0;
+    *tags=g_known_var_ids;
+    return g_nknown_var_ids;
+}
+
 int lp_chess_variant_tag_id(const LpChessLaw *law, lp_id *out){
     if (!out) return 0;
     memset(out, 0, sizeof *out);

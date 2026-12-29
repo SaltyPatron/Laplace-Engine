@@ -33,6 +33,7 @@ typedef struct {
     FnTurn turn;
     FnTurnFree turn_free;
     FnChess chess_play;
+    int32_t (*chess_cap)(void);
     FnMold mold_checkpoint;
     FnFree free_fn;
 } AbiVtable;

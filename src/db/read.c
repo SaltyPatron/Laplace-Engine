@@ -183,7 +183,7 @@ void arg_form_bounds(Args *args,LpFormFilter filter,bool include_required){
     arg_form_mask(args,filter.forbidden);
 }
 
-ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int observation_fan,
+ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int fan,
                                const lp_id *scope,int nscope,int scoped,int *hub,int kinds,LpFormFilter filter){
     ForwardHolders out={0};
     if(n<=0)return out;
@@ -191,7 +191,7 @@ ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int observatio
     if(scoped && (!scope || nscope<=0))return out;
     Args args={0};
     arg_ids(&args,keys,(size_t)n);
-    arg_i64(&args,observation_fan);
+    arg_i64(&args,fan);
     if(scoped)arg_ids(&args,scope,(size_t)nscope);
     else arg_null(&args);
     arg_form_bounds(&args,filter,true);
@@ -201,7 +201,24 @@ ForwardHolders forward_holders(PGconn *pg,const lp_id *keys,int n,int observatio
     out.rows=unpack_holders(pg,rows,n,1,1,hub,&out.n,&out.owner);
     return out;
 }
+ForwardHolders elected_holders(PGconn *pg,const lp_id *ids,int n,
+                                const lp_id *scope,int nscope,int scoped,LpFormFilter filter){
+    ForwardHolders out={0};
+    if(n<=0 || (scoped && (!scope || nscope<=0)))return out;
+    Args args={0};
+    arg_ids(&args,ids,(size_t)n);
+    if(scoped)arg_ids(&args,scope,(size_t)nscope);
+    else arg_null(&args);
+    arg_i16(&args,(int16_t)(filter.min_tier>0?filter.min_tier:1));
+    if(filter.max_tier>0)arg_i16(&args,(int16_t)filter.max_tier);else arg_null(&args);
+    PGresult *rows=db_call(pg,LP_SQL_ELECTED_HOLDERS,&args);
+    args_free(&args);
+    out.rows=unpack_holders(pg,rows,n,1,1,NULL,&out.n,&out.owner);
+    return out;
+}
 void forward_holders_free(ForwardHolders *out){
+    for(size_t i=0;i<out->elected.n;i++)PQclear(out->elected.v[i]);
+    lp_vec_free(&out->elected);
     lp_free(out->rows);
     PQclear(out->owner);
     *out=(ForwardHolders){0};

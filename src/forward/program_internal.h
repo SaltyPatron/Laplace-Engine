@@ -265,7 +265,7 @@ typedef struct {
     /* Canonical parents retain their own nesting and half-open segment ranges. */
     PromptParents parents;
     struct { lp_id id; Bits support, native_starts; int start, length, flat; } *spans;
-    lp_idmap *span_present;
+    lp_idmap *span_present, *entity_masks;
     lp_vec(Bits) span_readings;
     size_t span_cap; int nspans;
     FILE *trace_out;
@@ -1020,6 +1020,8 @@ void contextual_salience_lift(State *st, const Field *fd);
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
 typedef struct { bool known, matches; } WordLanguage;
 void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
+void lp_program_entity_masks(State *,const lp_id *,size_t,lp_mask *,uint8_t *);
+void expand_lang_equivalences(State *st, lp_id **langs, size_t *cap, int *nlang);
 void lp_program_resolve_lang_witnesses(State *st, bool need_lexical);
 void resolve_prompt_langs(State *st, Field *fd);
 void state_free(State *st);
@@ -1044,7 +1046,9 @@ static inline bool hold_passes_fw_filters(const Firmware *fw,const Hold *h){
     }
     return true;
 }
-void lp_program_couple_scope_args(Args *args, const State *st);
+typedef enum { COUPLE_ALL, COUPLE_SCAN, COUPLE_STRANDS } CoupleProjection;
+PGresult *lp_program_couple_query(State *,const lp_id *,int,int,CoupleProjection);
+ForwardHolders lp_program_inputs(State *,const lp_id *,int,int *,int);
 int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result);
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
@@ -1065,7 +1069,7 @@ uint64_t lp_program_record_place(const Hold *,const lp_id *,const lp_id *);
 int lp_program_suffix_counts(lp_idmap *,lp_path,lp_id,int,const lp_id *,const uint8_t *,int,int,Ids *);
 int follows(State *st, Next **result, int first);
 void lp_program_shape_proposals(State *,Prop *,int);
-int shape_near(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *initial, int nh_initial, Curve **result);
+int shape_near(State *st, const lp_id *ids, int n, Curve **result);
 int lp_program_shape_relax(State *st, Field *fd, lp_idmap *distances, const Bits *target_occ,
                            const Hold *form_rows, int nform_rows);
 void context(State *st, int from, int to);

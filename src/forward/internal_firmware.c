@@ -270,10 +270,7 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
         }
         case LP_OP_CURVE:
             if (st->nocc>=2 && st->fw->nearest>0) {
-                int *positions=lp_alloc((size_t)st->nocc*sizeof *positions);
-                for (int i=0;i<st->nocc;i++) positions[i]=i;
-                v->nnear=shape_near(st,st->occ,st->nocc,positions,rows,n,&v->near);
-                lp_free(positions);
+                v->nnear=shape_near(st,st->occ,st->nocc,&v->near);
             }
             break;
         case LP_OP_SCAN_COVERAGE:

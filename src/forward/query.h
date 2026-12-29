@@ -3,6 +3,7 @@
 #define LAPLACE_QUERY_H
 #include "engine.h"
 #include "laplace/envelope.h"
+#include "laplace/highway.h"
 
 /* ---- the personality firmware: a pull's decisions, read from a file, never from the records (firmware.c) */
 enum { FW_HOP, FW_SEARCH, FW_TRANSLATE, FW_FOLLOWS, FW_PULL, FW_OPS };
@@ -80,6 +81,7 @@ typedef struct {
     char weigh_name[FW_WEIGHS][96]; double weigh[FW_WEIGHS]; int nweigh;
     char role_by[96], role_name[FW_WEIGHS][96]; double role[FW_WEIGHS]; int nrole;      /* how hard a word pulls, by what is attested of it under role_by (its part of speech) */
     char chain[FW_ALTS][FW_CHAIN][96]; int nchain[FW_ALTS], nalt;                                             /* the relations a pull follows from the word that pulls hardest, in order */
+    char equivalent_keys[32];
     char lexical[4][96], gloss[2][96], equiv[FW_NAMES + 1][96], usages[2][96]; int nequiv;                                                                         /* translation: the recipe, the thing it names a lexicalization, and its parts that are the language and the concept; the recipe and the part whose relation says what is shown of a concept; the recipe and the part whose relation states how often a sense is observed (usages, pull.c) */
     char up[FW_CHAIN][96]; int nup; char language[2][96];
     char gloss_predicate[FW_CHAIN * 2][96]; int ngloss_predicate;
@@ -154,8 +156,10 @@ const Firmware *firmware_ids(Firmware *);            /* the firmware's names as 
 int firmware_relation_id(lp_text *,const char *,const char *,lp_id *,char *,size_t);
 int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap);
 int firmware_source_image(const Firmware *, lp_text *, lp_id *, char *, size_t);
-typedef struct { lp_id sense, gloss, eq[FW_NAMES]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
+typedef struct { lp_idmap *aliases; lp_id sense, gloss, eq[FW_NAMES]; int np, lang, concept, has_gloss, neq, has_usage; } Lexicalization;
 int lexicalization_of(lp_text *, const Firmware *, Lexicalization *);
+void lp_code_aliases(const Lexicalization *,lp_idmap *);
+void lp_language_codes(PGconn *,const Lexicalization *,lp_idmap *,double,int *,const lp_id *,int,int);
 const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id);
 void firmware_say(const Firmware *, int op);
 lp_ref entity_named(lp_text *, const char *text, lp_ref *parts, size_t cap, size_t *np);      /* a text's trunk, computed here */
@@ -180,7 +184,9 @@ double firmware_relation_weight(const Firmware *fw, const lp_id *rel);
 double firmware_claim_weight(const Firmware *fw, const lp_highway *hw, const lp_id *subj, const lp_id *rel, const lp_id *obj);
 double strand_weight(const Firmware *, const lp_id *ids, const lp_id *part, int np);     /* how hard a claim of these parts is allowed to pull */
 void   weighed(lp_text *, const Firmware *, Claim *, int n);
-void   roles_of(PGconn *, Firmware *, const lp_id *seq, const uint8_t *word, int n, double *out, lp_id *reading, int *votes, int *seen, uint64_t *trips);   /* how hard each word pulls by what the observations of its run say it is where it stands; -1: nothing does */
+const lp_bank *lp_role_bank(const lp_highway *,const Firmware *);
+int lp_mask_role(const lp_highway *,const lp_bank *,const Firmware *,lp_mask);
+void   roles_of(PGconn *, Firmware *, const lp_id *seq, const uint8_t *word, const lp_mask *masks, int n, double *out, lp_id *reading, int *votes, int *seen, uint64_t *trips);   /* how hard each word pulls by what the observations of its run say it is where it stands; -1: nothing does */
 void   take_top(Claim *, int n, int want, const Firmware *, unsigned *seed);              /* the top, or as near a tie as the firmware allows (seed NULL: the top) */
 typedef int (*ChainFork)(void *ctx, const Claim *cl, int n);           /* at a fork of a chain: the branch to take, or -1 for the chain's own order */
 int    chain_follow(PGconn *, Reader *, Firmware *, const lp_id *word, const lp_id *reading, unsigned *seed, ChainFork fork, void *fork_ctx, lp_id *answer, ClaimStanding *last, int *alt);                             /* each claim's confidence by its weight, and the set in that order */                  /* what the firmware refuses, taken out */

@@ -200,6 +200,8 @@ LP_ENGINE_API LpEngineHandle *lp_engine_init(const char *conninfo, char *err, si
 LP_ENGINE_API LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap);
 LP_ENGINE_API int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out);
 LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
+/* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
+LP_ENGINE_API int32_t lp_engine_chess_trajectory_cap(void);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
 LP_ENGINE_API int32_t lp_engine_mold_checkpoint(LpEngineHandle *h, const LpEngineMoldRequest *req, LpEngineMoldResponse *out);
 /* Read-only comparison. The caller owns the returned JSON until released.

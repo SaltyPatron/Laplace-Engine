@@ -174,7 +174,9 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
         "PROGRAM_ENDPOINTS": (12, "laplace_claims_each", 12),
         "CLAIMS_EACH_TO_GOAL": (12, "laplace_claims_each", 12),
         "LAYER_ENDPOINTS": (14, "laplace_claims_each", 12),
-        "FORWARD_HOLDERS": (8, "laplace_forward_holders", 8),
+        "FORWARD_HOLDERS": (8, "laplace_holders_with_standings", 11),
+        "ELECTED_HOLDERS": (4, "laplace_physicalities", 3),
+        "CHESS_CONTINUATION_CURVES": (5, "laplace_chess_continuation_curves", 5),
         "SHAPE_HILBERT_NEIGHBORS": (6, "laplace_hilbert_neighbors", 6),
     }
     entries = re.split(r"(?m)^LP_SQL\(", path.read_text(encoding="utf-8"))[1:]

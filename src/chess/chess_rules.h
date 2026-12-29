@@ -73,6 +73,7 @@ void lp_chess_set_firmware_path(const char *path);
 /* 1 when law is Standard chess (NULL or castling standard with all variant axes off); 0 for Chess960 and variants. */
 int lp_chess_is_standard_law(const LpChessLaw *law);
 /* Canonical UAX #29 entity ID of a non-Standard law's primary name (matching chess.c's r_text); 0 if law is Standard. */
+int lp_chess_variant_tags(const lp_id **tags);
 int lp_chess_variant_tag_id(const LpChessLaw *law, lp_id *out);
 /* 1 when id is the canonical variant tag entity ID of any non-Standard chess law; 0 otherwise. */
 int lp_chess_is_variant_tag_id(const lp_id *id);
@@ -121,6 +122,7 @@ typedef struct LpChessSearchPolicy {
     int32_t  form_w[24];
 } LpChessSearchPolicy;
 LpChessSearchPolicy lp_chess_search_policy(void);
+int lp_chess_trajectory_limits(int32_t *cap,int32_t *fan);
 /* Whether colour c's king is attacked where it stands. */
 int lp_chess_in_check(const Bd *b, int c);
 /* A position's FEN, its first four fields (board, side, castling, the en passant square only where a legal capture

@@ -16,6 +16,7 @@ AbiVtable test_load_abi_dll(const char *path){
     v.init = (FnInit)os_dl_sym(v.lib, "lp_engine_init");
     v.turn = (FnTurn)os_dl_sym(v.lib, "lp_engine_turn");
     v.turn_free = (FnTurnFree)os_dl_sym(v.lib, "lp_engine_turn_response_free");
+    v.chess_cap = (int32_t (*)(void))os_dl_sym(v.lib, "lp_engine_chess_trajectory_cap");
     v.chess_play = (FnChess)os_dl_sym(v.lib, "lp_engine_chess_play");
     v.mold_checkpoint = (FnMold)os_dl_sym(v.lib, "lp_engine_mold_checkpoint");
     v.free_fn = (FnFree)os_dl_sym(v.lib, "lp_engine_free");
@@ -120,6 +121,8 @@ void test_abi_dll_offline(const AbiVtable *abi){
     /* init(NULL) selects the configured database. Exercise the disconnected
      * ABI directly and reserve initialized handles for the live tests. */
     LpEngineChessRequest creq = { .fen = "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1", .variant = "Standard", .max_depth = 2 };
+    int32_t cap,fan;
+    assert(abi->chess_cap && lp_chess_trajectory_limits(&cap,&fan) && abi->chess_cap()==cap);
     LpEngineChessResponse cres = { 0 };
     assert(abi->chess_play(NULL, &creq, &cres) == 0 && strcmp(cres.best_uci, "e1e8") == 0);
 
@@ -239,7 +242,7 @@ int test_live_curves(const char *db,char **words){
     }
     holds_free(all,nh);
     Curve *curves=NULL;
-    int count=shape_near(st,keys,3,NULL,NULL,0,&curves);
+    int count=shape_near(st,keys,3,&curves);
     assert(!st->path_error && !st->work.truncated);
     printf("per-key postings=%d eligible=%zu measured=%d\n",nh,lp_idmap_count(wanted),count);
     assert(count>0 && (size_t)count==lp_idmap_count(wanted));
@@ -252,7 +255,7 @@ int test_live_curves(const char *db,char **words){
     }
     free(curves);
     st->witness_scoped=1;
-    assert(shape_near(st,keys,3,NULL,NULL,0,&curves)==0 && !curves);
+    assert(shape_near(st,keys,3,&curves)==0 && !curves);
     lp_idmap_free(seen); lp_idmap_free(wanted);
     reader_free(st->rd); PQfinish(st->pg); lp_text_free(st->c);
     free(st); free(fw);

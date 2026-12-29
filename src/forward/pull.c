@@ -14,6 +14,7 @@
  * How a standing is read, how far a search walks, how many claims are read and what is refused are the firmware's
  * decisions (firmware.c), not the program's; --k, --fan, --hops and --per-hop are there to measure against it. */
 #include "query.h"
+#include "laplace/highway.h"
 #include <arpa/inet.h>
 #include <math.h>
 #include <stdio.h>
@@ -414,8 +415,81 @@ static Run *parts_each(PGconn *pg, const lp_id *keys, int nk){
 /* A word's lexicalizations as the recipe that reads the wordnets declares them: the relation that says a word has one,
  * and which of its parts are its language and its concept. Read from that recipe, never from a second copy of its
  * names, so a recipe that renames them fails here, at once, rather than leaving every translation empty. */
+/* The key table already carries the spelling-to-slot relation. Index both
+ * directions by content handle once per immutable highway and namespace. */
+typedef struct AliasIndex {
+    const lp_highway *hw;
+    char space[sizeof(((lp_list *)0)->name)];
+    lp_idmap *by_id;
+    struct AliasIndex *next;
+} AliasIndex;
+
+static void link_alias(lp_idmap *index, const lp_id *from, const lp_id *to){
+    bool fresh;
+    Ids *aliases=lp_idmap_get(index,from,&fresh);
+    if (fresh) *aliases=(Ids){0};
+    lp_push(aliases,*to);
+}
+
+static lp_idmap *code_index(Ctx *c,const char *space){
+    static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
+    static AliasIndex *head;
+    const lp_highway *hw=lp_highway_map(NULL);
+    if (!hw || !hw->keys) return NULL;
+    pthread_mutex_lock(&mu);
+    AliasIndex *index=head;
+    while (index && (index->hw!=hw || strcmp(index->space,space))) index=index->next;
+    if (!index) {
+        size_t ns=strlen(space);
+        lp_idmap *map=lp_idmap_sized(sizeof(Ids));
+        for (size_t i=0;i<lp_strmap_count(hw->keys);i++) {
+            size_t size=0;
+            const char *key=lp_strmap_key(hw->keys,i,&size);
+            if (size<=ns+1 || key[ns]!='\t' || memcmp(space,key,ns)) continue;
+            key+=ns+1;
+            lp_id alias;
+            if (!lp_text_id(c,key,size-ns-1,&alias)) {
+                fprintf(stderr,"invalid highway key in %s\n",space);
+                for (size_t j=0;j<lp_idmap_count(map);j++) {
+                    Ids *v=lp_idmap_at(map,j);
+                    lp_vec_free(v);
+                }
+                lp_idmap_free(map);
+                pthread_mutex_unlock(&mu);
+                return NULL;
+            }
+            uint32_t cursor=0;
+            const lp_tier0_record *target;
+            while ((target=lp_highway_resolve_next(hw,space,key,&cursor))) {
+                if (lp_id_eq(&alias,&target->id)) continue;
+                link_alias(map,&alias,&target->id);
+                link_alias(map,&target->id,&alias);
+            }
+        }
+        index=lp_zalloc(sizeof *index);
+        index->hw=hw;
+        strcpy(index->space,space);
+        index->by_id=map;
+        index->next=head;
+        head=index;
+    }
+    pthread_mutex_unlock(&mu);
+    return lp_idmap_count(index->by_id) ? index->by_id : NULL;
+}
+
+void lp_code_aliases(const Lexicalization *lx,lp_idmap *codes){
+    for (size_t i=0;i<lp_idmap_count(codes);i++) {
+        const Ids *v=lp_idmap_lookup(lx->aliases,lp_idmap_key(codes,i));
+        if (v) for (size_t j=0;j<v->n;j++) lp_idmap_put(codes,v->v+j,NULL);
+    }
+}
+
 int lexicalization_of(Ctx *c, const Firmware *fw, Lexicalization *x){
     memset(x, 0, sizeof *x);
+    if (fw->equivalent_keys[0] && !(x->aliases=code_index(c,fw->equivalent_keys))) {
+        fprintf(stderr,"%s: missing highway equivalence keys for %s\n",fw->path,fw->equivalent_keys);
+        return 0;
+    }
     if (!fw->lexical[0][0]) { fprintf(stderr, "%s: for translate, the firmware names no lexicalization (lexicalization RECIPE THING LANGUAGE CONCEPT)\n", fw->path); return 0; }
     const char *rdir = laplace_recipes();
     const Recipe *w = recipe_load_declaration(rdir, fw->lexical[0]);
@@ -448,24 +522,50 @@ int lexicalization_of(Ctx *c, const Firmware *fw, Lexicalization *x){
  * way ([eng, Equivalent 639-1 identifier, en] joins en and eng), and theirs in turn: one language's codes. */
 typedef lp_idmap *Codes;
 static int codes_has(Codes codes, const lp_id *x){ return lp_idmap_find(codes, x) >= 0; }
-static Codes codes_of(PGconn *pg, const Lexicalization *lx, const lp_id *code, double k, int *steps){
+void lp_language_codes(PGconn *pg,const Lexicalization *lx,lp_idmap *codes,double k,int *steps,
+                       const lp_id *scope,int nscope,int scoped){
+    if (!scoped && lx->aliases) {
+        lp_code_aliases(lx,codes);
+        return;
+    }
+    if (scoped && (!scope || nscope<=0)) return;
     /* Equivalence defines membership, independent of the output fan. Each
      * distinct ID enters this queue once. Cycles close on the existing ID.
      * DB_ID_WINDOW splits only the transport, never the set traversed. */
-    Codes codes = lp_idmap_new();
-    lp_idmap_put(codes, code, NULL);
     for (size_t from = 0; from < lp_idmap_count(codes); ) {
         size_t count = lp_idmap_count(codes) - from;
         if (count > DB_ID_WINDOW) count = DB_ID_WINDOW;
-        for (int i = 0; i < lx->neq; i++) for (int side = 0; side < 2; side++) {
+        if (scoped) {
+            Ids pts={0};
+            for (int i=0;i<lx->neq;i++) {
+                int n=0;
+                Hold *h=holds_both_scoped(pg,lp_idmap_keys(codes)+from,(int)count,lx->eq+i,scope,nscope,1,&n);
+                if (steps) (*steps)++;
+                for (int j=0;j<n;j++) {
+                    if (!h[j].claim || !h[j].stood || h[j].src<0 || h[j].src>=(int)count) continue;
+                    lp_path path=lp_path_of(h[j].path,(size_t)h[j].path_len);
+                    if (!lp_path_middle_any(path,lx->eq+i,1)) continue;
+                    path_into(&pts,path);
+                    int other=lp_tuple_other(pts.v,pts.n,lp_idmap_key(codes,from+(size_t)h[j].src));
+                    if (other>=0) lp_idmap_put(codes,&pts.v[other],NULL);
+                }
+                holds_free(h,n);
+            }
+            lp_vec_free(&pts);
+        } else for (int i = 0; i < lx->neq; i++) for (int side = 0; side < 2; side++) {
             int n;
             Step *s = open_each(pg, lp_idmap_keys(codes) + from, (int)count, &lx->eq[i], side, k, &n);
-            (*steps)++;
+            if (steps) (*steps)++;
             for (int j = 0; j < n; j++) lp_idmap_put(codes, &s[j].to, NULL);
             free(s);
         }
         from += count;
     }
+}
+static Codes codes_of(PGconn *pg, const Lexicalization *lx, const lp_id *code, double k, int *steps){
+    Codes codes=lp_idmap_new();
+    lp_idmap_put(codes,code,NULL);
+    lp_language_codes(pg,lx,codes,k,steps,NULL,0,0);
     return codes;
 }
 typedef struct { lp_id *id; int *of, n, cap; } Found;                      /* entities found, each with what it is found for */

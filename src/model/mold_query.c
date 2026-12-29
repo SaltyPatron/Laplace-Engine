@@ -788,11 +788,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
             lp_vec_free(&words); lp_vec_free(&pts);
             holds_free(h, nh); free(hub);
 
-            /* In QA mode, common seeds (France/dog/water/gold) exceed holds_capped_scoped's hub cap,
-             * so sample up to 48 real observations per seed via LP_SQL_FORWARD_HOLDERS (never aborts
-             * on hubs!), realize their text in one batch, and split via ICU UAX #29 into surface words
-             * (including single-letter alphabetic words like "a"/"I" and capitalized "What"/"Who") so
-             * framing words in ANY seed language enter qa_traj_freq cleanly with zero hardcoded lists! */
+            /* Collect bounded, in-scope observation trajectories for QA framing. */
             if (is_qa_mode && qa_traj_freq) {
                 Args fha = { 0 };
                 arg_ids(&fha, bkeys, batch_n);
@@ -806,7 +802,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                     int fnr = PQntuples(fhq);
                     Ids obs_ids = { 0 };
                     for (int r = 0; r < fnr && obs_ids.n < 640u; r++) {
-                        if (col_i32(fhq, r, 5) == 1) continue; /* skip claim rows */
+                        if (col_i16(fhq, r, 5) == 1) continue; /* skip claim rows */
                         if (PQgetisnull(fhq, r, 2)) continue;
                         const uint8_t *pb = (const uint8_t *)PQgetvalue(fhq, r, 2);
                         size_t pl = (size_t)PQgetlength(fhq, r, 2);

@@ -613,56 +613,126 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
 
 /* SQL applies these before ranking. A filtered witness or prompt must
  * not consume a slot. NULL means unrestricted, an empty scope admits none. */
-void lp_program_couple_scope_args(Args *args, const State *st){
-    if (st->witness_scoped) arg_ids(args,st->witness_scope,(size_t)st->nwitness_scope);
-    else arg_null(args);
-    arg_f64_bin(args,st->fw->k);
-    arg_id(args,&st->prompt);
-    arg_form_bounds(args,program_form(st->fw),true);
+PGresult *lp_program_couple_query(State *st, const lp_id *ids, int n, int keep, CoupleProjection projection){
+    if (!n || (st->witness_scoped && st->nwitness_scope<=0) || !require_probes(st,1)) return NULL;
+    const Firmware *fw=st->fw;
+    Args args={0};
+    arg_ids(&args,ids,(size_t)n);
+    arg_i64(&args,(int64_t)fw->fan);
+    arg_ids(&args,fw->id.refuse,(size_t)fw->nrefuse_predicate);
+    arg_i16(&args,(int16_t)(keep>0 ? fw->shape : -1));
+    arg_f64_bin(&args,fw->shape_n);
+    arg_i32(&args,keep);
+    if (st->witness_scoped) arg_ids(&args,st->witness_scope,(size_t)st->nwitness_scope);
+    else arg_null(&args);
+    arg_f64_bin(&args,fw->k);
+    arg_id(&args,&st->prompt);
+    LpFormFilter form=program_form(fw);
+    lp_mask256 required=fw->id.require_mask_bits;
+    if (projection==COUPLE_STRANDS) {
+        lp_mask256_set_bit(&required,LP_KIND_CLAIM);
+        form.required=&required;
+    }
+    arg_form_bounds(&args,form,true);
+    PGresult *rows=call_st(st,projection==COUPLE_SCAN ? LP_SQL_COUPLE_SCAN : LP_SQL_COUPLE,&args);
+    args_free(&args);
+    return rows;
+}
+
+/* Decode only the supplied ordered tuple. Reconstructing it from a
+ * peer and relation would lose direction, repeat positions and qualifiers. */
+static bool strand_tuple(PGresult *rows,int r,const lp_id *key,Ids *tuple,lp_id *claim){
+    const uint8_t *wire=(const uint8_t *)PQgetvalue(rows,r,10);
+    size_t size=(size_t)PQgetlength(rows,r,10);
+    size_t count=lp_pg_ids_read(wire,size,NULL,0);
+    if (col_i16(rows,r,2)!=0 || count<2 || count>INT_MAX || size!=20+20*count ||
+        lp_be(wire+12,4)!=count) return false;
+    lp_vec_reserve(tuple,count);
+    tuple->n=lp_pg_ids_read(wire,size,tuple->v,count);
+    int other=lp_tuple_other(tuple->v,count,key);
+    if (other<0 || !lp_id_eq(col_id(rows,r,0),tuple->v+other) ||
+        !lp_id_eq(col_id(rows,r,6),key)) return false;
+    lp_id_compose(tuple->v,count,claim);
+    return true;
+}
+
+/* Every key gets the same bounded packed prefetch. On claim overflow
+ * the holder operator discards the entire posting prefix. Elect from
+ * the complete eligible set, then hydrate those claims alone so BIND,
+ * JOIN, context, role and evidence readers retain the real occurrences. */
+ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int kinds){
+    if (!n || !require_probes(st,1)) return (ForwardHolders){0};
+    const Firmware *fw=st->fw;
+    LpFormFilter form=program_form(fw);
+    ForwardHolders out=forward_holders(st->pg,keys,n,fw->fan,
+        st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,kinds,form);
+    if (!out.owner) return out;
+    st->trips++; st->work.db_probes++;
+    st->work.rows_scanned+=(uint64_t)PQntuples(out.owner);
+    if (!(kinds&1)) return out;
+    Ids saturated={0},tuple={0},elected={0};
+    lp_vec(int) index={0},source={0};
+    for (int i=0;i<n;i++) if (hub[2*i]) {
+        lp_push(&saturated,keys[i]);
+        lp_push(&index,i);
+    }
+    if (!saturated.n) return out;
+    PGresult *rows=lp_program_couple_query(st,saturated.v,(int)saturated.n,0,COUPLE_STRANDS);
+    if (rows) {
+        for (int r=0;r<PQntuples(rows);r++) {
+            int ordinal=col_i32(rows,r,1);
+            lp_id claim;
+            if (ordinal<1 || (size_t)ordinal>saturated.n ||
+                !strand_tuple(rows,r,saturated.v+ordinal-1,&tuple,&claim)) {
+                st->path_error=1;
+                break;
+            }
+            lp_push(&elected,claim);
+            lp_push(&source,index.v[ordinal-1]);
+        }
+        PQclear(rows);
+    }
+    for (size_t from=0;from<elected.n && !st->path_error && require_probes(st,1);) {
+        size_t len=elected.n-from;
+        if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
+        ForwardHolders batch=elected_holders(st->pg,elected.v+from,(int)len,
+            st->witness_scope,st->nwitness_scope,st->witness_scoped,form);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=(uint64_t)batch.n;
+        if (!batch.owner || batch.n>INT_MAX-out.n) {
+            st->path_error=1;
+            forward_holders_free(&batch);
+            break;
+        }
+        out.rows=lp_realloc(out.rows,(size_t)(out.n+batch.n)*sizeof *out.rows);
+        uint8_t *found=lp_zalloc(len);
+        for (int j=0;j<batch.n;j++) {
+            Hold h=batch.rows[j];
+            if (!h.stood || !h.has_mask || !(h.mask&(UINT64_C(1)<<LP_KIND_CLAIM)) ||
+                !hold_passes_fw_filters(fw,&h)) continue;
+            found[h.src]=1;
+            h.src=source.v[from+(size_t)h.src];
+            out.rows[out.n++]=h;
+        }
+        if (memchr(found,0,len)) st->path_error=1;
+        lp_free(found);
+        lp_push(&out.elected,batch.owner);
+        lp_free(batch.rows);
+        from+=len;
+    }
+    if (out.n>1) lp_sort(out.rows,(size_t)out.n,sizeof *out.rows,hold_order);
+    lp_vec_free(&source); lp_vec_free(&index); lp_vec_free(&elected);
+    lp_vec_free(&saturated); lp_vec_free(&tuple);
+    return out;
 }
 
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep){
-    if (!n) return 0;
-    const Firmware *fw = st->fw;
-    if (!os_config()->couple_sql) {
-        lp_id *keys = malloc(sizeof(lp_id) * (size_t)n);
-        int *of = malloc(sizeof(int) * (size_t)n), nk = 0;
-        for (int o = 0; o < n; o++) {
-            if (occ_of && occ_of[o] >= 0 && occ_of[o] < st->nocc && !st->composed[occ_of[o]]) continue;
-            keys[nk] = ids[o]; of[nk++] = o;
-        }
-        if (nk && !require_probes(st,1)) { free(of); free(keys); return 0; }
-        int *hub = malloc(sizeof(int) * 2 * (size_t)(nk ? nk : 1));
-        ForwardHolders batch=forward_holders(st->pg,keys,nk,fw->fan,
-            st->witness_scope,st->nwitness_scope,st->witness_scoped,hub,3,program_form(fw));
-        Hold *h=batch.rows;
-        int nh=batch.n;
-        if (batch.owner) { st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)PQntuples(batch.owner); }
-        couple_ingest_holds(st, fd, h, nh, hub, keys, of, nk, occ_of, kind);
-        Curve *ranked = NULL;
-        int nn = keep > 0 ? lp_program_shape_measured(st, ids, n, occ_of, h, nh, &ranked) : 0;
-        if (nn > 0) {
-            for (int i = 0; i < nn; i++) {
-                if (i < keep) near[i] = ranked[i];
-                else free(ranked[i].v);
-            }
-            free(ranked);
-            if (nn > keep) nn = keep;
-        }
-        forward_holders_free(&batch); free(hub); free(keys); free(of);
-        return nn;
-    }
-    if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
-    if (!require_probes(st,1)) return 0;
-    Args a = { 0 };
-    arg_ids(&a, ids, (size_t)n); arg_i64(&a, (int64_t)fw->fan); arg_refused(&a);
-    arg_i16(&a, (int16_t)(keep > 0 ? fw->shape : -1)); arg_f64_bin(&a, fw->shape_n);
-    arg_i32(&a,keep);
-    lp_program_couple_scope_args(&a,st);
-    PGresult *q = call_st(st, LP_SQL_COUPLE, &a);
+    PGresult *q=lp_program_couple_query(st,ids,n,keep,COUPLE_ALL);
+    if (!q) return 0;
+    const Firmware *fw=st->fw;
+    Ids tuple={0};
     int nn=0;
-    static const int OC[] = { 2, 1, 9, 0, 6, 7 };
-    int *ord = rows_in_order(q, OC, 6);
+    static const int OC[] = { 2, 1, 9, 0, 6, 7, 10 };
+    int *ord = rows_in_order(q, OC, (int)(sizeof OC/sizeof *OC));
     double hop_keep = lp_clamp01(1.0 - fw->lambda);
     for (int r_ = 0; r_ < PQntuples(q); r_++) {
         int r = ord[r_]; const lp_id *id = col_id(q, r, 0); int o = col_i32(q, r, 1) - 1, route = col_i16(q, r, 2);
@@ -677,26 +747,31 @@ int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int
             }
             continue;
         }
-        Cell *x = cell(fd, id);
+        if (o<0 || o>=n) { st->path_error=1; break; }
         if (route == 1) {
+            Cell *x=cell(fd,id);
             x->segment = 1; x->tier = col_i16(q, r, 8);
             x->force = lp_cond_parallel(x->force, lp_cond_series(fw->lambda, pull));
             x->routes[R_CONTAIN]++;
             if (occ >= 0) bit_set(st->pool, &x->support, occ);
             continue;
         }
-        lp_rating rt = col_rating(q, r, 3); lp_id part[3] = { *col_id(q, r, 6), *col_id(q, r, 7), *id };
-        double conf = lp_cond_series(lp_confidence(&rt, fw->k), strand_weight(fw, fw->id.weigh, part, 3));
+        lp_id claim;
+        if (!strand_tuple(q,r,ids+o,&tuple,&claim)) { st->path_error=1; break; }
+        size_t count=tuple.n;
+        if (!head_read(fw,tuple.v,count)) { st->refused++; continue; }
+        lp_rating rt=col_rating(q,r,3);
+        double conf=lp_cond_series(lp_confidence(&rt,fw->k),strand_weight(fw,fw->id.weigh,tuple.v,(int)count));
+        Cell *x=cell(fd,id);
         x->force = lp_cond_parallel(x->force, lp_cond_series(conf, pull));
         x->routes[kind]++; if (occ >= 0) bit_set(st->pool, &x->support, occ);
         if (!x->has_r || conf > lp_confidence(&x->r, fw->k)) {
-            lp_id cid = {{0}};
-            if (lp_id_eq(&part[0], &part[1])) { lp_id p2[2] = { part[0], part[2] }; lp_id_compose(p2, 2, &cid); }
-            else lp_id_compose(part, 3, &cid);
-            x->r = rt; x->has_r = 1; x->via = part[0]; x->rel = part[1]; x->claim_id = cid;
+            x->claim_id=claim;
+            x->r=rt; x->has_r=1; x->via=ids[o]; x->rel=*col_id(q,r,7);
         }
     }
-    PQclear(q); args_free(&a); free(ord);
+    lp_vec_free(&tuple);
+    PQclear(q); free(ord);
     return nn;
 }
 

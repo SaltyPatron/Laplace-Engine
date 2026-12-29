@@ -532,6 +532,11 @@ void lp_engine_turn_response_free(LpEngineTurnResponse *out){
     memset(out, 0, sizeof *out);
 }
 
+int32_t lp_engine_chess_trajectory_cap(void){
+    int32_t cap,fan;
+    return lp_chess_trajectory_limits(&cap,&fan) ? cap : 0;
+}
+
 int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out){
     if (!req || !out || !req->fen || !*req->fen) return 2;
     memset(out, 0, sizeof *out);
