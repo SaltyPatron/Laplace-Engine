@@ -47,15 +47,16 @@ int main(int argc, char **argv){
     int curves          = argc == 5 && !strcmp(argv[1], "--read-curves");
     int cancel          = argc >= 4 && !strcmp(argv[1], "--read-cancel");
     int languages       = argc == 7 && !strcmp(argv[1], "--read-languages");
-    int export_scope    = argc == 2 && !strcmp(argv[1], "--export-scope");
+    int abi_args        = argc == 2 || (argc == 3 && *argv[2]);
+    int export_scope    = abi_args && !strcmp(argv[1], "--export-scope");
     int offline         = argc == 2 && !strcmp(argv[1], "--offline");
     int chess_only      = argc == 2 && (!strcmp(argv[1], "--chess-only") || !strcmp(argv[1], "--live-chess"));
     int policy_only     = argc == 2 && !strcmp(argv[1], "--predicate-policy");
     int live_envelopes  = argc == 2 && !strcmp(argv[1], "--live-envelopes");
     int live_ooda       = argc == 2 && !strcmp(argv[1], "--live-ooda");
     int live_attribution = argc == 2 && !strcmp(argv[1], "--live-attribution");
-    int live_regress    = (argc == 2 || (argc == 3 && *argv[2])) && !strcmp(argv[1], "--live-regressions");
-    int live_mold       = argc == 2 && !strcmp(argv[1], "--live-mold");
+    int live_regress    = abi_args && !strcmp(argv[1], "--live-regressions");
+    int live_mold       = abi_args && !strcmp(argv[1], "--live-mold");
     int read_standard   = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read");
     int read_unlimited  = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read-unlimited");
     int long_history    = argc == 6 && !strcmp(argv[1], "--abi-read-history-unlimited");
@@ -67,8 +68,8 @@ int main(int argc, char **argv){
         !live_envelopes && !live_ooda && !live_attribution && !live_regress && !live_mold &&
         !read_standard && !read_unlimited && !read_history && !dialogue) {
         fputs("Expected --read-cancel db word [word ...], --read-ooda-curves db first second, --read-curves db first second, --read-languages db word present present absent, "
-              "--offline, --export-scope, --predicate-policy, --chess-only, --live-envelopes, --live-ooda, "
-              "--live-attribution, --live-chess, --live-regressions [library], --live-mold, --abi-read[-unlimited] library session prompt [witness] "
+              "--offline, --export-scope [library], --predicate-policy, --chess-only, --live-envelopes, --live-ooda, "
+              "--live-attribution, --live-chess, --live-regressions [library], --live-mold [library], --abi-read[-unlimited] library session prompt [witness] "
               "or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
@@ -115,9 +116,9 @@ done:
     if (live_attribution) return test_live_attribution();
     if (chess_only) return test_live_chess();
 
-    const char *library = live_regress && argc == 3 ? argv[2] : LAPLACE_ENGINE_ABI_DLL;
-    if (live_regress) {
-        fprintf(stderr,"[INFO] Live regression library %s\n", library);
+    const char *library = (live_regress || live_mold || export_scope) && argc == 3 ? argv[2] : LAPLACE_ENGINE_ABI_DLL;
+    if (live_regress || live_mold || export_scope) {
+        fprintf(stderr,"[INFO] Live test library %s\n", library);
         fprintf(stderr,"[INFO] Live regression firmware %s\n", firmware_path());
     }
     AbiVtable abi = test_load_abi_dll(library);
