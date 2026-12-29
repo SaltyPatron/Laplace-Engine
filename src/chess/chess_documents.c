@@ -222,38 +222,102 @@ static int is_position_path(const uint8_t *ewkb, size_t len){
     return 0;
 }
 
-/* keys: the positions asked about. routes 1 reads the lines through them; 0 their own names alone (a list of games).
+/* keys: the positions asked about.
+ *   routes == 0: own names alone (batch of games).
+ *   routes == 1: single/few positions (chess_read_position) — bounded route sample through each non-start position.
+ *   routes == 2: ordered single-game trajectory positions[0..nkeys-1] — uses the game's own prefixes plus bounded
+ *                line membership on plies 1..nkeys-1 (never probing positions[0] or transferring unbounded lines).
  * exclude: a line that is not evidence of a book (the game's own, when it is recorded), or NULL. */
 static int book_read(PGconn *pg, const lp_id *keys, int nkeys, int routes, const lp_id *exclude, Book *b){
     memset(b, 0, sizeof *b); lp_id name_predicate, eco_predicate, start_pos;
     if (!predicates(&name_predicate, &eco_predicate)) return 0;
     { Bd b0; lp_chess_board_start(&b0); lp_chess_id_position(&b0, &start_pos); }
     b->in_book = calloc((size_t)(nkeys ? nkeys : 1), 1); b->at = lp_idmap_sized(sizeof(int)); b->rd = reader_new(pg);
+    int book_cached = lp_chess_opening_book_ensure(pg);
     for (int i = 0; i < nkeys; i++) route_add(b, i, &keys[i], -1);                          /* each position names itself */
-    if (routes && nkeys) {                                                                  /* 1, 2: the lines through each */
+    if (routes == 2 && nkeys > 1) {
+        /* Every prefix along the game's own line is already a valid route to ply i. */
+        for (int i = 0; i < nkeys; i++) {
+            for (int p = 0; p <= i; p++) {
+                if (!book_cached || lp_chess_opening_at(&keys[p]))
+                    route_add(b, i, &keys[p], p);
+            }
+        }
+        /* Bounded membership check on plies 1..nkeys-1 (skip start_pos at ply 0) for out_of_book_at and transpositions. */
+        int nprobe = nkeys - 1;
+        int cap = exclude ? 16 : 8;
         int nh = 0;
-        int *hub = calloc((size_t)nkeys * 2, sizeof(int));
-        Hold *h = holds_capped(pg, keys, nkeys, -1, 0, 3, hub, &nh);
+        int *hub = calloc((size_t)nprobe * 2, sizeof(int));
+        Hold *h = holds_capped(pg, keys + 1, nprobe, cap, 0, 3, hub, &nh);
+        for (int p = 0; p < nprobe; p++) {
+            if (hub[2 * p + 1]) b->in_book[p + 1] = 1;
+        }
         free(hub);
         for (int k = 0; k < nh; k++) {
-            int key = h[k].src;
-            if (key < 0 || key >= nkeys || (exclude && lp_id_eq(&h[k].entity, exclude))) continue;
+            int p = h[k].src;
+            if (p < 0 || p >= nprobe || (exclude && lp_id_eq(&h[k].entity, exclude))) continue;
+            int key = p + 1;
             lp_id *ids = NULL; int n = line_run_of(h[k].path, (size_t)h[k].path_len, &ids);
             /* Accept non-claim trajectories [P0, P1, ..., Pn], and 1-ply [start_pos, P1] even when also a transition claim. */
             if (n >= 2 && (!h[k].claim || (n == 2 && lp_id_eq(&ids[0], &start_pos)))) {
                 for (int j = 0; j < n; j++) if (lp_id_eq(&ids[j], &keys[key])) {
                     b->in_book[key] = 1;
-                    for (int p = 0; p <= j; p++) route_add(b, key, &ids[p], p);
+                    for (int r = 0; r <= j; r++) {
+                        if (!book_cached || lp_chess_opening_at(&ids[r]))
+                            route_add(b, key, &ids[r], r);
+                    }
                     break;
                 }
             }
             free(ids);
         }
         holds_free(h, nh);
+    } else if (routes == 1 && nkeys) {                                                      /* 1, 2: bounded lines through each non-start position */
+        lp_vec(lp_id) probe = { 0 };
+        lp_vec(int) probe_src = { 0 };
+        for (int i = 0; i < nkeys; i++) {
+            if (lp_id_eq(&keys[i], &start_pos)) continue;                                   /* no moves precede the initial position */
+            lp_push(&probe, keys[i]);
+            lp_push(&probe_src, i);
+        }
+        if (probe.n) {
+            int nh = 0;
+            int *hub = calloc(probe.n * 2, sizeof(int));
+            Hold *h = holds_capped(pg, probe.v, (int)probe.n, 64, 0, 3, hub, &nh);
+            for (size_t pi = 0; pi < probe.n; pi++) {
+                if (hub[2 * pi + 1]) b->in_book[probe_src.v[pi]] = 1;
+            }
+            free(hub);
+            for (int k = 0; k < nh; k++) {
+                int pi = h[k].src;
+                if (pi < 0 || (size_t)pi >= probe.n || (exclude && lp_id_eq(&h[k].entity, exclude))) continue;
+                int key = probe_src.v[pi];
+                lp_id *ids = NULL; int n = line_run_of(h[k].path, (size_t)h[k].path_len, &ids);
+                /* Accept non-claim trajectories [P0, P1, ..., Pn], and 1-ply [start_pos, P1] even when also a transition claim. */
+                if (n >= 2 && (!h[k].claim || (n == 2 && lp_id_eq(&ids[0], &start_pos)))) {
+                    for (int j = 0; j < n; j++) if (lp_id_eq(&ids[j], &keys[key])) {
+                        b->in_book[key] = 1;
+                        for (int p = 0; p <= j; p++) {
+                            if (!book_cached || lp_chess_opening_at(&ids[p]))
+                                route_add(b, key, &ids[p], p);
+                        }
+                        break;
+                    }
+                }
+                free(ids);
+            }
+            holds_free(h, nh);
+        }
+        lp_vec_free(&probe);
+        lp_vec_free(&probe_src);
     }
     /* 3: the claims of every position reached, each position once */
     lp_idmap *seen = lp_idmap_new(); lp_vec(lp_id) wanted = { 0 };
-    for (size_t i = 0; i < b->nroutes; i++) { bool fresh; lp_idmap_put(seen, &b->routes[i].position, &fresh); if (fresh) lp_push(&wanted, b->routes[i].position); }
+    for (size_t i = 0; i < b->nroutes; i++) {
+        if (book_cached && !lp_chess_opening_at(&b->routes[i].position)) continue;
+        bool fresh; lp_idmap_put(seen, &b->routes[i].position, &fresh);
+        if (fresh) lp_push(&wanted, b->routes[i].position);
+    }
     lp_idmap_free(seen);
     lp_idmap *texts = lp_idmap_new(); size_t ncap = 0;
     if (wanted.n) {
@@ -267,7 +331,7 @@ static int book_read(PGconn *pg, const lp_id *keys, int nkeys, int routes, const
                 int is_name = (pi == 0) && lp_id_eq(&part[1], &name_predicate);
                 int is_eco  = (pi == 1) && lp_id_eq(&part[1], &eco_predicate);
                 if (!is_name && !is_eco) continue;
-                if (h[k].src == 0) b->self_claims++;
+                if (nkeys > 0 && lp_id_eq(&part[0], &keys[0])) b->self_claims++;
                 bool fresh; size_t slot = lp_idmap_put(b->at, &part[0], &fresh); int *index = lp_idmap_at(b->at, slot);
                 if (fresh) { if (b->nnamed == ncap) { ncap = ncap ? ncap * 2 : 64; b->named = realloc(b->named, sizeof(Named) * ncap); }
                     memset(&b->named[b->nnamed], 0, sizeof(Named)); b->named[b->nnamed].position = part[0]; b->named[b->nnamed].plies = -1; *index = (int)b->nnamed++; }
@@ -287,7 +351,7 @@ static int book_read(PGconn *pg, const lp_id *keys, int nkeys, int routes, const
     if (b->nnamed) {
         lp_id *positions = malloc(sizeof(lp_id) * b->nnamed); for (size_t i = 0; i < b->nnamed; i++) positions[i] = b->named[i].position;
         int nh = 0;
-        Hold *h = holds_endpoint(pg, positions, (int)b->nnamed, -1, 0, 3, 2, NULL, &nh);
+        Hold *h = holds_endpoint(pg, positions, (int)b->nnamed, 64, 0, 3, 2, NULL, &nh);
         for (int k = 0; k < nh; k++) {
             if (h[k].src < 0 || (size_t)h[k].src >= b->nnamed) continue;
             Named *n = &b->named[h[k].src];
@@ -571,7 +635,7 @@ void chess_read_game_openings(ChessDocument *c, const lp_json *body){
     else { free(pgn); lp_free(positions); chess_error(c, 400, "pgn, line, pgns or lines", NULL); return; }
     free(pgn);
     if (!n) { lp_free(positions); chess_error(c, 400, "the game does not replay, or the line is no recorded line", NULL); return; }
-    Book b; if (!book_read(pg, positions, (int)n, 1, recorded ? &line : NULL, &b)) { book_free(&b); lp_free(positions); chess_error(c, 500, "tier0", NULL); return; }
+    Book b; if (!book_read(pg, positions, (int)n, 2, recorded ? &line : NULL, &b)) { book_free(&b); lp_free(positions); chess_error(c, 500, "tier0", NULL); return; }
     long out = -1; for (size_t i = 1; i < n && out < 0; i++) if (!b.in_book[i]) out = (long)i;     /* the first ply no other recorded line reaches */
     char hex[33]; lp_id_hex(&line, hex); lp_buf o = { 0 };
     lp_buf_fmt(&o, "{\"line\":\"%s\",\"plies\":[", hex);
@@ -597,10 +661,11 @@ static const char *const TB_WDL[5] = { "loss", "blessed loss", "draw", "cursed w
 static const char *tb_wdl_name(int wdl){
     return (wdl >= -2 && wdl <= 2) ? TB_WDL[wdl + 2] : "unknown";
 }
-static void emit_recorded(lp_buf *o, lp_idmap *stood, const Hold *h, const lp_id *claim){
+typedef struct { int stood; lp_rating r; int64_t matches; } TbRecorded;
+static void emit_recorded(lp_buf *o, lp_idmap *stood, const lp_id *claim){
     int64_t at = stood ? lp_idmap_find(stood, claim) : -1;
     if (at < 0) { lp_buf_cstr(o, ",\"recorded\":null"); return; }
-    const Hold *x = &h[*(int *)lp_idmap_at(stood, (size_t)at)];
+    const TbRecorded *x = (const TbRecorded *)lp_idmap_at(stood, (size_t)at);
     if (x->stood) lp_buf_fmt(o, ",\"recorded\":{\"rating\":%.3f,\"deviation\":%.3f,\"matches\":%lld}", x->r.rating, x->r.deviation, (long long)x->matches);
     else lp_buf_cstr(o, ",\"recorded\":{\"rating\":null,\"deviation\":null,\"matches\":0}");
 }
@@ -615,16 +680,39 @@ void chess_read_tablebase(ChessDocument *c, const lp_json *body){
     LpTbProbe *p = malloc(sizeof *p); int covered = lp_tablebase_probe_fen(tb, fen, strlen(fen), p);
     if (covered < 0) { free(p); chess_error(c, 400, "fen: no position", NULL); return; }
     LpTbPly *ply = malloc(sizeof(LpTbPly) * TB_LINE); lp_id line_id; char result[8] = ""; int plies = covered ? lp_tablebase_line_fen(tb, fen, strlen(fen), ply, TB_LINE, &line_id, result) : -1;
-    /* what the database holds: the claims holding the position and the line's positions before each ply */
-    PGconn *pg = c->pg; int nkeys = 1 + (plies > 0 ? plies : 0), nh = 0; Hold *h = NULL; lp_idmap *stood = NULL; long claims = 0;
+    /* Direct batched existence + standing probes on the exact move and best-play transition claim IDs. */
+    PGconn *pg = c->pg; lp_idmap *stood = NULL; long claims = 0;
     if (pg) {
-        lp_id *keys = malloc(sizeof(lp_id) * (size_t)nkeys); keys[0] = p->position;
-        for (int i = 1; i < nkeys; i++) keys[i] = ply[i - 1].position;                      /* the position after ply i - 1: the one ply i is made from */
-        int *hub = calloc((size_t)nkeys * 2, sizeof(int));
-        h = holds_capped(pg, keys, nkeys, -1, 1, 1, hub, &nh); stood = lp_idmap_sized(sizeof(int));
-        free(hub);
-        for (int k = 0; k < nh; k++) { if (!h[k].claim) continue; if (h[k].src == 0) claims++; *(int *)lp_idmap_get(stood, &h[k].entity, NULL) = k; }
-        free(keys); }
+        claims = holds_count(pg, &p->position, 1, 1);
+        stood = lp_idmap_sized(sizeof(TbRecorded));
+        lp_idmap *wanted = lp_idmap_new();
+        for (int i = 0; i < p->nmoves; i++) lp_idmap_put(wanted, &p->move[i].claim, NULL);
+        for (int i = 0; i < plies; i++) lp_idmap_put(wanted, &ply[i].claim, NULL);
+        size_t nw = lp_idmap_count(wanted);
+        if (nw > 0) {
+            const lp_id *wids = lp_idmap_keys(wanted);
+            int np = 0;
+            Hold *ph = paths_of(pg, wids, (int)nw, &np);
+            for (int k = 0; k < np; k++) {
+                TbRecorded rec = { 0 };
+                *(TbRecorded *)lp_idmap_get(stood, &ph[k].entity, NULL) = rec;
+            }
+            holds_free(ph, np);
+            lp_rating *ratings = calloc(nw, sizeof(lp_rating));
+            int64_t *matches = calloc(nw, sizeof(int64_t));
+            uint8_t *has = calloc(nw, 1);
+            standings_ids_of(pg, wids, (int)nw, ratings, matches, has);
+            for (size_t i = 0; i < nw; i++) {
+                if (!has[i]) continue;
+                TbRecorded *rec = (TbRecorded *)lp_idmap_get(stood, &wids[i], NULL);
+                rec->stood = 1;
+                rec->r = ratings[i];
+                rec->matches = matches[i];
+            }
+            free(ratings); free(matches); free(has);
+        }
+        lp_idmap_free(wanted);
+    }
     char hex[33]; lp_buf o = { 0 }; lp_id_hex(&p->position, hex);
     lp_buf_fmt(&o, "{\"position\":\"%s\",\"tables\":%s,\"covered\":%s,", hex, tb ? "true" : "false", covered ? "true" : "false");
     if (covered) lp_buf_fmt(&o, "\"wdl\":\"%s\",\"dtz\":%d", tb_wdl_name(p->wdl), p->dtz); else lp_buf_cstr(&o, "\"wdl\":null,\"dtz\":null");
@@ -633,16 +721,16 @@ void chess_read_tablebase(ChessDocument *c, const lp_json *body){
         lp_buf_fmt(&o, "%s{\"san\":\"%s\",\"uci\":\"%s\",\"position\":\"%s\",\"claim\":\"%s\",", i ? "," : "", m->san, m->uci, ph, ch);
         if (covered) lp_buf_fmt(&o, "\"wdl\":\"%s\",\"dtz\":%d,\"value\":%d,\"zeroing\":%s,\"mate\":%s", tb_wdl_name(m->wdl), m->dtz, m->value, m->zeroing ? "true" : "false", m->mate ? "true" : "false");
         else lp_buf_cstr(&o, "\"wdl\":null,\"dtz\":null,\"value\":null,\"zeroing\":null,\"mate\":null");
-        emit_recorded(&o, stood, h, &m->claim); lp_buf_byte(&o, '}'); }
+        emit_recorded(&o, stood, &m->claim); lp_buf_byte(&o, '}'); }
     lp_buf_cstr(&o, "],\"line\":");
     if (plies > 0) { lp_id_hex(&line_id, hex); lp_buf_fmt(&o, "{\"id\":\"%s\",\"result\":\"%s\",\"plies\":[", hex, result);
         for (int i = 0; i < plies; i++) { char ph[33], ch[33]; lp_id_hex(&ply[i].position, ph); lp_id_hex(&ply[i].claim, ch);
             lp_buf_fmt(&o, "%s{\"san\":\"%s\",\"uci\":\"%s\",\"position\":\"%s\",\"claim\":\"%s\"", i ? "," : "", ply[i].san, ply[i].uci, ph, ch);
-            emit_recorded(&o, stood, h, &ply[i].claim); lp_buf_byte(&o, '}'); }
+            emit_recorded(&o, stood, &ply[i].claim); lp_buf_byte(&o, '}'); }
         lp_buf_cstr(&o, "]}"); }
     else lp_buf_cstr(&o, "null");
     if (pg) lp_buf_fmt(&o, ",\"claims\":%ld,\"database\":true}", claims); else lp_buf_cstr(&o, ",\"claims\":null,\"database\":false}");
-    if (h) holds_free(h, nh); if (stood) lp_idmap_free(stood); free(ply); free(p);
+    if (stood) lp_idmap_free(stood); free(ply); free(p);
     chess_result(c, 200, &o);
 }
 

@@ -371,7 +371,7 @@ static LpEngineHandle *init_handle(const LpEngineConfig *cfg,bool deferred,char 
     if(!shared_contexts)ctx_open(abi_threads > 0 ? abi_threads : 1);
     int workers=omp_get_num_procs();
     int requested=os_config()->db_pool_size;
-    unsigned count=(unsigned)(requested>0 ? requested : (workers<8 ? workers : 8));
+    unsigned count=(unsigned)(requested>0 ? requested : (workers<16 ? workers : 16));
     LpLanePool *pool=count && count<=table_reader_capacity() ? lp_pool_create(count) : NULL;
     if(pool)table_readers_open(count);
     pthread_mutex_unlock(&abi_cfg_mu);

@@ -861,14 +861,31 @@ void chess_read_games(ChessDocument *c, const lp_json *body){
     PGresult *q = db_call_try(pg, LP_SQL_WITNESS_TRUST_ID_ORDERED, NULL, err, sizeof err);
     if (!q) { unavailable(c); return; }
     lp_vec(lp_id) trunks = { 0 };
-    { Reader *names = reader_new(pg);
-      for (int r = 0; r < PQntuples(q); r++) {
-          lp_id first[2]; const lp_id *w = col_id(q, r, 0);
-          char *nm = reader_parts(names, w, first, 2) ? reader_text(names, &first[0], 0) : NULL;
-          if (nm && !strcmp(nm, witness)) lp_push(&trunks, *w);
-          free(nm);
-      }
-      reader_free(names); }
+    int nq = PQntuples(q);
+    if (nq > 0) {
+        lp_id *wids = malloc(sizeof(lp_id) * (size_t)nq);
+        for (int r = 0; r < nq; r++) wids[r] = *col_id(q, r, 0);
+        Paths wp; lp_chess_paths_read(pg, wids, (size_t)nq, &wp);
+        lp_idmap *first_ids = lp_idmap_new();
+        for (int r = 0; r < nq; r++) {
+            const Verts *v = lp_chess_path_at(&wp, &wids[r]);
+            if (v && v->n > 0) lp_idmap_put(first_ids, &v->id[0], NULL);
+        }
+        Reader *names = reader_new(pg);
+        if (lp_idmap_count(first_ids))
+            reader_prefetch(names, lp_idmap_keys(first_ids), lp_idmap_count(first_ids), 256);
+        lp_idmap_free(first_ids);
+        for (int r = 0; r < nq; r++) {
+            const Verts *v = lp_chess_path_at(&wp, &wids[r]);
+            if (!v || !v->n) continue;
+            char *nm = reader_text(names, &v->id[0], 0);
+            if (nm && !strcmp(nm, witness)) lp_push(&trunks, wids[r]);
+            free(nm);
+        }
+        reader_free(names);
+        lp_chess_paths_free(&wp);
+        free(wids);
+    }
     PQclear(q);
 
     Load L = { 0 }; L.rd = reader_new(pg);
