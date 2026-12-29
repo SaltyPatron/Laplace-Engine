@@ -909,3 +909,87 @@ LP_SQL(BAND_LEADERS, 3,
 LP_SQL(FORWARD_BATCH, 3,
     "SELECT ordinal, separator, next, times FROM @extschema@.laplace_forward_batch("
     " $1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
+
+/* Single-snapshot entity, lexical, graph and matchup sections. */
+LP_SQL(PAGE_ENTITY_FACETS_DETAIL, 1,
+    "SELECT f.present, f.tier, f.entity_mask, f.path_mask::text, f.category, f.highway_list, f.highway_say,"
+    " f.banks_json::text, coalesce(f.label, encode(f.id, 'hex')), f.hilbert, f.x, f.y, f.z, f.m, f.radius,"
+    " f.path_len, f.rating, f.deviation, f.confidence, f.matches, f.witnesses, f.parts_json::text FROM"
+    " @extschema@.laplace_entity_facets(ARRAY[$1::bytea], 160) f")
+LP_SQL(PAGE_EVIDENCE_COUNT, 1,
+    "SELECT count(*)::bigint FROM @extschema@.laplace_claim_testimony_labeled(ARRAY[$1::bytea], 0::smallint,"
+    " -1, false, 0)")
+LP_SQL(PAGE_ENTITY_PHYSICALITIES, 1,
+    "SELECT p.tier, f.x, f.y, f.z, f.m, f.radius, @extschema@.laplace_path_length(p.path) FROM"
+    " @extschema@.laplace_physicalities(ARRAY[@extschema@.blake3_from_bytea($1)]) p CROSS JOIN"
+    " @extschema@.laplace_entity_facets(ARRAY[$1::bytea], 0) f WHERE f.present AND f.x IS NOT NULL ORDER BY"
+    " p.tier")
+LP_SQL(PAGE_CONSENSUS_OUT_LABELED, 2,
+    "SELECT relation_label, object_label, object_id, confidence::float8, witnesses, claim_id FROM"
+    " @extschema@.laplace_entity_claims(ARRAY[$1::bytea], 1::smallint, $2, true, false, 160)")
+LP_SQL(PAGE_CONSENSUS_IN_LABELED, 2,
+    "SELECT subject_id, relation_label, subject_label, confidence::float8, witnesses, claim_id FROM"
+    " @extschema@.laplace_entity_claims(ARRAY[$1::bytea], 2::smallint, $2, true, false, 160)")
+LP_SQL(PAGE_TRAJECTORY, 1,
+    "SELECT ordinal, child_id, coalesce(child_label, encode(child_id, 'hex')), run_length, flags, carrier_x,"
+    " carrier_y, carrier_z, carrier_m, coord_x, coord_y, coord_z, coord_m, radius FROM"
+    " @extschema@.laplace_trajectory_vertices($1::bytea, 160) ORDER BY ordinal")
+LP_SQL(PAGE_EVIDENCE_SERIES_RECEIPT, 3,
+    "SELECT claim_id, relation_id, peer_id, coalesce(relation_label, 'related'), coalesce(peer_label,"
+    " encode(peer_id, 'hex')), confidence::float8, source_id, coalesce(source_label, encode(source_id,"
+    " 'hex')), games, tokens, score, trust, dependence_root, position_val FROM"
+    " @extschema@.laplace_claim_testimony_labeled( ARRAY[$1::bytea], $3::smallint, $2, false, 160)")
+LP_SQL(PAGE_CLAIM_SPIDERS_BY_CLAIMS, 2,
+    "SELECT claim_id, source_id, coalesce(source_label, encode(source_id, 'hex')), trust, games, score,"
+    " dependence_root, position_val FROM @extschema@.laplace_claim_testimony_labeled($1::bytea[],"
+    " 0::smallint, $2, true, 0)")
+LP_SQL(PAGE_SALIENT_FACTS, 3,
+    "SELECT relation_label, object_label, confidence::float8, witnesses FROM"
+    " @extschema@.laplace_entity_claims(ARRAY[$1::bytea], 1::smallint, greatest(0, $2), $3, false, 160)")
+LP_SQL(PAGE_LEXICON_RELATIONS, 2,
+    "SELECT @extschema@.blake3_send(l.entity), l.content, false, l.content IS NOT NULL AND lower(l.content) ="
+    " ANY(coalesce($2::text[], ARRAY[]::text[])), true FROM @extschema@.laplace_labels(ARRAY(SELECT"
+    " @extschema@.blake3_from_bytea(r) FROM unnest($1::bytea[]) AS r WHERE r IS NOT NULL)) l")
+LP_SQL(PAGE_LEXICON_READINGS, 4,
+    "SELECT r.ordinal, r.hop, r.subject, coalesce(r.subject_label, encode(r.subject, 'hex')), r.relation,"
+    " coalesce(r.relation_label, encode(r.relation, 'hex')), r.target, coalesce(r.target_label,"
+    " encode(r.target, 'hex')), r.claim, r.via_claim, r.rating, r.deviation, r.matches, r.witnesses,"
+    " array_to_json(r.subject_upos)::text FROM @extschema@.laplace_lexical_readings($1::bytea[], $2::text[],"
+    " $3::int, 0, $4::text) r")
+LP_SQL(PAGE_LEXICON_DESCRIPTIONS, 3,
+    "SELECT DISTINCT ON (c.subject_id) c.subject_id, c.object_label, false FROM"
+    " @extschema@.laplace_entity_claims($1::bytea[], 1::smallint, -1, false, false, 0) c WHERE c.object_label"
+    " IS NOT NULL AND lower(c.relation_label) = ANY($2::text[]) ORDER BY c.subject_id,"
+    " (lower(c.relation_label) = ANY(($2::text[])[1:$3])) DESC, (left(c.object_label, 1) = '[') ASC,"
+    " c.confidence DESC, c.matches DESC, c.claim_id")
+LP_SQL(PAGE_MESH_POSITION, 3,
+    "SELECT dir, id_raw, coalesce(label, encode(id_raw, 'hex')), coalesce(relation, ''), hub_type,"
+    " confidence::float8, witnesses FROM @extschema@.laplace_entity_mesh($1::bytea, greatest(1, $2),"
+    " greatest(1, $3), 160)")
+LP_SQL(PAGE_ENTITY_RECORD, 1,
+    "SELECT confirmed, contested, refuted, thin FROM @extschema@.laplace_entity_record($1::bytea)")
+LP_SQL(PAGE_CONTRAST, 3,
+    "SELECT holder, relation_label, fact_label, confidence::float8 FROM"
+    " @extschema@.laplace_matchup_contrast($1::bytea, $2::bytea, greatest(0, $3), 160)")
+LP_SQL(PAGE_GRAPH_WALK, 4,
+    "SELECT source_id::text, target_id::text, source_hop, target_hop, kind, ordinal, run_length, said,"
+    " claim_id::text, predicate_id::text, rating::float8, deviation::float8, volatility::float8, matches,"
+    " witnesses, confidence::float8, complete_weight, refuted, truncated FROM"
+    " @extschema@.laplace_graph_walk(@extschema@.blake3_from_bytea($1), $2, $3, $4)")
+LP_SQL(PAGE_GRAPH_WALK_FILTERED, 8,
+    "SELECT source_id::text, target_id::text, source_hop, target_hop, kind, ordinal, run_length, said,"
+    " claim_id::text, predicate_id::text, rating::float8, deviation::float8, volatility::float8, matches,"
+    " witnesses, confidence::float8, complete_weight, refuted, truncated FROM @extschema@.laplace_graph_walk("
+    " @extschema@.blake3_from_bytea($1), $2, $3, $4, $5::text[], $6::smallint, $7::smallint, $8::bigint)")
+LP_SQL(PAGE_GRAPH_POINTS, 1,
+    "SELECT id::text, tier, x, y, z, m FROM @extschema@.laplace_entity_coords( ARRAY(SELECT"
+    " @extschema@.blake3_from_bytea(id) FROM unnest($1::bytea[]) AS id))")
+LP_SQL(PAGE_PREVIEW_LABELS, 2,
+    "SELECT label FROM unnest(@extschema@.laplace_preview_labels($1::bytea[], $2)) WITH ORDINALITY AS"
+    " l(label, ord) ORDER BY ord")
+LP_SQL(PAGE_RESOLVE_REFS, 2,
+    "SELECT ordinal,id,label,present FROM @extschema@.laplace_resolve_refs($1::bytea[],$2::text[]) ORDER BY"
+    " ordinal")
+LP_SQL(PAGE_DISPLAY_LABELS, 1,
+    "SELECT f.id,coalesce(f.label,encode(f.id,'hex')),f.tier FROM"
+    " @extschema@.laplace_entity_facets($1::bytea[],160) f")

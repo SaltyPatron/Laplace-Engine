@@ -1204,6 +1204,34 @@ int32_t lp_engine_local_page(LpEngineHandle *h,LpEngineCancelled cancel,void *co
     return 0;
 }
 
+typedef struct {
+    LpEngineHandle *handle;
+    PGconn *pg;
+    LpEngineVisitSnapshot visit;
+    void *context;
+} SnapshotVisit;
+static _Thread_local SnapshotVisit *active_visit;
+
+static int visit_snapshot(PGconn *pg,void *request,char *error,size_t capacity){
+    SnapshotVisit *v=request;
+    const DbReadScope *scope=db_cache_active(pg);
+    if(!scope){snprintf(error,capacity,"Unstamped snapshot");return -1;}
+    v->pg=pg;
+    active_visit=v;
+    int rc=v->visit(v->context,db_read_snapshot(pg),&scope->generation);
+    active_visit=NULL;
+    if(rc){snprintf(error,capacity,"Snapshot consumer failed");return -1;}
+    return 0;
+}
+
+int32_t lp_engine_visit_snapshot(LpEngineHandle *h,const LpEngineAuthorityScope *authority,
+    LpEngineCancelled cancel,void *context,LpEngineVisitSnapshot visit,void *user,char *error,size_t capacity){
+    if(!visit || active_visit || !error || capacity<2)return 2;
+    *error=0;
+    SnapshotVisit v={.handle=h,.visit=visit,.context=user};
+    return lp_engine_read_page(h,authority,NULL,cancel,context,visit_snapshot,&v,error,capacity);
+}
+
 int32_t lp_engine_lane_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAuthorityScope *authority,
     const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
     char *error,size_t capacity){
@@ -1214,6 +1242,16 @@ int32_t lp_engine_lane_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAut
         return 2;
     }
     if(!h){snprintf(error,capacity,"Missing Engine handle");return 2;}
+    if(active_visit){
+        PGconn *pg=active_visit->pg;
+        if(active_visit->handle!=h || kind!=LP_INTERACTIVE || !snapshot || strcmp(snapshot,db_read_snapshot(pg))){
+            snprintf(error,capacity,"Projection does not belong to the active snapshot");return 2;
+        }
+        if(cancelled && cancelled(context)){snprintf(error,capacity,"Projection cancelled");return 1;}
+        int selected=read(pg,request,error,capacity);
+        if(selected<0 && !*error)snprintf(error,capacity,"Snapshot projection failed");
+        return *error || selected<0 || (cancelled && cancelled(context)) ? 1 : 0;
+    }
     int rows=-1;
     EngineLane *lane=borrow_lane(h,kind,cancelled,context);
     if(!lane){snprintf(error,capacity,"Page cancelled or lane unavailable");return 1;}

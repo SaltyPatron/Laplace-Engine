@@ -545,6 +545,51 @@ LP_ENGINE_API void lp_engine_peers_free(LpEnginePeer *,int32_t);
 LP_ENGINE_API int32_t lp_engine_explore_entity(LpEngineHandle *,const LpEngineEntityQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEntity **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_entities_free(LpEngineEntity *,int32_t);
+
+/* During the callback, projections on this thread using the supplied
+ * snapshot share its lease. No SQL or connection crosses the ABI. */
+typedef int32_t (*LpEngineVisitSnapshot)(void *,const char *,const lp_id *);
+enum {
+    LP_PAGE_ENTITY_FACETS_DETAIL = 1,
+    LP_PAGE_EVIDENCE_COUNT = 2,
+    LP_PAGE_ENTITY_PHYSICALITIES = 3,
+    LP_PAGE_CONSENSUS_OUT_LABELED = 4,
+    LP_PAGE_CONSENSUS_IN_LABELED = 5,
+    LP_PAGE_TRAJECTORY = 6,
+    LP_PAGE_EVIDENCE_SERIES_RECEIPT = 7,
+    LP_PAGE_CLAIM_SPIDERS_BY_CLAIMS = 8,
+    LP_PAGE_SALIENT_FACTS = 9,
+    LP_PAGE_LEXICON_RELATIONS = 10,
+    LP_PAGE_LEXICON_READINGS = 11,
+    LP_PAGE_LEXICON_DESCRIPTIONS = 12,
+    LP_PAGE_MESH_POSITION = 13,
+    LP_PAGE_ENTITY_RECORD = 14,
+    LP_PAGE_CONTRAST = 15,
+    LP_PAGE_GRAPH_WALK = 16,
+    LP_PAGE_GRAPH_WALK_FILTERED = 17,
+    LP_PAGE_GRAPH_POINTS = 18,
+    LP_PAGE_PREVIEW_LABELS = 19,
+    LP_PAGE_RESOLVE_REFS = 20,
+    LP_PAGE_DISPLAY_LABELS = 21,
+};
+LP_ENGINE_API int32_t lp_engine_visit_snapshot(LpEngineHandle *,const LpEngineAuthorityScope *,
+    LpEngineCancelled,void *,LpEngineVisitSnapshot,void *,char *,size_t);
+typedef struct {
+    const lp_id *ids;
+    const char *const *terms;
+    const char *language;
+    int64_t witnesses;
+    int32_t section,nids,nterms,limit,fanout,nodes,minimum,maximum;
+} LpEngineSectionQuery;
+typedef struct {
+    const char **values;
+    int32_t *lengths;
+    int32_t columns;
+    void *owner;
+} LpEngineSectionRow;
+LP_ENGINE_API int32_t lp_engine_entity_section(LpEngineHandle *,const LpEngineSectionQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineSectionRow **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_section_free(LpEngineSectionRow *,int32_t);
 LP_ENGINE_API void lp_engine_edges_free(LpEngineEdge *,int32_t);
 LP_ENGINE_API int32_t lp_engine_chess_players(LpEngineHandle *,const LpEngineRosterQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePlayer **,int32_t *,char *,size_t);
