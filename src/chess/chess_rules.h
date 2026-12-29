@@ -161,6 +161,8 @@ int lp_chess_find_transition(const Bd *before, const lp_id *next_pos, Mv *all_ou
  * comments and NAGs are annotations, not the line. Returns n + 1, the positions written (at most cap; a longer game
  * stops there), or 0 when the text does not parse or a move is not legal where it is played. */
 size_t lp_chess_pgn_positions(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, lp_id *line);
+/* The same replay, also capturing each ply's decoded board state in boards[0..n]. */
+size_t lp_chess_pgn_boards(const void *ts_language, const char *text, size_t n, lp_id *positions, Bd *boards, size_t cap, lp_id *line);
 /* The same replay, with the position the line ends in as a board (its law with it), for lp_chess_result. */
 size_t lp_chess_pgn_end(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, Bd *end);
 

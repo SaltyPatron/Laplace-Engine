@@ -1,0 +1,16 @@
+name chess-opening-systems
+match *.tsv
+tier system by \n
+header
+tier field by \t
+# One-sided chess opening systems (The Cow, Hippopotamus, Hedgehog, London, Colle, Stonewall, etc.):
+# Unlike fixed full-board ECO lines, a system is a partial-board configuration of [piece, square] entities
+# reached independently of the opponent's replies. grammar chess_setup composes the canonical [piece, square]
+# subset whose vertices match directly against full board positions in physicality.path.
+part setup grammar chess_setup
+content eco name max_ply setup
+thing system setup
+relation "opening system name" name
+relation "Encyclopaedia of Chess Openings code" eco
+relation "opening system max ply" max_ply
+attest system name eco max_ply

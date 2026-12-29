@@ -319,7 +319,7 @@ int lp_chess_find_transition(const Bd *before, const lp_id *next_pos, Mv *all_ou
 }
 /* The main line of the first game the text holds: its tag pairs (FEN, Variant) and its SAN in order. The grammar's own
  * symbols are found by name in the language given, as chess.c's recipe finds them; nothing here scans the bytes. */
-static size_t pgn_replay(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, lp_id *line, Bd *end){
+static size_t pgn_replay(const void *ts_language, const char *text, size_t n, lp_id *positions, Bd *boards, size_t cap, lp_id *line, Bd *end){
     const TSLanguage *language = ts_language; if (!language || !text || !cap || n > UINT32_MAX) return 0;
     TSSymbol game = ts_language_symbol_for_name(language, "game", 4, true), tag = ts_language_symbol_for_name(language, "tag_pair", 8, true),
              san = ts_language_symbol_for_name(language, "san", 3, true);
@@ -340,19 +340,20 @@ static size_t pgn_replay(const void *ts_language, const char *text, size_t n, lp
         else if (kl == 7 && !memcmp(k, "Variant", 7)) { variant = vv; vl = vn; } }
     const LpChessLaw *law = lp_chess_law_named(variant, vl); if (!law) goto done;
     if (fen ? !board_law_fen(&b, fen, fl, law) : !board_law_start(&b, law)) goto done;
-    id_position(&b, &positions[0]); written = 1;
+    id_position(&b, &positions[0]); if (boards) boards[0] = b; written = 1;
     for (uint32_t i = 0; i < ts_node_named_child_count(node) && written < cap; i++) { TSNode c = ts_node_named_child(node, i); if (ts_node_symbol(c) != san) continue;
         Mv all[LP_CHESS_MOVES]; int na = gen(&b, all);
         int k = san_match(&b, text + ts_node_start_byte(c), ts_node_end_byte(c) - ts_node_start_byte(c), all, na);
         if (k < 0) { written = 0; break; }
-        make(&b, &all[k]); id_position(&b, &positions[written++]); }
+        make(&b, &all[k]); if (boards) boards[written] = b; id_position(&b, &positions[written++]); }
     if (written && line) lp_id_compose(positions, written, line);
     if (written && end) *end = b;
 done:
     ts_tree_delete(tree); return written;
 }
-size_t lp_chess_pgn_positions(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, lp_id *line){ return pgn_replay(ts_language, text, n, positions, cap, line, NULL); }
-size_t lp_chess_pgn_end(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, Bd *end){ return pgn_replay(ts_language, text, n, positions, cap, NULL, end); }
+size_t lp_chess_pgn_positions(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, lp_id *line){ return pgn_replay(ts_language, text, n, positions, NULL, cap, line, NULL); }
+size_t lp_chess_pgn_boards(const void *ts_language, const char *text, size_t n, lp_id *positions, Bd *boards, size_t cap, lp_id *line){ return pgn_replay(ts_language, text, n, positions, boards, cap, line, NULL); }
+size_t lp_chess_pgn_end(const void *ts_language, const char *text, size_t n, lp_id *positions, size_t cap, Bd *end){ return pgn_replay(ts_language, text, n, positions, NULL, cap, NULL, end); }
 
 /* ---- Governed 256-bit chess structural form mask (manifest/banks.tsv Word 1: bits 64..127)
  * Pure geometric/structural predicates: zero centipawn weights or classical evaluation tables. */

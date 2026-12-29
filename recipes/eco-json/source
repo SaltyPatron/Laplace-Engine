@@ -1,0 +1,10 @@
+name eco-json
+category chess
+# JeffML/eco.json: 12,377 FEN-keyed opening variations merged from SCID, Lichess, chessGraph, and community sources
+# (ecoA.json..ecoE.json). Ranked at AcademicCuratedWithUserInput so Lichess Chess Openings (AcademicCurated) wins
+# consensus tie-breaks on shared positions while eco-json supplies ~9,000+ additional named lines.
+witness ECO JSON Chess Openings
+class AcademicCuratedWithUserInput
+root $LAPLACE_DATA/Games/Chess/eco-json
+except */LICENSE */eco_interpolated.json
+after unicode openings

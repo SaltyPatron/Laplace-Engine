@@ -60,6 +60,8 @@ civil-comments
 
 # --- Chess (FIDE identities before FIDE links and Wikidata chess) ---
 openings
+eco-json
+chess-systems
 fide
 fide-links
 wikidata-chess

@@ -1262,6 +1262,7 @@ void chess_read_game_audit(ChessDocument *c, const lp_json *body){
     lp_chess_emit_opt_id(&o, L.rd, "eco", &g->eco, g->has_eco);
     lp_buf_cstr(&o, ",\"opening_name\":"); lp_chess_emit_str(&o, (deep_op && deep_op->name[0]) ? deep_op->name : NULL);
     lp_buf_cstr(&o, ",\"opening_eco\":"); lp_chess_emit_str(&o, (deep_op && deep_op->eco[0]) ? deep_op->eco : NULL);
+    lp_buf_fmt(&o, ",\"opening_is_system\":%s", (deep_op && deep_op->is_system) ? "true" : "false");
     lp_buf_fmt(&o, ",\"book_plies\":%d", opening_ply >= 0 ? opening_ply : 0);
     lp_buf_cstr(&o, ",\"time_control\":"); lp_chess_emit_str(&o, tc);
     lp_buf_cstr(&o, ",\"termination\":"); lp_chess_emit_str(&o, term_s);
@@ -1429,7 +1430,7 @@ typedef struct {
     lp_id rec_id, line_id;
     char white[128], black[128], opponent[128], result[16], date[24], event[128], eco[16];
     char opening_name[160], opening_eco[16];
-    int book_plies;
+    int book_plies, opening_is_system;
     int as_white, outcome; /* 2=win, 1=draw, 0=loss, -1=other */
     int self_elo, opp_elo, plies;
     int term_slot, speed_slot, has_clocks, titled;
@@ -1451,7 +1452,7 @@ typedef struct {
     char key[184];
     char eco[16];
     char name[160];
-    int as_white;
+    int as_white, is_system;
     int games, wins, draws, losses;
     long long opp_elo_sum, book_sum;
     int opp_elo_n;
@@ -1509,6 +1510,7 @@ static void emit_audited_game(lp_buf *o, const AuditedGame *g, const char *lens,
     lp_buf_cstr(o, ",\"event\":"); lp_chess_emit_str(o, g->event[0] ? g->event : NULL);
     lp_buf_cstr(o, ",\"eco\":"); lp_chess_emit_str(o, g->opening_eco[0] ? g->opening_eco : (g->eco[0] ? g->eco : NULL));
     lp_buf_cstr(o, ",\"opening_name\":"); lp_chess_emit_str(o, g->opening_name[0] ? g->opening_name : NULL);
+    if (g->opening_is_system) lp_buf_cstr(o, ",\"opening_is_system\":true");
     lp_buf_fmt(o, ",\"book_plies\":%d", g->book_plies);
     lp_buf_cstr(o, ",\"termination\":"); lp_chess_emit_str(o, lp_chess_termination_label(g->term_slot));
     lp_buf_cstr(o, ",\"speed\":"); lp_chess_emit_str(o, lp_chess_speed_label(g->speed_slot));
@@ -1821,6 +1823,7 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
             if (op->name[0]) snprintf(g->opening_name, sizeof g->opening_name, "%s", op->name);
             if (op->eco[0]) snprintf(g->opening_eco, sizeof g->opening_eco, "%s", op->eco);
             g->book_plies = op_ply > 0 ? op_ply : 0;
+            g->opening_is_system = op->is_system ? 1 : 0;
         }
 
         if (lv->n > w1_cap) {
@@ -1954,9 +1957,11 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
                 snprintf(re->eco, sizeof re->eco, "%s", g->opening_eco[0] ? g->opening_eco : g->eco);
                 snprintf(re->name, sizeof re->name, "%s", fam);
                 re->as_white = g->as_white;
+                re->is_system = g->opening_is_system;
                 re->best_score_metric = 1e9;
             }
             RepEntry *re = &reps[ri];
+            if (g->opening_is_system) re->is_system = 1;
             re->games++;
             if (g->outcome == 2) re->wins++;
             else if (g->outcome == 1) re->draws++;
@@ -2269,9 +2274,10 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
         lp_buf_cstr(&o, "{\"eco\":"); lp_chess_emit_str(&o, re->eco[0] ? re->eco : NULL);
         lp_buf_cstr(&o, ",\"name\":"); lp_chess_emit_str(&o, re->name);
         lp_buf_fmt(&o,
-            ",\"as_white\":%s,\"games\":%d,\"wins\":%d,\"draws\":%d,\"losses\":%d,\"score\":%.4f,"
+            ",\"as_white\":%s,\"is_system\":%s,\"games\":%d,\"wins\":%d,\"draws\":%d,\"losses\":%d,\"score\":%.4f,"
             "\"avg_opp_elo\":%d,\"avg_hang_rate\":%.4f,\"avg_blunder_rate\":%.4f,\"avg_book_plies\":%.1f",
-            re->as_white ? "true" : "false", re->games, re->wins, re->draws, re->losses, score,
+            re->as_white ? "true" : "false", re->is_system ? "true" : "false",
+            re->games, re->wins, re->draws, re->losses, score,
             re->opp_elo_n ? (int)(re->opp_elo_sum / re->opp_elo_n) : 0,
             re->rate_n ? re->hang_sum / re->rate_n : 0.0,
             re->rate_n ? re->blunder_sum / re->rate_n : 0.0,
@@ -2397,6 +2403,7 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
     free(reps);
     lp_vec_free(&shortlist);
     lp_vec_free(&pool);
+    if (sys_hits) lp_idmap_free(sys_hits);
     lp_idmap_free(pos_masks);
     lp_idmap_free(rec_masks);
     lp_chess_paths_free(&line_paths);

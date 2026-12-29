@@ -74,19 +74,20 @@ static void ensure_fide_refs(RefCache *rc){
     rc->fide_name_rel = r_text((const uint8_t *)frel, sizeof frel - 1);
     rc->hfide = 1;
 }
+static Ref r_ps(RefCache *rc, int8_t piece, int s){
+    int pi = piece + 6;
+    if (!rc->has[pi][s]) {
+        if (!chess_piece_square(piece, s, &rc->ps[pi][s])) {
+            Ref two[2] = { atom(piece_cp(piece)), r_sq(rc, s) };
+            rc->ps[pi][s] = compose(two, 2, ref_above(two, 2));
+        }
+        rc->has[pi][s] = 1;
+    }
+    return rc->ps[pi][s];
+}
 static Ref r_position(RefCache *rc, const Bd *b){
     Ref full[70]; uint32_t np = 0;
-    for (int s = 0; s < 64; s++) if (b->sq[s]) {
-        int pi = b->sq[s] + 6;
-        if (!rc->has[pi][s]) {
-            if (!chess_piece_square(b->sq[s], s, &rc->ps[pi][s])) {
-                Ref two[2] = { atom(piece_cp(b->sq[s])), r_sq(rc, s) };
-                rc->ps[pi][s] = compose(two, 2, ref_above(two, 2));
-            }
-            rc->has[pi][s] = 1;
-        }
-        full[np++] = rc->ps[pi][s];
-    }
+    for (int s = 0; s < 64; s++) if (b->sq[s]) full[np++] = r_ps(rc, b->sq[s], s);
     full[np++] = atom(b->side ? 'b' : 'w');
     unsigned wm = castle_mask(b, 0), bm = castle_mask(b, 1);
     if (!chess_castling(wm, bm, &full[np])) { Ref cm[2] = { r_number(wm), r_number(bm) }; full[np] = compose(cm, 2, ref_above(cm, 2)); }
@@ -1038,3 +1039,46 @@ static int fen_field(const uint8_t *text, size_t n, unsigned product, Ref *out){
 static int fen_says(Recipe *r, const char *path, char *tok){ (void)r; fprintf(stderr, "%s: \"%s\": grammar fen reads a field (part NAME grammar fen), not a file\n", path, tok); return -1; }
 static int fen_done(Recipe *r, const char *path){ (void)r; fprintf(stderr, "%s: grammar fen reads a field, not a file\n", path); return 0; }
 const NativeGrammar chess_fen = { "fen", fen_says, fen_done, NULL, NULL, fen_field, NULL };
+
+/* ---- Partial-board piece-square setup field (part NAME grammar chess_setup) ----
+ * Space-separated piece-square tokens (e.g. "Pd3 Pe3 Nb3 Ng3" for White, "pd6 pe6 nb6 ng6" for Black), composed in
+ * canonical a1..h8 square order from the exact same [piece, square] entities as r_position(). */
+static int setup_field(const uint8_t *text, size_t n, unsigned product, Ref *out){
+    if (!text) return 1;
+    if (product || !n) return 0;
+    int8_t sq[64];
+    memset(sq, 0, sizeof sq);
+    uint32_t count = 0;
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && (text[i] == ' ' || text[i] == '\t')) i++;
+        if (i >= n) break;
+        if (i + 3 > n) return 0;
+        char pc = (char)text[i], fc = (char)text[i + 1], rc = (char)text[i + 2];
+        i += 3;
+        if (i < n && text[i] != ' ' && text[i] != '\t') return 0;
+        const char *w = (pc != '.' && pc != 0) ? strchr(PIECES, toupper((unsigned char)pc)) : NULL;
+        if (!w || fc < 'a' || fc > 'h' || rc < '1' || rc > '8') return 0;
+        int s = (rc - '1') * 8 + (fc - 'a');
+        if (sq[s]) return 0; /* duplicate square */
+        sq[s] = (int8_t)((w - PIECES) * (isupper((unsigned char)pc) ? 1 : -1));
+        count++;
+    }
+    if (count < 2) return 0;
+    memset(fen_cache.has, 0, sizeof fen_cache.has);
+    memset(fen_cache.hsq, 0, sizeof fen_cache.hsq);
+    Ref part[64];
+    uint32_t np = 0;
+    for (int s = 0; s < 64; s++) if (sq[s]) {
+        part[np] = r_ps(&fen_cache, sq[s], s);
+        part[np].said = 0;
+        np++;
+    }
+    Ref r = compose(part, np, ref_above(part, np));
+    r.said = 0;
+    *out = r;
+    return 1;
+}
+static int setup_says(Recipe *r, const char *path, char *tok){ (void)r; fprintf(stderr, "%s: \"%s\": grammar chess_setup reads a field (part NAME grammar chess_setup), not a file\n", path, tok); return -1; }
+static int setup_done(Recipe *r, const char *path){ (void)r; fprintf(stderr, "%s: grammar chess_setup reads a field, not a file\n", path); return 0; }
+const NativeGrammar chess_setup = { "chess_setup", setup_says, setup_done, NULL, NULL, setup_field, NULL };

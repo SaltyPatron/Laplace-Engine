@@ -1,0 +1,16 @@
+name chess-eco-json
+match ecoA.json ecoB.json ecoC.json ecoD.json ecoE.json
+format json
+levels opening
+# JeffML/eco.json: a JSON object keyed by 6-field FEN, each entry's value carrying {eco, name, moves, src, scid?,
+# aliases?, isEcoRoot?, added?}. Its moves field is SAN movetext replayed through chess (src/chess/chess.c, native
+# grammar pgn) into the canonical board-state trajectory [P0, P1, ..., Pn], sharing positions with played games and
+# Lichess openings.
+part moves grammar pgn
+omit key src scid aliases isEcoRoot added
+content eco name moves
+# Attest the opening name and ECO code on the position the line ends in (chess's product position of moves).
+thing value moves product position
+relation "opening name" name
+relation "Encyclopaedia of Chess Openings code" eco
+attest value name eco

@@ -164,7 +164,7 @@ typedef struct {
     lp_id position, line;
     char eco[16];
     char name[160];
-    int plies, has_line, stood;
+    int plies, has_line, stood, is_system;
     double rating, deviation;
 } LpOpeningEntry;
 int lp_chess_opening_book_ensure(PGconn *pg);
@@ -173,7 +173,7 @@ const LpOpeningEntry *lp_chess_opening_at(const lp_id *position);
 const LpOpeningEntry *lp_chess_opening_deepest(const lp_id *positions, size_t n, int *ply_out);
 const LpOpeningEntry *lp_chess_opening_deepest_boards(const lp_id *positions, const Bd *boards, size_t n, int *ply_out);
 lp_idmap *lp_chess_opening_systems_batch(PGconn *pg, const lp_id *pos_ids, size_t npos);
-const LpOpeningEntry *lp_chess_opening_deepest_with_hits(const lp_id *positions, size_t n, const lp_idmap *sys_hits, int *ply_out);
+const LpOpeningEntry *lp_chess_opening_deepest_with_hits(const lp_id *positions, size_t n, lp_idmap *sys_hits, int *ply_out);
 
 /* FIDE helpers in chess_documents_fide.c */
 extern __thread lp_id lp_chess_T_FIDE;

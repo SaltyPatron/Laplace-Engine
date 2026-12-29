@@ -1,0 +1,8 @@
+name chess-systems
+category chess
+# Curated partial-board chess opening systems (one-sided piece-square setups such as The Cow, Hippopotamus,
+# Hedgehog, London System, Colle System, Stonewall, King's Indian Attack, Torre Attack, and Bongcloud).
+witness Laplace Curated Chess Systems
+class AcademicCurated
+root $LAPLACE_DATA/Games/Chess/systems
+after unicode openings eco-json

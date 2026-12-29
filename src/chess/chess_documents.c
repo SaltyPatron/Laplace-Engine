@@ -127,94 +127,101 @@ int lp_chess_opening_book_ensure(PGconn *pg){
     lp_id *sys_name_ids = NULL, *sys_eco_ids = NULL, *sys_ply_ids = NULL;
     lp_idmap *sys_by_setup = lp_idmap_sized(sizeof(int));
     lp_idmap *texts = lp_idmap_new();
-    for (int k = 0; k < nh; k++) {
-        if (!h[k].claim || h[k].src < 0 || h[k].src > 3) continue;
-        lp_id part[3];
-        if (lp_path_ids(h[k].path, (size_t)h[k].path_len, part, 3) != 3) continue;
-        if (h[k].src == 0 && lp_id_eq(&part[1], &name_pred)) {
-            bool fresh = false;
-            size_t bslot = lp_idmap_put(book->by_pos, &part[0], &fresh);
-            int *idxp = (int *)lp_idmap_at(book->by_pos, bslot);
-            if (fresh) {
-                if (book->n == book->cap) {
-                    size_t nc = book->cap ? book->cap * 2 : 4096;
-                    book->entries = realloc(book->entries, nc * sizeof(LpOpeningEntry));
-                    name_ids = realloc(name_ids, nc * sizeof(lp_id));
-                    eco_ids  = realloc(eco_ids,  nc * sizeof(lp_id));
-                    book->cap = nc;
+    /* Two passes over h[] (hold_order sorts by claim entity hash, not src):
+     * Pass 1 populates book->by_pos (src==0) and sys_by_setup (src==1);
+     * Pass 2 attaches max_ply (src==2) and ECO codes (src==3) to whichever map owns the subject. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int k = 0; k < nh; k++) {
+            if (!h[k].claim || h[k].src < 0 || h[k].src > 3) continue;
+            if ((pass == 0 && h[k].src > 1) || (pass == 1 && h[k].src < 2)) continue;
+            lp_id part[3];
+            if (lp_path_ids(h[k].path, (size_t)h[k].path_len, part, 3) != 3) continue;
+            if (h[k].src == 0 && lp_id_eq(&part[1], &name_pred)) {
+                bool fresh = false;
+                size_t bslot = lp_idmap_put(book->by_pos, &part[0], &fresh);
+                int *idxp = (int *)lp_idmap_at(book->by_pos, bslot);
+                if (fresh) {
+                    if (book->n == book->cap) {
+                        size_t nc = book->cap ? book->cap * 2 : 4096;
+                        book->entries = realloc(book->entries, nc * sizeof(LpOpeningEntry));
+                        name_ids = realloc(name_ids, nc * sizeof(lp_id));
+                        eco_ids  = realloc(eco_ids,  nc * sizeof(lp_id));
+                        book->cap = nc;
+                    }
+                    memset(&book->entries[book->n], 0, sizeof(LpOpeningEntry));
+                    book->entries[book->n].position = part[0];
+                    book->entries[book->n].plies = -1;
+                    memset(&name_ids[book->n], 0, sizeof(lp_id));
+                    memset(&eco_ids[book->n], 0, sizeof(lp_id));
+                    *idxp = (int)book->n++;
                 }
-                memset(&book->entries[book->n], 0, sizeof(LpOpeningEntry));
-                book->entries[book->n].position = part[0];
-                book->entries[book->n].plies = -1;
-                memset(&name_ids[book->n], 0, sizeof(lp_id));
-                memset(&eco_ids[book->n], 0, sizeof(lp_id));
-                *idxp = (int)book->n++;
-            }
-            int idx = *idxp;
-            LpOpeningEntry *e = &book->entries[idx];
-            if (!e->name[0] || (h[k].stood && (!e->stood || h[k].r.rating > e->rating))) {
-                name_ids[idx] = part[2];
-                e->name[0] = 1;
-                e->stood = h[k].stood;
-                if (h[k].stood) { e->rating = h[k].r.rating; e->deviation = h[k].r.deviation; }
-                lp_idmap_put(texts, &part[2], NULL);
-            }
-        } else if (h[k].src == 1 && lp_id_eq(&part[1], &sys_name_pred)) {
-            bool fresh = false;
-            size_t sslot = lp_idmap_put(sys_by_setup, &part[0], &fresh);
-            int *idxp = (int *)lp_idmap_at(sys_by_setup, sslot);
-            if (fresh) {
-                if (book->nsystems == book->cap_systems) {
-                    size_t nc = book->cap_systems ? book->cap_systems * 2 : 32;
-                    book->systems = realloc(book->systems, nc * sizeof(LpOpeningSystem));
-                    sys_name_ids = realloc(sys_name_ids, nc * sizeof(lp_id));
-                    sys_eco_ids  = realloc(sys_eco_ids,  nc * sizeof(lp_id));
-                    sys_ply_ids  = realloc(sys_ply_ids,  nc * sizeof(lp_id));
-                    book->cap_systems = nc;
-                }
-                memset(&book->systems[book->nsystems], 0, sizeof(LpOpeningSystem));
-                book->systems[book->nsystems].entry.position = part[0];
-                book->systems[book->nsystems].entry.plies = -1;
-                book->systems[book->nsystems].max_ply = 24;
-                memset(&sys_name_ids[book->nsystems], 0, sizeof(lp_id));
-                memset(&sys_eco_ids[book->nsystems], 0, sizeof(lp_id));
-                memset(&sys_ply_ids[book->nsystems], 0, sizeof(lp_id));
-                *idxp = (int)book->nsystems++;
-            }
-            int idx = *idxp;
-            LpOpeningEntry *e = &book->systems[idx].entry;
-            if (!e->name[0] || (h[k].stood && (!e->stood || h[k].r.rating > e->rating))) {
-                sys_name_ids[idx] = part[2];
-                e->name[0] = 1;
-                e->stood = h[k].stood;
-                if (h[k].stood) { e->rating = h[k].r.rating; e->deviation = h[k].r.deviation; }
-                lp_idmap_put(texts, &part[2], NULL);
-            }
-        } else if (h[k].src == 2 && lp_id_eq(&part[1], &sys_ply_pred)) {
-            int64_t sslot = lp_idmap_find(sys_by_setup, &part[0]);
-            if (sslot >= 0) {
-                int idx = *(const int *)lp_idmap_at(sys_by_setup, (size_t)sslot);
-                sys_ply_ids[idx] = part[2];
-                book->systems[idx].max_ply = -1; /* mark populated for text hydration */
-                lp_idmap_put(texts, &part[2], NULL);
-            }
-        } else if (h[k].src == 3 && lp_id_eq(&part[1], &eco_pred)) {
-            int64_t sslot = lp_idmap_find(sys_by_setup, &part[0]);
-            if (sslot >= 0) {
-                int idx = *(const int *)lp_idmap_at(sys_by_setup, (size_t)sslot);
-                if (!book->systems[idx].entry.eco[0]) {
-                    sys_eco_ids[idx] = part[2];
-                    book->systems[idx].entry.eco[0] = 1;
+                int idx = *idxp;
+                LpOpeningEntry *e = &book->entries[idx];
+                if (!e->name[0] || (h[k].stood && (!e->stood || h[k].r.rating > e->rating))) {
+                    name_ids[idx] = part[2];
+                    e->name[0] = 1;
+                    e->stood = h[k].stood;
+                    if (h[k].stood) { e->rating = h[k].r.rating; e->deviation = h[k].r.deviation; }
                     lp_idmap_put(texts, &part[2], NULL);
                 }
-            } else {
-                int64_t bslot = lp_idmap_find(book->by_pos, &part[0]);
-                if (bslot >= 0) {
-                    int idx = *(const int *)lp_idmap_at(book->by_pos, (size_t)bslot);
-                    if (!book->entries[idx].eco[0]) {
-                        eco_ids[idx] = part[2];
-                        book->entries[idx].eco[0] = 1;
+            } else if (h[k].src == 1 && lp_id_eq(&part[1], &sys_name_pred)) {
+                bool fresh = false;
+                size_t sslot = lp_idmap_put(sys_by_setup, &part[0], &fresh);
+                int *idxp = (int *)lp_idmap_at(sys_by_setup, sslot);
+                if (fresh) {
+                    if (book->nsystems == book->cap_systems) {
+                        size_t nc = book->cap_systems ? book->cap_systems * 2 : 32;
+                        book->systems = realloc(book->systems, nc * sizeof(LpOpeningSystem));
+                        sys_name_ids = realloc(sys_name_ids, nc * sizeof(lp_id));
+                        sys_eco_ids  = realloc(sys_eco_ids,  nc * sizeof(lp_id));
+                        sys_ply_ids  = realloc(sys_ply_ids,  nc * sizeof(lp_id));
+                        book->cap_systems = nc;
+                    }
+                    memset(&book->systems[book->nsystems], 0, sizeof(LpOpeningSystem));
+                    book->systems[book->nsystems].entry.position = part[0];
+                    book->systems[book->nsystems].entry.plies = -1;
+                    book->systems[book->nsystems].entry.is_system = 1;
+                    book->systems[book->nsystems].max_ply = 24;
+                    memset(&sys_name_ids[book->nsystems], 0, sizeof(lp_id));
+                    memset(&sys_eco_ids[book->nsystems], 0, sizeof(lp_id));
+                    memset(&sys_ply_ids[book->nsystems], 0, sizeof(lp_id));
+                    *idxp = (int)book->nsystems++;
+                }
+                int idx = *idxp;
+                LpOpeningEntry *e = &book->systems[idx].entry;
+                if (!e->name[0] || (h[k].stood && (!e->stood || h[k].r.rating > e->rating))) {
+                    sys_name_ids[idx] = part[2];
+                    e->name[0] = 1;
+                    e->stood = h[k].stood;
+                    if (h[k].stood) { e->rating = h[k].r.rating; e->deviation = h[k].r.deviation; }
+                    lp_idmap_put(texts, &part[2], NULL);
+                }
+            } else if (h[k].src == 2 && lp_id_eq(&part[1], &sys_ply_pred)) {
+                int64_t sslot = lp_idmap_find(sys_by_setup, &part[0]);
+                if (sslot >= 0) {
+                    int idx = *(const int *)lp_idmap_at(sys_by_setup, (size_t)sslot);
+                    sys_ply_ids[idx] = part[2];
+                    book->systems[idx].max_ply = -1; /* mark populated for text hydration */
+                    lp_idmap_put(texts, &part[2], NULL);
+                }
+            } else if (h[k].src == 3 && lp_id_eq(&part[1], &eco_pred)) {
+                int64_t sslot = lp_idmap_find(sys_by_setup, &part[0]);
+                if (sslot >= 0) {
+                    int idx = *(const int *)lp_idmap_at(sys_by_setup, (size_t)sslot);
+                    if (!book->systems[idx].entry.eco[0]) {
+                        sys_eco_ids[idx] = part[2];
+                        book->systems[idx].entry.eco[0] = 1;
                         lp_idmap_put(texts, &part[2], NULL);
+                    }
+                } else {
+                    int64_t bslot = lp_idmap_find(book->by_pos, &part[0]);
+                    if (bslot >= 0) {
+                        int idx = *(const int *)lp_idmap_at(book->by_pos, (size_t)bslot);
+                        if (!book->entries[idx].eco[0]) {
+                            eco_ids[idx] = part[2];
+                            book->entries[idx].eco[0] = 1;
+                            lp_idmap_put(texts, &part[2], NULL);
+                        }
                     }
                 }
             }
@@ -459,7 +466,7 @@ lp_idmap *lp_chess_opening_systems_batch(PGconn *pg, const lp_id *pos_ids, size_
     return hits;
 }
 
-const LpOpeningEntry *lp_chess_opening_deepest_with_hits(const lp_id *positions, size_t n, const lp_idmap *sys_hits, int *ply_out){
+const LpOpeningEntry *lp_chess_opening_deepest_with_hits(const lp_id *positions, size_t n, lp_idmap *sys_hits, int *ply_out){
     int exact_ply = -1;
     const LpOpeningEntry *exact = lp_chess_opening_deepest(positions, n, &exact_ply);
     OpeningBookCache *book = *lp_engine_chess_book_slot();
@@ -742,6 +749,7 @@ static void emit_cached_opening_entry(lp_buf *o, const LpOpeningEntry *e, int ro
     if (e->eco[0]) lp_json_cstr(o, e->eco); else lp_buf_cstr(o, "null");
     int plies = e->has_line ? e->plies : route_plies;
     if (plies >= 0) lp_buf_fmt(o, ",\"plies\":%d", plies); else lp_buf_cstr(o, ",\"plies\":null");
+    if (e->is_system) lp_buf_cstr(o, ",\"system\":true");
     if (!standing) { lp_buf_byte(o, '}'); return; }
     if (e->stood) lp_buf_fmt(o, ",\"standing\":{\"rating\":%.3f,\"deviation\":%.3f}}", e->rating, e->deviation);
     else lp_buf_cstr(o, ",\"standing\":null}");
@@ -785,7 +793,6 @@ static void emit_openings_ex(lp_buf *o, const Book *b, int key, const Bd *board,
     }
     lp_buf_byte(o, ']'); lp_idmap_free(once); free(s);
 }
-static void emit_openings(lp_buf *o, const Book *b, int key){ emit_openings_ex(o, b, key, NULL, 0, -1); }
 /* The deepest opening a game reaches: the named position latest along it. */
 static void emit_deepest(lp_buf *o, const Book *b, const lp_id *positions, size_t n){
     for (size_t i = n; i-- > 0;) { const Named *named = named_of(b, &positions[i]); if (named) { emit_opening(o, b, named, (int)i, 0); return; } }
@@ -823,16 +830,18 @@ static const void *chess_grammar(const char *name){
     return parser?ts_parser_language(parser):NULL;
 }
 
-static size_t game_positions(PGconn *pg, const char *pgn, const lp_id *line_id, lp_id **out, lp_id *line){
+static size_t game_positions(PGconn *pg, const char *pgn, const lp_id *line_id, lp_id **out, Bd **boards_out, lp_id *line){
     *out = NULL;
+    if (boards_out) *boards_out = NULL;
     if (pgn) {
         /* Each main-line SAN consumes at least one byte. One extra slot
          * accounts for the initial position, even with a FEN header. */
         size_t cap = strlen(pgn) + 1;
         lp_id *positions = *out = lp_alloc(cap * sizeof *positions);
+        Bd *boards = boards_out ? (*boards_out = lp_alloc(cap * sizeof *boards)) : NULL;
         const void *full = chess_grammar("pgn"), *moves = chess_grammar("pgn_moves");
-        size_t n = full ? lp_chess_pgn_positions(full, pgn, cap - 1, positions, cap, line) : 0;
-        if (!n && moves) n = lp_chess_pgn_positions(moves, pgn, cap - 1, positions, cap, line);
+        size_t n = full ? lp_chess_pgn_boards(full, pgn, cap - 1, positions, boards, cap, line) : 0;
+        if (!n && moves) n = lp_chess_pgn_boards(moves, pgn, cap - 1, positions, boards, cap, line);
         return n;
     }
     int np = 0; Hold *paths = paths_of(pg, line_id, 1, &np); size_t n = 0;
@@ -860,16 +869,18 @@ static void emit_cached_opening(lp_buf *o, const LpOpeningEntry *e, int route_pl
     lp_buf_cstr(o, ",\"eco\":");
     if (e->eco[0]) lp_json_cstr(o, e->eco); else lp_buf_cstr(o, "null");
     int plies = e->has_line ? e->plies : route_plies;
-    if (plies >= 0) lp_buf_fmt(o, ",\"plies\":%d}", plies);
-    else lp_buf_cstr(o, ",\"plies\":null}");
+    if (plies >= 0) lp_buf_fmt(o, ",\"plies\":%d", plies);
+    else lp_buf_cstr(o, ",\"plies\":null");
+    if (e->is_system) lp_buf_cstr(o, ",\"system\":true");
+    lp_buf_byte(o, '}');
 }
 
-static void return_openings(ChessDocument *c, PGconn *pg, lp_id *all, size_t total, size_t *count, size_t ngames){
-    /* Fast path: resolve against the process-wide opening book index + batched partial-board system hits. */
+static void return_openings(ChessDocument *c, PGconn *pg, lp_id *all, Bd *all_boards, size_t total, size_t *count, size_t ngames){
+    /* Fast path: resolve against the process-wide opening book index + partial-board systems. */
     if (total && lp_chess_opening_book_ensure(pg)) {
         lp_idmap *sys_hits = NULL;
         int max_sp = lp_chess_opening_max_system_ply();
-        if (max_sp > 0) {
+        if (!all_boards && max_sp > 0) {
             lp_idmap *seen = lp_idmap_new();
             lp_vec(lp_id) cand = { 0 };
             size_t at = 0;
@@ -895,7 +906,11 @@ static void return_openings(ChessDocument *c, PGconn *pg, lp_id *all, size_t tot
         for (size_t g = 0; g < ngames; g++) {
             lp_buf_fmt(&out, "%s{\"deepest\":", g ? "," : "");
             int ply = -1;
-            const LpOpeningEntry *e = count[g] ? lp_chess_opening_deepest_with_hits(all + at, count[g], sys_hits, &ply) : NULL;
+            const LpOpeningEntry *e = NULL;
+            if (count[g]) {
+                e = all_boards ? lp_chess_opening_deepest_boards(all + at, all_boards + at, count[g], &ply)
+                               : lp_chess_opening_deepest_with_hits(all + at, count[g], sys_hits, &ply);
+            }
             if (e) emit_cached_opening(&out, e, ply);
             else lp_buf_cstr(&out, "null");
             lp_buf_byte(&out, '}');
@@ -903,9 +918,10 @@ static void return_openings(ChessDocument *c, PGconn *pg, lp_id *all, size_t tot
         }
         lp_buf_byte(&out, ']');
         if (sys_hits) lp_idmap_free(sys_hits);
-        lp_free(all); lp_free(count); chess_result(c, 200, &out);
+        lp_free(all); lp_free(all_boards); lp_free(count); chess_result(c, 200, &out);
         return;
     }
+    lp_free(all_boards);
     /* The native book ABI addresses the combined positions by signed int. */
     if (total > INT_MAX) {
         lp_free(all); lp_free(count); chess_error(c,400,"position count exceeds book ordinal range",NULL); return;
@@ -1019,36 +1035,42 @@ void chess_read_game_openings(ChessDocument *c, const lp_json *body){
         free(raw_paths); free(raw_lens);
         lp_idmap_free(path_map);
         lp_idmap_free(uniq); free(qids); free(req); free(valid);
-        return_openings(c, pg, batch.v, total, count, ngames);
+        return_openings(c, pg, batch.v, NULL, total, count, ngames);
         return;
     }
     if (has_pgns) {
         size_t *count = lp_zalloc(ngames * sizeof *count);
+        lp_vec(Bd) bbatch = { 0 };
         for (size_t g = 0; g < ngames; g++) {
             lp_id line, *positions;
-            count[g] = game_positions(pg, list[g], NULL, &positions, &line);
+            Bd *boards = NULL;
+            count[g] = game_positions(pg, list[g], NULL, &positions, &boards, &line);
             if (count[g]) {
-                lp_vec_reserve(&batch,batch.n + count[g]);
+                lp_vec_reserve(&batch, batch.n + count[g]);
                 memcpy(batch.v + batch.n, positions, count[g] * sizeof *positions);
                 batch.n += count[g];
+                lp_vec_reserve(&bbatch, bbatch.n + count[g]);
+                memcpy(bbatch.v + bbatch.n, boards, count[g] * sizeof *boards);
+                bbatch.n += count[g];
             }
             lp_free(positions);
+            lp_free(boards);
         }
         lp_free(list);
-        return_openings(c, pg, batch.v, batch.n, count, ngames);
+        return_openings(c, pg, batch.v, bbatch.v, batch.n, count, ngames);
         return;
     }
-    size_t cap = strlen(c->source) + 1; char *pgn = malloc(cap), idtext[64]; lp_id line_id, line, *positions = NULL;
+    size_t cap = strlen(c->source) + 1; char *pgn = malloc(cap), idtext[64]; lp_id line_id, line, *positions = NULL; Bd *boards = NULL;
     size_t n = 0; int recorded = 0;
-    if (lp_input_jstr(body, "pgn", pgn, cap)) n = game_positions(pg, pgn, NULL, &positions, &line);
-    else if (lp_input_jstr(body, "line", idtext, sizeof idtext) && chess_valid_id(idtext)) { lp_id_unhex(idtext, &line_id); n = game_positions(pg, NULL, &line_id, &positions, &line); recorded = 1; }
-    else { free(pgn); lp_free(positions); chess_error(c, 400, "pgn, line, pgns or lines", NULL); return; }
+    if (lp_input_jstr(body, "pgn", pgn, cap)) n = game_positions(pg, pgn, NULL, &positions, &boards, &line);
+    else if (lp_input_jstr(body, "line", idtext, sizeof idtext) && chess_valid_id(idtext)) { lp_id_unhex(idtext, &line_id); n = game_positions(pg, NULL, &line_id, &positions, NULL, &line); recorded = 1; }
+    else { free(pgn); lp_free(positions); lp_free(boards); chess_error(c, 400, "pgn, line, pgns or lines", NULL); return; }
     free(pgn);
-    if (!n) { lp_free(positions); chess_error(c, 400, "the game does not replay, or the line is no recorded line", NULL); return; }
-    Book b; if (!book_read(pg, positions, (int)n, 2, recorded ? &line : NULL, &b)) { book_free(&b); lp_free(positions); chess_error(c, 500, "tier0", NULL); return; }
+    if (!n) { lp_free(positions); lp_free(boards); chess_error(c, 400, "the game does not replay, or the line is no recorded line", NULL); return; }
+    Book b; if (!book_read(pg, positions, (int)n, 2, recorded ? &line : NULL, &b)) { book_free(&b); lp_free(positions); lp_free(boards); chess_error(c, 500, "tier0", NULL); return; }
     lp_idmap *sys_hits = NULL;
     int max_sp = lp_chess_opening_max_system_ply();
-    if (max_sp > 0 && n > 1) {
+    if (!boards && max_sp > 0 && n > 1) {
         size_t lim = (size_t)max_sp + 1 < n ? (size_t)max_sp + 1 : n;
         sys_hits = lp_chess_opening_systems_batch(pg, positions + 1, lim - 1);
     }
@@ -1057,25 +1079,26 @@ void chess_read_game_openings(ChessDocument *c, const lp_json *body){
     lp_buf_fmt(&o, "{\"line\":\"%s\",\"plies\":[", hex);
     for (size_t i = 0; i < n; i++) {
         uint64_t smask = 0;
-        if (sys_hits && i > 0) {
+        if (!boards && sys_hits && i > 0) {
             int64_t sl = lp_idmap_find(sys_hits, &positions[i]);
             if (sl >= 0) smask = *(const uint64_t *)lp_idmap_at(sys_hits, (size_t)sl);
         }
         lp_id_hex(&positions[i], hex);
         lp_buf_fmt(&o, "%s{\"ply\":%zu,\"position\":\"%s\",\"openings\":", i ? "," : "", i, hex);
-        emit_openings_ex(&o, &b, (int)i, NULL, smask, (int)i);
+        emit_openings_ex(&o, &b, (int)i, (boards && i > 0) ? &boards[i] : NULL, smask, (int)i);
         lp_buf_byte(&o, '}');
     }
     lp_buf_cstr(&o, "],\"deepest\":");
     int deep_ply = -1;
-    const LpOpeningEntry *deep_sys = sys_hits ? lp_chess_opening_deepest_with_hits(positions, n, sys_hits, &deep_ply) : NULL;
+    const LpOpeningEntry *deep_sys = boards ? lp_chess_opening_deepest_boards(positions, boards, n, &deep_ply)
+                                            : (sys_hits ? lp_chess_opening_deepest_with_hits(positions, n, sys_hits, &deep_ply) : NULL);
     int exact_ply = -1;
     for (size_t i = n; i-- > 0;) if (named_of(&b, &positions[i])) { exact_ply = (int)i; break; }
     if (deep_sys && deep_ply > exact_ply) emit_cached_opening(&o, deep_sys, deep_ply);
     else emit_deepest(&o, &b, positions, n);
     if (out >= 0) lp_buf_fmt(&o, ",\"out_of_book_at\":%ld}", out); else lp_buf_cstr(&o, ",\"out_of_book_at\":null}");
     if (sys_hits) lp_idmap_free(sys_hits);
-    book_free(&b); lp_free(positions); chess_result(c, 200, &o);
+    book_free(&b); lp_free(positions); lp_free(boards); chess_result(c, 200, &o);
 }
 
 /* ---- the tablebase: a position's verdict, its moves and its best-play line, read from the Syzygy tables
