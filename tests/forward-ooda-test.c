@@ -23,6 +23,7 @@ int main(int argc, char **argv){
     int policy_only     = argc == 2 && !strcmp(argv[1], "--predicate-policy");
     int live_envelopes  = argc == 2 && !strcmp(argv[1], "--live-envelopes");
     int live_ooda       = argc == 2 && !strcmp(argv[1], "--live-ooda");
+    int live_attribution = argc == 2 && !strcmp(argv[1], "--live-attribution");
     int live_regress    = argc == 2 && !strcmp(argv[1], "--live-regressions");
     int live_mold       = argc == 2 && !strcmp(argv[1], "--live-mold");
     int read_standard   = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read");
@@ -33,11 +34,11 @@ int main(int argc, char **argv){
 
     /* A malformed read command must never fall through into fixture writes. */
     if (argc > 1 && !curves && !languages && !export_scope && !offline && !chess_only && !policy_only &&
-        !live_envelopes && !live_ooda && !live_regress && !live_mold &&
+        !live_envelopes && !live_ooda && !live_attribution && !live_regress && !live_mold &&
         !read_standard && !read_unlimited && !read_history && !dialogue) {
         fputs("Expected --read-curves db first second, --read-languages db word present present absent, "
               "--offline, --export-scope, --predicate-policy, --chess-only, --live-envelopes, --live-ooda, "
-              "--live-chess, --live-regressions, --live-mold, --abi-read[-unlimited] library session prompt [witness] "
+              "--live-attribution, --live-chess, --live-regressions, --live-mold, --abi-read[-unlimited] library session prompt [witness] "
               "or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
@@ -79,6 +80,7 @@ done:
         return 0;
     }
     if (live_ooda) return test_live_ooda();
+    if (live_attribution) return test_live_attribution();
     if (chess_only) return test_live_chess();
 
     AbiVtable abi = test_load_abi_dll(LAPLACE_ENGINE_ABI_DLL);

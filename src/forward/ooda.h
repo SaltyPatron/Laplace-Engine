@@ -25,6 +25,7 @@ typedef struct {
     int         read_only;
     double      min_trust;
     int         verify_timeout_s; /* 0 waits for the verifier, timeout never produces testimony */
+    const char *monologue_name; /* Optional separate record, same internal dependence root. */
 } LpOodaRequest;
 
 typedef struct {

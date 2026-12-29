@@ -807,6 +807,21 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
         int nupreds = (int)lp_idmap_count(upred_map);
         if (nfinter > 0 && nupreds > 0 && !envelope_hit(st)) {
             cond_out = read_filtered_endpoints(st, ikeys, nfinter, lp_idmap_keys(upred_map), nupreds);
+            /* The index sees a union of predicates across operands.
+             * Recheck each exact source position before qualifying its
+             * statement. A predicate open on another operand cannot
+             * spend the same occurrence twice on this one. */
+            int admitted=0;
+            for (int r=0;r<cond_out.n;r++) {
+                const Hold *h=cond_out.rows+r;
+                lp_claim_parts c;
+                if (!lp_claim_decode(endpoint_path(h),&c)) continue;
+                const Cell *pred=cell_find(fd,&c.rel);
+                if (!pred || bit_count_and(&isup[h->src],&pred->label_support) ||
+                    (pred->label_indirect && !lp_id_eq(&c.subj,ikeys+h->src))) continue;
+                cond_out.rows[admitted++]=*h;
+            }
+            cond_out.n=admitted;
             catalog_qualifiers(st,&cond_out);
             cond_slot = islot;
             islot = NULL;

@@ -79,6 +79,7 @@ int lp_program_codepoint_frechet_eq(const uint8_t *a, size_t alen, const uint8_t
 int test_abi_export_scope(const AbiVtable *abi);
 int test_live_envelopes(const AbiVtable *abi);
 int test_live_ooda(void);
+int test_live_attribution(void);
 int test_live_chess(void);
 int test_live_regressions(const AbiVtable *abi);
 int test_live_mold(const AbiVtable *abi);

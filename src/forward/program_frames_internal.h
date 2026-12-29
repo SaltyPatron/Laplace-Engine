@@ -18,6 +18,8 @@ typedef struct {
 typedef lp_vec(Frame) Frames;
 typedef struct {
     int *word, n, focus, passive, predicate, auxiliary;
+    const int *raw_word;
+    int raw_count;
     lp_id predicate_id, stem_claim;
     lp_id aux_claim, voice_claim, agent_claim, case_claim;
     lp_id *det_claims;
@@ -67,13 +69,20 @@ static inline void lp_pf_rely_annotation(const Evidence *e, Solution *m, lp_id i
         return;
     }
 }
-static inline void lp_pf_use_analysis(const Evidence *e, Solution *m, const Clause *c){
+static inline void lp_pf_use_analysis_at(const Evidence *e, Solution *m, const Clause *c, int pred){
     lp_pf_rely_annotation(e, m, c->aux_claim);
     lp_pf_rely_annotation(e, m, c->voice_claim);
     lp_pf_rely_annotation(e, m, c->agent_claim);
     lp_pf_rely_annotation(e, m, c->case_claim);
-    lp_pf_rely_annotation(e, m, missing(c->stem_claim) ? e->words[c->predicate].role_claim : c->stem_claim);
+    /* A copula or independently resolved motion predicate can win even
+     * when the clause has no lexical predicate. Cite only that reading. */
+    if (pred >= 0)
+        lp_pf_rely_annotation(e, m, pred == c->predicate && !missing(c->stem_claim)
+                                  ? c->stem_claim : e->words[pred].role_claim);
     for (int i = 0; i < c->ndet; i++) lp_pf_rely_annotation(e, m, c->det_claims[i]);
+}
+static inline void lp_pf_use_analysis(const Evidence *e, Solution *m, const Clause *c){
+    lp_pf_use_analysis_at(e, m, c, c->predicate);
 }
 
 void lp_pf_resolve_predicates(Evidence *e, Clause *cs, int nc);

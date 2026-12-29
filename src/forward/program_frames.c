@@ -368,7 +368,22 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
                     }
                 }
             }
-            if (aux >= 0 && sep && !has_subj_nom) return aux;
+            /* A final nominal can also carry a verbal reading. In an
+             * interrogative with an inverted auxiliary, keep the nominal
+             * reading eligible when an authorized premise already binds
+             * that identity as an argument. Matching the full argument
+             * and the requested role still happens on the premise edge. */
+            if (aux >= 0 && !has_subj_nom) {
+                if (sep) return aux;
+                if (c->focus >= raw_start && c->focus < aux && c->raw_count &&
+                    c->raw_word[c->raw_count - 1] == c->predicate)
+                    for (int j = 0; j < raw_start; j++)
+                        if (e->words[j].composed && !is_boundary[j] &&
+                            lp_pf_premise_word_allowed(e, j) &&
+                            eq(e->words[j].id, e->words[c->predicate].id) &&
+                            (possible(e, j, LP_UPOS_SLOT_NOUN) ||
+                             possible(e, j, LP_UPOS_SLOT_PROPN))) return aux;
+            }
         }
         return -1;
     }
@@ -383,17 +398,42 @@ static int clause_copula_pred(const Evidence *e, const Clause *c, int raw_start,
     return aux;
 }
 
-static void split_raw_clause_around(const Evidence *e, int raw_start, int raw_end,
-                                    const uint8_t *is_boundary, int pred,
-                                    int *lhs, int *nl, int *rhs, int *nr, int cap){
-    *nl = 0; *nr = 0;
-    int seen_pred = 0;
-    for (int i = raw_start; i < raw_end; i++) {
-        if (!e->words[i].composed || is_boundary[i]) continue;
-        if (i == pred) { seen_pred = 1; continue; }
-        if (!seen_pred) { if (*nl < cap) lhs[(*nl)++] = i; }
-        else { if (*nr < cap) rhs[(*nr)++] = i; }
+/* Auxiliary and passive analysis reorder word[]. Slice the original occurrences. */
+static void split_clause(const Clause *c, int pred, const int **lhs, int *nl, const int **rhs, int *nr){
+    int i = 0;
+    while (i < c->raw_count && c->raw_word[i] != pred) i++;
+    *lhs = c->raw_word;
+    *nl = i;
+    if (i < c->raw_count) i++;
+    *rhs = c->raw_word + i;
+    *nr = c->raw_count - i;
+}
+
+typedef struct { int occ, edge; } TrackedLocation;
+typedef struct {
+    int head_occ, loc_occ, loc_edge, carrier_idx;
+    lp_vec(TrackedLocation) history;
+} TrackEnt;
+
+static int track_entity(const Evidence *e, TrackEnt *ents, int *n, int occ){
+    for (int i = 0; i < *n; i++)
+        if (frame_word_ci_eq(e, ents[i].head_occ, occ)) return i;
+    int i = (*n)++;
+    ents[i].head_occ = occ;
+    ents[i].loc_occ = ents[i].loc_edge = ents[i].carrier_idx = -1;
+    return i;
+}
+static void track_location(const Evidence *e, TrackEnt *t, int occ, int edge){
+    t->loc_occ = occ;
+    t->loc_edge = edge;
+    if (!t->history.n || !frame_word_ci_eq(e, t->history.v[t->history.n - 1].occ, occ)) {
+        TrackedLocation next = { occ, edge };
+        lp_push(&t->history, next);
     }
+}
+static void free_tracks(TrackEnt *ents, int n){
+    for (int i = 0; i < n; i++) lp_free(ents[i].history.v);
+    lp_free(ents);
 }
 
 static int strip_leading_det(const Evidence *e, const int *span, int n, const int **out_span, int *out_n){
@@ -616,10 +656,14 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                                 int total, const uint8_t *is_boundary, int focus, Solution *out){
     int qstart = offsets[nc - 1], qend = total;
     int qpred = clause_copula_pred(e, &cs[nc - 1], qstart, qend, is_boundary);
+    if (e->st->trace_out)
+        fprintf(e->st->trace_out,"BIND query start=%d focus=%d adv=%d possible_adv=%d copula=%d observed=%d\n",
+                qstart,focus,tag(e,focus,LP_UPOS_SLOT_ADV),possible(e,focus,LP_UPOS_SLOT_ADV),
+                qpred,e->ring2_target_active);
     int ring2_attr_occ = -1;
     const int *qspan = NULL; int nqs = 0;
     int q_attr_occ = -1;
-    int ql[32], qr[32], nql = 0, nqr = 0;
+    const int *ql, *qr; int nql, nqr;
     if (qpred < 0) {
         /* Explicit Ring-2 attributed claim-attribute query (e.g. "What name does
          * the email claim?"): non-copular reporting verb over a targeted Ring-2
@@ -634,7 +678,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         if (ring2_attr_occ < 0) return 0;
         qpred = cs[nc - 1].predicate;
     } else {
-        split_raw_clause_around(e, qstart, qend, is_boundary, qpred, ql, &nql, qr, &nqr, 32);
+        split_clause(&cs[nc - 1], qpred, &ql, &nql, &qr, &nqr);
         if (nql == 1 && ql[0] == focus && nqr >= 1) { qspan = qr; nqs = nqr; }
         else if (nqr == 1 && qr[0] == focus && nql >= 1) { qspan = ql; nqs = nql; }
         else if (nql == 2 && ql[0] == focus && nqr >= 1) { q_attr_occ = ql[1]; qspan = qr; nqs = nqr; }
@@ -647,13 +691,13 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
 
     typedef struct {
         int clause, pred, adp, is_cop, tr_kind;
-        int lhs[32], nl;
-        int rhs[32], nr;
+        const int *lhs, *rhs;
+        int nl, nr;
     } ChainEdge;
     int max_e = nc > 1 ? nc - 1 : 1;
     ChainEdge *edges = lp_zalloc((size_t)max_e * sizeof *edges);
     int ne = 0;
-    int tr_edge_idx[128], tr_verbs[128], ntr = 0;
+    int ntr = 0;
 
     /* Pre-classify ALL premise verbs against firmware CILI transfer_acquire /
      * transfer_release concepts BEFORE checking copula or locative prepositions,
@@ -661,8 +705,10 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
      * ("picked up", "put down") are classified cleanly as transfers. */
     int *noncop_kind = lp_zalloc((size_t)max_e * sizeof *noncop_kind);
     if (focus_is_adv && ring2_attr_occ < 0) {
-        int nc_cls[128], nc_verbs[128], nnc = 0;
-        for (int k = 0; k < nc - 1 && nnc < 128; k++) {
+        int *nc_cls = lp_alloc((size_t)max_e * sizeof *nc_cls);
+        int *nc_verbs = lp_alloc((size_t)max_e * sizeof *nc_verbs);
+        int nnc = 0;
+        for (int k = 0; k < nc - 1; k++) {
             if (!lp_pf_premise_word_allowed(e, offsets[k])) continue;
             int vp = cs[k].predicate >= 0 ? cs[k].predicate
                      : clause_untagged_pred(e, &cs[k], offsets[k], offsets[k + 1], is_boundary);
@@ -672,10 +718,13 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
             }
         }
         if (nnc > 0) {
-            int kinds[128];
+            int *kinds = lp_alloc((size_t)nnc * sizeof *kinds);
             classify_transfer_verbs(e, nc_verbs, nnc, kinds);
             for (int i = 0; i < nnc; i++) noncop_kind[nc_cls[i]] = kinds[i];
+            lp_free(kinds);
         }
+        lp_free(nc_cls);
+        lp_free(nc_verbs);
     }
 
     for (int k = 0; k < nc - 1; k++) {
@@ -687,9 +736,12 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         int ppred = trk != 0 ? vp : clause_copula_pred(e, &cs[k], pstart, pend, is_boundary);
         int is_cop = (trk == 0 && ppred >= 0);
         if (!is_cop && focus_is_adv && vp >= 0) ppred = vp;
+        if (e->st->trace_out)
+            fprintf(e->st->trace_out,"BIND premise start=%d predicate=%d selected=%d copula=%d transfer=%d\n",
+                    pstart,vp,ppred,is_cop,trk);
         if (ppred < 0 || e->words[ppred].polarity != qpol) continue;
-        int pl[32], pr[32], npl = 0, npr = 0;
-        split_raw_clause_around(e, pstart, pend, is_boundary, ppred, pl, &npl, pr, &npr, 32);
+        const int *pl, *pr; int npl, npr;
+        split_clause(&cs[k], ppred, &pl, &npl, &pr, &npr);
         if (npl <= 0 || npr <= 0) continue;
         int adp = -1;
         int r_off = 0;
@@ -707,21 +759,23 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 }
             }
         }
+        if (e->st->trace_out)
+            fprintf(e->st->trace_out,"BIND span lhs=%d rhs=%d adposition=%d role=%d\n",
+                    npl,npr,adp,possible(e,pr[0],LP_UPOS_SLOT_ADP));
         if (!is_cop && adp < 0) {
-            if (trk != 0 && ntr < 128) {
-                tr_edge_idx[ntr] = ne;
-                tr_verbs[ntr++] = ppred;
+            if (trk != 0) {
+                ntr++;
                 ChainEdge *ce = &edges[ne++];
                 ce->clause = k; ce->pred = ppred; ce->adp = -1; ce->is_cop = 0; ce->tr_kind = trk;
-                ce->nl = npl; memcpy(ce->lhs, pl, (size_t)npl * sizeof(int));
-                ce->nr = npr; memcpy(ce->rhs, pr, (size_t)npr * sizeof(int));
+                ce->nl = npl; ce->lhs = pl;
+                ce->nr = npr; ce->rhs = pr;
             }
             continue;
         }
         ChainEdge *ce = &edges[ne++];
         ce->clause = k; ce->pred = ppred; ce->adp = adp; ce->is_cop = is_cop; ce->tr_kind = trk;
-        ce->nl = npl; memcpy(ce->lhs, pl, (size_t)npl * sizeof(int));
-        ce->nr = npr - r_off; memcpy(ce->rhs, pr + r_off, (size_t)ce->nr * sizeof(int));
+        ce->nl = npl; ce->lhs = pl;
+        ce->nr = npr - r_off; ce->rhs = pr + r_off;
     }
     lp_free(noncop_kind);
     if (!ne) { lp_free(edges); return 0; }
@@ -761,8 +815,8 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
             out->query = (Frame){ .verb = qpred };
             out->strength = 1.0; out->weakest = 1.0;
             rely_annotation(e, out, e->focus_claim);
-            use_analysis(e, out, &cs[best_clause]);
-            use_analysis(e, out, &cs[nc - 1]);
+            lp_pf_use_analysis_at(e, out, &cs[best_clause], best_pred);
+            lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
             double c1 = e->words[best_pred].confidence, c2 = e->words[qpred].confidence;
             double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
             out->weakest = cf; out->strength = cf;
@@ -818,10 +872,10 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 out->query = (Frame){ .verb = qpred };
                 out->strength = 1.0; out->weakest = 1.0;
                 rely_annotation(e, out, e->focus_claim);
-                use_analysis(e, out, &cs[edges[cls_edge].clause]);
-                use_analysis(e, out, &cs[edges[best_peer_cls].clause]);
-                use_analysis(e, out, &cs[edges[best_peer_attr].clause]);
-                use_analysis(e, out, &cs[nc - 1]);
+                lp_pf_use_analysis_at(e, out, &cs[edges[cls_edge].clause], edges[cls_edge].pred);
+                lp_pf_use_analysis_at(e, out, &cs[edges[best_peer_cls].clause], edges[best_peer_cls].pred);
+                lp_pf_use_analysis_at(e, out, &cs[edges[best_peer_attr].clause], edges[best_peer_attr].pred);
+                lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
                 double c1 = e->words[edges[best_peer_attr].pred].confidence, c2 = e->words[qpred].confidence;
                 double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                 out->weakest = cf; out->strength = cf;
@@ -893,9 +947,9 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 out->query = (Frame){ .verb = qpred };
                 out->strength = 1.0; out->weakest = 1.0;
                 rely_annotation(e, out, e->focus_claim);
-                use_analysis(e, out, &cs[edges[cls_edge].clause]);
-                use_analysis(e, out, &cs[edges[best_rule].clause]);
-                use_analysis(e, out, &cs[nc - 1]);
+                lp_pf_use_analysis_at(e, out, &cs[edges[cls_edge].clause], edges[cls_edge].pred);
+                lp_pf_use_analysis_at(e, out, &cs[edges[best_rule].clause], edges[best_rule].pred);
+                lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
                 double c1 = e->words[edges[best_rule].pred].confidence, c2 = e->words[qpred].confidence;
                 double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                 out->weakest = cf; out->strength = cf;
@@ -928,35 +982,9 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
             const int *qref_loc = NULL; int nqref = 0;
             if (before_adp > 0) strip_np_modifiers(e, qspan + before_adp + 1, nqs - before_adp - 1, &qref_loc, &nqref);
 
-            typedef struct {
-                int head_occ;
-                int loc_occ, loc_clause;
-                int carrier_idx;
-                int hist_loc[64], hist_clause[64], nhist;
-            } TrackEnt;
-            TrackEnt ents[64]; int nents = 0;
-            #define FIND_OR_ADD_ENT(OCC_VAL, IDX_OUT) do { \
-                (IDX_OUT) = -1; \
-                for (int _ei = 0; _ei < nents; _ei++) { \
-                    if (frame_word_ci_eq(e, ents[_ei].head_occ, (OCC_VAL))) { (IDX_OUT) = _ei; break; } \
-                } \
-                if ((IDX_OUT) < 0 && nents < 64) { \
-                    (IDX_OUT) = nents++; \
-                    memset(&ents[(IDX_OUT)], 0, sizeof(TrackEnt)); \
-                    ents[(IDX_OUT)].head_occ = (OCC_VAL); \
-                    ents[(IDX_OUT)].loc_occ = -1; \
-                    ents[(IDX_OUT)].loc_clause = -1; \
-                    ents[(IDX_OUT)].carrier_idx = -1; \
-                } \
-            } while (0)
-            #define PUSH_ENT_LOC(EIDX, LOCC, CLIDX) do { \
-                TrackEnt *_te = &ents[(EIDX)]; \
-                _te->loc_occ = (LOCC); _te->loc_clause = (CLIDX); \
-                if (_te->nhist == 0 || !frame_word_ci_eq(e, _te->hist_loc[_te->nhist - 1], (LOCC))) { \
-                    if (_te->nhist < 64) { _te->hist_loc[_te->nhist] = (LOCC); _te->hist_clause[_te->nhist] = (CLIDX); _te->nhist++; } \
-                } \
-            } while (0)
-
+            /* Each edge introduces at most its two participants. */
+            TrackEnt *ents = lp_zalloc((size_t)ne * 2 * sizeof *ents);
+            int nents = 0;
             for (int i = 0; i < ne; i++) {
                 const int *ln = edges[i].lhs; int nln = edges[i].nl;
                 strip_np_modifiers(e, edges[i].lhs, edges[i].nl, &ln, &nln);
@@ -966,30 +994,28 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 int aidx = -1, bidx = -1;
                 if (edges[i].adp >= 0 && !edges[i].is_cop) {
                     /* Motion: AGENT moved ADP LOC -> updates agent and all carried objects. */
-                    FIND_OR_ADD_ENT(ln[0], aidx);
+                    aidx = track_entity(e, ents, &nents, ln[0]);
                     if (aidx < 0) continue;
-                    PUSH_ENT_LOC(aidx, rn[0], edges[i].clause);
+                    track_location(e, &ents[aidx], rn[0], i);
                     for (int o = 0; o < nents; o++) {
-                        if (ents[o].carrier_idx == aidx) PUSH_ENT_LOC(o, rn[0], edges[i].clause);
+                        if (ents[o].carrier_idx == aidx) track_location(e, &ents[o], rn[0], i);
                     }
                 } else if (edges[i].tr_kind == 1) {
                     /* Acquire: AGENT acquires OBJ. */
-                    FIND_OR_ADD_ENT(ln[0], aidx);
-                    FIND_OR_ADD_ENT(rn[0], bidx);
+                    aidx = track_entity(e, ents, &nents, ln[0]);
+                    bidx = track_entity(e, ents, &nents, rn[0]);
                     if (aidx < 0 || bidx < 0) continue;
                     ents[bidx].carrier_idx = aidx;
-                    if (ents[aidx].loc_occ >= 0) PUSH_ENT_LOC(bidx, ents[aidx].loc_occ, edges[i].clause);
+                    if (ents[aidx].loc_occ >= 0) track_location(e, &ents[bidx], ents[aidx].loc_occ, i);
                 } else if (edges[i].tr_kind == -1) {
                     /* Release: AGENT releases OBJ at AGENT's current location. */
-                    FIND_OR_ADD_ENT(ln[0], aidx);
-                    FIND_OR_ADD_ENT(rn[0], bidx);
+                    aidx = track_entity(e, ents, &nents, ln[0]);
+                    bidx = track_entity(e, ents, &nents, rn[0]);
                     if (aidx < 0 || bidx < 0) continue;
-                    if (ents[aidx].loc_occ >= 0) PUSH_ENT_LOC(bidx, ents[aidx].loc_occ, edges[i].clause);
+                    if (ents[aidx].loc_occ >= 0) track_location(e, &ents[bidx], ents[aidx].loc_occ, i);
                     if (ents[bidx].carrier_idx == aidx) ents[bidx].carrier_idx = -1;
                 }
             }
-            #undef FIND_OR_ADD_ENT
-            #undef PUSH_ENT_LOC
 
             if (nqobj == 1) {
                 int tidx = -1;
@@ -997,38 +1023,42 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                     if (frame_word_ci_eq(e, ents[i].head_occ, qobj[0])) { tidx = i; break; }
                 }
                 if (tidx >= 0) {
-                    int ans_loc = -1, ans_clause = -1;
+                    int ans_loc = -1, ans_edge = -1;
                     if (before_adp > 0 && nqref == 1) {
-                        for (int h = ents[tidx].nhist - 1; h >= 1; h--) {
-                            if (frame_word_ci_eq(e, ents[tidx].hist_loc[h], qref_loc[0])) {
-                                ans_loc = ents[tidx].hist_loc[h - 1];
-                                ans_clause = ents[tidx].hist_clause[h - 1];
+                        for (size_t h = ents[tidx].history.n; h-- > 1;) {
+                            if (frame_word_ci_eq(e, ents[tidx].history.v[h].occ, qref_loc[0])) {
+                                ans_loc = ents[tidx].history.v[h - 1].occ;
+                                ans_edge = ents[tidx].history.v[h - 1].edge;
                                 break;
                             }
                         }
                     } else if (before_adp < 0 && ents[tidx].loc_occ >= 0) {
                         ans_loc = ents[tidx].loc_occ;
-                        ans_clause = ents[tidx].loc_clause;
+                        ans_edge = ents[tidx].loc_edge;
                     }
                     if (ans_loc >= 0 && ans_loc != focus) {
-                        int pverb = (ans_clause >= 0 && cs[ans_clause].predicate >= 0) ? cs[ans_clause].predicate : qpred;
+                        int pverb = edges[ans_edge].pred;
                         out->answer = ans_loc;
                         out->focus = focus;
                         out->premise = (Frame){ .verb = pverb };
                         out->query = (Frame){ .verb = qpred };
                         out->strength = 1.0; out->weakest = 1.0;
                         rely_annotation(e, out, e->focus_claim);
-                        for (int h = 0; h < ents[tidx].nhist; h++)
-                            if (ents[tidx].hist_clause[h] >= 0) use_analysis(e, out, &cs[ents[tidx].hist_clause[h]]);
-                        use_analysis(e, out, &cs[nc - 1]);
+                        for (size_t h = 0; h < ents[tidx].history.n; h++) {
+                            const ChainEdge *edge = &edges[ents[tidx].history.v[h].edge];
+                            lp_pf_use_analysis_at(e, out, &cs[edge->clause], edge->pred);
+                        }
+                        lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
                         double c1 = e->words[pverb].confidence, c2 = e->words[qpred].confidence;
                         double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                         out->weakest = cf; out->strength = cf;
+                        free_tracks(ents, nents);
                         lp_free(edges);
                         return 1;
                     }
                 }
             }
+            free_tracks(ents, nents);
         }
     }
 
@@ -1057,8 +1087,8 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         out->query = (Frame){ .verb = qpred };
         out->strength = 1.0; out->weakest = 1.0;
         rely_annotation(e, out, e->focus_claim);
-        use_analysis(e, out, &cs[best_clause]);
-        use_analysis(e, out, &cs[nc - 1]);
+        lp_pf_use_analysis_at(e, out, &cs[best_clause], best_pred);
+        lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
         if (out->weakest == 1.0) {
             double c1 = e->words[best_pred].confidence, c2 = e->words[qpred].confidence;
             double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
@@ -1078,7 +1108,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     int chain_adp = -1;
     int hops = 0;
     uint8_t *used = lp_zalloc((size_t)ne);
-    int *used_clauses = lp_alloc((size_t)ne * sizeof *used_clauses);
+    int *used_edges = lp_alloc((size_t)ne * sizeof *used_edges);
     int last_pred = -1;
     while (hops < ne) {
         int hit = -1;
@@ -1091,7 +1121,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                 if (!span_matches_norm(e, edges[hit].rhs, edges[hit].nr, edges[i].rhs, edges[i].nr)) {
                     if (edges[hit].is_cop && edges[i].is_cop) {
                         out->ambiguous = 1;
-                        lp_free(used_clauses); lp_free(used); lp_free(edges);
+                        lp_free(used_edges); lp_free(used); lp_free(edges);
                         return 0;
                     }
                 }
@@ -1101,7 +1131,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         }
         if (hit < 0) break;
         used[hit] = 1;
-        used_clauses[hops++] = edges[hit].clause;
+        used_edges[hops++] = hit;
         last_pred = edges[hit].pred;
         if (edges[hit].is_cop) chain_adp = edges[hit].adp;
         cur_span = edges[hit].rhs;
@@ -1119,14 +1149,17 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
             out->query = (Frame){ .verb = qpred };
             out->strength = 1.0; out->weakest = 1.0;
             rely_annotation(e, out, e->focus_claim);
-            for (int h = 0; h < hops; h++) use_analysis(e, out, &cs[used_clauses[h]]);
-            use_analysis(e, out, &cs[nc - 1]);
+            for (int h = 0; h < hops; h++) {
+                const ChainEdge *edge = &edges[used_edges[h]];
+                lp_pf_use_analysis_at(e, out, &cs[edge->clause], edge->pred);
+            }
+            lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
             if (out->weakest == 1.0) {
                 double c1 = e->words[last_pred].confidence, c2 = e->words[qpred].confidence;
                 double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                 out->weakest = cf; out->strength = cf;
             }
-            lp_free(used_clauses); lp_free(used); lp_free(edges);
+            lp_free(used_edges); lp_free(used); lp_free(edges);
             return 1;
         }
     }
@@ -1330,7 +1363,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
 
                     if (ambig) {
                         out->ambiguous = 1;
-                        lp_free(used_clauses); lp_free(used); lp_free(edges);
+                        lp_free(used_edges); lp_free(used); lp_free(edges);
                         return 0;
                     }
                     if (verified_idx >= 0) {
@@ -1341,15 +1374,15 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                         out->query = (Frame){ .verb = qpred };
                         out->strength = 1.0; out->weakest = 1.0;
                         rely_annotation(e, out, e->focus_claim);
-                        use_analysis(e, out, &cs[redges[win.e1].clause]);
-                        use_analysis(e, out, &cs[redges[win.e2].clause]);
-                        use_analysis(e, out, &cs[nc - 1]);
+                        lp_pf_use_analysis_at(e, out, &cs[redges[win.e1].clause], redges[win.e1].pred);
+                        lp_pf_use_analysis_at(e, out, &cs[redges[win.e2].clause], redges[win.e2].pred);
+                        lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
                         if (out->weakest == 1.0) {
                             double c1 = e->words[redges[win.e1].pred].confidence, c2 = e->words[qpred].confidence;
                             double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                             out->weakest = cf; out->strength = cf;
                         }
-                        lp_free(used_clauses); lp_free(used); lp_free(edges);
+                        lp_free(used_edges); lp_free(used); lp_free(edges);
                         return 1;
                     }
                 }
@@ -1357,7 +1390,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         }
     }
 
-    lp_free(used_clauses); lp_free(used); lp_free(edges);
+    lp_free(used_edges); lp_free(used); lp_free(edges);
     return 0;
 }
 
@@ -1554,6 +1587,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     Clause *cs=lp_zalloc((size_t)n*sizeof *cs);
     size_t *at=lp_alloc((size_t)n*sizeof *at), count=p1_base;
     int *positions=lp_alloc(input.words.n*sizeof *positions);
+    int *raw=lp_alloc(input.words.n*sizeof *raw);
     lp_id *dets=lp_alloc(input.words.n*sizeof *dets);
     for (int k=0;k<n;k++) {
         Clause *c=&cs[k];
@@ -1563,6 +1597,9 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
         c->focus=-1;
         int end=k+1<n?offsets[k+1]:total;
         for (int i=offsets[k];i<end;i++) if (e.words[i].composed && !is_boundary[i]) c->word[c->n++]=i;
+        memcpy(raw+offsets[k],c->word,(size_t)c->n*sizeof *raw);
+        c->raw_word=raw+offsets[k];
+        c->raw_count=c->n;
     }
     lp_pf_resolve_predicates(&e,cs,n);
     if (cs[n-1].predicate>=0) {
@@ -2034,7 +2071,7 @@ cleanup_done:
     lp_vec_free(&e.bridges);
     lp_vec_free(&e.word_frames);
 cleanup:
-    lp_free(positions); lp_free(dets); lp_free(at); lp_free(cs);
+    lp_free(raw); lp_free(positions); lp_free(dets); lp_free(at); lp_free(cs);
     lp_free(candidates); lp_free(seen); lp_free(tests); lp_free(offsets); lp_free(is_boundary);
     lp_vec_free(&e.annotations);
     return out;

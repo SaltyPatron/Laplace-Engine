@@ -82,7 +82,17 @@ void catalog_types(State *st, Field *fd, const Bits *anchors){
             bit_count_and(&x->evidence_support,anchors)>=need) continue;
         add_reach(keys,&links,x->id,i,0,1.0);
     }
-    for (int depth=0;depth<fw->ncatalog_type && links.n && !envelope_hit(st);depth++) {
+    /* The final step can only close on a directly labelled prompt
+     * occurrence. Keep intermediate classes unrestricted. Join the
+     * whole terminal set in the index and recheck each root below. */
+    lp_idmap *targets=lp_idmap_new();
+    for (int i=0;i<fd->n && links.n;i++) {
+        const Cell *g=fd->c+i;
+        if (g->label_origin==1 && !g->label_indirect && g->label_conf>0 &&
+            bit_count_and(&g->label_support,anchors))
+            lp_idmap_put(targets,&g->id,NULL);
+    }
+    for (int depth=0;depth<fw->ncatalog_type && links.n && lp_idmap_count(targets) && !envelope_hit(st);depth++) {
         if (lp_idmap_count(keys)>INT_MAX) { st->path_error=1; break; }
         uint32_t reached=0;
         for (size_t i=0;i<links.n;i++) {
@@ -92,8 +102,9 @@ void catalog_types(State *st, Field *fd, const Bits *anchors){
         }
         if (!require_depth(st,reached)) break;
         if (st->work.hops<reached) st->work.hops=reached;
-        EndpointRows rows=read_subject_predicates(st,lp_idmap_keys(keys),(int)lp_idmap_count(keys),
-                                                 fw->catalog_type_id+depth,1);
+        EndpointRows rows=read_subject_targets(st,lp_idmap_keys(keys),(int)lp_idmap_count(keys),
+                                              fw->catalog_type_id+depth,1,
+                                              depth+1==fw->ncatalog_type ? targets : NULL);
         lp_idmap *next=lp_idmap_sized(sizeof(size_t));
         Reaches out={0};
         catalog_qualifiers(st,&rows);
@@ -126,6 +137,7 @@ void catalog_types(State *st, Field *fd, const Bits *anchors){
         keys=next; links=out;
     }
     lp_idmap_free(keys); lp_vec_free(&links);
+    lp_idmap_free(targets);
     /* Rank the completed routes together. Do not let query order decide
      * which reading survives or overwrite proof for a different slot. */
     if (matches.n>1) lp_sort(matches.v,matches.n,sizeof *matches.v,match_order);

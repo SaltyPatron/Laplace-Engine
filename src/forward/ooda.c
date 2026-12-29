@@ -301,11 +301,16 @@ void lp_ooda_line_byte_range(const char *src, size_t len, int target_line, uint3
     *eb_out = (uint32_t)end;
 }
 
-static void emit_monologue_witness(const char *conninfo, const Ref *subject, const char *note, uint32_t pos_idx){
-    if (!conninfo || !*conninfo || !subject || !note) return;
+static int emit_monologue_witness(const LpOodaRequest *req, const Ref *subject, const char *note, uint32_t pos_idx){
+    const char *conninfo=req->conninfo;
+    const char *root="ooda-monologue";
+    const char *name=req->monologue_name ? req->monologue_name : root;
+    if (!*name || !subject || !note) return 1;
     const lp_trust_class *mc = lp_trust_class_named("InternalMonologue");
-    double trust = mc ? mc->prior : 0.10;
-    Ref wref = text_ref(CTX[0], (const uint8_t *)"ooda-monologue", 14);
+    if (!mc) return 1;
+    double trust = mc->prior;
+    Ref wref = text_ref(CTX[0], (const uint8_t *)name, strlen(name));
+    Ref lineage = text_ref(CTX[0], (const uint8_t *)root, strlen(root));
     Ref nref = text_ref(CTX[0], (const uint8_t *)note, strlen(note));
     Ref rel = text_ref(CTX[0], (const uint8_t *)"InternalMonologue", 17);
     Ref subj = *subject; subj.said = subj.outcome = subj.position = subj.spare = 0;
@@ -315,7 +320,7 @@ static void emit_monologue_witness(const char *conninfo, const Ref *subject, con
     Ref tr[2] = { said_metadata(wref), obs };
     Ref trunk = compose(tr, 2, ref_above(tr, 2));
     File f; memset(&f, 0, sizeof f);
-    f.path = "ooda-monologue"; f.witness = wref; f.lineage = wref; f.has_lineage = 1;
+    f.path = name; f.witness = wref; f.lineage = lineage; f.has_lineage = 1;
     f.trust = trust; f.trunk = trunk; f.file = trunk; f.has_file = 1;
     Event mev = {
         .claim = obs.id, .witnessed = obs.id,
@@ -325,13 +330,13 @@ static void emit_monologue_witness(const char *conninfo, const Ref *subject, con
     ev_push(&f.ev, &mev);
     Fold *fold = fold_new();
     fold_events(fold, &f, 1);
-    LoadWitness lw = { .id = trunk.id, .lineage = wref.id, .trust = trust, .has_lineage = 1 };
+    LoadWitness lw = { .id = trunk.id, .lineage = lineage.id, .trust = trust, .has_lineage = 1 };
     LoadStats ls = { 0 };
-    if (load(conninfo, 1, &f, 1, &ls) == 0) {
-        if (load_register(conninfo, 1, &lw, 1, &f, 1) == 0) merge(conninfo, 1, &ls);
-    }
+    int failed = load(conninfo, 1, &f, 1, &ls) ||
+                 load_register(conninfo, 1, &lw, 1, &f, 1) || merge(conninfo, 1, &ls);
     fold_free(fold);
     free(f.ev.e);
+    return failed;
 }
 
 
@@ -509,8 +514,12 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
             snprintf(out->disposition, sizeof out->disposition, "error: missing verify_cmd");
             return 2;
         }
-        if (!req->read_only && req->conninfo && *req->conninfo)
-            emit_monologue_witness(req->conninfo, &root0, req->prompt ? req->prompt : "unverified draft", 1u);
+        if (!req->read_only && req->conninfo && *req->conninfo &&
+            emit_monologue_witness(req, &root0, req->prompt ? req->prompt : "unverified draft", 1u)) {
+            free(orig_src); free(cur_src);
+            snprintf(out->disposition,sizeof out->disposition,"error: OODA draft publication failed");
+            return 2;
+        }
         free(orig_src);
         out->unverified_by_toolchain = 1;
         out->verified = 0;
@@ -688,8 +697,12 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         }
         uint32_t cul_sb = out->culprit_start, cul_eb = out->culprit_end;
 
-        if (!req->read_only && req->conninfo && *req->conninfo)
-            emit_monologue_witness(req->conninfo, &cur_root, out->verifier_log ? out->verifier_log : "repair hypothesis", (uint32_t)(round + 1));
+        if (!req->read_only && req->conninfo && *req->conninfo &&
+            emit_monologue_witness(req, &cur_root, out->verifier_log ? out->verifier_log : "repair hypothesis", (uint32_t)(round + 1))) {
+            snprintf(out->disposition,sizeof out->disposition,"error: OODA hypothesis publication failed");
+            free(next_src); free(ast); free(as); free(ae);
+            break;
+        }
 
         /* No unverified final edit can become the returned candidate. */
         if (round + 1 == max_rounds) { free(ast); free(as); free(ae); break; }
