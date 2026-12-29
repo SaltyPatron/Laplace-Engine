@@ -62,6 +62,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/program_walk.c
     src/forward/program_layer.c
     src/forward/program_catalog.c
+    src/forward/program_dates.c
     src/forward/program_alignment.c
     src/forward/program_chain.c
     src/forward/program_spectral.c
@@ -590,6 +591,11 @@ if(PROJECT_IS_TOP_LEVEL)
   add_test(NAME forward_live_chess COMMAND forward_ooda_test --live-chess)
   add_test(NAME forward_live_regressions COMMAND forward_ooda_test --live-regressions)
   add_test(NAME forward_live_mold COMMAND forward_ooda_test --live-mold)
+  # Exercise the profile and transitive includes that will ship with this
+  # build, even with another release already active on the host.
+  set_tests_properties(forward_ooda_offline predicate_policy forward_export_scope
+    forward_live_envelopes forward_live_ooda forward_live_chess forward_live_regressions forward_live_mold
+    PROPERTIES ENVIRONMENT "LAPLACE_FIRMWARE=${CMAKE_CURRENT_SOURCE_DIR}/firmware")
   set_tests_properties(
     forward_export_scope forward_live_envelopes forward_live_ooda
     forward_live_chess forward_live_regressions forward_live_mold

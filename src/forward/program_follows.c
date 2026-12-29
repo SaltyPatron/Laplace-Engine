@@ -38,7 +38,7 @@ int lp_program_suffix_counts(lp_idmap *counts,lp_path path,lp_id source,int tier
     return hits;
 }
 
-static int joint_follows(State *st,Next **result,int first){
+static int joint_follows(State *st,Next **result,int first,const lp_id *scope,int ns,int scoped){
     int n=st->ntraj;
     const lp_id *ids=st->traj.v;
     /* If initial forward_holders or RESOLVE already proved any required position
@@ -73,8 +73,8 @@ static int joint_follows(State *st,Next **result,int first){
     arg_ids(&a,ids+pivot,1);
     arg_ids(&a,rest,(size_t)rpos);
     lp_free(rest);
-    if (st->witness_scoped) arg_ids(&a,st->witness_scope,(size_t)st->nwitness_scope);
-    PGresult *q=call_st(st,st->witness_scoped ? LP_SQL_SUFFIX_PATHS_SCOPED : LP_SQL_SUFFIX_PATHS,&a);
+    if (scoped) arg_ids(&a,scope,(size_t)ns);
+    PGresult *q=call_st(st,scoped ? LP_SQL_SUFFIX_PATHS_SCOPED : LP_SQL_SUFFIX_PATHS,&a);
     lp_idmap *counts=lp_idmap_sized(sizeof(Next));
     Ids scratch={0};
     int floor=-1;
@@ -130,12 +130,15 @@ int follows(State *st, Next **result, int first){
     if (st->witness_scoped && st->nwitness_scope <= 0) return 0;
     int n = st->ntraj;
     if (n <= 0 || !require_probes(st,1)) return 0;
-    if (first>=0 && first<n-1 && first<st->nocc) return joint_follows(st,result,first);
+    const lp_id *scope=NULL;
+    int ns=0,scoped=0;
+    if (!lp_program_testimony_scope(st,&scope,&ns,&scoped) || !require_probes(st,1)) return 0;
+    if (first>=0 && first<n-1 && first<st->nocc) return joint_follows(st,result,first,scope,ns,scoped);
     Args a = { 0 };
     arg_ids(&a, st->traj.v, (size_t)n);
     arg_i64(&a, (int64_t)st->fw->fan);
-    if (st->witness_scoped) arg_ids(&a, st->witness_scope, (size_t)st->nwitness_scope);
-    PGresult *q = call_st(st, st->witness_scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a);
+    if (scoped) arg_ids(&a, scope, (size_t)ns);
+    PGresult *q = call_st(st, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a);
     /* Ordered longest suffix first. Keep the most specific count for
      * each distinct successor without double counting shorter suffixes. */
     Next *out = PQntuples(q) ? lp_alloc(sizeof *out * (size_t)PQntuples(q)) : NULL;

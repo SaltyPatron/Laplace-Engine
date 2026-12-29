@@ -11,6 +11,12 @@ EndpointRows read_filtered_endpoints(State *, const lp_id *keys, int nk, const l
 EndpointRows read_subject_predicates(State *, const lp_id *, int, const lp_id *, int);
 EndpointRows read_subject_targets(State *, const lp_id *, int, const lp_id *, int, const lp_idmap *);
 void catalog_qualifiers(State *, const EndpointRows *);
+static inline bool catalog_statement(const Hold *row,lp_claim_parts *p){
+    return row->claim && row->stood && row->r.rating>LP_GLICKO_RATING &&
+           lp_claim_decode(lp_path_of(row->path,(size_t)row->path_len),p) && p->arity==3;
+}
+int catalog_time(const State *, const lp_id *, const Bits *, Bits *);
+size_t catalog_dates_proof(State *,size_t,const lp_id *);
 void catalog_types(State *, Field *, const Bits *);
 size_t catalog_append(State *, size_t, lp_id);
 EndpointRows read_opposite_endpoints(State *, const lp_id *keys, int nk, const lp_id *goals, int ngoal);

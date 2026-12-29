@@ -48,6 +48,7 @@ static void support_joins(State *st, Join *pairs, size_t n){
     int used=0;
     for (int r=0;r<count;r++) {
         const lp_id *id=col_id(q,r,1);
+        if (lp_observation_source(st->fw,id)) continue;
         if (st->witness_scoped && lp_idmap_find(scope,id)<0) continue;
         double games=col_f64(q,r,2);
         if (!(games>0.0 && col_f64(q,r,4)*2>games && col_f64(q,r,6)>0.0)) continue;

@@ -793,7 +793,6 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
             cond_out.rows[qualified++] = *h;
         }
         cond_out.n = qualified;
-        catalog_qualifiers(st,&cond_out);
         cond_slot = l1_slot;
         cond_lim = nl1;
         if (!envelope_hit(st)) incoming = reverse_bindings(st, fd, l1_keys, l1_slot, nl1, &cond_out, &wave, keys);
@@ -845,7 +844,6 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
                 cond_out.rows[admitted++]=*h;
             }
             cond_out.n=admitted;
-            catalog_qualifiers(st,&cond_out);
             cond_slot = islot;
             islot = NULL;
             cond_lim = nfinter;
@@ -1199,6 +1197,16 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     EndpointRows wave=layer_rows(st,fd,round,keys,m,partial,fw->nactivity>0 || fw->ngloss_predicate>0 || st->lexical.has_gloss);
     int nh=wave.n;
     Hold *h=wave.rows;
+    /* Forward, reverse and predicate joins can supply catalog statements. */
+    if (fw->ncatalog_start || fw->ncatalog_end) {
+        lp_vec(Hold) bound={0};
+        for (int r=0;r<nh;r++) {
+            int src=h[r].src;
+            if (clabel_orig[src]>0 || chas_ev[src]) lp_push(&bound,h[r]);
+        }
+        catalog_qualifiers(st,&(EndpointRows){.rows=bound.v,.n=(int)bound.n});
+        lp_vec_free(&bound);
+    }
     double t_lr1 = now();
     if (want_times && st->trace_out) {
         fprintf(st->trace_out, "[TIME] layer[%d] endpoints(%d)=%.1fms nh=%d\n", round, m, (t_lr1 - t_lr0) * 1000.0, nh);
@@ -1637,18 +1645,18 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
          *    disjoint anchor sets land on the same target entity X
          *    (e.g. [Q49124, P131, Q49111(Cambridge)] ∩ [Q49124, P31, Q189004(college)]). */
         int cat_converged = 0;
-        const int qualified_end=st->end_qualified && lp_idmap_find(st->end_qualified,&h[r].entity)>=0;
         if (!flip && rn.n == 3 && !rn.property && !internal_head(st, &rel) &&
             !is_label_pred_rel(st, &rel) && !is_language_rel(st, &rel) && !is_gloss_rel(st, &rel) &&
             h[r].r.rating > LP_GLICKO_RATING && sw > 0 && edge_c > 0.0 &&
-            !qualified_end && (clabel_orig[s] > 0 || chas_ev[s])) {
+            (clabel_orig[s] > 0 || chas_ev[s])) {
             Bits src_cat_sup = {0}; double src_cat_conf = 0.0; lp_id src_cat_claim = {{0}};
             if (clabel_orig[s] == 2 && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) >= 2) {
                 src_cat_sup = cev_sup[s]; src_cat_conf = cev_conf[s]; src_cat_claim = cev_claim[s];
             } else if (clabel_orig[s] == 1 && clabel_conf[s] > 0.0 && bit_count_and(&clabel_sup[s], &LAYER_ANCHORS) > 0) {
                 src_cat_sup = clabel_sup[s]; src_cat_conf = clabel_conf[s]; src_cat_claim = clabel_claim[s];
             }
-            if (src_cat_conf > 0.0 && bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > 0) {
+            if (src_cat_conf > 0.0 && bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > 0 &&
+                catalog_time(st,&h[r].entity,&src_cat_sup,&src_cat_sup)) {
                 const Cell *pred_c = cell_find(fd, &rel);
                 if (pred_c && pred_c->label_origin == 1 && pred_c->label_conf > 0.0 &&
                     (!pred_c->label_indirect || other == 2) &&
@@ -1668,6 +1676,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         x->binding_claim = src_cat_claim;
                         size_t label=catalog_append(st,prior,src_cat_claim);
                         x->catalog_proof=catalog_append(st,label,predicate_label);
+                        x->catalog_proof=catalog_dates_proof(st,x->catalog_proof,&h[r].entity);
                         if (!x->label_origin) x->label_origin = 2;
                         x->lateral_hop = 0; x->onward = ROUTE_OPEN;
                         bit_union(st->pool, &x->direct_support, &comb);
@@ -1688,6 +1697,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         cat_converged = 1;
                         if (retain_tuple_support(st, x, h[r].entity, 0, mconf, merged)) {
                             x->catalog_proof=catalog_append(st,catalog_append(st,prior,prior_claim),src_cat_claim);
+                            x->catalog_proof=catalog_dates_proof(st,x->catalog_proof,&h[r].entity);
                             x->binding_claim = src_cat_claim;
                             if (!x->label_origin) x->label_origin = 2;
                             x->lateral_hop = 0; x->onward = ROUTE_OPEN;
@@ -1699,6 +1709,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         cat_converged = 1;
                         if (retain_tuple_support(st, x, h[r].entity, 0, step_cc, src_cat_sup)) {
                             x->catalog_proof=catalog_append(st,0,src_cat_claim);
+                            x->catalog_proof=catalog_dates_proof(st,x->catalog_proof,&h[r].entity);
                             x->binding_claim = src_cat_claim;
                             if (!x->label_origin) x->label_origin = 2;
                             x->lateral_hop = 0; x->onward = ROUTE_OPEN;

@@ -1,11 +1,40 @@
 /* Terminal trust follows the selected proof. Navigation may have a better
  * standing on another claim. Hop and branching costs only rank paths. */
 #include "program_evidence.h"
+#include "program_endpoints.h"
+
+/* Preserve the caller's full navigation scope. Intersect only factual
+ * testimony and ordered continuation sources with the firmware policy. */
+bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scoped){
+    *ids=st->witness_scope;
+    *count=st->nwitness_scope;
+    *scoped=st->witness_scoped;
+    if (!st->fw->nobservation_witness) return !*scoped || *count>0;
+    if (!st->testimony_scope) {
+        if (!*scoped) {
+            const lp_idmap *reg=lp_program_witnesses(st);
+            if (!reg) return false;
+            *ids=lp_idmap_keys(reg);
+            *count=(int)lp_idmap_count(reg);
+        }
+        st->testimony_scope=lp_idmap_new();
+        for (int j=0;j<*count;j++) {
+            const lp_id *source=*ids+j;
+            if (!lp_observation_source(st->fw,source))
+                lp_idmap_put(st->testimony_scope,source,NULL);
+        }
+    }
+    *ids=lp_idmap_keys(st->testimony_scope);
+    *count=(int)lp_idmap_count(st->testimony_scope);
+    *scoped=1;
+    return *count>0;
+}
 
 static int local_trust(const State *st, const Cell *x, lp_id proof, double *trust){
     if (missing(proof)) { *trust = 0.0; return 1; }
     if (lp_ordered_evidence(x, proof)) { *trust = x->evidence_conf; return 1; }
-    if (x && x->has_r && eq(proof, x->claim_id)) {
+    /* A navigation standing may contain observation-only votes. */
+    if (!st->fw->nobservation_witness && x && x->has_r && eq(proof, x->claim_id)) {
         *trust = lp_confidence(&x->r, st->fw->k);
         return 1;
     }
@@ -22,8 +51,10 @@ double lp_terminal_trust(const State *st, const Cell *x, lp_id proof){
 }
 
 int lp_terminal_admitted(const State *st, const Cell *x, lp_id proof){
-    if (!st->pg || !(st->fw->confidence_floor > 0.0)) return 1;
-    return lp_terminal_trust(st, x, proof) >= st->fw->confidence_floor;
+    if (!catalog_time(st,&proof,x?&x->evidence_support:NULL,NULL)) return 0;
+    if (!st->pg) return 1;
+    double c=lp_terminal_trust(st,x,proof);
+    return (!st->fw->nobservation_witness || c>0.0) && c>=st->fw->confidence_floor;
 }
 
 static void collect_terminal(const State *st, const Cell *x, lp_id proof, lp_idmap *ids){
@@ -36,6 +67,12 @@ static void collect_terminal(const State *st, const Cell *x, lp_id proof, lp_idm
 static int resolve_set(State *st, lp_idmap *ids){
     const size_t count = lp_idmap_count(ids);
     const lp_id *keys = lp_idmap_keys(ids);
+    const lp_id *scope=NULL;
+    int ns=0,scoped=0;
+    if (count && !lp_program_testimony_scope(st,&scope,&ns,&scoped)) {
+        lp_idmap_free(ids);
+        return !st->path_error && !envelope_hit(st);
+    }
     if (count && !st->terminal_confidence)
         st->terminal_confidence = lp_idmap_sized(sizeof(double));
     size_t at = 0;
@@ -44,8 +81,7 @@ static int resolve_set(State *st, lp_idmap *ids){
         if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
         lp_rating *ratings = lp_zalloc(len * sizeof *ratings);
         uint8_t *has = lp_zalloc(len);
-        standings_of_ids(st->pg, keys + at, (int)len, st->witness_scope,
-                         st->nwitness_scope, st->witness_scoped, ratings, NULL, has);
+        standings_of_ids(st->pg, keys + at, (int)len, scope, ns, scoped, ratings, NULL, has);
         st->work.db_probes++;
         st->trips++;
         for (size_t i = 0; i < len; i++) {
@@ -62,7 +98,7 @@ static int resolve_set(State *st, lp_idmap *ids){
 }
 
 int lp_terminal_field(State *st, const Field *fd, const Bits *anchors){
-    if (!st->pg || !(st->fw->confidence_floor > 0.0)) return 1;
+    if (!st->pg || (!st->fw->nobservation_witness && !(st->fw->confidence_floor > 0.0))) return 1;
     lp_idmap *ids = lp_idmap_new();
     for (int i = 0; i < fd->n; i++) {
         const Cell *x = &fd->c[i];
@@ -79,7 +115,7 @@ static lp_id proof_of(const Prop *p, const Cell *x){
 }
 
 int lp_terminal_proposals(State *st, const Field *fd, Prop *pp, int n){
-    if (!st->pg || !(st->fw->confidence_floor > 0.0) || !n) return n;
+    if (!st->pg || !n) return n;
     lp_idmap *ids = lp_idmap_new();
     for (int i = 0; i < n; i++) {
         if (pp[i].kind != P_CHAIN) continue;
@@ -91,7 +127,12 @@ int lp_terminal_proposals(State *st, const Field *fd, Prop *pp, int n){
     for (int i = 0; i < n; i++) {
         if (pp[i].kind == P_CHAIN) {
             const Cell *x = fd->m ? cell_find(fd, &pp[i].id) : NULL;
-            if (!lp_terminal_admitted(st, x, proof_of(&pp[i], x))) continue;
+            lp_id proof=proof_of(&pp[i],x);
+            if (!lp_terminal_admitted(st,x,proof)) { st->refused++; continue; }
+            if (st->fw->nobservation_witness) {
+                double trust=lp_terminal_trust(st,x,proof);
+                if (pp[i].conf>trust) pp[i].conf=trust;
+            }
         }
         pp[kept++] = pp[i];
     }
