@@ -424,6 +424,7 @@ int cmd_firmware(int argc, char **argv){
     json_str_list("catalog_end", fw.catalog_end, fw.ncatalog_end);
     printf(",\"loss_claim_endpoints\":%s",fw.loss_claim_endpoints?"true":"false");
     printf(",\"loss_windows\":%s",fw.loss_windows?"true":"false");
+    printf(",\"standalone_readings\":%s",fw.standalone_readings?"true":"false");
     json_str_list("translate_reading", fw.translate_reading, fw.ntranslate_reading);
     json_str_list("provenance_reading", fw.provenance_reading, fw.nprovenance_reading);
     json_str_list("label_reading", fw.label_reading, fw.nlabel_reading);

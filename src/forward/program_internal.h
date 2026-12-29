@@ -276,6 +276,7 @@ typedef struct {
     lp_id *lang_witnesses; int nlang_witnesses;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;
     double *salience, max_salience; LpSalienceRow *salience_rows; int nsalience;
+    bool unary_normalization;
     double *info_bits, max_info_bits;
     int64_t substrate_total;
     lp_id *owned_witness_scope;

@@ -726,6 +726,40 @@ void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub
     lp_idmap_free(history);
 }
 
+/* When an intact observation has no second position, join its permitted
+ * reading predicates before ranking. Preserve the full role and qualifier
+ * paths, scope, form and standing. The source remains saturated for any
+ * later obligation that names another predicate. */
+static void standalone_strands(State *st,ForwardHolders *out,const lp_id *key,int origin){
+    const Firmware *fw=st->fw;
+    lp_idmap *middle=lp_idmap_new();
+    if (fw->nonly_predicate) {
+        for (int i=0;i<fw->nonly_predicate;i++) lp_idmap_put(middle,fw->id.only+i,NULL);
+    } else {
+        for (int i=0;i<fw->nsense_predicate;i++) lp_idmap_put(middle,fw->id.sense_rel+i,NULL);
+        for (int i=0;i<fw->ngloss_predicate;i++) lp_idmap_put(middle,fw->id.gloss_rel+i,NULL);
+        for (int i=0;i<fw->nlabel_predicate;i++) lp_idmap_put(middle,fw->id.label_rel+i,NULL);
+        for (int i=0;i<fw->nresponse_predicate;i++) lp_idmap_put(middle,fw->id.response_rel+i,NULL);
+        for (int i=0;i<fw->nup;i++) lp_idmap_put(middle,fw->id.up+i,NULL);
+        for (int i=0;i<fw->nalt;i++) if (fw->nchain[i]) lp_idmap_put(middle,fw->id.chain[i],NULL);
+    }
+    EndpointRows rows=read_filtered_endpoints(st,key,1,lp_idmap_keys(middle),(int)lp_idmap_count(middle));
+    lp_idmap_free(middle);
+    if (rows.n>INT_MAX-out->n) st->path_error=1;
+    else if (rows.n) {
+        out->rows=lp_realloc(out->rows,(size_t)(out->n+rows.n)*sizeof *out->rows);
+        for (int j=0;j<rows.n;j++) {
+            Hold row=rows.rows[j];
+            row.src=origin;
+            out->rows[out->n++]=row;
+        }
+        lp_push(&out->elected,rows.owner);
+        rows.owner=NULL;
+        if (out->n>1) lp_sort(out->rows,(size_t)out->n,sizeof *out->rows,hold_order);
+    }
+    release_endpoint_rows(&rows);
+}
+
 /* Never expand a saturated component into an independent claim star.
  * Joint paths and predicate intersections carry its obligations. Only
  * the intact prompt itself can require standalone strand election. */
@@ -767,6 +801,10 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
         break;
     }
     if (origin<0) return out;
+    if (fw->standalone_readings && st->nocc==1) {
+        standalone_strands(st,&out,keys+origin,origin);
+        return out;
+    }
     Ids tuple={0},elected={0};
     PGresult *rows=lp_program_couple_query(st,keys+origin,1,0,COUPLE_STRANDS);
     if (rows) {

@@ -928,6 +928,20 @@ void test_predicate_policy(void){
     assert(lp_program_suffix_plan(state,single,&suffix_start) && suffix_start==0);
     assert(lp_program_suffix_plan(state,anchors,&suffix_start) && suffix_start==0);
     {
+        int length=state->ntraj,policy=fw->standalone_readings;
+        fw->standalone_readings=1;
+        state->ntraj=1;
+        Prop unary={.kind=P_FOLLOW,.cont=1,.grounds=1};
+        assert(!lp_program_suffix_plan(state,single,&suffix_start));
+        assert(!lp_program_joint_proposals(state,&field,&unary,1,single));
+        fw->standalone_readings=0;
+        assert(lp_program_suffix_plan(state,single,&suffix_start));
+        fw->standalone_readings=1;
+        state->ntraj=length;
+        assert(lp_program_suffix_plan(state,anchors,&suffix_start));
+        fw->standalone_readings=policy;
+    }
+    {
         Bits part=lp_follow_positions(state,state->ntraj,4);
         assert(!bit_test(&part,0) && bit_test(&part,3));
         assert(bit_equal(&state->open,&anchors));

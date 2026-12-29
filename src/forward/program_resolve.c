@@ -352,6 +352,7 @@ void lp_program_entity_masks(State *st,const lp_id *ids,size_t count,lp_mask *ma
  * position and sentence boundary, including repeated IDs. */
 int resolve_salience(State *st){
     free(st->salience_rows); st->salience_rows = NULL; st->nsalience = 0;
+    st->unary_normalization=false;
     st->max_salience = 0.0; st->max_info_bits = 0.0; st->substrate_total = 0; st->nspans = 0;
     st->df_ready = 0; st->df_max = 0;
     memset(st->salience, 0, (size_t)st->nocc * sizeof *st->salience);
@@ -393,7 +394,12 @@ int resolve_salience(State *st){
      * occurrence, in order, to form neighboring pairs and normalize once. */
     lp_idmap *exclude = NULL;
     const Firmware *policy = st->fw;
-    if (policy && (policy->loss_exclude_refused || policy->loss_exclude_internal)) {
+    /* With one non-layout occurrence the raw weight is strictly positive
+     * and divides by itself. There is no adjacent span, and the signed
+     * multiplier cancels exactly. Scoped feedback still requests contrast. */
+    st->unary_normalization=policy && policy->standalone_readings && policy->loss_windows &&
+        st->nocc==1 && st->composed[0] && !st->witness_scoped && !nvariants;
+    if (!st->unary_normalization && policy && (policy->loss_exclude_refused || policy->loss_exclude_internal)) {
         exclude = lp_idmap_new();
         if (policy->loss_exclude_refused)
             for (int i=0; i<policy->nrefuse_predicate; i++)
@@ -405,7 +411,8 @@ int resolve_salience(State *st){
             return -1;
         }
     }
-    LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
+    LpSalienceRow *rows = st->unary_normalization ? salience_df_of(st->pg,st->occ,1,&nsal) :
+        salience_with_variants_of(st->pg, st->occ, st->nocc,
         st->witness_scope, st->nwitness_scope, st->witness_scoped,
         keys + nexact, nvariants, frequencies + nexact, exclude, policy && policy->loss_claim_endpoints,
         policy && policy->loss_windows ? st->sentence : NULL, &nsal);

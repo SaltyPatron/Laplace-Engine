@@ -160,6 +160,9 @@ for pull
   # Assign local testimony to exact adjacent spans inside each UAX
   # sentence. Keep independent testimony wherever no span is witnessed.
   loss_windows on
+  # A single vertex alone establishes no prompt order to continue.
+  # Use declared readings and responses until there is ordered context.
+  standalone_readings on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
   observation_witness "Laplace Workspace"

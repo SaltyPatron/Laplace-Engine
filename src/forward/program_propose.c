@@ -60,7 +60,7 @@ int lp_stage_propose(StepState *ss){
     if (!ss->projection->active && !ss->step_in_memory_frontier && !envelope_hit(st)) {
         int first = ss->ordered_first;
         if (ss->joint && !lp_program_suffix_plan(st, ss->content_mask, &first)) {
-            if (st->trace_out) fprintf(st->trace_out,"FOLLOWS    signed strand required\n");
+            if (st->trace_out) fprintf(st->trace_out,"FOLLOWS    claim evidence required\n");
         } else if (ss->step == 0 && ss->early_first >= 0 && first == ss->early_first) {
             nn = ss->early_count; nx = ss->early_next; ss->early_next = NULL;
         } else nn = follows(st, &nx, first);

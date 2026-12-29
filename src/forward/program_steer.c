@@ -469,7 +469,8 @@ int lp_program_joint_first(const State *st, Bits anchors, Bits *positive, Bits *
  * Decide before a suffix with no positive start turns into a global
  * punctuation probe or hides the signed chain for the same endpoint.
  * Joint evidence still admits an ordered path with separate signed proof. */
-static bool admits_suffix(int positive,int negative,int multiple){
+static bool admits_suffix(const State *st,int positive,int negative,int multiple){
+    if (st->fw->standalone_readings && st->ntraj==1) return false;
     return !negative || positive>=2 || multiple;
 }
 
@@ -477,7 +478,7 @@ bool lp_program_suffix_plan(const State *st, Bits anchors, int *first){
     Bits positive,negative;
     int multiple;
     *first=required_suffix(st,anchors,&positive,&negative,&multiple);
-    return admits_suffix(bit_count_and(&positive,&positive),bit_any(&negative),multiple);
+    return admits_suffix(st,bit_count_and(&positive,&positive),bit_any(&negative),multiple);
 }
 
 int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int np, Bits anchors){
@@ -505,7 +506,7 @@ int lp_program_joint_proposals(const State *st, const Field *fd, Prop *pp, int n
         int kept = 0;
         for (int z = 0; z < np; z++) {
             Prop p = pp[z];
-            if (p.kind == P_FOLLOW && (!admits_suffix(need,required,multiple) ||
+            if (p.kind == P_FOLLOW && (!admits_suffix(st,need,required,multiple) ||
                                        (first>=0 && p.cont<st->ntraj-first))) continue;
             if (p.kind == P_CHAIN && lp_id_eq(&p.chain_claim, &(lp_id){{0}})) {
                 const Cell *x = fd->m ? cell_find(fd, &p.id) : NULL;
