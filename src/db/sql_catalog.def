@@ -782,6 +782,12 @@ LP_SQL(MCP_WITNESS_INVENTORY, 1,
     "SELECT witness, trust, lineage, record_id, parent_witness, name, content_parts, readings, testimony_approx"
     " FROM @extschema@.laplace_witness_inventory($1::text)"
     " ORDER BY testimony_approx DESC, name, witness")
+/* Authentication is performed by the transport. The application worker
+ * owns serialization and execution. The row and wakeup commit together. */
+LP_SQL(INGEST_SUBMIT, 2,
+    "INSERT INTO app.ingest_queue(queue_id,source_name,target_path,trace_id)"
+    " VALUES(pg_catalog.gen_random_uuid(),$1::text,$2::text,'native-mcp')"
+    " RETURNING queue_id::text,pg_catalog.pg_notify('laplace_ingest_queue',queue_id::text)")
 LP_SQL(MCP_JOURNAL_RUNS, 2,
     "SELECT run_id::text, coalesce(parent_run_id::text, ''), run_kind, source_name, coalesce(source_id, ''),"
     " status, coalesce(phase, ''), started_at::text, coalesce(ended_at::text, ''),"

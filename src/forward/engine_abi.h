@@ -231,6 +231,10 @@ typedef struct {
     char *text;
     size_t bytes;
 } LpEngineQuery;
+/* Submit a single declared source or absolute file to the configured
+ * application queue. A receipt identifies admission, never completion. */
+LP_ENGINE_API int32_t lp_engine_ingest_submit(LpEngineHandle *,const char *operand,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,char *queue_id,size_t,char *,size_t);
 LP_ENGINE_API int32_t lp_engine_query_batch(LpEngineHandle *,LpEngineQuery *,int32_t,
     LpEngineCancelled,void *,char *,size_t);
 LP_ENGINE_API void lp_engine_queries_free(LpEngineQuery *,int32_t);

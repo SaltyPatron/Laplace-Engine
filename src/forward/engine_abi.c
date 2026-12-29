@@ -134,6 +134,55 @@ static int authority_preflight(const LpEngineAuthorityScope *auth, uint32_t need
     return 0;
 }
 
+int32_t lp_engine_ingest_submit(LpEngineHandle *h,const char *operand,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    char *queue_id,size_t queue_capacity,char *error,size_t capacity){
+    if(!error || capacity<2 || !queue_id || queue_capacity<37)return 2;
+    *error=0;*queue_id=0;
+    char disposition[256];
+    if(authority_preflight(authority,LP_CAP_INGEST,1,disposition,sizeof disposition,error,capacity))return 2;
+    if(!h || !h->conninfo || !operand || !*operand || *operand=='-' || strlen(operand)>=4096 ||
+       strpbrk(operand,"\n\r\t") || (authority && (authority->scoped || authority->nwitnesses || authority->min_trust))){
+        snprintf(error,capacity,"Invalid or restricted ingest request");return 2;
+    }
+    bool is_path=operand[0]=='/' || (operand[1]==':' && (operand[2]=='/' || operand[2]=='\\'));
+    const char *source=operand;
+    if(is_path){
+        struct stat st;
+        if(stat(operand,&st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))){
+            snprintf(error,capacity,"Expected a regular file or directory");return 2;
+        }
+        source="code";
+    }else{
+        Recipe *recipes=NULL;
+        int n=0;
+        recipes_load(laplace_recipes(),&recipes);
+        Source *all=sources_loaded(&n);
+        int i=0;
+        while(i<n && !source_named(all+i,operand))i++;
+        if(i==n){snprintf(error,capacity,"Unknown ingest source");return 2;}
+        source=all[i].name;
+    }
+    if(cancel && cancel(context)){snprintf(error,capacity,"Submission cancelled");return 1;}
+    int configured=0;
+    PGconn *journal=db_connect_journal(h->conninfo,1,&configured,error,capacity);
+    if(!journal){
+        if(!*error)snprintf(error,capacity,"Application ingest queue is unavailable");
+        return 1;
+    }
+    Args args={0};
+    arg_text(&args,source);
+    if(is_path)arg_text(&args,operand);else arg_slot(&args,SQL_TEXT);
+    db_contract_cancel_hook(journal,cancel,context);
+    PGresult *result=db_call_try(journal,LP_SQL_INGEST_SUBMIT,&args,error,capacity);
+    db_contract_cancel_hook(journal,NULL,NULL);
+    if(result && PQntuples(result)==1 && PQgetlength(result,0,0)==36)
+        memcpy(queue_id,PQgetvalue(result,0,0),37);
+    else if(!*error)snprintf(error,capacity,"No application queue receipt");
+    PQclear(result);args_free(&args);PQfinish(journal);
+    return *queue_id?0:1;
+}
+
 static int resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, size_t cap, char *err, size_t err_cap){
     if (req->firmware_path && *req->firmware_path) {
         snprintf(buf, cap, "%s", req->firmware_path);
