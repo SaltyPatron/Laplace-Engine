@@ -14,7 +14,7 @@
 enum {
     SCORE_INF = 300000,
     SCORE_MATE = 200000,
-    MAX_SEARCH_LINE = LP_CHESS_SEARCH_LINE
+    MAX_SEARCH_LINE = LP_CHESS_SEARCH_DEPTH
 };
 
 static uint64_t splitmix64(uint64_t x){
@@ -1036,6 +1036,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         /* A cancelled next iteration must leave the last completed PV intact. */
         Bd line=root;
         out->npv=(uint32_t)ctx.lengths[0];
+        if(out->npv>LP_CHESS_SEARCH_LINE)out->npv=LP_CHESS_SEARCH_LINE;
         for(uint32_t k=0;k<out->npv;k++){
             lp_chess_move_uci(&ctx.pv[0][k],&line,out->pv[k]);
             lp_chess_make(&line,&ctx.pv[0][k]);
@@ -1043,6 +1044,9 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         best_root = rm[cur_idx];
         best_score = cur_best;
         depth_done = d;
+        if(pol.completed)
+            pol.completed(pol.progress_context,d,best_score,ctx.nodes,(uint64_t)((now()-t0)*1e6),
+                          out->db_probes,&out->pv[0][0],out->npv);
         if (cur_idx > 0) {
             RootMove tmp = rm[0]; rm[0] = rm[cur_idx]; rm[cur_idx] = tmp;
         }

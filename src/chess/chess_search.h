@@ -4,7 +4,7 @@
 #include "chess_rules.h"
 #include "reader.h"
 
-enum { LP_CHESS_SEARCH_LINE=32 };
+enum { LP_CHESS_SEARCH_LINE=32, LP_CHESS_SEARCH_DEPTH=64 };
 typedef struct LpChessSearchResult {
     char     best_uci[8];
     char     best_san[16];

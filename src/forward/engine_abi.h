@@ -263,6 +263,12 @@ LP_ENGINE_API void lp_engine_positions_free(LpEnginePosition *,int32_t);
 /* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
 LP_ENGINE_API int32_t lp_engine_chess_trajectory_cap(void);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
+/* Synchronous callback on the calling thread. The contiguous 8-byte UCI
+ * slots are borrowed until the callback returns. Each reports a complete
+ * iteration, including its cumulative node, time and probe counters. */
+typedef void (*LpEngineChessProgress)(void *,int32_t,int32_t,uint64_t,uint64_t,uint64_t,const char *,uint32_t);
+LP_ENGINE_API int32_t lp_engine_chess_analyse(LpEngineHandle *,const LpEngineChessRequestV2 *,
+    LpEngineChessResponseV2 *,LpEngineChessProgress,void *);
 LP_ENGINE_API int32_t lp_engine_chess_play_v2(LpEngineHandle *, const LpEngineChessRequestV2 *, LpEngineChessResponseV2 *);
 LP_ENGINE_API int32_t lp_engine_mold_checkpoint(LpEngineHandle *h, const LpEngineMoldRequest *req, LpEngineMoldResponse *out);
 /* Read-only comparison. The caller owns the returned JSON until released.
