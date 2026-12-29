@@ -81,12 +81,12 @@ Reader *lp_codec_reader_db(LpCodecReader *cr){
 
 void lp_codec_reader_prefetch_dag(LpCodecReader *cr, const lp_id *root, int max_levels){
     if (!cr || !root || !cr->t0 || max_levels <= 0) return;
-    if (NODE && table_find(root)) {
-        /* Still allow partial subtrees if root is in NODE and children are in DB,
-         * or skip DB connection completely if the entire top-level is local. */
+    if (!NODE && cr->rd) {
+        reader_prefetch_closure(cr->rd,root,1,max_levels,LP_SAID_SKIP_DEFAULT);
+        return;
     }
     lp_idmap *seen = lp_idmap_new();
-    Ids cur = { 0 }, next = { 0 }, need_db = { 0 }, parts = { 0 };
+    Ids cur = { 0 }, next = { 0 }, need_db = { 0 };
     lp_push(&cur, *root);
 
     for (int lvl = 0; lvl < max_levels && cur.n > 0; lvl++) {
@@ -115,14 +115,10 @@ void lp_codec_reader_prefetch_dag(LpCodecReader *cr, const lp_id *root, int max_
             if (rd) {
                 reader_prefetch_direct(rd, need_db.v, need_db.n);
                 for (size_t i = 0; i < need_db.n; i++) {
-                    size_t np = reader_parts(rd, &need_db.v[i], NULL, 0);
-                    if (!np) continue;
-                    lp_vec_reserve(&parts, np);
-                    size_t got = reader_parts(rd, &need_db.v[i], parts.v, np);
-                    for (size_t k = 0; k < got; k++) {
-                        if (k == 0 || !lp_id_eq(&parts.v[k], &parts.v[k - 1]))
-                            lp_push(&next, parts.v[k]);
-                    }
+                    size_t n=0;
+                    const lp_realize_child *v=reader_children(rd,&need_db.v[i],&n,NULL);
+                    for(size_t k=0;k<n;k++)
+                        if(reader_part_visible(v+k))lp_push(&next,v[k].id);
                 }
             }
         }
@@ -134,7 +130,6 @@ void lp_codec_reader_prefetch_dag(LpCodecReader *cr, const lp_id *root, int max_
     lp_vec_free(&cur);
     lp_vec_free(&next);
     lp_vec_free(&need_db);
-    lp_vec_free(&parts);
     lp_idmap_free(seen);
 }
 
@@ -163,155 +158,43 @@ int lp_codec_node_runs(LpCodecReader *cr, const lp_id *id, lp_realize_child **ou
     if (lp_tier0_codepoint(cr->t0, id) >= 0) return 0;
     Reader *rd = lp_codec_reader_db(cr);
     if (!rd) return 0;
-    size_t total = reader_parts(rd, id, NULL, 0);
-    if (!total) return 0;
-    lp_id *exp = malloc(sizeof *exp * total);
-    if (!exp) return 0;
-    size_t got = reader_parts(rd, id, exp, total);
-    if (!got) { free(exp); return 0; }
-    lp_realize_child *ch = malloc(sizeof *ch * got);
-    if (!ch) { free(exp); return 0; }
-    size_t nr = 0;
-    for (size_t i = 0; i < got; ) {
-        size_t j = i + 1;
-        while (j < got && lp_id_eq(&exp[j], &exp[i]) && (j - i) < ((1u << LP_M_RUN_BITS) - 1u)) j++;
-        ch[nr].id = exp[i];
-        ch[nr].run = (uint32_t)(j - i);
-        ch[nr].said = 0;
-        nr++;
-        i = j;
-    }
-    free(exp);
-    *out_runs = ch;
-    *out_n = nr;
+    size_t count=0;
+    const lp_realize_child *v=reader_children(rd,id,&count,NULL);
+    if(!v || !count)return 0;
+    /* Binary codec callers retain these across further Reader fetches. */
+    lp_realize_child *runs=malloc(count*sizeof *runs);
+    if(!runs)return 0;
+    for(size_t i=0;i<count;i++)
+        if(reader_part_visible(v+i))runs[(*out_n)++]=v[i];
+    if(!*out_n){free(runs);return 0;}
+    *out_runs=runs;
     return 1;
 }
 
-typedef struct {
-    LpCodecReader      *cr;
-    lp_buf              out;
-    lp_realize_child  **allocs;
-    size_t              nalloc, calloc_;
-    lp_idmap           *prefetched;
-    lp_vec(lp_id)       pending;
-    int                 missing;
-} CodecRealizeCtx;
-
-static void codec_realize_free_allocs(CodecRealizeCtx *c){
-    for (size_t i = 0; i < c->nalloc; i++) free(c->allocs[i]);
-    free(c->allocs);
-    c->allocs = NULL;
-    c->nalloc = c->calloc_ = 0;
-}
-
-static int codecs_hybrid_reader(void *context, const lp_id *id, lp_realize_node *out){
-    CodecRealizeCtx *c = context;
-    Node *x = NODE ? table_find(id) : NULL;
-    if (x) {
-        lp_realize_child *ch = malloc(sizeof *ch * (x->nv ? x->nv : 1u));
-        if (!ch) { c->missing = 1; return LP_REALIZE_ABSENT; }
-        for (uint32_t v = 0; v < x->nv; v++) {
-            const Vtx *vt = &VTX[x->voff + v];
-            ch[v].id = vt->id;
-            ch[v].run = VRUN(vt->m);
-            ch[v].said = VSAID(vt->m);
-        }
-        if (c->nalloc == c->calloc_) {
-            c->calloc_ = c->calloc_ ? c->calloc_ * 2u : 64u;
-            c->allocs = xrealloc(c->allocs, sizeof *c->allocs * c->calloc_);
-        }
-        c->allocs[c->nalloc++] = ch;
-        out->child = ch;
-        out->n = x->nv;
-        out->flags = 0;
-        return LP_REALIZE_KNOWN;
+static int stage_codec_children(Reader *r,const lp_id *id){
+    const Node *x=NODE?table_find(id):NULL;
+    if(!x || !x->nv)return 0;
+    lp_realize_child *v=reader_stage_children(r,id,x->nv);
+    if(!v)return 0;
+    for(uint32_t i=0;i<x->nv;i++){
+        const Vtx *vertex=VTX+x->voff+i;
+        v[i]=(lp_realize_child){vertex->id,VRUN(vertex->m),VSAID(vertex->m)};
     }
-
-    Reader *rd = lp_codec_reader_db(c->cr);
-    if (!rd) {
-        c->missing = 1;
-        return LP_REALIZE_ABSENT;
-    }
-    if (lp_idmap_find(c->prefetched, id) < 0) {
-        bool fresh = false;
-        lp_idmap_put(c->prefetched, id, &fresh);
-        lp_push(&c->pending, *id);
-        return LP_REALIZE_PENDING;
-    }
-
-    lp_realize_child *ch = NULL;
-    size_t nr = 0;
-    if (!lp_codec_node_runs(c->cr, id, &ch, &nr)) {
-        c->missing = 1;
-        return LP_REALIZE_ABSENT;
-    }
-    if (c->nalloc == c->calloc_) {
-        c->calloc_ = c->calloc_ ? c->calloc_ * 2u : 64u;
-        c->allocs = xrealloc(c->allocs, sizeof *c->allocs * c->calloc_);
-    }
-    c->allocs[c->nalloc++] = ch;
-    out->child = ch;
-    out->n = nr;
-    out->flags = 0;
-    return LP_REALIZE_KNOWN;
-}
-
-static int codecs_realize_sink(void *context, const uint8_t *bytes, size_t n){
-    CodecRealizeCtx *c = context;
-    lp_buf_put(&c->out, bytes, n);
-    return 0;
-}
-
-int lp_codec_realize_text_cr(LpCodecReader *cr, const lp_id *id, char **out, size_t *len){
-    *out = NULL;
-    if (len) *len = 0;
-    if (!cr || !id || !cr->t0) return 0;
-
-    int64_t cp = lp_tier0_codepoint(cr->t0, id);
-    if (cp >= 0) {
-        char *buf = malloc(5);
-        if (!buf) return 0;
-        size_t n = lp_utf8_put((uint32_t)cp, (uint8_t *)buf);
-        buf[n] = 0;
-        *out = buf;
-        if (len) *len = n;
-        return 1;
-    }
-
-    CodecRealizeCtx ctx = { .cr = cr, .prefetched = lp_idmap_new() };
-    lp_realizer *rl = lp_realizer_new();
-    lp_realize_result res = { 0 };
-    bool ok = false;
-
-    for (int pass = 0; pass < 64; pass++) {
-        lp_buf_clear(&ctx.out);
-        ctx.pending.n = 0;
-        ctx.missing = 0;
-        codec_realize_free_allocs(&ctx);
-        lp_realizer_forget(rl);
-        memset(&res, 0, sizeof res);
-        ok = lp_realize(rl, cr->t0, id, LP_REALIZE_TEXT, codecs_hybrid_reader, codecs_realize_sink, &ctx, &res);
-        if (!ok || ctx.missing) { ok = false; break; }
-        if (!res.pending && ctx.pending.n == 0) break;
-        Reader *rd = lp_codec_reader_db(cr);
-        if (!rd || ctx.pending.n == 0) { ok = false; break; }
-        reader_prefetch_direct(rd, ctx.pending.v, ctx.pending.n);
-    }
-
-    codec_realize_free_allocs(&ctx);
-    lp_vec_free(&ctx.pending);
-    lp_idmap_free(ctx.prefetched);
-    lp_realizer_free(rl);
-
-    if (!ok || res.pending || ctx.missing) {
-        lp_buf_free(&ctx.out);
-        return 0;
-    }
-    size_t n = ctx.out.n;
-    lp_buf_byte(&ctx.out, 0);
-    *out = (char *)lp_buf_take(&ctx.out);
-    if (len) *len = n;
     return 1;
+}
+static Reader *codec_backing(void *context){return lp_codec_reader_db(context);}
+
+int lp_codec_realize_text_cr(LpCodecReader *cr,const lp_id *id,char **out,size_t *len){
+    *out=NULL;
+    size_t bytes=0;
+    if(len)*len=0;
+    if(!cr || !id || !cr->t0)return 0;
+    if(!NODE && cr->rd)
+        *out=reader_full_text(cr->rd,id,&bytes);
+    else
+        *out=reader_staged_text(cr->t0,id,&bytes,stage_codec_children,codec_backing,cr);
+    if(len)*len=bytes;
+    return *out!=NULL;
 }
 
 int lp_codec_realize_text_reader(const lp_id *id, const lp_tier0_record *t0, Reader *rd, char **out, size_t *len){

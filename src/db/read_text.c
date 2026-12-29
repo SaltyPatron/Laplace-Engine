@@ -13,6 +13,11 @@ typedef struct {lp_id id;size_t first,nv;lp_mask256 mask;uint8_t state,is_tuple;
 struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;
     int (*allow)(void *); void *guard_context; int blocked;
     uint64_t render_trips;
+    const lp_tier0_record *rom;
+    ReaderSupply supply;
+    ReaderBacking backing;
+    Reader *base;
+    void *source;
     char *error;
     size_t error_cap;
 };
@@ -29,7 +34,7 @@ static PGresult *reader_query(Reader *r,LpSqlId id,Args *args){
 void reader_probe_guard(Reader *r,int (*allow)(void *),void *context){
     r->allow=allow; r->guard_context=context;
 }
-Reader *reader_new(PGconn *pg){if(!T0)T0=lp_tier0_map(NULL);Reader *r=calloc(1,sizeof *r);r->pg=pg;r->highway=lp_highway_map(NULL);r->walk=lp_realizer_new();return r;}
+Reader *reader_new(PGconn *pg){if(!T0)T0=lp_tier0_map(NULL);Reader *r=calloc(1,sizeof *r);r->pg=pg;r->rom=T0;r->highway=lp_highway_map(NULL);r->walk=lp_realizer_new();return r;}
 void reader_free(Reader *r){if(!r)return;free(r->e);lp_vec_free(&r->children);lp_idmap_free(r->m);lp_text_free(r->text);lp_realizer_free(r->walk);free(r);}
 uint64_t reader_trips(const Reader *r){return r->trips;}
 uint64_t reader_render_trips(const Reader *r){return r->render_trips;}
@@ -58,7 +63,7 @@ lp_ref reader_cache_input(Reader *reader,lp_text *ctx,const uint8_t *input,size_
 }
 static int cached_content(Reader *reader,const lp_id *id){
     if(!lp_highway_contains(reader->highway,id))return 0;
-    if(!reader->text)reader->text=lp_text_new(T0);
+    if(!reader->text)reader->text=lp_text_new(reader->rom);
     if(!reader->text){fputs("reader: cannot open Native text context\n",stderr);exit(1);}
     lp_ref root;
     if(!lp_highway_decompose(reader->highway,reader->text,id,cached_compose,reader,&root,NULL,0,NULL)){
@@ -69,7 +74,7 @@ static int cached_content(Reader *reader,const lp_id *id){
 /* Queued once; its content comes from the Highway or the database at the next fetch, so the arena a walk reads
  * never grows under it. */
 void reader_want(Reader *r,const lp_id *id){
-    if(lp_tier0_codepoint(T0,id)>=0)return;
+    if(lp_tier0_codepoint(r->rom,id)>=0)return;
     ent(r,id,1);
 }
 /* A shape projection already has the exact path and mask. Use the same
@@ -84,12 +89,20 @@ static void store_path(Reader *r,Ent *node,lp_path path,lp_mask256 mask){
         lp_push(&r->children,((lp_realize_child){lp_path_id(path,i),lp_path_run(path,i),lp_path_said(path,i)}));
 }
 int reader_needs_path(Reader *r,const lp_id *id){
-    if(!r || r->blocked || lp_tier0_codepoint(T0,id)>=0 || lp_highway_contains(r->highway,id))return 0;
+    if(!r || r->blocked || lp_tier0_codepoint(r->rom,id)>=0 || lp_highway_contains(r->highway,id))return 0;
     Ent *node=ent(r,id,0);
     return !node || !node->state;
 }
 void reader_store_path(Reader *r,const lp_id *id,lp_path path,lp_mask256 mask){
     if(reader_needs_path(r,id))store_path(r,ent(r,id,1),path,mask);
+}
+lp_realize_child *reader_stage_children(Reader *r,const lp_id *id,size_t n){
+    Ent *x=ent(r,id,0);
+    if(!x || !n || n>SIZE_MAX-r->children.n)return NULL;
+    x->first=r->children.n;x->nv=n;x->state=1;
+    lp_vec_reserve(&r->children,r->children.n+n);
+    r->children.n+=n;
+    return r->children.v+x->first;
 }
 static size_t fetch(Reader *r){
     if (r->blocked) return 0;
@@ -101,13 +114,19 @@ static size_t fetch(Reader *r){
         for(size_t i=at;i<at+amount;i++){
             /* Highway decomposition can grow and move r->e. */
             lp_id id=r->e[i].id;
-            if(r->e[i].state || cached_content(r,&id))continue;
+            if(r->e[i].state || (r->supply && r->supply(r,&id)) || cached_content(r,&id))continue;
             lp_push(&ids,r->e[i].id);r->e[i].state=2;
         }
         if(!ids.n){at+=amount;continue;}
         /* A lookup can require several child levels. Never submit a new
          * window after the owner marks the request incomplete. */
         if (r->allow && !r->allow(r->guard_context)) { r->blocked=1; break; }
+        if(r->backing){
+            if(!r->base)r->base=r->backing(r->source);
+            if(r->base)reader_prefetch_direct(r->base,ids.v,ids.n);
+            at+=amount;
+            continue;
+        }
         args_reset(&args);arg_ids(&args,ids.v,ids.n);
         PGresult *rows=reader_query(r,LP_SQL_PHYSICALITIES,&args);r->trips++;
         if(!rows)break;
@@ -129,7 +148,13 @@ static int read_node(void *context,const lp_id *id,lp_realize_node *node){
         ent(r,id,1);out->wants++;return LP_REALIZE_PENDING;
     }
     if(x->state==0){out->wants++;return LP_REALIZE_PENDING;}
-    if(x->state!=1){out->missing=1;return LP_REALIZE_ABSENT;}
+    if(x->state!=1){
+        if(r->base && reader_cached_children(r->base,id,&node->child,&node->n) && node->child){
+            node->flags=0;
+            return LP_REALIZE_KNOWN;
+        }
+        out->missing=1;return LP_REALIZE_ABSENT;
+    }
     node->child=x->nv?r->children.v+x->first:NULL;node->n=x->nv;node->flags=0;
     return LP_REALIZE_KNOWN;
 }
@@ -140,7 +165,7 @@ static int put(void *context,const uint8_t *bytes,size_t n){
 }
 static void expand_masked(Reader *r,const lp_id *id,uint32_t said_skip_mask,Out *out){
     lp_realize_result result;out->r=r;
-    if(!lp_realize_masked(r->walk,T0,id,LP_REALIZE_TEXT,said_skip_mask,read_node,put,out,&result)){
+    if(!lp_realize_masked(r->walk,r->rom,id,LP_REALIZE_TEXT,said_skip_mask,read_node,put,out,&result)){
         if(r->error){
             if(!r->blocked)snprintf(r->error,r->error_cap,"Cannot realize selected path: %s",strerror(errno));
             r->blocked=1;out->missing=1;out->wants=0;return;
@@ -185,6 +210,17 @@ void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
     }
     r->render_trips+=r->trips-before;
     free(out.b);
+}
+char *reader_staged_text(const lp_tier0_record *rom,const lp_id *id,size_t *length,
+                         ReaderSupply supply,ReaderBacking backing,void *source){
+    Reader *r=reader_new(NULL);
+    r->rom=rom;r->supply=supply;r->backing=backing;r->source=source;
+    char error[256]={0};
+    reader_error_buffer(r,error,sizeof error);
+    char *result=reader_full_text(r,id,length);
+    if(*error)fprintf(stderr,"reader: %s\n",error);
+    reader_free(r);
+    return result;
 }
 char *reader_full_text(Reader *r,const lp_id *id,size_t *length){
     return reader_full_text_masked(r,id,length,LP_SAID_SKIP_DEFAULT);
@@ -237,7 +273,7 @@ void reader_prefetch_closure(Reader *r,const lp_id *ids,size_t count,int max_dep
             for(size_t k=0;k<x->nv;k++){
                 const lp_realize_child *ch=r->children.v+x->first+k;
                 if(said_skip_mask & (1u << (ch->said & 7u)))continue;
-                if(lp_tier0_codepoint(T0,&ch->id)>=0)continue;
+                if(lp_tier0_codepoint(r->rom,&ch->id)>=0)continue;
                 bool fresh;
                 lp_idmap_put(visited,&ch->id,&fresh);
                 if(fresh)lp_push(&next,ch->id);
@@ -250,7 +286,7 @@ void reader_prefetch_closure(Reader *r,const lp_id *ids,size_t count,int max_dep
     lp_vec_free(&next);
 }
 static Ent *reader_node(Reader *r,const lp_id *id){
-    if(lp_tier0_codepoint(T0,id)>=0)return NULL;
+    if(lp_tier0_codepoint(r->rom,id)>=0)return NULL;
     reader_want(r,id);
     Ent *x=ent(r,id,0);
     if(x && !x->state){fetch(r);x=ent(r,id,0);}
@@ -298,7 +334,7 @@ int reader_entry(const Reader *r,size_t i,lp_id *id,ReaderSpan *span){
 int reader_cached_children(Reader *r,const lp_id *id,const lp_realize_child **v,size_t *n){
     const Ent *x=ent(r,id,0);
     *v=child_span(r,x && x->state==1 ? x : NULL,n,NULL);
-    return (x && x->state!=0) || lp_tier0_codepoint(T0,id)>=0;
+    return (x && x->state!=0) || lp_tier0_codepoint(r->rom,id)>=0;
 }
 
 void reader_file_meta_free(ReaderFileMeta *m){

@@ -290,6 +290,13 @@ void reader_file_meta_free(ReaderFileMeta *m);
 
 /* Entities back to their text: paths fetched one level at a time for every entity at once, expanded here down to tier 0. */
 Reader *reader_new(PGconn *pg);
+/* Project a staging table onto the same text walker. Supply is called only
+ * between walks, when the arena may grow. Nonlocal IDs use a lazy underlying
+ * Reader, whose child spans are borrowed for the duration of each walk. */
+typedef int (*ReaderSupply)(Reader *,const lp_id *);
+typedef Reader *(*ReaderBacking)(void *);
+lp_realize_child *reader_stage_children(Reader *,const lp_id *,size_t);
+char *reader_staged_text(const lp_tier0_record *,const lp_id *,size_t *,ReaderSupply,ReaderBacking,void *);
 /* Borrow a caller-owned diagnostic buffer for fallible reads. On failure
  * discard the complete page and release the reader. */
 void reader_error_buffer(Reader *, char *error, size_t capacity);
