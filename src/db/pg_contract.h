@@ -50,6 +50,10 @@ PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz);
 /* A transport can wait for both the backend and its caller. Return positive
  * for database input, zero for client closure, negative on a wait error. */
 typedef int (*DbReadWait)(int database_socket, int client_socket);
+/* Borrow the callback only during the owning connection lease. Clear it
+ * before returning the connection or freeing the caller context. */
+typedef int32_t (*DbCancelled)(void *context);
+void db_contract_cancel_hook(PGconn *, DbCancelled, void *context);
 PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz,
                            DbReadWait wait, int client);
 /* Use a single row from LP_SQL_READ_OPERATIONS on this read snapshot. */

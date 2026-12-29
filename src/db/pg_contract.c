@@ -48,6 +48,8 @@ typedef struct {
     int has_binding;
     DbBinding binding;
     DbReadCounts reads;
+    DbCancelled cancelled;
+    void *cancel_context;
     ContractPlan plans[LP_SQL_COUNT];
     ReadOpPlan read_ops[LP_READ_OP_CACHE_MAX];
     int n_read_ops;
@@ -448,21 +450,44 @@ static void count_data_result(ContractConn *st,PGresult *result){
 }
 /* The lease remains exclusive until cancellation and the final ReadyForQuery.
  * A later request must never inherit either a result or an outstanding cancel. */
-static PGresult *execute_prepared(PGconn *pg, const char *name, int n,
-                                  const char *const *vals, const int *lens, const int *fmts,
-                                  DbReadWait wait, int client, bool *aborted,
-                                  char *err, size_t errsz) {
-    if (!wait) return PQexecPrepared(pg,name,n,vals,lens,fmts,1);
-    if (!PQsendQueryPrepared(pg,name,n,vals,lens,fmts,1)) return NULL;
-    while (PQisBusy(pg)) {
-        int ready = wait(PQsocket(pg),client);
+void db_contract_cancel_hook(PGconn *pg, DbCancelled cancelled, void *context) {
+    ContractConn *st = contract_conn(pg);
+    st->cancelled = cancelled;
+    st->cancel_context = context;
+}
+
+static PGresult *execute_query(ContractConn *st, const char *name, const char *sql, int n,
+                               const char *const *vals, const int *lens, const int *fmts, int format,
+                               DbReadWait wait, int client, bool *aborted, char *err, size_t errsz) {
+    PGconn *pg = st->pg;
+    if (st->cancelled && st->cancelled(st->cancel_context)) {
+        *aborted = true;
+        copy_err(err,errsz,"request cancelled before query submission");
+        return NULL;
+    }
+    int sent = name ? PQsendQueryPrepared(pg,name,n,vals,lens,fmts,format)
+                    : PQsendQueryParams(pg,sql,n,NULL,vals,lens,fmts,format);
+    if (!sent) return NULL;
+    while ((wait || st->cancelled) && PQisBusy(pg)) {
+        int ready;
+        if (st->cancelled) {
+            /* Transport polling cadence only. Never changes selection or a
+             * query budget. A timeout here merely rechecks the caller. */
+            const pg_usec_time_t poll_us = 50000;
+            if (st->cancelled(st->cancel_context)) ready=0;
+            else {
+                ready=PQsocketPoll(PQsocket(pg),1,0,PQgetCurrentTimeUSec()+poll_us);
+                if (!ready) continue;
+                if (ready>0 && wait) ready=wait(PQsocket(pg),client);
+            }
+        } else ready=wait(PQsocket(pg),client);
         if (ready <= 0) {
             *aborted = true;
             PGcancelConn *cancel = PQcancelCreate(pg);
             if (!cancel || !PQcancelBlocking(cancel))
                 copy_err(err,errsz,cancel ? PQcancelErrorMessage(cancel) : "cannot create cancel connection");
             else
-                copy_err(err,errsz,ready ? "transport wait failed" : "client disconnected");
+                copy_err(err,errsz,ready ? "transport wait failed" : st->cancelled ? "request cancelled" : "client disconnected");
             if (cancel) PQcancelFinish(cancel);
             PGresult *pending;
             while ((pending = PQgetResult(pg)) != NULL) PQclear(pending);
@@ -581,7 +606,7 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
         fprintf(stderr,"[TIME] begin backend=%d contract=%s\n",PQbackendPID(pg),SQL_META[id].name);
     double started = timed ? now() : 0.0;
     bool aborted = false;
-    PGresult *r = execute_prepared(pg,stmt_name,n,vals,lens,fmts,wait,client,&aborted,err,errsz);
+    PGresult *r = execute_query(st,stmt_name,NULL,n,vals,lens,fmts,1,wait,client,&aborted,err,errsz);
     db_traffic_count_command();
     if (aborted) return NULL;
     ExecStatusType est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
@@ -597,7 +622,7 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
                                    PQbackendPID(pg),SQL_META[id].name);
                 return NULL;
             }
-            r = execute_prepared(pg,stmt_name,n,vals,lens,fmts,wait,client,&aborted,err,errsz);
+            r = execute_query(st,stmt_name,NULL,n,vals,lens,fmts,1,wait,client,&aborted,err,errsz);
             db_traffic_count_command();
             if (aborted) return NULL;
             est = r ? PQresultStatus(r) : PGRES_FATAL_ERROR;
@@ -657,6 +682,7 @@ PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const ch
     }
 
     ContractConn *st = contract_conn(pg);
+    bool aborted = false;
     ReadOpPlan *slot = NULL;
     if (sig && *sig) {
         for (int i = 0; i < st->n_read_ops; i++) {
@@ -680,7 +706,7 @@ PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const ch
     }
 
     if (slot && slot->ready) {
-        PGresult *result = PQexecPrepared(pg, slot->stmt_name, nparams, nparams ? values : NULL, NULL, NULL, 0);
+        PGresult *result = execute_query(st,slot->stmt_name,NULL,nparams,nparams ? values : NULL,NULL,NULL,0,NULL,-1,&aborted,NULL,0);
         db_traffic_count_command();
         const char *sqlstate = result ? PQresultErrorField(result, PG_DIAG_SQLSTATE) : NULL;
         if (!sqlstate || strcmp(sqlstate, "26000") != 0)
@@ -705,15 +731,15 @@ PGresult *db_invoke_read_operation(PGconn *pg, const PGresult *catalog, const ch
         if (prep && PQresultStatus(prep) == PGRES_COMMAND_OK) {
             PQclear(prep);
             slot->ready = 1;
-            result = PQexecPrepared(pg, slot->stmt_name, nparams, nparams ? values : NULL, NULL, NULL, 0);
+            result = execute_query(st,slot->stmt_name,NULL,nparams,nparams ? values : NULL,NULL,NULL,0,NULL,-1,&aborted,NULL,0);
             db_traffic_count_command();
         } else {
             PQclear(prep);
-            result = PQexecParams(pg, (char *)sql.b, nparams, NULL, nparams ? values : NULL, NULL, NULL, 0);
+            result = execute_query(st,NULL,(char *)sql.b,nparams,nparams ? values : NULL,NULL,NULL,0,NULL,-1,&aborted,NULL,0);
             db_traffic_count_command();
         }
     } else {
-        result = PQexecParams(pg, (char *)sql.b, nparams, NULL, nparams ? values : NULL, NULL, NULL, 0);
+        result = execute_query(st,NULL,(char *)sql.b,nparams,nparams ? values : NULL,NULL,NULL,0,NULL,-1,&aborted,NULL,0);
         db_traffic_count_command();
     }
     lp_buf_free(&sql);

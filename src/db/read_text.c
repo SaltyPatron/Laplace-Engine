@@ -13,7 +13,19 @@ typedef struct {lp_id id;size_t first,nv;lp_mask256 mask;uint8_t state,is_tuple;
 struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;
     int (*allow)(void *); void *guard_context; int blocked;
     uint64_t render_trips;
+    char *error;
+    size_t error_cap;
 };
+void reader_error_buffer(Reader *r,char *error,size_t capacity){
+    r->error=error;
+    r->error_cap=capacity;
+}
+static PGresult *reader_query(Reader *r,LpSqlId id,Args *args){
+    if(!r->error)return db_call(r->pg,id,args);
+    PGresult *rows=db_call_try(r->pg,id,args,r->error,r->error_cap);
+    if(!rows)r->blocked=1;
+    return rows;
+}
 void reader_probe_guard(Reader *r,int (*allow)(void *),void *context){
     r->allow=allow; r->guard_context=context;
 }
@@ -97,7 +109,8 @@ static size_t fetch(Reader *r){
          * window after the owner marks the request incomplete. */
         if (r->allow && !r->allow(r->guard_context)) { r->blocked=1; break; }
         args_reset(&args);arg_ids(&args,ids.v,ids.n);
-        PGresult *rows=db_call(r->pg,LP_SQL_PHYSICALITIES,&args);r->trips++;
+        PGresult *rows=reader_query(r,LP_SQL_PHYSICALITIES,&args);r->trips++;
+        if(!rows)break;
         for(int row=0;row<PQntuples(rows);row++){
             Ent *node=ent(r,col_id(rows,row,0),0);if(!node || node->state==1)continue;
             store_path(r,node,col_path(rows,row,1),col_mask256(rows,row,2));
@@ -128,6 +141,10 @@ static int put(void *context,const uint8_t *bytes,size_t n){
 static void expand_masked(Reader *r,const lp_id *id,uint32_t said_skip_mask,Out *out){
     lp_realize_result result;out->r=r;
     if(!lp_realize_masked(r->walk,T0,id,LP_REALIZE_TEXT,said_skip_mask,read_node,put,out,&result)){
+        if(r->error){
+            if(!r->blocked)snprintf(r->error,r->error_cap,"Cannot realize selected path: %s",strerror(errno));
+            r->blocked=1;out->missing=1;out->wants=0;return;
+        }
         if(errno==ELOOP){char hex[33];lp_id_hex(&result.cycle,hex);fprintf(stderr,"reader: cyclic composition at %s\n",hex);}
         else fputs("reader: cannot realize text\n",stderr);
         exit(1);
@@ -284,8 +301,9 @@ int reader_file_meta_many(Reader *r, const lp_id *ids, size_t n, ReaderFileMeta 
         if (amount > DB_ID_WINDOW) amount = DB_ID_WINDOW;
         Args args = {0};
         arg_ids(&args, lp_idmap_keys(distinct) + start, amount);
-        PGresult *rows = db_call(r->pg, LP_SQL_FILE_METADATA, &args);
+        PGresult *rows = reader_query(r, LP_SQL_FILE_METADATA, &args);
         r->trips++;
+        if (!rows) { args_free(&args); break; }
         for (int row = 0; row < PQntuples(rows); row++) {
             ReaderFileMeta *m = lp_idmap_lookup(distinct, col_id(rows, row, 0));
             if (!m) continue;

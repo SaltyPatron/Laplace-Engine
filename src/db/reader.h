@@ -213,6 +213,9 @@ void reader_file_meta_free(ReaderFileMeta *m);
 
 /* Entities back to their text: paths fetched one level at a time for every entity at once, expanded here down to tier 0. */
 Reader *reader_new(PGconn *pg);
+/* Borrow a caller-owned diagnostic buffer for fallible reads. On failure
+ * discard the complete page and release the reader. */
+void reader_error_buffer(Reader *, char *error, size_t capacity);
 /* Called once per nonempty transport window, after ROM and cache hits. */
 void reader_probe_guard(Reader *, int (*allow)(void *), void *context);
 void    reader_free(Reader *);
