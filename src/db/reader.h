@@ -119,7 +119,9 @@ typedef struct {
     int16_t tier, kind;
     bool has_entity_mask, has_path, has_standing, truncated;
 } LpNameRow;
-int lp_read_names(PGconn *,const LpNameQuery *,LpNameRow *out,char *err,size_t errsz);
+/* A zero capacity is legal only for unbounded discovery. Total includes
+ * every qualified hit, even for count-only and exhausted pages. */
+int lp_read_names(PGconn *,const LpNameQuery *,LpNameRow *out,int64_t *total,char *err,size_t errsz);
 typedef struct {
     LpNameFilters filters;
     /* NULL with no FIDE node lists all players. Non-NULL with zero keys

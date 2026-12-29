@@ -90,18 +90,18 @@ int32_t lp_engine_claim_subjects(LpEngineHandle *h,
 typedef struct {
     LpNameQuery query;
     LpEngineName *page;
+    int64_t total;
     int rows;
 } NamePage;
 
 static int read_names(PGconn *pg,void *data,char *error,size_t capacity){
     NamePage *p=data;
     const LpNameFilters *f=&p->query.filters;
-    int max=f->cap-f->offset;
+    int max=f->cap ? f->cap-f->offset : f->limit;
     if(max>f->limit)max=f->limit;
-    if(max<=0)return 0;
-    LpNameRow *names=calloc((size_t)max,sizeof *names);
-    if(!names){snprintf(error,capacity,"Cannot allocate name page");return -1;}
-    int n=lp_read_names(pg,&p->query,names,error,capacity);
+    LpNameRow *names=max>0 ? calloc((size_t)max,sizeof *names) : NULL;
+    if(max>0 && !names){snprintf(error,capacity,"Cannot allocate name page");return -1;}
+    int n=lp_read_names(pg,&p->query,names,&p->total,error,capacity);
     if(n>0){
         Label *labels=calloc((size_t)n,sizeof *labels);
         p->page=calloc((size_t)n,sizeof *p->page);
@@ -133,14 +133,15 @@ void lp_engine_names_free(LpEngineName *page,int32_t count){
 
 int32_t lp_engine_names(LpEngineHandle *h,const LpEngineNameQuery *q,
     const LpEngineAuthorityScope *authority,LpEngineCancelled cancelled,void *context,
-    LpEngineName **page,int32_t *count,char *error,size_t capacity){
-    if(!page || !count || !error || capacity<2)return 2;
-    *page=NULL; *count=0; *error=0;
+    LpEngineName **page,int32_t *count,int64_t *total,char *error,size_t capacity){
+    if(!page || !count || !total || !error || capacity<2)return 2;
+    *page=NULL; *count=0; *total=0; *error=0;
     if(!q || q->nvariants<0 || q->nmembers<0 || q->ntiers<0 || q->nbits<0 ||
        (q->nvariants && !q->variants) || (q->nmembers && !q->members) ||
        (q->ntiers && !q->tiers) || (q->nbits && !q->entity_bits) ||
        (q->hilbert && q->hilbert[0]>q->hilbert[1]) || (!q->root && !q->hilbert && !q->nvariants && !q->nmembers) ||
-       (q->discover!=0 && q->discover!=1) || q->limit<0 || q->offset<0 || q->capacity<=0){
+       (q->discover!=0 && q->discover!=1) || q->limit<0 || q->offset<0 ||
+       q->capacity<0 || (!q->discover && !q->capacity)){
         snprintf(error,capacity,"Invalid name query");
         return 2;
     }
@@ -151,6 +152,6 @@ int32_t lp_engine_names(LpEngineHandle *h,const LpEngineNameQuery *q,
         .nvariants=(size_t)q->nvariants,.nmembers=(size_t)q->nmembers,.discover=q->discover!=0}};
     int32_t rc=lp_engine_read_page(h,authority,cancelled,context,read_names,&request,error,capacity);
     if(rc)lp_engine_names_free(request.page,request.rows);
-    else{*page=request.page; *count=request.rows;}
+    else{*page=request.page; *count=request.rows; *total=request.total;}
     return rc;
 }

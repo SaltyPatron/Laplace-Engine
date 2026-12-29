@@ -253,7 +253,7 @@ typedef struct {
 } LpEngineNameQuery;
 LP_ENGINE_API int32_t lp_engine_names(LpEngineHandle *h, const LpEngineNameQuery *query,
     const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
-    LpEngineName **page, int32_t *count, char *error, size_t capacity);
+    LpEngineName **page, int32_t *count, int64_t *total, char *error, size_t capacity);
 LP_ENGINE_API void lp_engine_names_free(LpEngineName *page, int32_t count);
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 

@@ -7,7 +7,7 @@ static bool valid_filters(const LpNameFilters *f)
 {
     return (!f->ntiers || f->tiers) && (!f->nbits || f->entity_bits) &&
            (!f->hilbert || f->hilbert[0]<=f->hilbert[1]) &&
-           f->limit>=0 && f->offset>=0 && f->cap>0;
+           f->limit>=0 && f->offset>=0 && f->cap>=0;
 }
 
 static void arg_name_filters(Args *a,const LpNameFilters *f)
@@ -31,13 +31,15 @@ static void arg_name_bounds(Args *a,const LpNameFilters *f)
 
 static bool valid_page(const LpNameFilters *f,int n,int64_t total,bool truncated)
 {
-    return total>=(int64_t)f->offset+n && truncated==(total>f->cap);
+    return total>=(int64_t)f->offset+n && truncated==(f->cap>0 && total>f->cap);
 }
 
-int lp_read_names(PGconn *pg,const LpNameQuery *q,LpNameRow *out,char *err,size_t errsz)
+int lp_read_names(PGconn *pg,const LpNameQuery *q,LpNameRow *out,int64_t *total,char *err,size_t errsz)
 {
-    if (!pg || !q || (q->nvariants && !q->variants) || (q->nmembers && !q->members) ||
-        !valid_filters(&q->filters) || (q->filters.limit && !out)) {
+    if (total) *total=0;
+    if (!pg || !q || !total || (q->nvariants && !q->variants) || (q->nmembers && !q->members) ||
+        !valid_filters(&q->filters) || (!q->discover && !q->filters.cap) ||
+        (q->filters.limit && (!q->filters.cap || q->filters.offset<q->filters.cap) && !out)) {
         if (err && errsz) snprintf(err,errsz,"Invalid name query filters or output buffer");
         return -1;
     }
@@ -54,7 +56,19 @@ int lp_read_names(PGconn *pg,const LpNameQuery *q,LpNameRow *out,char *err,size_
     args_free(&a);
     if (!r) return -1;
     int n=PQntuples(r);
-    if (PQnfields(r)!=13 || n>f->limit || (n && n>f->cap-f->offset)) goto invalid;
+    if (PQnfields(r)!=13) goto invalid;
+    if (n==1 && PQgetisnull(r,0,0)) {
+        for (int j=1;j<11;j++) if (!PQgetisnull(r,0,j)) goto invalid;
+        if (PQfformat(r,11)!=1 || PQfformat(r,12)!=1 ||
+            PQgetlength(r,0,11)!=8 || PQgetlength(r,0,12)!=1) goto invalid;
+        int64_t entries=col_i64(r,0,11);
+        if (entries<1 || col_bool(r,0,12)!=(f->cap>0 && entries>f->cap) ||
+            (f->limit && f->offset<entries && (!f->cap || f->offset<f->cap))) goto invalid;
+        *total=entries;
+        PQclear(r);
+        return 0;
+    }
+    if (n>f->limit || (n && f->cap && n>f->cap-f->offset)) goto invalid;
     static const int widths[]={sizeof(lp_id),sizeof(lp_id),2,8,sizeof(lp_mask256),2,8,8,8,8,8,8,1};
     for (int i=0;i<n;i++) {
         bool em=!PQgetisnull(r,i,3), path=!PQgetisnull(r,i,4), standing=!PQgetisnull(r,i,6);
@@ -77,6 +91,7 @@ int lp_read_names(PGconn *pg,const LpNameQuery *q,LpNameRow *out,char *err,size_
         if (standing) { row.rating=col_rating(r,i,6);row.confidence=col_f64(r,i,9); }
         out[i]=row;
     }
+    if (n) *total=out[0].total;
     PQclear(r);
     return n;
 invalid:
@@ -88,7 +103,7 @@ invalid:
 int lp_read_players(PGconn *pg,const LpRosterQuery *q,LpRosterRow *out,char *err,size_t errsz)
 {
     if (!pg || !q || (q->nkeys && !q->keys) || !valid_filters(&q->filters) ||
-        !q->filters.limit || !out) {
+        !q->filters.cap || !q->filters.limit || !out) {
         if (err && errsz) snprintf(err,errsz,"Invalid roster filters or output buffer");
         return -1;
     }
