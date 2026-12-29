@@ -326,8 +326,13 @@ static size_t encode(int *p, const Enc *ei, const Table *t, int pawned){
  * colours swapped where flip, each square XOR mirror; pieces of one code are consecutive. */
 static int fill(const Bd *b, const uint8_t *pc, int flip, int mirror, int *p, int i){
     int white = !(pc[i] >> 3); if (flip) white = !white; int8_t want = (int8_t)((pc[i] & 7) * (white ? 1 : -1));
-    for (int s = 0; s < 64; s++) if (b->sq[s] == want) p[i++] = s ^ mirror;
-    return i;
+    int start=i;
+    if(!want)return -1;
+    for (int s = 0; s < 64; s++) if (b->sq[s] == want) {
+        if(i>=TB_PIECES)return -1;
+        p[i++] = s ^ mirror;
+    }
+    return i>start ? i : -1;
 }
 static int material_of(const Bd *b, int w[7], int k[7]){
     memset(w, 0, sizeof(int) * 7); memset(k, 0, sizeof(int) * 7); int n = 0;
@@ -341,16 +346,23 @@ static int table_value(const Table *t, const Bd *b, int flip, int s, int *succes
     if (!t->pawned) {
         if (type == TB_DTZ) { flags = t->dtzFlags[0]; if ((flags & 1) != bside && !t->symmetric) { *success = -1; return 0; } ei = &t->dtz[0]; }
         else ei = &t->wdl[bside];
-        for (int i = 0; i < t->num;) i = fill(b, ei->pieces, flip, 0, p, i);
+        for (int i = 0; i < t->num;) {
+            i = fill(b, ei->pieces, flip, 0, p, i);
+            if(i<0 || i>t->num){*success=0;return 0;}
+        }
         idx = encode(p, ei, t, 0);
     } else {
         const Enc *first = type == TB_WDL ? t->wdl : t->dtz;
         int i = fill(b, first->pieces, flip, flip ? 0x38 : 0, p, 0);
+        if(i!=t->pawns[0] || i<=0 || i>t->num){*success=0;return 0;}
         for (int j = 1; j < t->pawns[0]; j++) if (Flap[p[0]] > Flap[p[j]]) { int q = p[0]; p[0] = p[j]; p[j] = q; }
         f = FileToFile[p[0] & 7];
         if (type == TB_DTZ) { flags = t->dtzFlags[f]; if ((flags & 1) != bside && !t->symmetric) { *success = -1; return 0; } }
         ei = type == TB_WDL ? &t->wdl[f + 4 * bside] : &t->dtz[f];
-        while (i < t->num) i = fill(b, ei->pieces, flip, flip ? 0x38 : 0, p, i);
+        while (i < t->num) {
+            i = fill(b, ei->pieces, flip, flip ? 0x38 : 0, p, i);
+            if(i<0 || i>t->num){*success=0;return 0;}
+        }
         idx = encode(p, ei, t, 1);
     }
     if (!ei->precomp) { *success = 0; return 0; }
@@ -366,7 +378,8 @@ static int table_value(const Table *t, const Bd *b, int flip, int s, int *succes
 /* type TB_WDL: -2..2; TB_DTZ: the stored distance for the wdl s. success: 0 failed, -1 the DTZ table holds the other
  * side to move. A position with castling rights is in no table. */
 static int probe_table(LpTablebase *tb, const Bd *b, int s, int *success, int type){
-    int w[7], k[7]; if (material_of(b, w, k) > TB_PIECES || b->rights[0] || b->rights[1]) { *success = 0; return 0; }
+    int w[7], k[7]; if (material_of(b, w, k) > TB_PIECES || w[KING]!=1 || k[KING]!=1 ||
+                        b->rights[0] || b->rights[1]) { *success = 0; return 0; }
     int only_kings = 1; for (int p = PAWN; p < KING; p++) if (w[p] || k[p]) only_kings = 0;
     if (type == TB_WDL && only_kings) return 0;
     int flip; Table *t = table_acquire(tb, w, k, &flip); if (!t) { *success = 0; return 0; }

@@ -792,6 +792,9 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     if(!is_std && !has_var_id)return 2;
     Bd root;
     if (!lp_chess_board_law_fen(&root, fen, strlen(fen), law)) return 2;
+    /* A legal standard root cannot have left the previous mover in check.
+     * Do not feed king captures to a tablebase or trajectory probe. */
+    if (is_std && lp_chess_in_check(&root, !root.side)) return 2;
     lp_chess_id_position(&root, &out->position_id);
 
     if (lp_chess_result(&root) != LP_CHESS_ON) return 1;
