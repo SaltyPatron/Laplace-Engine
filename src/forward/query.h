@@ -343,6 +343,7 @@ typedef struct LpForwardResult {
     lp_id            ring2_source_id;
     char             error[512];
 } LpForwardResult;
+int lp_forward_write_work(FILE *out,const LpForwardResult *res);
 
 int lp_forward_execute(const LpForwardRequest *req, LpForwardResult *out);
 void lp_forward_result_free(LpForwardResult *out);

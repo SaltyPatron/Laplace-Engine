@@ -667,6 +667,10 @@ static int32_t run_turn(LpEngineHandle *h,const LpEngineTurnRequest *req,
     lp_vec_free(&disc);
     lp_vec_free(&prior);
     out->status_code = rc;
+    if (!rc && receipt && !is_ooda && lp_forward_write_work(receipt,&fres)) {
+        snprintf(fres.error,sizeof fres.error,"Cannot write work counters");
+        out->status_code=rc=1;
+    }
     out->firmware_id = fres.firmware_id;
     out->program_id = fres.program_id;
     out->decision_id = fres.decision_id;
@@ -780,6 +784,32 @@ _Static_assert(sizeof(LpEngineChessRequestV2)==88 && offsetof(LpEngineChessReque
 static int32_t stop_requested(void *p){
     const LpEngineChessRequestV2 *req=p;
     return req->cancel_flag && __atomic_load_n(req->cancel_flag,__ATOMIC_ACQUIRE);
+}
+
+typedef struct {
+    const char *fen,*variant;
+    LpEngineCancelled cancel;
+    void *ctx;
+} PrepareRoot;
+
+static int prepare_root(PGconn *pg,void *data,char *error,size_t capacity){
+    PrepareRoot *p=data;
+    LpChessSearchPolicy policy=lp_chess_search_policy();
+    policy.prepare_only=true;
+    policy.cancelled=p->cancel;
+    policy.cancel_context=p->ctx;
+    LpChessSearchResult result={0};
+    int rc=lp_chess_search(pg,p->fen,p->variant,NULL,0,0,&policy,&result);
+    if(rc && !*error)snprintf(error,capacity,"Cannot prepare chess root (status %d)",rc);
+    return rc?-1:1;
+}
+
+int32_t lp_engine_chess_prepare(LpEngineHandle *h,const char *fen,const char *variant,
+    LpEngineCancelled cancel,void *context,char *error,size_t capacity){
+    if(!fen || !*fen || !error || capacity<2)return 2;
+    *error=0;
+    PrepareRoot p={fen,variant,cancel,context};
+    return lp_engine_lane_page(LP_CHESS,h,NULL,NULL,cancel,context,prepare_root,&p,error,capacity);
 }
 
 int32_t lp_engine_chess_play(LpEngineHandle *h,const LpEngineChessRequest *req,LpEngineChessResponse *out){

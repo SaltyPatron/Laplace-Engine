@@ -737,6 +737,29 @@ lp_id *lp_parse_id_selection(const char *text, int *count){
     return ids;
 }
 
+int lp_forward_write_work(FILE *out,const LpForwardResult *res){
+    const lp_work_counters *w = &res->work;
+    /* Keep the reproducible file receipt independent of elapsed time. */
+    fprintf(out,"{\"event\":\"work\",\"wall_us\":%llu,\"db_probes\":%llu,\"rows_scanned\":%llu,"
+           "\"pg_scan_status\":\"%s\",",
+           (unsigned long long)w->wall_us, (unsigned long long)w->db_probes,
+           (unsigned long long)w->rows_scanned, res->pg_scan_status ? res->pg_scan_status : "not_collected");
+    if (res->pg_scan_status && !strcmp(res->pg_scan_status,"measured")) {
+        fprintf(out,"\"pg_gin_scans\":%llu,\"pg_postings\":%llu,\"pg_heap_visited\":%llu,"
+               "\"pg_exact_pages\":%llu,\"pg_lossy_pages\":%llu,",
+               (unsigned long long)res->pg_gin_scans, (unsigned long long)res->pg_postings_nominated,
+               (unsigned long long)res->pg_heap_visited, (unsigned long long)res->pg_exact_pages,
+               (unsigned long long)res->pg_lossy_pages);
+    } else {
+        fputs("\"pg_gin_scans\":null,\"pg_postings\":null,\"pg_heap_visited\":null,"
+              "\"pg_exact_pages\":null,\"pg_lossy_pages\":null,",out);
+    }
+    fprintf(out,"\"bytes_alloc\":%llu,\"hops\":%u,\"tokens_out\":%u,\"truncated\":%s,\"exhausted_reason\":%d}\n",
+           (unsigned long long)w->bytes_alloc,
+           w->hops, w->tokens_out, w->truncated ? "true" : "false", w->exhausted_reason);
+    return fflush(out) || ferror(out);
+}
+
 int cmd_turn(int argc, char **argv){
     const char *witness_ids = NULL, *watch_ids = NULL;
     const char *conninfo = laplace_db(), *fwp = NULL, *user = default_turn_user(), *session = NULL, *receipt = NULL;
@@ -845,26 +868,7 @@ int cmd_turn(int argc, char **argv){
         lp_buf_free(&event);
     }
     if (!rc && stream_receipt && !code_file && !verify_cmd) {
-        const lp_work_counters *w = &res.work;
-        /* Keep the reproducible file receipt independent of elapsed time. */
-        printf("{\"event\":\"work\",\"wall_us\":%llu,\"db_probes\":%llu,\"rows_scanned\":%llu,"
-               "\"pg_scan_status\":\"%s\",",
-               (unsigned long long)w->wall_us, (unsigned long long)w->db_probes,
-               (unsigned long long)w->rows_scanned, res.pg_scan_status ? res.pg_scan_status : "not_collected");
-        if (res.pg_scan_status && !strcmp(res.pg_scan_status,"measured")) {
-            printf("\"pg_gin_scans\":%llu,\"pg_postings\":%llu,\"pg_heap_visited\":%llu,"
-                   "\"pg_exact_pages\":%llu,\"pg_lossy_pages\":%llu,",
-                   (unsigned long long)res.pg_gin_scans, (unsigned long long)res.pg_postings_nominated,
-                   (unsigned long long)res.pg_heap_visited, (unsigned long long)res.pg_exact_pages,
-                   (unsigned long long)res.pg_lossy_pages);
-        } else {
-            fputs("\"pg_gin_scans\":null,\"pg_postings\":null,\"pg_heap_visited\":null,"
-                  "\"pg_exact_pages\":null,\"pg_lossy_pages\":null,",stdout);
-        }
-        printf("\"bytes_alloc\":%llu,\"hops\":%u,\"tokens_out\":%u,\"truncated\":%s,\"exhausted_reason\":%d}\n",
-               (unsigned long long)w->bytes_alloc,
-               w->hops, w->tokens_out, w->truncated ? "true" : "false", w->exhausted_reason);
-        if (fflush(stdout) || ferror(stdout)) rc = 1;
+        rc = lp_forward_write_work(stdout,&res);
     } else if (!stream_receipt && (code_file || verify_cmd)) {
         printf("OODA       rounds %d   verified %d   %s\n", res.ooda_rounds_run, res.ooda_verified, res.disposition);
         if(!rc && discovery && res.ooda_verified && res.text_len){

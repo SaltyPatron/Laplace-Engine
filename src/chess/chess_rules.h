@@ -126,6 +126,7 @@ typedef struct LpChessSearchPolicy {
     void *cancel_context;
     void (*completed)(void *,int32_t,int32_t,uint64_t,uint64_t,uint64_t,const char *,uint32_t);
     void *progress_context;
+    bool prepare_only; /* prefetch the same root evidence without searching */
 } LpChessSearchPolicy;
 LpChessSearchPolicy lp_chess_search_policy(void);
 int lp_chess_trajectory_limits(int32_t *cap,int32_t *fan);

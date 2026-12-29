@@ -941,7 +941,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         double fw = (double)pol.frechet_weight / 100.0;
         double side_sign = (root.side == 0) ? 1.0 : -1.0;
 
-        for (int i = 0; i < nm; i++) {
+        for (int i = 0; !pol.prepare_only && i < nm; i++) {
             double ev = 0.0;
             if (has[i] && matches[i] > 0) {
                 rm[i].stood = 1;
@@ -974,6 +974,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         free(alt_ev); free(pov_rats); free(matches); free(has);
     }
 
+    if (pol.prepare_only) { lp_traj_field_free(tf); return 0; }
     SearchCtx ctx = {
         .pol = pol, .tb = tb, .tf = tf,
         .history_hashes = history_hashes,

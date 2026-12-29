@@ -280,6 +280,8 @@ LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChes
  * slots are borrowed until the callback returns. Each reports a complete
  * iteration, including its cumulative node, time and probe counters. */
 typedef void (*LpEngineChessProgress)(void *,int32_t,int32_t,uint64_t,uint64_t,uint64_t,const char *,uint32_t);
+LP_ENGINE_API int32_t lp_engine_chess_prepare(LpEngineHandle *,const char *,const char *,
+    LpEngineCancelled,void *,char *,size_t);
 LP_ENGINE_API int32_t lp_engine_chess_analyse(LpEngineHandle *,const LpEngineChessRequestV2 *,
     LpEngineChessResponseV2 *,LpEngineChessProgress,void *);
 LP_ENGINE_API int32_t lp_engine_chess_play_v2(LpEngineHandle *, const LpEngineChessRequestV2 *, LpEngineChessResponseV2 *);
