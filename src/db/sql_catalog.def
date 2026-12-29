@@ -110,6 +110,8 @@ LP_SQL(SUFFIX_PATHS_SCOPED, 3,
     "SELECT path,tier,entity FROM @extschema@.laplace_holders_with_standings($1::@extschema@.blake3[], $2::@extschema@.blake3[], false, (-1)::smallint, -1::bigint, 2::smallint, NULL::smallint[], 0::smallint, $3::@extschema@.blake3[])")
 LP_SQL(FORWARD_SUFFIX, 2,
     "SELECT i, j, next, times FROM @extschema@.laplace_forward_suffix($1::@extschema@.blake3[], $2::bigint)")
+LP_SQL(FORWARD_SUFFIX_SOURCES, 2,
+    "SELECT i, j, next, times, trajectory FROM @extschema@.laplace_forward_suffix_sources($1::@extschema@.blake3[], $2::bigint, NULL::@extschema@.blake3[])")
 LP_SQL(CLAIMS_EACH, 4,
     "SELECT i, entity, path, rating, deviation, volatility"
     " FROM @extschema@.laplace_claims_each($1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[])")
@@ -527,6 +529,8 @@ LP_SQL(FORWARD_TURN_SCOPED, 3,
     " ORDER BY j, i, times DESC, next")
 LP_SQL(FORWARD_SUFFIX_SCOPED, 3,
     "SELECT i, j, next, times FROM @extschema@.laplace_forward_suffix($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
+LP_SQL(FORWARD_SUFFIX_SOURCES_SCOPED, 3,
+    "SELECT i, j, next, times, trajectory FROM @extschema@.laplace_forward_suffix_sources($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
 LP_SQL(CHESS_PLAYER, 5,
     "SELECT @extschema@.laplace_chess_player($1::bytea[], $2::bytea, $3::int4, $4::int4, $5::int4)")
 LP_SQL(CHESS_PLAYERS, 3,

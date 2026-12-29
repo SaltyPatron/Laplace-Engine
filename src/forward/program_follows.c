@@ -138,16 +138,25 @@ int follows(State *st, Next **result, int first){
     arg_ids(&a, st->traj.v, (size_t)n);
     arg_i64(&a, (int64_t)st->fw->fan);
     if (scoped) arg_ids(&a, scope, (size_t)ns);
-    PGresult *q = call_st(st, scoped ? LP_SQL_FORWARD_SUFFIX_SCOPED : LP_SQL_FORWARD_SUFFIX, &a);
+    PGresult *q = call_st(st, scoped ? LP_SQL_FORWARD_SUFFIX_SOURCES_SCOPED : LP_SQL_FORWARD_SUFFIX_SOURCES, &a);
     /* Ordered longest suffix first. Keep the most specific count for
      * each distinct successor without double counting shorter suffixes. */
     Next *out = PQntuples(q) ? lp_alloc(sizeof *out * (size_t)PQntuples(q)) : NULL;
     *result = out;
     int m = 0; lp_idmap *seen = lp_idmap_new();
     for (int r = 0; r < PQntuples(q); r++) {
-        int len = col_i32(q, r, 1) - col_i32(q, r, 0) + 1;
+        /* Continue from the proven ordered suffix on the next step.
+         * A successor count alone is insufficient to identify that path. */
+        int start=col_i32(q,r,0), end=col_i32(q,r,1);
+        if (start<1 || start>end || end!=n || col_i64(q,r,3)<=0 ||
+            PQgetlength(q,r,2)!=sizeof(lp_id) || PQgetlength(q,r,4)!=sizeof(lp_id) ||
+            lp_id_eq(col_id(q,r,4),&(lp_id){{0}})) {
+            st->path_error=1;
+            m=0;
+            break;
+        }
         bool fresh; lp_idmap_put(seen, col_id(q, r, 2), &fresh); if (!fresh) continue;
-        out[m++]=(Next){.id=*col_id(q,r,2),.times=col_i64(q,r,3),.len=len};
+        out[m++]=(Next){.id=*col_id(q,r,2),.path=*col_id(q,r,4),.times=col_i64(q,r,3),.len=end-start+1};
     }
     lp_idmap_free(seen); PQclear(q); args_free(&a);
     return m;
