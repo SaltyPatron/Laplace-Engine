@@ -228,6 +228,33 @@ LP_ENGINE_API int32_t lp_engine_claim_subjects(LpEngineHandle *h,
     const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
     LpEngineSubject **page, int32_t *count, char *error, size_t capacity);
 LP_ENGINE_API void lp_engine_claim_subjects_free(LpEngineSubject *page, int32_t count);
+/* The byte length is authoritative, including embedded NULs. Label storage
+ * and all rows belong to the returned page until lp_engine_names_free. */
+typedef struct {
+    lp_id id, matched;
+    uint64_t entity_mask;
+    lp_mask256 path_mask;
+    lp_rating rating;
+    double confidence;
+    int64_t matches, total;
+    char *text;
+    size_t length;
+    int16_t tier, kind;
+    uint8_t has_entity_mask, has_path, has_standing, truncated;
+} LpEngineName;
+typedef struct {
+    const lp_id *root, *variants, *members;
+    const int16_t *tiers;
+    const int32_t *entity_bits;
+    const lp_mask256 *required;
+    const int64_t *hilbert; /* optional inclusive pair */
+    int32_t nvariants, nmembers, ntiers, nbits, discover;
+    int32_t limit, offset, capacity;
+} LpEngineNameQuery;
+LP_ENGINE_API int32_t lp_engine_names(LpEngineHandle *h, const LpEngineNameQuery *query,
+    const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
+    LpEngineName **page, int32_t *count, char *error, size_t capacity);
+LP_ENGINE_API void lp_engine_names_free(LpEngineName *page, int32_t count);
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus
