@@ -661,12 +661,12 @@ static bool strand_tuple(PGresult *rows,int r,const lp_id *key,Ids *tuple,lp_id 
  * frequency threshold. Leave positions intact for spans, joint paths,
  * role evidence, and exact interior-predicate recovery at LAYER. An
  * independent reading at ANY occurrence keeps the entire key active. */
-void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub,bool initial){
+void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub,LpInputSource source){
     if (n<=0) return;
     /* Packed-span additions can occupy newly allocated memory. The
      * output flags for this batch never inherit an earlier projection. */
     memset(hub,0,(size_t)n*2*sizeof *hub);
-    if (!initial || !st->df_ready || !st->occurrence_keys || !st->witness_positions) return;
+    if (source!=LP_SOURCE_PROMPT || !st->df_ready || !st->occurrence_keys || !st->witness_positions) return;
     Bits context={0},content={0};
     for (int begin=0;begin<st->nocc;) {
         int end=begin;
@@ -713,11 +713,9 @@ void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub
 /* Never expand a saturated component into an independent claim star.
  * Joint paths and predicate intersections carry its obligations. Only
  * the intact prompt itself can require standalone strand election. */
-ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int kinds,bool initial){
-    lp_program_prepare_sources(st,keys,n,hub,initial);
-    if (n<=0 || !require_probes(st,1)) return (ForwardHolders){0};
-    const Firmware *fw=st->fw;
-    LpFormFilter form=program_form(fw);
+ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int kinds,LpInputSource source){
+    lp_program_prepare_sources(st,keys,n,hub,source);
+    if (n<=0) return (ForwardHolders){0};
     Ids origins={0};
     lp_vec(int) ordinal={0};
     for (int i=0;i<n;i++) if (hub[2*i]!=LP_INPUT_CONTEXT) {
@@ -728,6 +726,14 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
         fprintf(st->trace_out,"[TIME] holder inputs=%d contextual=%zu scope=%d\n",
             n,(size_t)n-origins.n,st->witness_scoped?st->nwitness_scope:-1);
     if (!origins.n) return (ForwardHolders){0};
+    if ((st->witness_scoped && (!st->witness_scope || st->nwitness_scope<=0)) || !require_probes(st,1)) {
+        for (size_t i=0;i<ordinal.n;i++)
+            hub[2*ordinal.v[i]]=hub[2*ordinal.v[i]+1]=LP_INPUT_UNPROBED;
+        lp_vec_free(&origins); lp_vec_free(&ordinal);
+        return (ForwardHolders){0};
+    }
+    const Firmware *fw=st->fw;
+    LpFormFilter form=program_form(fw);
     int *flags=lp_zalloc(2*origins.n*sizeof *flags);
     ForwardHolders out=forward_holders(st->pg,origins.v,(int)origins.n,fw->fan,
         st->witness_scope,st->nwitness_scope,st->witness_scoped,flags,kinds,form);
@@ -738,7 +744,7 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
     if (!out.owner) return out;
     st->trips++; st->work.db_probes++;
     st->work.rows_scanned+=(uint64_t)PQntuples(out.owner);
-    if (!(kinds&1) || !initial) return out;
+    if (!(kinds&1) || source!=LP_SOURCE_PROMPT) return out;
     int origin=-1;
     for (int i=0;i<n;i++) if (hub[2*i]==LP_INPUT_SATURATED && lp_id_eq(keys+i,&st->prompt)) {
         origin=i;

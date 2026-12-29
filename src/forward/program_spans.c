@@ -204,13 +204,10 @@ int lp_program_packed_spans(State *st,lp_idmap *keys,const Hold *h,int n){
             }
         }
     }
-    /* One posting lookup per new identity in the next batch. */
+    /* Index all positions first. Only independent identities require a
+     * subsequent holder transfer and spend from the probe envelope. */
     int start=st->nspans;
     for (int r=0;r<n;r++) if (matches[r].end){
-        if (st->nspans==start) {
-            if (lp_idmap_find(keys,&h[r].entity)>=0) continue;
-            if (!require_probes(st,1)) break;
-        }
         bool fresh;
         lp_idmap_put(keys,&h[r].entity,&fresh);
         if (!fresh) continue;

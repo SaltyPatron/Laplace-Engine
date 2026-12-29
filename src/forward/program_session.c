@@ -257,6 +257,7 @@ static void receipt_postings(FILE *R,const State *st,const Retrieval *batch){
         fprintf(R,"%s{\"claims\":%d,\"standing_claims\":%d,\"observations\":%d,\"claim_saturated\":%s,\"observation_saturated\":%s",
                 comma++?",":"",c->claims,c->stood,c->observations,
                 batch->hub[2*i]==LP_INPUT_SATURATED?"true":"false",batch->hub[2*i+1]==LP_INPUT_SATURATED?"true":"false");
+        if (!lp_input_probed(batch->hub[2*i])) fputs(",\"probed\":false",R);
         if (batch->hub[2*i]==LP_INPUT_CONTEXT) fputs(",\"contextual\":true",R);
         receipt_id(R,"id",lp_idmap_key(batch->keys,(size_t)i));
         fputc('}',R);
@@ -271,7 +272,7 @@ static void receipt_postings(FILE *R,const State *st,const Retrieval *batch){
         const lp_id *id=&st->spans[a->slot].id;
         int64_t k=lp_idmap_find(batch->keys,id);
         bool contextual=k>=0 && batch->hub[2*k]==LP_INPUT_CONTEXT;
-        bool probed=k>=0 && !contextual;
+        bool probed=k>=0 && lp_input_probed(batch->hub[2*k]);
         Counts c=probed ? counts[k] : (Counts){0};
         fprintf(R,"%s{\"begin\":%d,\"end\":%d,\"sentence\":%u,\"source\":\"%s\","
                 "\"probed\":%s,\"contextual\":%s,\"claims\":%d,\"standing_claims\":%d,\"observations\":%d,"
@@ -312,7 +313,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             fprintf(R, "{\"index\":%d,\"offset\":%zu,\"length\":%zu,\"sentence\":%u", i, st->occ_off[i], st->occ_len[i], st->sentence[i]);
             receipt_id(R, "id", &st->occ[i]);
             fprintf(R, ",\"tier\":%u,\"exact_probed\":%s,\"salience\":%.17g,\"info_bits\":%.17g",
-                    st->occ_tier[i], k>=0 && batch->hub[2*k]!=LP_INPUT_CONTEXT ? "true" : "false", st->salience[i], st->info_bits[i]);
+                    st->occ_tier[i], k>=0 && lp_input_probed(batch->hub[2*k]) ? "true" : "false", st->salience[i], st->info_bits[i]);
             if (i < st->nsalience && st->salience_rows) {
                 const LpSalienceRow *row = &st->salience_rows[i];
                 fprintf(R, ",\"span_lift\":%.17g,\"loss_contrast\":%.17g", row->span_lift, row->loss_contrast);
@@ -345,7 +346,7 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
             const PromptParent *p=st->parents.v+j;
             int64_t k=batch ? lp_idmap_find(batch->keys,&p->id) : -1;
             fprintf(R,"%s{\"begin\":%d,\"end\":%d,\"tier\":%u,\"exact_probed\":%s",
-                    j?",":"",p->begin,p->end,p->tier,k>=0 && batch->hub[2*k]!=LP_INPUT_CONTEXT ? "true" : "false");
+                    j?",":"",p->begin,p->end,p->tier,k>=0 && lp_input_probed(batch->hub[2*k]) ? "true" : "false");
             receipt_id(R,"id",&p->id);
             fputc('}',R);
         }

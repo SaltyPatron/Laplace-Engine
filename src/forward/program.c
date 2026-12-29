@@ -385,7 +385,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         const lp_id *bkeys = lp_idmap_keys(uniq);
         hub=lp_zalloc((size_t)(nb ? nb * 2 : 2)*sizeof *hub);
         double t_holders=now();
-        initial=lp_program_inputs(st,bkeys,nb,hub,3,true);
+        initial=lp_program_inputs(st,bkeys,nb,hub,3,LP_SOURCE_PROMPT);
         int nh=initial.n;
         Hold *hh=initial.rows;
         if (lp_program_cli_times && st->trace_out) {
@@ -403,7 +403,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
 
         /* A packed holder can match more than two neighbouring words.
-         * Probe all such new identities together. Preserve both PGresult
+         * Apply the same prompt eligibility to the new keys. Keep both
          * owners until every consumer of their borrowed paths is done. */
         const int old_base=case_slot_base(st), first_span=st->nspans;
         double t_spans=now();
@@ -414,7 +414,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             bocc=lp_realloc(bocc,(size_t)(nb+added)*sizeof *bocc);
             for (int k=0;k<nb;k++) if (bocc[k]<=-old_base) bocc[k]-=added;
             for (int k=0;k<added;k++) bocc[nb+k]=-3-first_span-k;
-            phrases=lp_program_inputs(st,bkeys+nb,added,hub+2*nb,3,false);
+            phrases=lp_program_inputs(st,bkeys+nb,added,hub+2*nb,3,LP_SOURCE_PROMPT);
             if (phrases.n<=INT_MAX-nh && phrases.n) {
                 initial.rows=hh=lp_realloc(hh,(size_t)(nh+phrases.n)*sizeof *hh);
                 for (int r=0;r<phrases.n;r++){
