@@ -14,11 +14,13 @@
 
 enum { DAG_MAX_OTHER = 6 };
 
+typedef struct { lp_id container; double strength; int distance; } DagVote;
+
 typedef struct {
     lp_id  id;
     int    hits;
     double score;
-    lp_id  last_container;
+    lp_vec(DagVote) votes;
     lp_id  ordered[2];
     int    distance[2];
 } DagCand;
@@ -319,6 +321,28 @@ static void retain_ordered_container(DagCand *c,lp_id id,int distance){
     }
 }
 
+/* Sibling reads are keyed by the sentence, not the parent. One parent
+ * can recur nonconsecutively across transfers. Preserve its strongest
+ * eligible occurrence and reduce distinct proofs in content order. */
+static int dag_vote_order(const void *left,const void *right){
+    const DagVote *a=left,*b=right;
+    int key=lp_id_cmp(&a->container,&b->container);
+    if (key) return key;
+    if (a->strength!=b->strength) return a->strength>b->strength ? -1 : 1;
+    return (a->distance>b->distance)-(a->distance<b->distance);
+}
+static void reduce_dag_votes(DagCand *dc){
+    if (dc->votes.n>1) lp_sort(dc->votes.v,dc->votes.n,sizeof(DagVote),dag_vote_order);
+    for (size_t i=0;i<dc->votes.n;i++) {
+        const DagVote *v=dc->votes.v+i;
+        if (i && lp_id_eq(&v->container,&dc->votes.v[i-1].container)) continue;
+        retain_ordered_container(dc,v->container,v->distance);
+        dc->hits++;
+        dc->score=lp_cond_parallel(dc->score,v->strength);
+    }
+    lp_vec_free(&dc->votes);
+}
+
 /* Score non-prompt content words within a bounded content-word gap of ALL secondary anchors'
  * CILI neighborhoods inside one narrative sentence path. Every secondary anchor `k = 0..n_other-1`
  * must match in this sentence (prevents 1-of-2 anchor leaks on 3-anchor prompts). */
@@ -408,12 +432,7 @@ static void score_segment(const State *st, const lp_id *container_id,
             memset(dc, 0, sizeof *dc);
             dc->id = *vid;
         }
-        retain_ordered_container(dc,*container_id,sent_dist);
-        if (dc->hits == 0 || !lp_id_eq(&dc->last_container, container_id)) {
-            dc->last_container = *container_id;
-            dc->hits++;
-            dc->score = lp_cond_parallel(dc->score, vote_w);
-        }
+        lp_push(&dc->votes,((DagVote){*container_id,vote_w,sent_dist}));
     }
     lp_free(trig);
 }
@@ -889,6 +908,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     /* Stage E: Strict multi-container corroboration, conditional compound-name rejection,
      * self-information filter, and Glicko-2 UPOS verification. */
     size_t nc = lp_idmap_count(cands);
+    for (size_t i=0;i<nc;i++) reduce_dag_votes(lp_idmap_at(cands,i));
     int added = 0;
     lp_id top_id = {{0}};
     int top_hits = 0;
