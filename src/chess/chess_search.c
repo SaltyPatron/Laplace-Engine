@@ -869,6 +869,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         double *pov_rats = calloc((size_t)nm, sizeof(double));
         int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
         uint8_t *has = calloc((size_t)nm, 1);
+        out->db_probes++;
         if (!scoped) {
             if (!probe_continuations(pg,&out->position_id,root.side,child_ids,nm,
                                      alt_ev,matches,pov_rats,has,tf,cap,curve_fan,has_var_id?&var_id:NULL)) {
@@ -877,13 +878,11 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
                 lp_traj_field_free(tf);
                 return 3;
             }
-            out->db_probes++;
         } else {
             probe_game_altitude_standings(pg, &out->position_id, root.side, is_std, has_var_id ? &var_id : NULL,
                                           child_ids, nm,
                                           witnesses, nwitnesses, scoped,
                                           alt_ev, matches, pov_rats, has, tf, curve_fan);
-            out->db_probes++;
         }
 
         int covered_moves = 0;

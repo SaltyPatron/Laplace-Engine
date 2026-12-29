@@ -53,6 +53,8 @@ typedef struct {
     size_t turn_capacity;
     DbCancelled cancelled;
     void *cancel_context;
+    double deadline;
+    bool request_cancelled;
     ContractPlan plans[LP_SQL_COUNT];
     ReadOpPlan read_ops[LP_READ_OP_CACHE_MAX];
     int n_read_ops;
@@ -463,6 +465,15 @@ void db_contract_cancel_hook(PGconn *pg, DbCancelled cancelled, void *context) {
     ContractConn *st = contract_conn(pg);
     st->cancelled = cancelled;
     st->cancel_context = context;
+    st->deadline=0;
+    st->request_cancelled=false;
+}
+
+void db_contract_deadline(PGconn *pg,double expires_at){
+    contract_conn(pg)->deadline=expires_at;
+}
+bool db_contract_was_cancelled(PGconn *pg){
+    return contract_conn(pg)->request_cancelled;
 }
 
 static PGresult *execute_query(ContractConn *st, const char *name, const char *sql, int n,
@@ -471,6 +482,7 @@ static PGresult *execute_query(ContractConn *st, const char *name, const char *s
     PGconn *pg = st->pg;
     if (st->cancelled && st->cancelled(st->cancel_context)) {
         *aborted = true;
+        st->request_cancelled=true;
         copy_err(err,errsz,"request cancelled before query submission");
         return NULL;
     }
@@ -482,7 +494,11 @@ static PGresult *execute_query(ContractConn *st, const char *name, const char *s
         if (st->cancelled) {
             /* Transport polling cadence only. Never changes selection or a
              * query budget. A timeout here merely rechecks the caller. */
-            const pg_usec_time_t poll_us = 50000;
+            pg_usec_time_t poll_us = 50000;
+            if(st->deadline){
+                double remaining=(st->deadline-now())*1e6;
+                if(remaining<(double)poll_us)poll_us=remaining>1?(pg_usec_time_t)remaining:1;
+            }
             if (st->cancelled(st->cancel_context)) ready=0;
             else {
                 ready=PQsocketPoll(PQsocket(pg),1,0,PQgetCurrentTimeUSec()+poll_us);
@@ -495,8 +511,10 @@ static PGresult *execute_query(ContractConn *st, const char *name, const char *s
             PGcancelConn *cancel = PQcancelCreate(pg);
             if (!cancel || !PQcancelBlocking(cancel))
                 copy_err(err,errsz,cancel ? PQcancelErrorMessage(cancel) : "cannot create cancel connection");
-            else
-                copy_err(err,errsz,ready ? "transport wait failed" : st->cancelled ? "request cancelled" : "client disconnected");
+            else {
+                st->request_cancelled=ready==0 && st->cancelled && st->cancelled(st->cancel_context);
+                copy_err(err,errsz,ready ? "transport wait failed" : st->request_cancelled ? "request cancelled" : "client disconnected");
+            }
             if (cancel) PQcancelFinish(cancel);
             PGresult *pending;
             while ((pending = PQgetResult(pg)) != NULL) PQclear(pending);
@@ -627,6 +645,7 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
     }
 
     if(st->cancelled && st->cancelled(st->cancel_context)){
+        st->request_cancelled=true;
         copy_err(err,errsz,"request cancelled before lookup");
         return NULL;
     }

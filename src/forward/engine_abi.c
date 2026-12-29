@@ -639,6 +639,7 @@ static int32_t run_turn(LpEngineHandle *h,const LpEngineTurnRequest *req,
     if(pg){
         db_contract_turn_guard(pg,turn_error,sizeof turn_error);
         db_contract_cancel_hook(pg,check,&guard);
+        if(guard.deadline_us)db_contract_deadline(pg,guard.start+(double)guard.deadline_us/1e6);
     }
     bool snapshot=freq.read_only && !is_ooda && pg;
     int rc;
@@ -940,6 +941,7 @@ int32_t lp_engine_chess_analyse(LpEngineHandle *h,const LpEngineChessRequestV2 *
         if(!db_read_begin(pg,NULL)){rc=3;goto finish_chess;}
         db_contract_turn_guard(pg,failure,sizeof failure);
         db_contract_cancel_hook(pg,check,&guard);
+        if(guard.deadline_us)db_contract_deadline(pg,guard.start+(double)guard.deadline_us/1e6);
     }
     LpChessSearchResult iteration={0};
     pol.started=guard.start;
@@ -967,7 +969,7 @@ int32_t lp_engine_chess_analyse(LpEngineHandle *h,const LpEngineChessRequestV2 *
          * decision. Only an explicit stop or clock expiry can end iterative
          * deepening at the last completed principal variation. */
         bool stopped=(guard.expired || guard.cancelled) &&
-            ((rc==4 && !failure[0]) || (rc==3 && strstr(failure,"request cancelled")));
+            ((rc==4 && !failure[0]) || (rc==3 && db_contract_was_cancelled(pg)));
         if(released && stopped && iteration.depth_reached>0){
             uint64_t probes=sr.db_probes;
             sr=iteration;
