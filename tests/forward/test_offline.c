@@ -342,6 +342,25 @@ void test_ooda_ast_offline(void){
     assert(strcmp(patched, "int f(void) { return 42; }\n") == 0);
     free(patched); free(nodes); free(sb); free(eb);
 
+    /* Same multiset and centroid, different branch order. The exact
+     * repeated sequence must beat a permutation with no testimony. */
+    Ref a = lp_ref_atom(T0, 'a'), b = lp_ref_atom(T0, 'b');
+    Ref branches[] = {a,b,a, a,a,b, a,b,a};
+    LpOodaCurve curves[] = {{.count=3}, {.start=3,.count=3}, {.start=6,.count=3}};
+    size_t pick = 0;
+    LpOodaRequest local = {.read_only=1};
+    assert(lp_ooda_rank_curves(NULL,&local,branches,9,curves,3,&pick) == 0);
+    assert(pick == 2 && curves[1].frechet > 0 && curves[1].edits > 0);
+    assert(curves[pick].frechet == 0 && curves[pick].edits == 0 && curves[pick].loss_change == 0);
+    assert(lp_ooda_rank_curves(NULL,&local,branches,8,curves,3,&pick) < 0);
+    const char *typo = "int alpha; int alphi;\nint f(void) { return alphx; }\n";
+    uint32_t use = (uint32_t)(strstr(typo, "alphx") - typo);
+    patched = NULL;
+    assert(lp_ooda_synthesize_delta(NULL,&local,"c",typo,strlen(typo),NULL,use,use+5,
+                                    NULL,0,&patched,&plen) == 0);
+    assert(plen == strlen(typo) && (!memcmp(patched+use,"alpha",5) || !memcmp(patched+use,"alphi",5)));
+    free(patched);
+
     /* Exercise the parser at the end of a real translation unit, after
      * enough declarations and nesting to force the storage to grow. */
     lp_buf unit = {0};
