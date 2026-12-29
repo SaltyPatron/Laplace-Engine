@@ -21,6 +21,24 @@ for translate
   usages wordnet-cntlist tag_cnt
 
 for pull
+  # Keep ordinary testimony on refused predicates and internal banks out
+  # of prompt loss. Their paths still guide occurrence matching. Explicit
+  # outcomes remain evidence. Each switch can be disabled independently.
+  loss_exclude_refused on
+  loss_exclude_internal on
+  # Score testimony on a claim's subject and object. Predicates still
+  # bind the query, and all positions still contribute to df and lift.
+  loss_claim_endpoints on
+  # Prefer stored interval identities within each UAX sentence. For an
+  # uncovered occurrence require the exact inline trajectory. Only a
+  # one-operand sentence has independent testimony in this projection.
+  loss_windows on
+  loss_inline_windows on
+  # A single vertex alone establishes no prompt order to continue.
+  # Use declared readings and responses until there is ordered context.
+  standalone_readings on
+  observation_witness "Laplace Workspace"
+
   # Witnessed notation and definition relations for closed expression evaluation (APPLY).
   declaration @workspace-c/name
   operation @latex-math-notation/notation @openmath-symbols/symbol

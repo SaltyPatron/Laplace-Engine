@@ -149,25 +149,8 @@ for pull
   # previously unseen observation can be challenged for this many rounds.
   discovery_rounds 6
   salience 0.20
-  # Keep ordinary testimony on refused predicates and internal banks out
-  # of prompt loss. Their paths still guide occurrence matching. Explicit
-  # outcomes remain evidence. Each switch can be disabled independently.
-  loss_exclude_refused on
-  loss_exclude_internal on
-  # Score testimony on a claim's subject and object. Predicates still
-  # bind the query, and all positions still contribute to df and lift.
-  loss_claim_endpoints on
-  # Prefer stored interval identities within each UAX sentence. For an
-  # uncovered occurrence require the exact inline trajectory. Only a
-  # one-operand sentence has independent testimony in this projection.
-  loss_windows on
-  loss_inline_windows on
-  # A single vertex alone establishes no prompt order to continue.
-  # Use declared readings and responses until there is ordered context.
-  standalone_readings on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
-  observation_witness "Laplace Workspace"
   combine on
   # strands of a kind the pull does not navigate (Sequence: Web 15.x): a sentence's tag layers and an example's marked
   # arguments pull back their tags, not what the sentence is about. A default to be ruled on; the firmware is the inventor's.
