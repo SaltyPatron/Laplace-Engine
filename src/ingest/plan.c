@@ -2,7 +2,6 @@
 #include "ingest_internal.h"
 #include "zip_input.h"
 #include "laplace/os.h"
-#include <pthread.h>
 #include <unistd.h>
 
 /* A dependency has a distinct mark: publication may skip it if a witness
