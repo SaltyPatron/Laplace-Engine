@@ -357,7 +357,16 @@ static int prop_lexical_tier(const Cell *x){
      * 1: attested lexical gloss (firmware lexicalization + gloss_predicate)
      *    or explicit prompt-predicate claim.
      * 0: unasked incidental non-definitional relation. */
-    if (!lp_id_eq(&x->lexical_to, &(lp_id){{0}})) return 2;
+    if (!lp_id_eq(&x->lexical_to, &(lp_id){{0}})) {
+        /* An alternate name of a direct sense is a lexical reading on
+         * the same footing as its gloss. Its standing and the remaining
+         * firmware keys decide. Only a separately bound reading, activity
+         * or convergent proof warrants the distinct naming priority. */
+        if (!x->activity_evidence && !x->taxon_evidence &&
+            !lp_id_eq(&x->lexical_from,&(lp_id){{0}}) &&
+            lp_id_eq(&x->reading_claim,&(lp_id){{0}})) return 1;
+        return 2;
+    }
     if (!lp_id_eq(&x->lexical_source, &(lp_id){{0}}) || x->evidence_predicate) return 1;
     return 0;
 }
