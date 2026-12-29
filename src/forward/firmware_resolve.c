@@ -351,7 +351,7 @@ static void binding_json(FILE *report,const char *name, const lp_id *id){
     fprintf(report,",\"entity\":\"%s\"}", hex);
 }
 
-static void json_str_list(FILE *report,const char *key, char (*items)[96], int n){
+static void json_str_list(FILE *report,const char *key, const char (*items)[96], int n){
     fprintf(report,",\"%s\":[", key);
     for (int i = 0; i < n; i++) {
         if (i) fputc(',',report);
