@@ -46,7 +46,7 @@ int lp_read_names(PGconn *pg,const LpNameQuery *q,LpNameRow *out,char *err,size_
         if (row.tier<0 || (row.tier>0 && (!em || !path)) ||
             row.total<(int64_t)q->offset+n || row.truncated!=(row.total>q->cap) ||
             (i && row.total!=out[0].total)) goto invalid;
-        if (em) row.entity_mask=(lp_mask)col_i64(r,i,3);
+        if (em) row.entity_mask=(uint64_t)col_i64(r,i,3);
         if (path) row.path_mask=col_mask256(r,i,4);
         if (standing) { row.rating=col_rating(r,i,6);row.confidence=col_f64(r,i,9); }
         out[i]=row;

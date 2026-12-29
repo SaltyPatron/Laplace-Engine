@@ -108,7 +108,7 @@ typedef struct {
 } LpNameQuery;
 typedef struct {
     lp_id id, matched;
-    lp_mask entity_mask;
+    uint64_t entity_mask;
     lp_mask256 path_mask;
     lp_rating rating;
     double confidence;
