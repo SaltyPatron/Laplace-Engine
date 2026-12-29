@@ -432,6 +432,13 @@ LP_SQL(MCP_ACTIVITY, 0,
     " FROM pg_catalog.pg_stat_activity"
     " WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()"
     " AND state IS DISTINCT FROM 'idle' ORDER BY query_start NULLS LAST, pid")
+LP_SQL(READINESS, 0,
+    "SELECT registry_ready, has_matching_mask,"
+    " (SELECT count(*) FROM @extschema@.laplace_witness_trust())"
+    " FROM @extschema@.laplace_highway_ready()")
+LP_SQL(SOURCE_HANDLES, 2,
+    "SELECT claim_id, subject_id, relation_id, object_id, observations"
+    " FROM @extschema@.laplace_source_roster_handles($1::@extschema@.blake3,$2::integer)")
 LP_SQL(MCP_READY, 0,
     "SELECT pg_catalog.current_database(),"
     " coalesce((SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'laplace'), '')")

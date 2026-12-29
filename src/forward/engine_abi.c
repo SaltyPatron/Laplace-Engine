@@ -371,6 +371,64 @@ static void collect_turn_step(void *ctx, int step, const char *kind, const lp_id
     }
 }
 
+_Static_assert(sizeof(LpEngineAttributionQuery)==16 && sizeof(LpEngineWitnessShare)==48 &&
+               offsetof(LpEngineWitnessShare,share_bp)==40,"attribution ABI");
+
+static int support_shares(PGconn *pg,const lp_id *ids,int n,const LpEngineAuthorityScope *scope,
+                          LpEngineWitnessShare **shares){
+    *shares=NULL;
+    if(!n)return 0;
+    int natt=0;
+    Attested *att=attested(pg,ids,n,&natt,NULL);
+    if(!natt){free(att);return 0;}
+    LpWitnessShare *w=lp_zalloc((size_t)natt*sizeof *w);
+    int count=witness_attribution_bp(att,natt,scope?scope->witnesses:NULL,
+        scope?(int)scope->nwitnesses:0,scope?scope->scoped:0,w,natt);
+    free(att);
+    if(count){
+        *shares=lp_zalloc((size_t)count*sizeof **shares);
+        for(int i=0;i<count;i++)(*shares)[i]=(LpEngineWitnessShare){
+            .witness=w[i].witness,.trust=w[i].trust,.fisher_info=w[i].fisher_info,
+            .games=w[i].games,.share_bp=w[i].share_bp};
+    }
+    lp_free(w);
+    return count;
+}
+
+typedef struct {
+    const LpEngineAttributionQuery *query;
+    LpEngineWitnessShare *shares;
+    int32_t count;
+} SupportPage;
+static int read_support(PGconn *pg,void *data,char *error,size_t capacity){
+    SupportPage *out=data;
+    lp_idmap *distinct=lp_idmap_new();
+    for(int i=0;i<out->query->count;i++)lp_idmap_put(distinct,out->query->claims+i,NULL);
+    out->count=support_shares(pg,lp_idmap_keys(distinct),(int)lp_idmap_count(distinct),NULL,&out->shares);
+    lp_idmap_free(distinct);
+    int64_t total=0;
+    for(int i=0;i<out->count;i++)total+=out->shares[i].share_bp;
+    if(out->count && total!=10000){snprintf(error,capacity,"Invalid attribution total");return -1;}
+    return out->count;
+}
+void lp_engine_witness_shares_free(LpEngineWitnessShare *page,int32_t count){
+    (void)count;lp_free(page);
+}
+int32_t lp_engine_witness_attribution_bp(LpEngineHandle *h,const LpEngineAttributionQuery *query,
+    const char *snapshot,const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineWitnessShare **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query || query->count<0 || (query->count && !query->claims)){
+        snprintf(error,capacity,"Invalid claims");return 2;
+    }
+    SupportPage out={.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,read_support,&out,error,capacity);
+    if(rc)lp_free(out.shares);
+    else{*page=out.shares;*count=out.count;}
+    return rc;
+}
+
 int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out){
     return lp_engine_turn_cancelable(h,req,out,NULL,NULL);
 }
@@ -567,7 +625,6 @@ int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *r
     /* A route and an emitted entity can have unrelated witnesses. Only
      * realized support claims participate in answer attribution. */
     if (rc == 0 && fres.n_emitted > 0 && fres.emitted_claims && pg) {
-        int natt = 0;
         lp_idmap *claims = lp_idmap_new();
         for (int i = 0; i < fres.n_emitted; i++) {
             const lp_id *claim = &fres.emitted_claims[i];
@@ -578,28 +635,8 @@ int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *r
         for (size_t i=0;i<fres.operation_claims.n;i++)
             lp_idmap_put(claims,fres.operation_claims.v+i,NULL);
         int nattr = (int)lp_idmap_count(claims);
-        Attested *att = nattr ? attested(pg, lp_idmap_keys(claims), nattr, &natt, NULL) : NULL;
+        out->nshares=(uint32_t)support_shares(pg,lp_idmap_keys(claims),nattr,req->authority,&out->shares);
         lp_idmap_free(claims);
-        if (att && natt > 0) {
-            LpWitnessShare *wsh = lp_zalloc((size_t)natt * sizeof *wsh);
-            int nw = witness_attribution_bp(att, natt,
-                req->authority ? req->authority->witnesses : NULL,
-                req->authority ? (int)req->authority->nwitnesses : 0,
-                req->authority ? req->authority->scoped : 0, wsh, natt);
-            if (nw > 0) {
-                out->shares = calloc((size_t)nw, sizeof(LpEngineWitnessShare));
-                out->nshares = (uint32_t)nw;
-                for (int i = 0; i < nw; i++) {
-                    out->shares[i].witness = wsh[i].witness;
-                    out->shares[i].trust = wsh[i].trust;
-                    out->shares[i].fisher_info = wsh[i].fisher_info;
-                    out->shares[i].games = wsh[i].games;
-                    out->shares[i].share_bp = wsh[i].share_bp;
-                }
-            }
-            lp_free(wsh);
-        }
-        free(att);
     }
     if(check)check(&guard);
     if(snapshot && !db_read_end(pg)){
@@ -653,7 +690,7 @@ void lp_engine_turn_response_free(LpEngineTurnResponse *out){
     if (!out) return;
     free(out->text);
     free(out->patched_code);
-    free(out->shares);
+    lp_free(out->shares);
     if (out->steps) {
         for (uint32_t i = 0; i < out->nsteps; i++) free(out->steps[i].text);
         free(out->steps);
@@ -897,6 +934,7 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
         if(!pg || !db_read_begin(pg,snapshot)){
             snprintf(error,capacity,"Read snapshot unavailable");
         }else{
+            db_contract_turn_guard(pg,error,capacity);
             db_contract_cancel_hook(pg,cancelled,context);
             rows=read(pg,request,error,capacity);
             db_contract_cancel_hook(pg,NULL,NULL);

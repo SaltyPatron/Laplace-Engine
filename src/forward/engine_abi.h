@@ -391,6 +391,17 @@ typedef struct {
     uint8_t registered, truncated;
 } LpEnginePlayer;
 
+typedef struct { lp_id source; int32_t limit; } LpEngineSourceQuery;
+typedef struct { const lp_id *claims; int32_t count; } LpEngineAttributionQuery;
+typedef struct { int64_t registrations; int32_t registry_ready,mask_present; } LpEngineHealth;
+LP_ENGINE_API int32_t lp_engine_health(LpEngineHandle *,LpEngineCancelled,void *,
+    LpEngineHealth *,char *,size_t);
+LP_ENGINE_API int32_t lp_engine_source_roster(LpEngineHandle *,const LpEngineSourceQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
+LP_ENGINE_API int32_t lp_engine_witness_attribution_bp(LpEngineHandle *,const LpEngineAttributionQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineWitnessShare **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_witness_shares_free(LpEngineWitnessShare *,int32_t);
+
 LP_ENGINE_API int32_t lp_engine_leaderboard(LpEngineHandle *,const LpEngineLeaderQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
 LP_ENGINE_API int32_t lp_engine_graph_walk(LpEngineHandle *,const LpEngineWalkQuery *,const char *,

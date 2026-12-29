@@ -218,3 +218,66 @@ int32_t lp_engine_chess_players(LpEngineHandle *h,const LpEngineRosterQuery *que
     else{*page=s.players;*count=s.n;}
     return rc;
 }
+
+_Static_assert(sizeof(LpEngineSourceQuery)==20 && offsetof(LpEngineSourceQuery,limit)==16 &&
+               sizeof(LpEngineHealth)==16 && offsetof(LpEngineHealth,registry_ready)==8,"roster ABI");
+
+static int source_page(PGconn *pg,void *data,char *error,size_t capacity){
+    Selection *s=data;
+    const LpEngineSourceQuery *q=s->query;
+    Args a={0};
+    arg_id(&a,&q->source);
+    arg_i32(&a,q->limit);
+    PGresult *result=db_call_try(pg,LP_SQL_SOURCE_HANDLES,&a,error,capacity);
+    args_free(&a);
+    if(!result)return -1;
+    int n=PQntuples(result);
+    if(allocate_edges(s,n,error,capacity)){
+        Display d={0};
+        Reader *r=reader_new(pg);
+        reader_error_buffer(r,error,capacity);
+        for(int i=0;i<n;i++){
+            LpEngineEdge *e=s->edges+i;
+            e->parent=-1;
+            e->matches=col_i64(result,i,4);
+            select_label(&d,&e->claim,*col_id(result,i,0));
+            select_label(&d,&e->source,*col_id(result,i,1));
+            if(!PQgetisnull(result,i,2))select_label(&d,&e->relation,*col_id(result,i,2));
+            select_label(&d,&e->target,*col_id(result,i,3));
+        }
+        display(r,&d,error,capacity);
+        reader_free(r);
+    }
+    PQclear(result);
+    return n;
+}
+
+int32_t lp_engine_source_roster(LpEngineHandle *h,const LpEngineSourceQuery *query,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineEdge **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query || query->limit<0){snprintf(error,capacity,"Invalid source roster page");return 2;}
+    Selection s={.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,source_page,&s,error,capacity);
+    if(rc)lp_engine_edges_free(s.edges,s.n);
+    else{*page=s.edges;*count=s.n;}
+    return rc;
+}
+
+static int readiness(PGconn *pg,void *data,char *error,size_t capacity){
+    PGresult *r=db_call_try(pg,LP_SQL_READINESS,NULL,error,capacity);
+    if(!r || PQntuples(r)!=1){PQclear(r);return -1;}
+    LpEngineHealth *out=data;
+    out->registry_ready=col_bool(r,0,0);
+    out->mask_present=col_bool(r,0,1);
+    out->registrations=col_i64(r,0,2);
+    PQclear(r);
+    return 1;
+}
+int32_t lp_engine_health(LpEngineHandle *h,LpEngineCancelled cancel,void *context,
+    LpEngineHealth *out,char *error,size_t capacity){
+    if(!out || !error || capacity<2)return 2;
+    *out=(LpEngineHealth){0};*error=0;
+    return lp_engine_read_page(h,NULL,NULL,cancel,context,readiness,out,error,capacity);
+}
