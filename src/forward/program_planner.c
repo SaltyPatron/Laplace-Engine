@@ -378,9 +378,8 @@ static double mw_intersect_score(const PlanState *ps, const PlannerDeficits *d){
 static Bits mw_intersect_slice(const PlanState *ps, const PlannerDeficits *d){
     (void)ps; return bit_any(&d->disconnected_occ) ? d->disconnected_occ : d->anchor_occ;
 }
-static void mw_intersect_invoke(MiddlewareRun *run, const PlannerDeficits *d, const LpStageSlice *slice){
-    PlanState *ps = run->ps;
-    int before_fd = ps->fd->n;
+static int ordered_input(MiddlewareRun *run, const PlannerDeficits *d, const LpStageSlice *slice){
+    PlanState *ps=run->ps;
     /* One intersection of the actual input postings can already connect
      * the open islands. Let the ordinary deficits evaluate its evidence
      * before expanding to new layers. Only an admitted reading with two
@@ -392,10 +391,17 @@ static void mw_intersect_invoke(MiddlewareRun *run, const PlannerDeficits *d, co
         if (lp_program_couple_dag_context(ps->st,ps->fd,ps->input_keys,ps->input_hubs,
                                           ps->form_rows,ps->nform_rows,ps->req)>0) {
             run->dirty_orient=1;
-            return;
+            return 1;
         }
-        if (envelope_hit(ps->st)) return;
+        if (envelope_hit(ps->st)) return 1;
     }
+    return 0;
+}
+
+static void mw_intersect_invoke(MiddlewareRun *run, const PlannerDeficits *d, const LpStageSlice *slice){
+    PlanState *ps = run->ps;
+    int before_fd = ps->fd->n;
+    if (ordered_input(run,d,slice)) return;
     if (ps->layer_round_next < ps->st->fw->rounds) {
         run->ran_expand = 1;
         int fresh = run_one_layer_round(run, &slice->target_occ);
@@ -430,6 +436,7 @@ static void mw_extend_invoke(MiddlewareRun *run, const PlannerDeficits *d, const
     State *st = ps->st;
     const Firmware *fw = st->fw;
     int before_fd = ps->fd->n;
+    if (ordered_input(run,d,slice)) return;
     if (ps->layer_round_next < fw->rounds) {
         run->ran_expand = 1;
         int fresh = run_one_layer_round(run, &slice->target_occ);
