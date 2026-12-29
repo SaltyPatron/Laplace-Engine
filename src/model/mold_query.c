@@ -819,6 +819,10 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                 arg_ids(&fa, bkeys, batch_n);
                 arg_i64(&fa, (int64_t)traj_fan);
                 if (scoped) arg_ids(&fa, wscope, (size_t)nwscope); else arg_null(&fa);
+                /* Once no new ID can enter the vocabulary, only transitions
+                 * between distinct members can contribute an edge. */
+                if (lp_idmap_count(vmap) == max_vocab) arg_ids(&fa, lp_idmap_keys(vmap), max_vocab);
+                else arg_null(&fa);
                 PGresult *fq = db_call_try(pg, LP_SQL_FORWARD_BATCH, &fa, out->error, sizeof out->error);
                 args_free(&fa);
                 if (!fq) { suffix_failed = true; goto finish_expansion; }
@@ -860,6 +864,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
             }
         }
 
+        Hold *claim_rows = NULL;
+        int claim_count = -1;
         if (!is_qa_mode) for (size_t p = 0; p < rs.n_planes; p++) {
             if (rs.planes[p].kind != LP_MOLD_PLANE_RELATION) continue;
             if (!strcmp(rs.planes[p].subtype, "mask:upos") ||
@@ -1061,10 +1067,11 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                     }
                 }
             } else {
-                int *hub = calloc(batch_n * 2u, sizeof(int));
-                int nh = 0;
-                Hold *h = holds_capped_scoped(pg, bkeys, (int)batch_n, fan, 0, 1, wscope, nwscope, scoped, hub, &nh);
-                for (int r = 0; r < nh; r++) {
+                if (claim_count < 0)
+                    claim_rows = holds_capped_scoped(pg, bkeys, (int)batch_n, fan, 1, 1,
+                                                     wscope, nwscope, scoped, NULL, &claim_count);
+                const Hold *h = claim_rows;
+                for (int r = 0; r < claim_count; r++) {
                     if (!h[r].claim || !h[r].stood) continue;
                     int s = h[r].src;
                     if (s < 0 || (size_t)s >= batch_n) continue;
@@ -1102,18 +1109,17 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                         lp_idmap_put(touched_claims, &h[r].entity, NULL);
                     }
                 }
-                holds_free(h, nh);
-                free(hub);
             }
             lp_vec_free(&pts);
         }
 
         if (!is_qa_mode && need_unary && ebufs[unary_plane_idx].n == 0) {
-            int *hub = calloc(batch_n * 2u, sizeof(int));
-            int nh = 0;
-            Hold *h = holds_capped_scoped(pg, bkeys, (int)batch_n, fan, 0, 1, wscope, nwscope, scoped, hub, &nh);
+            if (claim_count < 0)
+                claim_rows = holds_capped_scoped(pg, bkeys, (int)batch_n, fan, 1, 1,
+                                                 wscope, nwscope, scoped, NULL, &claim_count);
+            const Hold *h = claim_rows;
             Ids pts = { 0 };
-            for (int r = 0; r < nh; r++) {
+            for (int r = 0; r < claim_count; r++) {
                 if (!h[r].claim || !h[r].stood) continue;
                 int s = h[r].src;
                 if (s < 0 || (size_t)s >= batch_n) continue;
@@ -1127,9 +1133,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                 lp_idmap_put(touched_claims, &h[r].entity, NULL);
             }
             lp_vec_free(&pts);
-            holds_free(h, nh);
-            free(hub);
         }
+        if (claim_count >= 0) holds_free(claim_rows, claim_count);
 
 finish_expansion:
         lp_idmap_free(uniq_syn_map);
