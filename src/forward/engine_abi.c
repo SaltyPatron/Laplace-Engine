@@ -6,6 +6,7 @@
 #include "ooda.h"
 #include "experiment.h"
 #include "db/pg_plan.h"
+#include "db/read_cache.h"
 #include "codecs/codecs.h"
 #include "chess/chess_search.h"
 #include "chess/chess_tablebase.h"
@@ -62,6 +63,7 @@ struct LpEngineHandle {
     pthread_mutex_t firmware_mu;
     char *conninfo;
     LpLanePool *pool;
+    DbReadCache *cache;
     unsigned capacity;
     EngineLane *lanes;
     AbiFwCacheEntry fw_cache[ABI_FW_CACHE_CAP];
@@ -200,12 +202,19 @@ static PGconn *lane_pg(LpEngineHandle *h,EngineLane *lane){
         lane->pg=NULL;
     }
     if(!lane->pg)lane->pg=db_try(h->conninfo);
+    if(lane->pg)db_cache_bind(lane->pg,h->cache);
     return lane->pg;
 }
 
 int32_t lp_engine_pool_status(LpEngineHandle *h,LpEnginePoolStatus *status){
     if(!h || !status)return 2;
     lp_pool_inspect(h->pool,status);
+    DbReadMetrics m;
+    db_cache_inspect(h->cache,&m);
+    status->cache_hits=m.hits;status->cache_misses=m.misses;
+    status->path_hits=m.path_hits;status->path_misses=m.path_misses;
+    status->salience_hits=m.salience_hits;status->registry_hits=m.registry_hits;
+    status->cache_bytes=m.bytes;
     return 0;
 }
 
@@ -287,6 +296,11 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
     }
     h->pool=pool;
     pthread_mutex_init(&h->firmware_mu,NULL);
+    h->cache=db_cache_new(os_config()->batch_mb*UINT64_C(1048576));
+    if(!h->cache){
+        if(err && err_cap)snprintf(err,err_cap,"Cannot allocate Engine read cache");
+        lp_engine_free(h);return NULL;
+    }
     h->lanes=calloc(count,sizeof *h->lanes);
     if(h->lanes) for(;h->capacity<count;h->capacity++){
         h->lanes[h->capacity].text=lp_text_new(T0);
@@ -509,7 +523,12 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .write_file = req->write_file
     };
     LpForwardResult fres = { 0 };
-    int rc = lp_forward_execute(&freq, &fres);
+    bool snapshot=freq.read_only && !is_ooda && pg;
+    int rc;
+    if(snapshot && !db_read_begin(pg,NULL)){
+        snprintf(fres.error,sizeof fres.error,"Cannot start turn read snapshot: %s",PQerrorMessage(pg));
+        snapshot=false;rc=1;
+    }else rc=lp_forward_execute(&freq,&fres);
 
     /* A route and an emitted entity can have unrelated witnesses. Only
      * realized support claims participate in answer attribution. */
@@ -547,6 +566,10 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
             lp_free(wsh);
         }
         free(att);
+    }
+    if(snapshot && !db_read_end(pg)){
+        snprintf(fres.error,sizeof fres.error,"Cannot release turn read snapshot: %s",PQerrorMessage(pg));
+        rc=1;
     }
     release_lane(h,lane);
     free(fw);
@@ -783,6 +806,7 @@ void lp_engine_free(LpEngineHandle *h){
         lp_text_free(lane->text);
     }
     free(h->lanes);
+    db_cache_free(h->cache);
     for(size_t i=0;i<h->fw_cache_n;i++)free(h->fw_cache[i].fw);
     free(h->conninfo);
     pthread_mutex_destroy(&h->firmware_mu);

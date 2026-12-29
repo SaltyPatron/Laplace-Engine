@@ -1,12 +1,13 @@
 /* Connection-local read-snapshot lifecycle and notice routing. */
 #include "pg_plan.h"
+#include "read_cache.h"
 #include "laplace/os.h"
 #include "libpq-events.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { char *snapshot; } ReadConnection;
+typedef struct { char *snapshot; DbReadScope scope; int stamped; } ReadConnection;
 
 static void notice(void *context,const PGresult *result){
     const char *severity=PQresultErrorField(result,PG_DIAG_SEVERITY_NONLOCALIZED);
@@ -31,7 +32,7 @@ static void notice(void *context,const PGresult *result){
 void db_notices(PGconn *pg){PQsetNoticeReceiver(pg,notice,pg);}
 
 static void connection_clear(ReadConnection *state){
-    free(state->snapshot);state->snapshot=NULL;
+    free(state->snapshot);state->snapshot=NULL;state->stamped=0;
 }
 
 static int prepared_event(PGEventId event, void *info, void *context){
@@ -61,6 +62,12 @@ static ReadConnection *connection_state(PGconn *pg){
     }
     return state;
 }
+void db_cache_bind(PGconn *pg,DbReadCache *cache){connection_state(pg)->scope.cache=cache;}
+const DbReadScope *db_cache_active(PGconn *pg){
+    ReadConnection *state=PQinstanceData(pg,prepared_event);
+    return state && state->snapshot && state->stamped && PQtransactionStatus(pg)==PQTRANS_INTRANS ?
+           &state->scope:NULL;
+}
 const char *db_read_snapshot(PGconn *pg){return connection_state(pg)->snapshot;}
 int db_read_end(PGconn *pg){
     ReadConnection *state=connection_state(pg);if(!state->snapshot)return 1;
@@ -70,7 +77,7 @@ int db_read_end(PGconn *pg){
         PGresult *r=PQexec(pg,"ROLLBACK");int ok=PQresultStatus(r)==PGRES_COMMAND_OK;PQclear(r);
         if(!ok)return 0;
     }
-    free(state->snapshot);state->snapshot=NULL;return 1;
+    connection_clear(state);return 1;
 }
 int db_read_begin(PGconn *pg,const char *snapshot){
     ReadConnection *state=connection_state(pg);
@@ -92,7 +99,19 @@ int db_read_begin(PGconn *pg,const char *snapshot){
         ok=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1;
         if(ok)state->snapshot=strdup(PQgetvalue(r,0,0));PQclear(r);
     }
+    /* Export IDs distinguish even equivalent snapshots. Stamp the actual
+     * MVCC horizon and in-flight set instead. Unrelated commits can evict
+     * reads conservatively. Imported scopes use the imported snapshot. */
+    if(ok && state->snapshot && state->scope.cache){
+        r=PQexec(pg,"SELECT pg_catalog.json_build_array(pg_catalog.pg_current_snapshot()::text,"
+                    "pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true),"
+                    "pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true))::text");
+        ok=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1 &&
+           lp_blake3_128((const uint8_t *)PQgetvalue(r,0,0),(size_t)PQgetlength(r,0,0),&state->scope.generation);
+        PQclear(r);state->stamped=ok;
+    }
     if(ok && state->snapshot)return 1;
 failed:
+    connection_clear(state);
     r=PQexec(pg,"ROLLBACK");PQclear(r);return 0;
 }

@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "read_cache.h"
 #include "laplace/os.h"
 #include "libpq-events.h"
 #include <limits.h>
@@ -603,6 +604,10 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
         }
     }
 
+    const DbReadScope *scope=db_cache_active(pg);
+    lp_id cache_key={{0}};
+    PGresult *cached=db_cache_lookup(scope,id,n,vals,lens,fmts,&cache_key);
+    if(cached)return cached;
     const int timed = os_config()->times;
     int attempts = 1;
     if (timed)
@@ -654,6 +659,7 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
             return NULL;
         }
     }
+    db_cache_store(scope,&cache_key,r);
     count_data_result(st,r);
     if (timed)
         fprintf(stderr,"[TIME] probe=%" PRIu64 " contract=%s rows=%d elapsed=%.3fms backend=%d attempts=%d\n",

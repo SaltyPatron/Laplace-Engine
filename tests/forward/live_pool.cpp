@@ -52,6 +52,8 @@ int main(int argc,char **argv){
         rc,(unsigned long long)reference.work.db_probes,(unsigned long long)reference.work.rows_scanned,
         (int)reference.text_len,reference.text?reference.text:"",reference.disposition,reference.error);
     fflush(stdout);
+    LpEnginePoolStatus before{};
+    if(lp_engine_pool_status(h,&before))ok=false;
     for(unsigned n:{1u,4u,16u}){
         if(!ok)break;
         std::vector<LpEngineTurnResponse> rows(n);
@@ -75,9 +77,16 @@ int main(int argc,char **argv){
         rc=lp_engine_pool_status(h,&status);
         printf("width=%u identical=%u capacity=%u peak=%u active=%u waiting=%u leases=%llu\n",
                n,matches,status.capacity,status.peak,status.active,status.waiting,(unsigned long long)status.leases);
+        auto hits=status.path_hits-before.path_hits, misses=status.path_misses-before.path_misses;
+        printf("warm path_batches=%llu/%llu salience_hits=%llu registry_hits=%llu bytes=%llu\n",
+               (unsigned long long)hits,(unsigned long long)(hits+misses),
+               (unsigned long long)(status.salience_hits-before.salience_hits),
+               (unsigned long long)(status.registry_hits-before.registry_hits),
+               (unsigned long long)status.cache_bytes);
         fflush(stdout);
         ok=!rc && matches==n && status.capacity && status.peak==(n<status.capacity?n:status.capacity)
             && !status.active && !status.waiting;
+        if(n==16 && before.path_misses)ok=ok && hits>0 && hits>=9*misses;
     }
     lp_engine_turn_response_free(&reference);
     lp_engine_free(h);

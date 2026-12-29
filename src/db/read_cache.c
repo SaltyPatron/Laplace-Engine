@@ -1,0 +1,143 @@
+/* Cache whole binary projection batches. Keeping ordinal, duplicate and
+ * missing rows together preserves the logical work budget on a hit. */
+#include "engine.h"
+#include "read_cache.h"
+#include <stdlib.h>
+
+enum { SHARDS=32, BUCKETS=256 };
+typedef struct Entry Entry;
+struct Entry {
+    lp_id key;
+    PGresult *rows;
+    size_t charge;
+    Entry *newer,*older,*next;
+};
+typedef struct {
+    pthread_mutex_t lock;
+    Entry *head,*tail,*buckets[BUCKETS];
+    DbReadMetrics metrics;
+} Shard;
+struct DbReadCache { uint64_t limit; Shard shards[SHARDS]; };
+
+DbReadCache *db_cache_new(uint64_t budget){
+    DbReadCache *c=calloc(1,sizeof *c);
+    if(!c)return NULL;
+    c->limit=budget/SHARDS;
+    for(unsigned i=0;i<SHARDS;i++)pthread_mutex_init(&c->shards[i].lock,NULL);
+    return c;
+}
+static Entry **locate(Shard *s,const lp_id *key){
+    Entry **p=&s->buckets[((const uint8_t *)key)[1]%BUCKETS];
+    while(*p && !lp_id_eq(&(*p)->key,key))p=&(*p)->next;
+    return p;
+}
+static void unlink_entry(Shard *s,Entry *e){
+    if(e->newer)e->newer->older=e->older;else s->head=e->older;
+    if(e->older)e->older->newer=e->newer;else s->tail=e->newer;
+}
+static void promote(Shard *s,Entry *e){
+    e->newer=NULL;e->older=s->head;
+    if(s->head)s->head->newer=e;else s->tail=e;
+    s->head=e;
+}
+static void evict(Shard *s){
+    Entry *e=s->tail;
+    *locate(s,&e->key)=e->next;
+    unlink_entry(s,e);
+    s->metrics.bytes-=e->charge;
+    PQclear(e->rows);free(e);
+}
+void db_cache_free(DbReadCache *c){
+    if(!c)return;
+    for(unsigned i=0;i<SHARDS;i++){
+        Shard *s=&c->shards[i];
+        while(s->tail)evict(s);
+        pthread_mutex_destroy(&s->lock);
+    }
+    free(c);
+}
+void db_cache_inspect(DbReadCache *c,DbReadMetrics *m){
+    *m=(DbReadMetrics){0};
+    for(unsigned i=0;i<SHARDS;i++){
+        Shard *s=&c->shards[i];
+        pthread_mutex_lock(&s->lock);
+        DbReadMetrics a=s->metrics;
+        pthread_mutex_unlock(&s->lock);
+        m->hits+=a.hits;m->misses+=a.misses;m->bytes+=a.bytes;
+        m->path_hits+=a.path_hits;m->path_misses+=a.path_misses;
+        m->salience_hits+=a.salience_hits;m->registry_hits+=a.registry_hits;
+    }
+}
+static Shard *shard(DbReadCache *c,const lp_id *id){
+    return &c->shards[*(const uint8_t *)id%SHARDS];
+}
+static bool salience(int id){
+    return id==LP_SQL_SALIENCE || id==LP_SQL_SALIENCE_DF || id==LP_SQL_POSTING_STATS ||
+           id==LP_SQL_SALIENCE_WITH_VARIANTS || id==LP_SQL_SALIENCE_WITH_WINDOWS;
+}
+static bool admitted(int id){
+    switch(id){
+    case LP_SQL_PHYSICALITIES: case LP_SQL_STORED_PATH_MASKS:
+    case LP_SQL_WITNESS_TRUST_ID_ORDERED: case LP_SQL_WITNESS_TRUST_ORDERED:
+    case LP_SQL_WITNESS_TRUST_ALL: case LP_SQL_TESTIFIED_ENTITIES:
+    case LP_SQL_ENTITY_POINTS: case LP_SQL_ENTITIES_TIER: case LP_SQL_ENTITIES_ORDINAL:
+    case LP_SQL_ENTITIES_ORDINAL_HILBERT: case LP_SQL_ENTITIES_TIER_MASK:
+    case LP_SQL_PRESENT_IDS: case LP_SQL_PRESENT_IDS_TIER: return true;
+    default: return salience(id);
+    }
+}
+PGresult *db_cache_lookup(const DbReadScope *scope,int id,int n,const char **vals,
+                          const int *lens,const int *fmts,lp_id *key){
+    if(!scope || !admitted(id))return NULL;
+    lp_buf b={0};
+    lp_buf_put(&b,&scope->generation,sizeof scope->generation);
+    lp_buf_put(&b,&id,sizeof id);
+    for(int i=0;i<n;i++){
+        size_t size=!vals[i]?SIZE_MAX:fmts[i]?(size_t)lens[i]:strlen(vals[i]);
+        lp_buf_byte(&b,(uint8_t)fmts[i]);
+        lp_buf_put(&b,&size,sizeof size);
+        if(vals[i])lp_buf_put(&b,vals[i],size);
+    }
+    bool hashed=lp_blake3_128(b.b,b.n,key);
+    lp_buf_free(&b);
+    if(!hashed)return NULL;
+    Shard *s=shard(scope->cache,key);
+    pthread_mutex_lock(&s->lock);
+    Entry *e=*locate(s,key);
+    PGresult *r=NULL;
+    if(e){
+        unlink_entry(s,e);promote(s,e);
+        r=PQcopyResult(e->rows,PG_COPYRES_ATTRS|PG_COPYRES_TUPLES);
+    }
+    if(r){
+        s->metrics.hits++;
+        if(id==LP_SQL_PHYSICALITIES)s->metrics.path_hits++;
+        if(salience(id))s->metrics.salience_hits++;
+        if(id==LP_SQL_WITNESS_TRUST_ID_ORDERED)s->metrics.registry_hits++;
+    }else{
+        s->metrics.misses++;
+        if(id==LP_SQL_PHYSICALITIES)s->metrics.path_misses++;
+    }
+    pthread_mutex_unlock(&s->lock);
+    return r;
+}
+void db_cache_store(const DbReadScope *scope,const lp_id *key,PGresult *rows){
+    if(!scope || lp_id_eq(key,&(lp_id){{0}}) || PQresultStatus(rows)!=PGRES_TUPLES_OK ||
+       PQresultMemorySize(rows)>scope->cache->limit)return;
+    PGresult *copy=PQcopyResult(rows,PG_COPYRES_ATTRS|PG_COPYRES_TUPLES);
+    if(!copy)return;
+    size_t charge=PQresultMemorySize(copy)+sizeof(Entry);
+    Entry *e=charge<=scope->cache->limit?calloc(1,sizeof *e):NULL;
+    if(!e){PQclear(copy);return;}
+    e->key=*key;e->rows=copy;e->charge=charge;
+    Shard *s=shard(scope->cache,key);
+    pthread_mutex_lock(&s->lock);
+    if(*locate(s,key)){
+        pthread_mutex_unlock(&s->lock);
+        PQclear(copy);free(e);return;
+    }
+    while(s->metrics.bytes>scope->cache->limit-charge)evict(s);
+    *locate(s,key)=e;
+    promote(s,e);s->metrics.bytes+=charge;
+    pthread_mutex_unlock(&s->lock);
+}

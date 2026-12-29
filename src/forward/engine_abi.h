@@ -28,6 +28,8 @@ typedef struct {
     uint32_t capacity, active, waiting, peak;
     uint32_t by_class[4]; /* interactive, turn, background, chess */
     uint64_t leases;
+    uint64_t cache_hits, cache_misses, path_hits, path_misses;
+    uint64_t salience_hits, registry_hits, cache_bytes;
 } LpEnginePoolStatus;
 LP_ENGINE_API int32_t lp_engine_pool_status(LpEngineHandle *,LpEnginePoolStatus *);
 
