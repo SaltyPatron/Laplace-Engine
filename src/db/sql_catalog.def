@@ -562,9 +562,9 @@ LP_SQL(SALIENCE_WITH_VARIANTS, 5,
     " FROM @extschema@.laplace_salience_df($3::@extschema@.blake3[])"
     " WHERE cardinality($3::@extschema@.blake3[]) > 0")
 
-LP_SQL(SALIENCE_WITH_WINDOWS, 6,
+LP_SQL(SALIENCE_WITH_WINDOWS, 7,
     "SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience, false AS variant"
-    " FROM @extschema@.laplace_prompt_salience($1::@extschema@.blake3[], $2::@extschema@.blake3[], $4::@extschema@.blake3[], $5::boolean, $6::int4[])"
+    " FROM @extschema@.laplace_prompt_salience($1::@extschema@.blake3[], $2::@extschema@.blake3[], $4::@extschema@.blake3[], $5::boolean, $6::int4[], $7::boolean)"
     " UNION ALL"
     " SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience, true"
     " FROM @extschema@.laplace_salience_df($3::@extschema@.blake3[])"

@@ -123,7 +123,7 @@ int lp_ooda_rank_curves(PGconn *pg, const LpOodaRequest *req, const Ref *nodes, 
         int rows = 0;
         if (coords_bounded(pg, ids, (int)n, points, stored, UINT64_MAX, NULL) < 0) goto done;
         sal = salience_with_variants_of(pg, ids, (int)n, req->witness_scope, req->nwitness_scope,
-                                       req->witness_scoped, NULL, 0, NULL, NULL, false, NULL, &rows);
+                                       req->witness_scoped, NULL, 0, NULL, NULL, false, NULL, false, &rows);
         if (!sal || rows != (int)n) goto done;
     }
     /* Newly composed edits can have no stored parent yet. text_ref has
@@ -486,7 +486,7 @@ static int localize_failure(PGconn *pg, const LpOodaRequest *req, const char *sr
         for (size_t k = 0; k < n; k++) ids[k] = nodes[index[k]].id;
         int rows = 0;
         sal = salience_with_variants_of(pg, ids, (int)n,
-            req->witness_scope, req->nwitness_scope, req->witness_scoped, NULL, 0, NULL, NULL, false, NULL, &rows);
+            req->witness_scope, req->nwitness_scope, req->witness_scoped, NULL, 0, NULL, NULL, false, NULL, false, &rows);
         free(ids);
         if (!sal || rows != (int)n) { free(index); free(sal); return -1; }
     }
