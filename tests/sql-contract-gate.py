@@ -175,6 +175,7 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
         "CLAIMS_EACH_TO_GOAL": (12, "laplace_claims_each", 12),
         "LAYER_ENDPOINTS": (16, "laplace_claims_each", 12),
         "FORWARD_SUFFIX_SOURCES": (2, "laplace_forward_suffix_sources", 3),
+        "SUFFIX_PATHS": (4, "laplace_ordered_holders", 4),
         "FORWARD_SUFFIX_SOURCES_SCOPED": (3, "laplace_forward_suffix_sources", 3),
         "FORWARD_HOLDERS": (8, "laplace_holders_with_standings", 11),
         "ELECTED_HOLDERS": (4, "laplace_physicalities", 3),

@@ -60,25 +60,20 @@ static int joint_follows(State *st,Next **result,int first,const lp_id *scope,in
             pivot = k;
         }
     }
-    /* Set intersection in laplace_holders is commutative: drive the GIN scan
-     * from the lowest-df suffix token so PostgreSQL opens the smallest posting
-     * list first rather than scanning a high-df leading word. */
-    int nrest = n - first - 1;
-    lp_id *rest = lp_alloc((size_t)(nrest > 0 ? nrest : 1) * sizeof *rest);
-    int rpos = 0;
-    for (int k = first; k < n; k++) {
-        if (k != pivot) rest[rpos++] = ids[k];
-    }
-    Args a={0};
-    arg_ids(&a,ids+pivot,1);
-    arg_ids(&a,rest,(size_t)rpos);
-    lp_free(rest);
-    if (scoped) arg_ids(&a,scope,(size_t)ns);
-    PGresult *q=call_st(st,scoped ? LP_SQL_SUFFIX_PATHS_SCOPED : LP_SQL_SUFFIX_PATHS,&a);
-    lp_idmap *counts=lp_idmap_sized(sizeof(Next));
-    Ids scratch={0};
+    /* The GIN pivot is a hint. The server needs the complete ordered
+     * sequence to exclude reverse, gapped and terminal-only observations
+     * before authorizing the surviving paths. */
     int floor=-1;
     for (int i=first;i<st->nocc;i++) if (st->occ_tier[i]>floor) floor=st->occ_tier[i];
+    Args a={0};
+    arg_ids(&a,ids+first,(size_t)(n-first));
+    arg_i32(&a,pivot-first+1);
+    arg_i16(&a,(int16_t)floor);
+    if (scoped) arg_ids(&a,scope,(size_t)ns);
+    else arg_null(&a);
+    PGresult *q=call_st(st,LP_SQL_SUFFIX_PATHS,&a);
+    lp_idmap *counts=lp_idmap_sized(sizeof(Next));
+    Ids scratch={0};
     for (int r=0;r<PQntuples(q);r++) {
         int tier=col_i16(q,r,1);
         if (tier<=floor) continue;
