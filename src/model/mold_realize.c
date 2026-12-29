@@ -4,7 +4,6 @@
  * lossless physical form via `physicality`, optional CILI highway localization (`--lang`),
  * optional witness-entitlement gating (`--witness`), and witness/Glicko-2 provenance. */
 #include "mold_internal.h"
-#include "db/handle_path.h"
 #include "laplace/json.h"
 #include <ctype.h>
 #include <math.h>
@@ -529,11 +528,10 @@ fail_clean:
     return 2;
 }
 
-/* Materialize only the final tokenizer vocabulary. Handle exports have
- * no dependency on labels, including for entities without a text form. */
+/* Materialize the final prefetched vocabulary. Handle-mode token labels
+ * depend only on the exact IDs. */
 bool lp_mold_realize_tokens(Reader *rd, const lp_id *ids, char **tokens, size_t first,
                             size_t n, bool handles){
-    if (!handles && n > first) lp_handle_prefetch(rd,ids+first,n-first);
     for (size_t i = first; i < n; i++) {
         if (handles) {
             char hex[33];

@@ -3,6 +3,7 @@
  * This command supports the pathname/filename metadata contract for sources
  * of UTF-8 text, retained syntax and PDF files. */
 #include "codecs.h"
+#include "db/handle_path.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,7 +85,7 @@ static void render(PGconn *pg,const lp_id *files,size_t n,size_t offset,const So
         x->name=label(r,x->fields+1,&keys->filename);
         lp_push(&ids,x->path);lp_push(&ids,x->syntax);
     }
-    reader_prefetch(r,ids.v,ids.n,0);
+    lp_handle_prefetch(r,ids.v,ids.n);
     for(size_t i=0;i<n;i++){
         SourceFile *x=items+i;lp_id segments[256];size_t count=1;
         if(lp_id_eq(&x->path,&x->name))segments[0]=x->name;

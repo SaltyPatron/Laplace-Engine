@@ -50,7 +50,31 @@ int lp_mold_valid_geometry(const LpMoldSpec *spec){
         && (spec->format == 0 || spec->format == 1);
 }
 
+bool lp_mold_vocab_refs(const LpMoldSpec *spec,const lp_tier0_record *t0,uint8_t *ids16,double *anchors){
+    if (!ids16 || !anchors) return false;
+    lp_text *tx = NULL;
+    for (size_t i = 0; i < spec->n_vocab; i++) {
+        static const lp_id zero = { { 0 } };
+        bool identified = spec->token_ids && !lp_id_eq(&spec->token_ids[i], &zero);
+        lp_ref tr = {0};
+        if (!identified || !spec->coords4d) {
+            if (!tx && !(tx = lp_text_new(t0))) return false;
+            const char *ts = spec->tokens[i] ? spec->tokens[i] : "";
+            tr = lp_text_decompose(tx, (const uint8_t *)ts, strlen(ts), NULL, NULL);
+        }
+        memcpy(ids16 + i * 16u, identified ? spec->token_ids[i].b : tr.id.b, 16u);
+        if (spec->coords4d) memcpy(anchors + i * 4u,spec->coords4d + i * 4u,4u*sizeof(double));
+        else lp_coord_xyzm(&tr.c, anchors + i * 4u);
+    }
+    lp_text_free(tx);
+    return true;
+}
+
 int lp_mold_export(const LpMoldSpec *spec){
+    return lp_mold_export_prepared(spec,NULL);
+}
+
+int lp_mold_export_prepared(const LpMoldSpec *spec,const MoldCurves *curves){
     if (!lp_mold_valid_geometry(spec)) {
         return -1;
     }
@@ -63,30 +87,12 @@ int lp_mold_export(const LpMoldSpec *spec){
 
     const lp_tier0_record *t0 = T0 ? T0 : lp_tier0_map(NULL);
     if (!t0) return -1;
-    lp_text *tx = lp_text_new(t0);
-    if (!tx) return -1;
-
     uint8_t *ids16 = malloc(16u * n);
     double *anchors = malloc(sizeof(double) * 4u * n);
-    for (size_t i = 0; i < n; i++) {
-        const char *ts = spec->tokens[i] ? spec->tokens[i] : "";
-        lp_ref tr = lp_text_decompose(tx, (const uint8_t *)ts, strlen(ts), NULL, NULL);
-        if (spec->token_ids) {
-            static const lp_id zero = { { 0 } };
-            lp_id id = lp_id_eq(&spec->token_ids[i], &zero) ? tr.id : spec->token_ids[i];
-            memcpy(ids16 + i * 16u, id.b, 16u);
-        } else {
-            memcpy(ids16 + i * 16u, tr.id.b, 16u);
-        }
-        if (spec->coords4d) {
-            for (size_t c = 0; c < 4; c++) anchors[i * 4u + c] = spec->coords4d[i * 4u + c];
-        } else {
-            double c4[4];
-            lp_coord_xyzm(&tr.c, c4);
-            for (size_t c = 0; c < 4; c++) anchors[i * 4u + c] = c4[c];
-        }
+    if (!lp_mold_vocab_refs(spec,t0,ids16,anchors)) {
+        free(ids16); free(anchors);
+        return -1;
     }
-    lp_text_free(tx);
 
     size_t n_planes = (spec->n_planes > 0 && spec->planes) ? spec->n_planes : 1u;
     CompactPlane *cplanes = calloc(n_planes, sizeof(CompactPlane));
@@ -115,7 +121,7 @@ int lp_mold_export(const LpMoldSpec *spec){
     float *H_norm = calloc(n * D, sizeof(float));
     float *head = calloc(n * D, sizeof(float));
     size_t rank = 0;
-    lp_mold_build_multiplane_embedding(spec, cplanes, n_planes, t0, n, D, anchors, E, &rank);
+    lp_mold_build_multiplane_embedding(spec, cplanes, n_planes, t0, n, D, anchors, E, &rank, curves);
     rows_rmsnorm_f32(E, X, n, D, eps);
     memcpy(H_cal, E, sizeof(float) * n * D);
     free(anchors);

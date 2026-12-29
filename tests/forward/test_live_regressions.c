@@ -573,9 +573,22 @@ int test_live_mold(const AbiVtable *abi){
                 LpEngineMoldRequest m_bad = { .out_path = fw_st_bad, .model_name = "fw-bad", .max_vocab = 64, .hidden_dim = 32, .n_layers = 2, .n_heads = 4, .n_kv_heads = 4, .ffn_dim = 64, .format = 1, .recipe_json = rec_bad };
                 LpEngineMoldResponse r_ded = {0}, r_adv = {0}, r_bad = {0};
 
-                assert(abi->mold_checkpoint(h, &m_ded, &r_ded) == 0 && r_ded.status_code == 0 && r_ded.raw_weight_bytes_retained == 0);
-                assert(abi->mold_checkpoint(h, &m_adv, &r_adv) == 0 && r_adv.status_code == 0 && r_adv.raw_weight_bytes_retained == 0);
-                assert(abi->mold_checkpoint(h, &m_bad, &r_bad) != 0 && r_bad.status_code != 0);
+                const LpEngineMoldRequest *requests[] = {&m_ded,&m_adv,&m_bad};
+                LpEngineMoldResponse *responses[] = {&r_ded,&r_adv,&r_bad};
+                for (size_t i = 0; i < sizeof requests/sizeof *requests; i++) {
+                    const LpEngineMoldRequest *request = requests[i];
+                    LpEngineMoldResponse *response = responses[i];
+                    int rc = abi->mold_checkpoint(h, request, response);
+                    int expected = i == 2
+                        ? rc != 0 && response->status_code != 0 && strstr(response->error,"nonexistent_fw_xyz")
+                        : rc == 0 && response->status_code == 0 && response->raw_weight_bytes_retained == 0;
+                    if (!expected)
+                        fprintf(stderr,"[DIAG] mold %s rc=%d status=%d raw_retained=%llu vocab=%u edges=%u err=%s\n",
+                                request->model_name,rc,response->status_code,
+                                (unsigned long long)response->raw_weight_bytes_retained,
+                                response->n_vocab,response->n_edges,response->error);
+                    assert(expected);
+                }
 
                 FILE *f1 = fopen(fw_st_ded, "rb"), *f2 = fopen(fw_st_adv, "rb");
                 assert(f1 && f2);
@@ -585,7 +598,12 @@ int test_live_mold(const AbiVtable *abi){
                 assert(fread(hb1, 1, (size_t)hl1, f1) == (size_t)hl1 && fread(hb2, 1, (size_t)hl2, f2) == (size_t)hl2);
                 assert(strstr(hb1, "\"laplace.mold.firmware_name\":\"deductive.firmware\"") != NULL);
                 assert(strstr(hb2, "\"laplace.mold.firmware_name\":\"adversarial.firmware\"") != NULL);
-                assert(strstr(hb1, "\"laplace.mold.firmware_id\":") != NULL && strstr(hb2, "\"laplace.mold.firmware_id\":") != NULL);
+                const char id_key[] = "\"laplace.mold.firmware_id\":\"";
+                const char *id1 = strstr(hb1,id_key), *id2 = strstr(hb2,id_key);
+                assert(id1 && id2);
+                id1 += sizeof id_key - 1; id2 += sizeof id_key - 1;
+                assert(strcspn(id1,"\"") == 32 && strcspn(id2,"\"") == 32);
+                assert(memcmp(id1,id2,32));
                 /* Verify tensor weight bytes differ between deductive and adversarial personalities */
                 int any_byte_diff = 0;
                 int c1, c2;
