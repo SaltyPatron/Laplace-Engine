@@ -266,6 +266,12 @@ void source_named_for(const char *tpl, const char *path, char *out, size_t cap){
     while (s && s > path && s[-1] != '/' && s[-1] != '\\') s--;
     snprintf(out, cap, "%.*s%.*s%s", (int)(at - tpl), tpl, e ? (int)(e - s) : 0, e ? s : "", at + 5);
 }
+static Ref source_member(Ref file){
+    if (file.said != LP_SAID_HOLDS && file.said != LP_SAID_RECORD) {
+        file.said = 0; file.outcome = 0; file.position = 0; file.spare = 0;
+    }
+    return file;
+}
 static __thread const File *by_path_of;
 static int by_path(const void *a, const void *b){ return strcmp(by_path_of[*(const int *)a].path, by_path_of[*(const int *)b].path); }
 int source_trunk(const Source *s, const File *files, int nfiles, Ref *out){
@@ -274,9 +280,12 @@ int source_trunk(const Source *s, const File *files, int nfiles, Ref *out){
     for (int i = 0; i < nfiles; i++) if (files[i].source == s && files[i].has_file && !files[i].skipped) at[n++] = i;
     if (!n) { free(at); return 0; }
     by_path_of = files; lp_sort(at, (size_t)n, sizeof(int), by_path);
-    Ref *t = malloc(sizeof(Ref) * (size_t)n); for (int k = 0; k < n; k++) { t[k] = files[at[k]].file; if (t[k].said != LP_SAID_HOLDS && t[k].said != LP_SAID_RECORD) { t[k].said = 0; t[k].outcome = 0; t[k].position = 0; t[k].spare = 0; } }     /* a file is said nothing; one with no metadata, what its content is */
-    Ref content = compose(t, (uint32_t)n, ref_above(t, (uint64_t)n)); content.said = 0;
-    Ref two[2] = { said_metadata(text_ref(CTX[0], (const uint8_t *)what, strlen(what))), content }; two[1].said = 0;
+    Ref *t = malloc(sizeof(Ref) * (size_t)n);
+    for (int k = 0; k < n; k++) t[k] = source_member(files[at[k]].file);
+    /* A singleton collapses to the file itself. Its occurrence in the
+     * source can be the only assertion edge for a metadata-free record. */
+    Ref content = compose(t, (uint32_t)n, ref_above(t, (uint64_t)n));
+    Ref two[2] = { said_metadata(text_ref(CTX[0], (const uint8_t *)what, strlen(what))), content };
     *out = compose(two, 2, ref_above(two, 2)); out->said = 0; free(t); free(at); return 1;
 }
 typedef struct { char group[256]; int file_idx; } GroupFile;
@@ -320,16 +329,9 @@ int source_group_trunks(const Source *s, const File *files, int nfiles,
         int hi = lo + 1;
         while (hi < n && !strcmp(gf[hi].group, gf[lo].group)) hi++;
         size_t cnt = (size_t)(hi - lo);
-        for (size_t k = 0; k < cnt; k++) {
-            t[k] = files[gf[lo + (int)k].file_idx].file;
-            if (t[k].said != LP_SAID_HOLDS && t[k].said != LP_SAID_RECORD) {
-                t[k].said = 0; t[k].outcome = 0; t[k].position = 0; t[k].spare = 0;
-            }
-        }
+        for (size_t k = 0; k < cnt; k++) t[k] = source_member(files[gf[lo + (int)k].file_idx].file);
         Ref content = compose(t, (uint32_t)cnt, ref_above(t, cnt));
-        content.said = 0;
         Ref two[2] = { said_metadata(text_ref(CTX[0], (const uint8_t *)gf[lo].group, strlen(gf[lo].group))), content };
-        two[1].said = 0;
         Ref gtrunk = compose(two, 2, ref_above(two, 2));
         gtrunk.said = 0;
 
