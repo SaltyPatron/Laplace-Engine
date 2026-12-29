@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "reader.h"
+#include "walk.h"
 #include "reader_input.h"
 #include "engine_abi.h"
 #include "laplace/highway.h"
