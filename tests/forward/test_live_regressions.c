@@ -135,6 +135,26 @@ int test_live_regressions(const AbiVtable *abi){
             printf("[PASS] Regression dog STANDARD (wall=%.2f ms, text=\"%s\")\n", (double)dresp.work.wall_us / 1000.0, dresp.text);
             abi->turn_free(&dresp);
 
+            /* A witnessed compound is one lexical source. A narrower
+             * descendant is not an intersection of its component words. */
+            const struct { const char *prompt, *genus; } compounds[] = {
+                {"What is a domestic dog?", "genus Canis"},
+                {"What is a domestic cat?", "genus Felis"}
+            };
+            for(size_t i=0; i<sizeof compounds/sizeof compounds[0]; i++){
+                const LpEngineChatMessage msg={.role="user",.content=compounds[i].prompt};
+                LpEngineTurnRequest req=dtr;
+                req.messages=&msg;
+                LpEngineTurnResponse result={0};
+                int rc=abi->turn(h,&req,&result);
+                int ok=!rc && !result.work.truncated && result.text && strstr(result.text,compounds[i].genus);
+                fprintf(stderr,"[%s] compound sense %s -> %s (probes=%llu wall=%.2f ms)\n",
+                        ok?"PASS":"FAIL",msg.content,result.text?result.text:"",
+                        (unsigned long long)result.work.db_probes,(double)result.work.wall_us/1000.0);
+                abi->turn_free(&result);
+                assert(ok);
+            }
+
             const LpEngineChatMessage fr_msgs[1] = { { .role = "user", .content = "What is the capital of France?" } };
             LpEngineTurnRequest ftr = { .model_name = "program", .messages = fr_msgs, .nmessages = 1, .read_only = 1, .envelope = &std_env };
             LpEngineTurnResponse fresp = { 0 };

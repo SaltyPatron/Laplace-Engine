@@ -154,6 +154,15 @@ int lp_program_lexical_coverage(const State *st,const Field *fd,Bits anchors){
     return tr_best>res ? tr_best : res;
 }
 
+/* A phrase is one lexical source even if it covers several open
+ * occurrences. Naming a convergence requires the contributing testimony
+ * of a taxonomic, activity or gloss join. Aliases remain navigable. */
+static int joined_reading(const State *st,const Cell *x){
+    return x && x->lexical_conf > 0.0 && !lp_id_eq(&x->origin_claim,&(lp_id){{0}}) &&
+           (x->taxon_origin || x->activity_origin || lp_id_eq(&x->origin_sense,&(lp_id){{0}})) &&
+           bit_count_and(&x->lexical_support,&st->open) >= 2;
+}
+
 /* Join the prompt's witnessed sense to an independently attested
  * definition or lexicalization. Keep the actual terminal and the
  * incoming sense edge even if navigation later prefers another path. */
@@ -2093,7 +2102,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         int navigation=nc;
         for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
-            if (!(cx->lexical_conf > 0.0) || bit_count_and(&cx->lexical_support, &st->open) < 2) continue;
+            if (!joined_reading(st,cx)) continue;
             bool fresh; lp_idmap_put(concepts,&cx->id,&fresh);
             if (!fresh) continue;
             ckeys[nc] = cx->id; csup[nc] = cdsup[nc] = cx->lexical_support;
@@ -2229,14 +2238,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     const Cell *origin = cell_find(fd, &ckeys[ci]);
                     size_t target = base + 1u;
                     lp_id terminal[3] = {*word, st->lexical.sense, hlx[r].entity};
-                    /* A lexical sense attached directly to a prompt window
-                     * is one reading, regardless of its token count. Keep
-                     * aliases for navigation. Project a same-language name
-                     * here only when independent evidence met at the concept.
-                     * Explicit translations and readings have their own proof. */
-                    if (origin && (origin->taxon_origin || origin->activity_origin ||
-                                   lp_id_eq(&origin->origin_sense, &(lp_id){{0}})) &&
-                        bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
+                    if (joined_reading(st,origin) && st_has[target] &&
                         st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
                         !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
                         head_read(fw, terminal, 3) && !internal_head(st, &terminal[1])) {
