@@ -151,6 +151,7 @@ static int players(PGconn *pg,void *data,char *error,size_t capacity){
         .filters={.tiers=q->tiers,.ntiers=(size_t)q->ntiers,.entity_bits=q->bits,.nbits=(size_t)q->nbits,
                   .required=q->required,.hilbert=q->hilbert,.limit=q->limit,.offset=q->offset,.cap=q->capacity}};
     LpRosterRow *rows=calloc((size_t)q->limit,sizeof *rows);
+    if(!rows){snprintf(error,capacity,"Cannot allocate roster selection");return -1;}
     int n=lp_read_players(pg,&query,rows,error,capacity);
     if(n>0){
         s->players=calloc((size_t)n,sizeof *s->players);
@@ -213,6 +214,13 @@ int32_t lp_engine_entity_web(LpEngineHandle *h,const LpEngineWebQuery *query,con
     return rc;
 }
 
+int lp_engine_players_snapshot(PGconn *pg,const LpEngineRosterQuery *q,LpEnginePlayer **out,int32_t *n,char *err,size_t cap){
+    Selection s={.query=q};
+    int rc=players(pg,&s,err,cap);
+    *out=s.players;*n=s.n;
+    return rc;
+}
+
 int32_t lp_engine_chess_players(LpEngineHandle *h,const LpEngineRosterQuery *query,const char *snapshot,
     const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
     LpEnginePlayer **page,int32_t *count,char *error,size_t capacity){
@@ -220,7 +228,7 @@ int32_t lp_engine_chess_players(LpEngineHandle *h,const LpEngineRosterQuery *que
     *page=NULL;*count=0;*error=0;
     if(!query){snprintf(error,capacity,"Missing roster query");return 2;}
     Selection s={.query=query};
-    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,players,&s,error,capacity);
+    int rc=lp_engine_lane_page(LP_CHESS,h,authority,snapshot,cancel,context,players,&s,error,capacity);
     if(rc)lp_engine_chess_players_free(s.players,s.n);
     else{*page=s.players;*count=s.n;}
     return rc;

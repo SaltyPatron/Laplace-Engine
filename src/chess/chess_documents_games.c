@@ -8,6 +8,7 @@
  * SAN, UCI, FEN, [%clk], and PGN headers are synthesized at this read edge from the canonical board trajectory and
  * positional occurrence slots; zero KVP tag pairs, raw FENs, or [%clk] strings exist in the database. */
 #include "chess_documents.h"
+#include "engine_abi_reads.h"
 
 static int chess_page(ChessDocument *c,const lp_json *body,int *limit,int *offset,int *opponents){
     if ((lp_input_jvalue(body,"limit") && (!lp_input_jint(body,"limit",limit) || *limit<1)) ||
@@ -465,38 +466,88 @@ static void walk_trunks_records(PGconn *pg, const lp_id *trunks, size_t ntrunks,
 }
 
 
-/* POST /v1/chess_players {search, limit, offset}:
- * {search, offset, total, players: [{name, games, games_complete, fide_id, title}]}
- * Delegates directly to zero-SPI public.laplace_chess_players inside PostgreSQL shared buffers. */
+static void roster_label(lp_buf *out,const LpEngineLabel *label){
+    if(label->text)lp_json_str(out,label->text,label->bytes);
+    else lp_buf_cstr(out,"null");
+}
+
 void chess_read_players(ChessDocument *c, const lp_json *body){
     int limit=25,offset=0;
-    if (!chess_page(c,body,&limit,&offset,NULL)) return;
+    if(!chess_page(c,body,&limit,&offset,NULL))return;
     const char *search=chess_optional_text(c,body,"search");
-    if (!search) return;
-    if (*search) {
-        lp_id sid;
-        if (!lp_text_id(lane_context, search, strlen(search), &sid)) { chess_answer(c, 400, "{\"error\":\"search: no text\"}"); return; }
+    if(!search)return;
+    char detail[512]={0};
+    ChessIdVec ids={0};
+    lp_id fide;
+    LpEngineRosterQuery query={.limit=limit,.offset=offset,.capacity=INT32_MAX};
+    if(*search){
+        LpEngineNameKeys spellings={0};
+        if(lp_engine_name_keys((const uint8_t *)search,strlen(search),1,&spellings,detail,sizeof detail)){
+            chess_error(c,400,"Invalid roster search",detail);
+            return;
+        }
+        lp_push(&ids,spellings.root);
+        for(int i=0;i<spellings.nvariants;i++)lp_push(&ids,spellings.variants[i]);
+        unsigned number;
+        if(lp_chess_parse_uint_str(search,&number) && number){
+            if(!lp_chess_fide_ready()){
+                lp_engine_name_keys_free(&spellings);lp_vec_free(&ids);
+                chess_error(c,503,"FIDE identities unavailable",NULL);
+                return;
+            }
+            lp_id parts[]={lp_chess_T_FIDE,spellings.root};
+            lp_id_compose(parts,2,&fide);
+            query.fide=&fide;
+        }
+        lp_engine_name_keys_free(&spellings);
+        query.keys=ids.v;
+        query.nkeys=(int32_t)ids.n;
     }
-    PGconn *pg = c->pg; if (!pg) { unavailable(c); return; }
-
-    Args args = { 0 };
-    arg_text_bin(&args, search, strlen(search));
-    arg_i32(&args, limit);
-    arg_i32(&args, offset);
-    char err[256] = "";
-    PGresult *res = db_call_try(pg, LP_SQL_CHESS_PLAYERS, &args, err, sizeof err);
-    args_free(&args);
-    if (!res || PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1 || PQgetisnull(res, 0, 0)) {
-        if (res) PQclear(res);
-        chess_error(c, 503, "database", err[0] ? err : PQerrorMessage(c->pg));
-        return;
-    }
-    const char *pg_json = PQgetvalue(res, 0, 0);
-    size_t pg_len = (size_t)PQgetlength(res, 0, 0);
-    lp_buf o = { 0 };
-    lp_buf_put(&o, pg_json, pg_len);
-    PQclear(res);
-    chess_result(c, 200, &o);
+    /* Keep the requested window independent of the wire batch size. The
+     * returned total belongs to the full eligible set even off the end. */
+    int64_t total=0,emitted=0;
+    lp_buf items={0};
+    bool count_only=offset==INT32_MAX;
+    do{
+        query.offset=count_only?0:offset+(int32_t)emitted;
+        int left=limit-(int)emitted;
+        query.limit=count_only?1:(left>DB_ID_WINDOW?DB_ID_WINDOW:left);
+        LpEnginePlayer *rows=NULL;
+        int32_t n=0;
+        int rc=lp_engine_players_snapshot(c->pg,&query,&rows,&n,detail,sizeof detail);
+        if(rc<0 || *detail){
+            lp_engine_chess_players_free(rows,n);lp_vec_free(&ids);lp_buf_free(&items);
+            chess_error(c,503,"Cannot read player handles",detail);
+            return;
+        }
+        if(n)total=rows[0].total;
+        if(!n && !count_only && !emitted && offset){
+            lp_engine_chess_players_free(rows,n);
+            count_only=true;
+            continue;
+        }
+        for(int i=0;!count_only && i<n;i++){
+            if(emitted++)lp_buf_byte(&items,',');
+            lp_buf_cstr(&items,"{\"name\":");roster_label(&items,&rows[i].name);
+            lp_buf_fmt(&items,",\"games\":%" PRId64 ",\"games_complete\":true,\"fide_id\":",rows[i].games);
+            roster_label(&items,&rows[i].digits);
+            lp_buf_cstr(&items,",\"title\":");roster_label(&items,&rows[i].title);
+            lp_buf_byte(&items,'}');
+        }
+        lp_engine_chess_players_free(rows,n);
+        if(count_only || n<query.limit || emitted>=limit || emitted+offset>=total)break;
+        if(emitted+offset>=INT32_MAX){
+            lp_vec_free(&ids);lp_buf_free(&items);chess_error(c,400,"Player offset exceeds int32",NULL);return;
+        }
+    }while(true);
+    lp_vec_free(&ids);
+    lp_buf out={0};
+    lp_buf_cstr(&out,"{\"search\":");lp_json_cstr(&out,search);
+    lp_buf_fmt(&out,",\"offset\":%d,\"total\":%" PRId64 ",\"players\":[",offset,total);
+    if(items.n)lp_buf_put(&out,items.b,items.n);
+    lp_buf_free(&items);
+    lp_buf_cstr(&out,"]}");
+    chess_result(c,200,&out);
 }
 
 static void append_json_field(lp_buf *o, const lp_json *j, uint32_t obj, const char *key){

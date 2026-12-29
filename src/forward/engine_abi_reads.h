@@ -16,5 +16,6 @@ int32_t lp_engine_lane_page(LpLaneClass,LpEngineHandle *,const LpEngineAuthority
 int32_t lp_engine_read_page(LpEngineHandle *,const LpEngineAuthorityScope *,
     const char *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
 
+int lp_engine_players_snapshot(PGconn *,const LpEngineRosterQuery *,LpEnginePlayer **,int32_t *,char *,size_t);
 int lp_engine_web_snapshot(PGconn *,const LpEngineWebQuery *,LpEngineEdge **,int32_t *,char *,size_t);
 #endif
