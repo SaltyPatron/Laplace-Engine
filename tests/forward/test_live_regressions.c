@@ -455,25 +455,33 @@ int test_live_regressions(const AbiVtable *abi){
             uint8_t has_sh = 0;
             posting_stats_of(pg, &w_sherlock, 1, NULL, &has_sh, NULL);
             if (has_sh) {
-                static const struct { const char *prompt; const char *expect; int abstain; } DAG_CASES[] = {
-                    { "Who is Sherlock's partner?", "Watson", 0 },
-                    { "What is the name of Sherlock's partner?", "Watson", 0 },
-                    { "Who is Sherlock's friend?", "Watson", 0 },
-                    { "Who is Watson's friend?", "Holmes", 0 },
-                    { "Who is Sherlock's spaceship?", NULL, 1 },
-                    { "Who is Eiffel's partner?", NULL, 1 },
-                    { "What is the planet whose capital is Paris?", NULL, 1 },
-                    { "What is the name of the capital of France?", "Paris", 0 },
-                    { "What is a name?", "language unit", 0 },
-                    { "What is a domesticated canine?", "dog", 0 },
-                    { "Alice has 10 apples. She gives three to Bob and buys four more. How many apples does Alice have?", "11", 0 },
-                    { "Alice has some apples and gives 2 to Bob. How many apples does Alice have?", NULL, 1 },
-                    { "James decides to run 3 sprints 3 times a week. He runs 60 meters each sprint. How many total meters does he run a week?", "540", 0 },
-                    { "A candle melts by 2 centimeters every hour that it burns. How many centimeters shorter will a candle be after burning from 1:00 PM to 5:00 PM?", "8", 0 }
+                static const struct { const char *prompt; const char *expect; int abstain; int standard; } DAG_CASES[] = {
+                    { "Who is Sherlock's partner?", "Watson", 0, 1 },
+                    { "What is the name of Sherlock's partner?", "Watson", 0, 1 },
+                    { "Who is Sherlock's friend?", "Watson", 0, 1 },
+                    { "Who is Watson's friend?", "Holmes", 0, 1 },
+                    { "Who is Sherlock's spaceship?", NULL, 1, 1 },
+                    { "Who is Eiffel's partner?", NULL, 1, 0 },
+                    { "What is the planet whose capital is Paris?", NULL, 1, 0 },
+                    { "What is the name of the capital of France?", "Paris", 0, 0 },
+                    { "What is a name?", "language unit", 0, 0 },
+                    { "What is a domesticated canine?", "dog", 0, 0 },
+                    { "Alice has 10 apples. She gives three to Bob and buys four more. How many apples does Alice have?", "11", 0, 0 },
+                    { "Alice has some apples and gives 2 to Bob. How many apples does Alice have?", NULL, 1, 0 },
+                    { "James decides to run 3 sprints 3 times a week. He runs 60 meters each sprint. How many total meters does he run a week?", "540", 0, 0 },
+                    { "A candle melts by 2 centimeters every hour that it burns. How many centimeters shorter will a candle be after burning from 1:00 PM to 5:00 PM?", "8", 0, 0 },
+                    { "Who is the partner of Sherlock Holmes?", "Watson", 0, 1 },
+                    { "Who is Sherlock Holmes's partner?", "Watson", 0, 1 },
+                    { "Who is the friend of Sherlock Holmes?", "Watson", 0, 1 },
+                    { "Who is Sherlock Holmes's spaceship?", NULL, 1, 1 },
+                    { "Who is the partner of Sherlock Newton?", NULL, 1, 0 }
                 };
                 for (size_t di = 0; di < sizeof DAG_CASES / sizeof DAG_CASES[0]; di++) {
+                  /* Preserve the deep sweep. Exercise hosted budgets on the
+                   * same real testimony, including the unsupported relation. */
+                  for (int standard=0;standard<=DAG_CASES[di].standard;standard++) {
                     const LpEngineChatMessage dmsgs[1] = { { .role = "user", .content = DAG_CASES[di].prompt } };
-                    LpEngineTurnRequest dtr = { .model_name = "program", .messages = dmsgs, .nmessages = 1, .read_only = 1, .envelope = &deep_env };
+                    LpEngineTurnRequest dtr = { .model_name = "program", .messages = dmsgs, .nmessages = 1, .read_only = 1, .envelope = standard ? &std_env : &deep_env };
                     LpEngineTurnResponse dresp = { 0 };
                     int drc = abi->turn(h, &dtr, &dresp);
                     int ok = DAG_CASES[di].abstain
@@ -486,10 +494,12 @@ int test_live_regressions(const AbiVtable *abi){
                         fflush(stderr);
                     }
                     assert(ok);
-                    printf("[PASS] Regression dag_context[%zu] \"%s\" -> \"%s\" (wall=%.2f ms)\n",
+                    printf("[PASS] Regression dag_context[%zu] \"%s\" -> \"%s\" (%s probes=%llu wall=%.2f ms)\n",
                            di, DAG_CASES[di].prompt, dresp.text ? dresp.text : "",
+                           standard ? "standard" : "deep", (unsigned long long)dresp.work.db_probes,
                            (double)dresp.work.wall_us / 1000.0);
                     abi->turn_free(&dresp);
+                  }
                 }
             }
         }

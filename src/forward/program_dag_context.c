@@ -7,7 +7,7 @@
 #include <limits.h>
 #include <unicode/uchar.h>
 
-typedef struct { lp_id container; double strength; int distance; } DagVote;
+typedef struct { lp_id container, strongest; double strength; int distance; } DagVote;
 
 typedef struct {
     lp_id  id;
@@ -322,13 +322,27 @@ static int dag_vote_order(const void *left,const void *right){
     int key=lp_id_cmp(&a->container,&b->container);
     if (key) return key;
     if (a->strength!=b->strength) return a->strength>b->strength ? -1 : 1;
-    return (a->distance>b->distance)-(a->distance<b->distance);
+    if (a->distance!=b->distance) return a->distance<b->distance ? -1 : 1;
+    return lp_id_cmp(&a->strongest,&b->strongest);
 }
-static void reduce_dag_votes(DagCand *dc){
+static void reduce_dag_votes(DagCand *dc,const LpForwardRequest *req){
+    FILE *watch=NULL;
+    if (req->read_only && req->receipt_out)
+        for (int i=0;i<req->nwatch;i++) if (lp_id_eq(&dc->id,req->watch_ids+i)) {
+            watch=req->receipt_out;
+            break;
+        }
     if (dc->votes.n>1) lp_sort(dc->votes.v,dc->votes.n,sizeof(DagVote),dag_vote_order);
     for (size_t i=0;i<dc->votes.n;i++) {
         const DagVote *v=dc->votes.v+i;
         if (i && lp_id_eq(&v->container,&dc->votes.v[i-1].container)) continue;
+        if (watch) {
+            char id[33],container[33],strongest[33];
+            lp_id_hex(&dc->id,id); lp_id_hex(&v->container,container); lp_id_hex(&v->strongest,strongest);
+            fprintf(watch,"{\"event\":\"dag_vote\",\"id\":\"%s\",\"container\":\"%s\","
+                    "\"strongest\":\"%s\",\"distance\":%d,\"strength\":%.17g}\n",
+                    id,container,strongest,v->distance,v->strength);
+        }
         retain_ordered_container(dc,v->container,v->distance);
         dc->hits++;
         dc->score=lp_cond_parallel(dc->score,v->strength);
@@ -461,12 +475,14 @@ static void score_segment(const State *st, const lp_id *container_id,
         /* Inspect just the two endpoint windows of each ordered interval.
          * No occurrence prefix or cross-direction union can satisfy a query. */
         double vote_w = 0.0;
+        size_t best=0;
         for (int direction = 0; direction < 2; direction++) {
             if (!sent_dist && (direction ? last <= j : first >= j)) continue;
             size_t lo = direction ? j + 1 : (sent_dist ? 0 : first + 1);
             size_t hi = direction ? (sent_dist ? wbuf->n : last) : j;
             Bits covered={0};
             double strength = 0.0;
+            size_t strongest=0;
             for (size_t t = lo; t < hi; t++) {
                 if (t - lo >= window && hi - t > window) t = hi - window;
                 if (!bit_any(&trig[t].mask)) continue;
@@ -478,9 +494,9 @@ static void score_segment(const State *st, const lp_id *container_id,
                 if (gap > window) continue;
                 bit_union(st->pool,&covered,&trig[t].mask);
                 double w = trig[t].weight * tree_decay / (1.0 + 0.5 * (double)gap);
-                if (w > strength) strength = w;
+                if (w > strength) { strength=w; strongest=t; }
             }
-            if (bit_equal(&covered,&all_mask) && strength > vote_w) vote_w = strength;
+            if (bit_equal(&covered,&all_mask) && strength > vote_w) { vote_w=strength; best=strongest; }
         }
         if (!(vote_w > 0.0)) continue;
         bool fresh = false;
@@ -489,7 +505,7 @@ static void score_segment(const State *st, const lp_id *container_id,
             memset(dc, 0, sizeof *dc);
             dc->id = *vid;
         }
-        lp_push(&dc->votes,((DagVote){*container_id,vote_w,sent_dist}));
+        lp_push(&dc->votes,((DagVote){*container_id,wbuf->v[best],vote_w,sent_dist}));
     }
     lp_free(trig);
 }
@@ -921,7 +937,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
     /* Stage E: Strict multi-container corroboration, conditional compound-name rejection,
      * self-information filter, and Glicko-2 UPOS verification. */
     size_t nc = lp_idmap_count(cands);
-    for (size_t i=0;i<nc;i++) reduce_dag_votes(lp_idmap_at(cands,i));
+    for (size_t i=0;i<nc;i++) reduce_dag_votes(lp_idmap_at(cands,i),req);
     int added = 0;
     lp_id top_id = {{0}};
     int top_hits = 0;
