@@ -206,6 +206,9 @@ typedef struct {
 
 LP_ENGINE_API LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap);
 LP_ENGINE_API LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap);
+typedef int32_t (*LpEngineCancelled)(void *context);
+LP_ENGINE_API int32_t lp_engine_turn_cancelable(LpEngineHandle *, const LpEngineTurnRequest *,
+    LpEngineTurnResponse *, LpEngineCancelled, void *);
 LP_ENGINE_API int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out);
 LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
 /* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
@@ -227,7 +230,6 @@ typedef struct {
     size_t length;
     int16_t tier;
 } LpEngineSubject;
-typedef int32_t (*LpEngineCancelled)(void *context);
 typedef struct {
     lp_id source, target, claim, relation;
     char *source_label, *target_label, *relation_label;

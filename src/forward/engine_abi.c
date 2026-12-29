@@ -185,6 +185,7 @@ static EngineLane *borrow_lane(LpEngineHandle *h,LpLaneClass kind,LpEngineCancel
 static void release_lane(LpEngineHandle *h,EngineLane *lane){
     if(lane->pg){
         db_contract_cancel_hook(lane->pg,NULL,NULL);
+        db_contract_turn_guard(lane->pg,NULL,0);
         if(PQstatus(lane->pg)!=CONNECTION_OK || PQtransactionStatus(lane->pg)!=PQTRANS_IDLE){
             PQfinish(lane->pg);
             lane->pg=NULL;
@@ -367,6 +368,28 @@ static void collect_turn_step(void *ctx, int step, const char *kind, const lp_id
 }
 
 int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out){
+    return lp_engine_turn_cancelable(h,req,out,NULL,NULL);
+}
+
+typedef struct {
+    LpEngineCancelled caller;
+    void *context;
+    double start;
+    uint64_t deadline_us;
+    int cancelled,expired;
+} TurnGuard;
+
+static int32_t turn_cancelled(void *context){
+    TurnGuard *g=context;
+    if(g->cancelled || g->expired)return 1;
+    if(g->caller && g->caller(g->context))g->cancelled=1;
+    if(g->deadline_us && (now()-g->start)*1e6>=(double)g->deadline_us)g->expired=1;
+    return g->cancelled || g->expired;
+}
+
+int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *req,
+    LpEngineTurnResponse *out,LpEngineCancelled cancelled,void *context){
+    double started=now();
     if (!h || !req || !out) return 2;
     memset(out, 0, sizeof *out);
 
@@ -425,10 +448,12 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     if (req->max_tokens > 0 && (env.max_tokens_out == 0 || (uint32_t)req->max_tokens < env.max_tokens_out))
         env.max_tokens_out = (uint32_t)req->max_tokens;
 
-    EngineLane *lane=borrow_lane(h,is_ooda ? LP_BACKGROUND : LP_TURN,NULL,NULL);
+    TurnGuard guard={.caller=cancelled,.context=context,.start=started,.deadline_us=env.max_wall_us};
+    LpEngineCancelled check=cancelled || guard.deadline_us ? turn_cancelled:NULL;
+    EngineLane *lane=borrow_lane(h,is_ooda ? LP_BACKGROUND : LP_TURN,check,&guard);
     if(!lane){
         free(fw);out->status_code=1;
-        snprintf(out->error,sizeof out->error,"Turn lane unavailable");
+        snprintf(out->error,sizeof out->error,"%s",guard.expired?"Turn deadline exceeded":guard.cancelled?"Turn cancelled":"Turn lane unavailable");
         return 1;
     }
     Ids disc = {0};
@@ -523,6 +548,11 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .write_file = req->write_file
     };
     LpForwardResult fres = { 0 };
+    char turn_error[512]={0};
+    if(pg){
+        db_contract_turn_guard(pg,turn_error,sizeof turn_error);
+        db_contract_cancel_hook(pg,check,&guard);
+    }
     bool snapshot=freq.read_only && !is_ooda && pg;
     int rc;
     if(snapshot && !db_read_begin(pg,NULL)){
@@ -567,6 +597,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         }
         free(att);
     }
+    if(check)check(&guard);
     if(snapshot && !db_read_end(pg)){
         snprintf(fres.error,sizeof fres.error,"Cannot release turn read snapshot: %s",PQerrorMessage(pg));
         rc=1;
@@ -603,6 +634,14 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     snprintf(out->disposition, sizeof out->disposition, "%s", fres.disposition);
     snprintf(out->error, sizeof out->error, "%s", fres.error);
     lp_forward_result_free(&fres);
+    if(guard.cancelled || guard.expired || turn_error[0]){
+        lp_engine_turn_response_free(out);
+        out->status_code=1;
+        snprintf(out->error,sizeof out->error,"%s",guard.expired?"Turn deadline exceeded":
+            guard.cancelled?"Turn cancelled":turn_error);
+        snprintf(out->disposition,sizeof out->disposition,"error: turn interrupted");
+        return 1;
+    }
     return rc;
 }
 

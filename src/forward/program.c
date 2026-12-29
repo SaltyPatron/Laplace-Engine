@@ -687,6 +687,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     lp_idmap_free(skipped); lp_idmap_free(distances);
     free(ss.basis_raw);
     free(ss.basis_Q);
+    if (st->read_counts && st->read_counts->failed) st->path_error=1;
     if (st->path_error || st->spectral_error) {
         lp_vec_free(&ss.pending);
         if (st->spectral_error) snprintf(out->error,sizeof out->error,"spectral field failed (%d)",st->spectral_error);
@@ -774,7 +775,8 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     };
     /* Taint gate: Ring-2-derived outputs are read-only realizations and never
      * auto-witness untrusted claims onto the Ring-1 session trajectory. */
-    if (lp_internal_witness(&internal, &ws, !st->work.truncated, !req->read_only && !out->ring2_tainted, req->receipt_out)) {
+    if ((st->read_counts && st->read_counts->failed) ||
+        lp_internal_witness(&internal, &ws, !st->work.truncated, !req->read_only && !out->ring2_tainted, req->receipt_out)) {
         free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
         if (owns_pg) PQfinish(pg); state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code = 1; return 1;

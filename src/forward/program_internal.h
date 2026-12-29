@@ -543,8 +543,9 @@ static inline double draw(const State *st, uint32_t a, uint32_t b, uint32_t c){
 }
 static inline int envelope_hit(State *st){
     /* Reconcile at every budget check, including the final receipt.
-     * One reader call can perform zero, one or many actual transfers. */
+     * Charge a logical projection equally on a cache hit or a transfer. */
     if (st->read_counts) {
+        if(st->read_counts->failed)st->path_error=1;
         st->work.db_probes=st->read_counts->probes-st->read_start.probes;
         st->work.rows_scanned=st->read_counts->rows-st->read_start.rows;
     }
@@ -608,6 +609,7 @@ static inline PGresult *call_st(State *st, LpSqlId id, Args *a){
     st->trips++; st->work.db_probes++;
     PGresult *r = db_call(st->pg, id, a);
     if (r) st->work.rows_scanned += (uint64_t)PQntuples(r);
+    else st->path_error=1;
     return r;
 }
 /* The firmware selects predicate IDs. A structural label may describe a

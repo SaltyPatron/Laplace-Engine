@@ -42,9 +42,13 @@ void arg_oid_array(Args *a, const uint32_t *vals, size_t n);
 /* Thread-safe binding resolution and per-connection prepared binary execution. */
 const DbBinding *db_contract_binding(PGconn *pg, char *err, size_t errsz);
 PGresult *db_call(PGconn *pg, LpSqlId id, Args *a);
-/* Connection-local data calls and result rows. The pointer remains valid
+/* Logical projections and rows, including cache hits. Actual libpq sends are
+ * counted separately by db_traffic_count_command. The pointer remains valid
  * until PQfinish. Plan preparation and connection setup are separate. */
-typedef struct { uint64_t probes, rows; } DbReadCounts;
+typedef struct { uint64_t probes, rows; int failed; } DbReadCounts;
+/* A leased turn reports the first read error through the ABI. Its owner
+ * keeps the buffer alive until clearing the guard before returning a lane. */
+void db_contract_turn_guard(PGconn *,char *,size_t);
 const DbReadCounts *db_read_counts(PGconn *pg);
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz);
 /* A transport can wait for both the backend and its caller. Return positive

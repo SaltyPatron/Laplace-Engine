@@ -49,6 +49,8 @@ typedef struct {
     int has_binding;
     DbBinding binding;
     DbReadCounts reads;
+    char *turn_error;
+    size_t turn_capacity;
     DbCancelled cancelled;
     void *cancel_context;
     ContractPlan plans[LP_SQL_COUNT];
@@ -440,6 +442,12 @@ static int prepare_contract_stmt(PGconn *pg, ContractConn *st, LpSqlId id, char 
     return 0;
 }
 
+void db_contract_turn_guard(PGconn *pg,char *error,size_t capacity){
+    ContractConn *st=contract_conn(pg);
+    st->reads.failed=0;
+    st->turn_error=error;st->turn_capacity=capacity;
+    if(error && capacity)error[0]=0;
+}
 const DbReadCounts *db_read_counts(PGconn *pg){
     return pg ? &contract_conn(pg)->reads : NULL;
 }
@@ -527,7 +535,21 @@ static int path_mask_column(LpSqlId id)
 }
 
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) {
-    return db_call_wait_try(pg,id,a,err,errsz,NULL,-1);
+    ContractConn *st=pg ? contract_conn(pg):NULL;
+    if(st && st->turn_error && st->reads.failed){
+        copy_err(err,errsz,st->turn_error);
+        return NULL;
+    }
+    char message[512]={0};
+    PGresult *r=db_call_wait_try(pg,id,a,message,sizeof message,NULL,-1);
+    if(!r){
+        copy_err(err,errsz,message);
+        if(st && st->turn_error){
+            st->reads.failed=1;
+            snprintf(st->turn_error,st->turn_capacity,"%s: %s",lp_sql_name(id),message);
+        }
+    }
+    return r;
 }
 
 PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz,
@@ -604,10 +626,18 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
         }
     }
 
+    if(st->cancelled && st->cancelled(st->cancel_context)){
+        copy_err(err,errsz,"request cancelled before lookup");
+        return NULL;
+    }
     const DbReadScope *scope=db_cache_active(pg);
     lp_id cache_key={{0}};
     PGresult *cached=db_cache_lookup(scope,id,n,vals,lens,fmts,&cache_key);
-    if(cached)return cached;
+    if(cached){
+        /* Charge the same logical envelope for a warm or cold neighborhood. */
+        count_data_result(st,cached);
+        return cached;
+    }
     const int timed = os_config()->times;
     int attempts = 1;
     if (timed)
@@ -760,6 +790,7 @@ PGresult *db_call(PGconn *pg, LpSqlId id, Args *a) {
     char err[512];
     PGresult *r = db_call_try(pg, id, a, err, sizeof err);
     if (!r) {
+        if(pg && contract_conn(pg)->turn_error)return NULL;
         fprintf(stderr, "postgres contract %s: %s\n", lp_sql_name(id), err);
         exit(1);
     }
