@@ -1,0 +1,7 @@
+# Piece meanings in the board ABI order P N B R Q K, then the castling action.
+# The lexicon supplies all names and lemmas. These are notation cues and sides.
+for pull
+  chess_concepts i57069 i55427 i50799 i51626 i57841 i55384 i26976
+  chess_context chess play move fen
+  chess_queenside queenside long
+  chess_kingside kingside short

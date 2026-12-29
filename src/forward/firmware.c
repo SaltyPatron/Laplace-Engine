@@ -544,6 +544,19 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             rc = names_chk(fw.transfer_acquire, &fw.ntransfer_acquire, FW_CHAIN * 2, file_path, line, err, err_cap);
         } else if (!strcmp(tok, "transfer_release") && in == FW_PULL) {
             rc = names_chk(fw.transfer_release, &fw.ntransfer_release, FW_CHAIN * 2, file_path, line, err, err_cap);
+        } else if (!strcmp(tok,"chess_concepts") && in==FW_PULL) {
+            rc=names_chk(fw.chess_concepts,&fw.nchess_concepts,7,file_path,line,err,err_cap);
+            if (!rc && fw.nchess_concepts!=7)
+                rc=fw_fail(err,err_cap,2,"%s:%d: chess_concepts requires the six pieces and castling\n",file_path,line);
+            for (int i=0;!rc && i<fw.nchess_concepts;i++)
+                for (int j=0;j<i;j++) if (!strcmp(fw.chess_concepts[i],fw.chess_concepts[j]))
+                    rc=fw_fail(err,err_cap,2,"%s:%d: repeated chess concept\n",file_path,line);
+        } else if (!strcmp(tok,"chess_context") && in==FW_PULL) {
+            rc=names_chk(fw.chess_context,&fw.nchess_context,FW_CHAIN,file_path,line,err,err_cap);
+        } else if (!strcmp(tok,"chess_queenside") && in==FW_PULL) {
+            rc=names_chk(fw.chess_queenside,&fw.nchess_queenside,FW_CHAIN,file_path,line,err,err_cap);
+        } else if (!strcmp(tok,"chess_kingside") && in==FW_PULL) {
+            rc=names_chk(fw.chess_kingside,&fw.nchess_kingside,FW_CHAIN,file_path,line,err,err_cap);
         } else if (!strcmp(tok, "polar_concepts") && in == FW_PULL) {
             rc = names_chk(fw.polar, &fw.npolar, 2, file_path, line, err, err_cap);
             if (!rc && (fw.npolar != 2 || !strcmp(fw.polar[0],fw.polar[1])))

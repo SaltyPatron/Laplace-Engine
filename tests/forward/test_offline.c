@@ -1,6 +1,7 @@
 #include "test_common.h"
 #include "chess/syzygy_position.h"
 #include "chess/chess_cache.h"
+#include "chess/chess_ooda.h"
 #include "math/math_cache.h"
 
 static void test_local_refs(void){
@@ -301,6 +302,39 @@ static void test_flat_chess_positions(void){
 
 void test_chess_search_offline(void){
     test_flat_chess_positions();
+    /* The position field is independently verifiable. A user prompt or
+     * observed attachment with identical bytes must never set a board. */
+    {
+        Bd b, recovered;
+        lp_chess_board_start(&b);
+        Mv moves[LP_CHESS_MOVES];
+        int n=lp_chess_gen(&b,moves);
+        int selected=lp_chess_san_match(&b,"e4",2,moves,n);
+        assert(selected>=0);
+        lp_chess_make(&b,moves+selected);
+        char fen[LP_CHESS_FEN],hex[33],msg[512];
+        lp_id id,root,got;
+        lp_chess_id_position(&b,&id); lp_id_hex(&id,hex);
+        lp_chess_fen_of(&b,fen);
+        snprintf(msg,sizeof msg,"| FEN: %s | %s | form: ...",fen,hex);
+        FrameInput h={0};
+        assert(lp_program_frame_message(CTX[0],&h.words,&h.parents,(const uint8_t *)msg,strlen(msg),0,&root)>0);
+        assert(lp_chess_history_board(CTX[0],&h,&recovered)==0);
+        for (size_t i=0;i<h.words.n;i++){
+            h.words.v[i].assistant=1;
+            h.words.v[i].ring=LP_RING_OBSERVED;
+        }
+        assert(lp_chess_history_board(CTX[0],&h,&recovered)==0);
+        for (size_t i=0;i<h.words.n;i++) h.words.v[i].ring=LP_RING_USER;
+        assert(lp_chess_history_board(CTX[0],&h,&recovered)==1);
+        lp_chess_id_position(&recovered,&got);
+        assert(lp_id_eq(&got,&id));
+        char *p=strstr(msg,hex);
+        assert(p);
+        *p=*p=='0'?'1':'0';
+        assert(lp_chess_history_board(CTX[0],&h,&recovered)==-1);
+        lp_program_frame_input_free(&h);
+    }
     LpChessSearchPolicy pol = {
         .max_depth = 3, .quiesce_depth = 2, .max_nodes = 50000,
         .max_wall_us = 200000, .syzygy_pieces = 0, .book_weight = 0, .eval_scale = 1.0
@@ -497,7 +531,7 @@ void test_forward_unicode_and_multiclause(void){
         Firmware pfw = { 0 }; char perr[512] = "";
         assert(firmware_load_checked("program", FW_PULL, &pfw, perr, sizeof perr) == 0 && perr[0] == 0);
         assert(pfw.nlateral_relation >= 10);
-        assert(pfw.npolar==2);
+        assert(pfw.npolar==2 && pfw.nchess_concepts==7);
         assert(!firmware_ids_checked(&pfw,perr,sizeof perr));
         assert(!lp_id_eq(&pfw.polar_id[0], &pfw.polar_id[1]));
         for (int i=0;i<2;i++){

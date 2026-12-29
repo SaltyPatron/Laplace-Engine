@@ -3,6 +3,8 @@
 # level navigation declarations stay in one place while each personality profile
 # owns its own k, lambda, hops, elect, tie, refuse, lateral, and voice policy.
 
+include chess-dialogue.firmware
+
 role by UPOS
 role 1 NOUN ADJ NUM
 role 0.75 PROPN
