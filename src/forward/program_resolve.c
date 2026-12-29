@@ -554,14 +554,11 @@ static double effective_max_salience(const State *st){
 static double role_salience_scored(const State *st, int i, double prior_role, double max_weighted){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return 0.0;
     double f = occ_info_fraction(st, i);
-    /* Parameter-free substrate-intrinsic self-information floor f^(3/2):
-     * strictly monotone on [0, 1]. Applied once against prior_role by the caller
-     * (never squared), keeping low-prior function words (DET/PRON/AUX), high-df
-     * wh-words, and light verbs below salience_floor while protecting content
-     * nouns/numbers (e.g. years like 2010) and rare verbs/participles (e.g.
-     * domesticated) from erasure beside rarer neighbours. Active only on
-     * unscoped global statistics where df and substrate_total share one universe. */
-    double info_floor = (!st->witness_scoped && st->substrate_total > 1 && st->df[i] > 0)
+    /* Both salience contracts measure df and total over the same global
+     * posting population. Scope filters testimony, including the role
+     * prior and loss, without changing the input's information fraction.
+     * Apply the monotone floor once, before combining with the prior. */
+    double info_floor = (st->substrate_total > 1 && st->df[i] > 0)
         ? lp_clamp01(f * sqrt(f)) : 0.0;
     double rel = 0.0;
     if (max_weighted > 0.0) {
