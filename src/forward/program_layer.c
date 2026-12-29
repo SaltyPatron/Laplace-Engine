@@ -2229,7 +2229,14 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     const Cell *origin = cell_find(fd, &ckeys[ci]);
                     size_t target = base + 1u;
                     lp_id terminal[3] = {*word, st->lexical.sense, hlx[r].entity};
-                    if (origin && bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
+                    /* A lexical sense attached directly to a prompt window
+                     * is one reading, regardless of its token count. Keep
+                     * aliases for navigation. Project a same-language name
+                     * here only when independent evidence met at the concept.
+                     * Explicit translations and readings have their own proof. */
+                    if (origin && (origin->taxon_origin || origin->activity_origin ||
+                                   lp_id_eq(&origin->origin_sense, &(lp_id){{0}})) &&
+                        bit_count_and(&origin->lexical_support, &st->open) >= 2 && st_has[target] &&
                         st_mat[target] > 0 && st_rat[target].rating > LP_GLICKO_RATING &&
                         !lp_id_eq(&origin->origin_sense, &hlx[r].entity) &&
                         head_read(fw, terminal, 3) && !internal_head(st, &terminal[1])) {
