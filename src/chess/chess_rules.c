@@ -394,7 +394,7 @@ int lp_chess_laws_load(const char *path){
             }
             continue;
         }
-        if (!strcmp(w, "tier") || !strcmp(w, "verifier") || !strcmp(w, "shape") || !strcmp(w, "ooda") ||
+        if (!strcmp(w, "include") || !strcmp(w, "lexicalization") || !strcmp(w, "tier") || !strcmp(w, "verifier") || !strcmp(w, "shape") || !strcmp(w, "ooda") ||
             !strcmp(w, "require") || !strcmp(w, "forbid") || !strcmp(w, "for") || !strcmp(w, "k") ||
             !strcmp(w, "lambda") || !strcmp(w, "fan") || !strcmp(w, "hops") || !strcmp(w, "emit") ||
             !strcmp(w, "enough") || !strcmp(w, "rounds") || !strcmp(w, "breadth") || !strcmp(w, "walks") ||

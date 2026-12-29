@@ -39,6 +39,9 @@
 #
 # A record whose Variant no line here names is not replayed: its movetext is kept as its text and said.
 # Unified personality firmware control board for chess (Firmware.md §18.7 + Sequence 28 Games).
+include chess-dialogue.firmware
+for pull
+lexicalization wn-lmf Sense language synset
 tier 4 6
 verifier chess
 shape frechet

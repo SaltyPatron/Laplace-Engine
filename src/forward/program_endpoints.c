@@ -61,6 +61,64 @@ LexicalRows read_lexical_rows(State *st,const lp_id *concepts,int count){
     return read_lexical_rows_langs(st,concepts,count,st->lang,st->nlang);
 }
 
+/* Resolve each language-qualified reading through its own sense claim.
+ * A standing on a word/sense tuple ranks usage but cannot prove meaning. */
+AttestedReadings read_attested_readings(State *st,const lp_id *concepts,int n){
+    AttestedReadings result={0};
+    if (!st->lexical.np || !st->nlang) return result;
+    LexicalRows lx=read_lexical_rows(st,concepts,n);
+    size_t count=2*(size_t)lx.n;
+    if (!count) { lp_free(lx.rows); return result; }
+    lp_id *ids=lp_alloc(count*sizeof *ids);
+    lp_rating *rs=lp_zalloc(count*sizeof *rs);
+    int64_t *uses=lp_zalloc(count*sizeof *uses);
+    uint8_t *ok=lp_zalloc(count);
+    for (int i=0;i<lx.n;i++){
+        size_t a=(size_t)i*2;
+        ids[a]=lx.rows[i].entity;
+        ids[a+1]=lexical_sense_claim(st,lx.rows+i);
+    }
+    for (size_t at=0;at<count;){
+        if (!require_probes(st,1)) goto done;
+        size_t len=count-at;
+        if (len>DB_ID_WINDOW) len=DB_ID_WINDOW;
+        standings_of_ids(st->pg,ids+at,(int)len,st->witness_scope,st->nwitness_scope,
+                         st->witness_scoped,rs+at,uses+at,ok+at);
+        st->trips++; st->work.db_probes++;
+        for (size_t j=at;j<at+len;j++) st->work.rows_scanned+=ok[j]!=0;
+        at+=len;
+    }
+    for (int i=0;i<lx.n;i++){
+        size_t a=(size_t)i*2;
+        lp_id v[3]={lx.rows[i].word,st->lexical.sense,lx.rows[i].entity};
+        if (!head_read(st->fw,v,3) || !(strand_weight(st->fw,st->fw->id.weigh,v,3)>0) ||
+            !ok[a+1] || !(rs[a+1].rating>LP_GLICKO_RATING)) continue;
+        double c=lp_confidence(rs+a+1,st->fw->k);
+        if (!(c>0.0) || c<st->fw->confidence_floor) continue;
+        AttestedReading r={.row=lx.rows[i],.proof=ids[a+1],.rating=rs[a+1],
+            .usage=st->lexical.has_usage && ok[a] ? uses[a] : 0,.confidence=c};
+        lp_push(&result,r);
+    }
+done:
+    lp_free(ids); lp_free(rs); lp_free(uses); lp_free(ok); lp_free(lx.rows);
+    return result;
+}
+
+int lexicalize_concept(State *st,lp_id concept,AttestedReading *best){
+    AttestedReadings names=read_attested_readings(st,&concept,1);
+    int found=0;
+    for (size_t i=0;i<names.n;i++){
+        AttestedReading *r=names.v+i;
+        if (!found || r->usage>best->usage ||
+            (r->usage==best->usage && r->confidence>best->confidence)){
+            *best=*r;
+            found=1;
+        }
+    }
+    lp_vec_free(&names);
+    return found;
+}
+
 /* Let the endpoint operator qualify the claim bit and requested end(s),
  * check packed roles, arity and tiers, then join the scoped standings.
  * SQL NULL fan requests the complete qualified set. An empty authorized

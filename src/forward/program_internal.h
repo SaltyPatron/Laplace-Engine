@@ -981,6 +981,7 @@ typedef struct {
     Prop proposal;
     const char *reason;
     int prior_stored, attested_surface;
+    lp_id polar_lexical_claim, polar_explanation;
     int ring2_tainted;
     lp_id ring2_source_id;
     Ids operation_claims;

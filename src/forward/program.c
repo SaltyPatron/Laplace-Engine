@@ -57,10 +57,6 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     refuse_named(&fw);
     lp_program_set_elect_ctx(&fw);
 
-    if (!req->in_ooda_probe && lp_chess_ooda_try_turn(req, fw_ptr, out)) {
-        return out->exit_code;
-    }
-
     if (is_ooda) {
         if(fw.discovery_rounds && req->experiment_scope && req->verify_cmd &&
            !req->code_text && !req->code_path){
@@ -324,7 +320,15 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     Field fd = { 0 }; Curve *near = NULL; int nnear = 0;
 
     FrameProjection projection={0};
-    if(fw.discover || (fw.discovery_rounds && req->experiment_scope))
+    int chess_turn=!req->in_ooda_probe && !envelope_hit(st) &&
+        lp_chess_ooda_try_turn(st,req,&history,out,&projection);
+    if (chess_turn && out->exit_code) {
+        lp_program_frame_input_free(&history);
+        free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg);
+        state_free(st); lp_text_free(c);
+        return out->exit_code;
+    }
+    if(!chess_turn && (fw.discover || (fw.discovery_rounds && req->experiment_scope)))
         projection=lp_program_discover(st,req);
     if(!projection.active && !envelope_hit(st)) projection=lp_internal_prepare(&internal,st,req);
     int ungrounded_oov = 0;
@@ -670,7 +674,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     nemit = ss.nemit;
     out_buf = ss.out_buf;
     outn = ss.outn;
+    char chess_disposition[sizeof out->disposition];
     disposition = ss.disposition;
+    if (chess_turn && ss.answer_ready && ss.nemit && !st->work.truncated) {
+        memcpy(chess_disposition,out->disposition,sizeof chess_disposition);
+        disposition=chess_disposition;
+    }
     double conf_sum = ss.conf_sum;
     int answer_ready = ss.answer_ready;
     free(projection.prior_answer);

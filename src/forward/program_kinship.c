@@ -188,59 +188,6 @@ static void add_kin_edge(KinEdge *edges, int *ne, int cap, int u, int v, const c
     }
 }
 
-/* Match the same lexical claims used by LAYER. A bare usage tuple can
- * rank alternative names, but cannot prove that a name denotes a concept. */
-static int lexicalize_cili_concept(Evidence *e, lp_id concept_id, lp_id *out_word, double *out_conf){
-    State *st = e->st;
-    if (!room(e) || !allowed(e, st->lexical.sense)) return 0;
-    LexicalRows lx = read_lexical_rows(st, &concept_id, 1);
-    size_t count = 2 * (size_t)lx.n;
-    if (st->trace_out) fprintf(st->trace_out, "LEXICAL    readings=%d\n", lx.n);
-    if (!count) { lp_free(lx.rows); return 0; }
-    lp_id *ids = lp_alloc(count * sizeof *ids);
-    lp_rating *rs = lp_zalloc(count * sizeof *rs);
-    int64_t *uses = lp_zalloc(count * sizeof *uses);
-    uint8_t *ok = lp_zalloc(count);
-    for (int i = 0; i < lx.n; i++) {
-        size_t a = (size_t)i * 2;
-        ids[a] = lx.rows[i].entity;
-        ids[a+1] = lexical_sense_claim(st, lx.rows+i);
-    }
-    int best = -1;
-    int64_t best_uses = 0;
-    for (size_t at = 0; at < count; ) {
-        if (!require_probes(st, 1)) goto done;
-        size_t len = count - at;
-        if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
-        standings_of_ids(st->pg, ids+at, (int)len, st->witness_scope, st->nwitness_scope,
-                         st->witness_scoped, rs+at, uses+at, ok+at);
-        st->trips++; st->work.db_probes++;
-        for (size_t j = at; j < at+len; j++) st->work.rows_scanned += ok[j] != 0;
-        at += len;
-    }
-    for (int i = 0; i < lx.n; i++) {
-        size_t a = (size_t)i * 2;
-        lp_id v[3] = {lx.rows[i].word, st->lexical.sense, lx.rows[i].entity};
-        if (!head_read(st->fw, v, 3) || !ok[a+1] || !(rs[a+1].rating > LP_GLICKO_RATING)) continue;
-        double c = lp_confidence(rs+a+1, st->fw->k);
-        if (!(c > 0.0) || c < st->fw->confidence_floor) continue;
-        int64_t u = st->lexical.has_usage && ok[a] ? uses[a] : 0;
-        if (best < 0 || u > best_uses || (u == best_uses && c > *out_conf)) {
-            best = i;
-            best_uses = u;
-            *out_conf = c;
-        }
-    }
-    if (best >= 0) {
-        size_t claim = (size_t)best * 2 + 1;
-        *out_word = lx.rows[best].word;
-        remember_annotation(e, ids[claim], rs+claim);
-    }
-done:
-    lp_free(ids); lp_free(rs); lp_free(uses); lp_free(ok); lp_free(lx.rows);
-    return best >= 0;
-}
-
 int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                             lp_id *out_word_id, double *out_conf, int *out_ambig){
     const Firmware *fw = e->st->fw;
@@ -1024,5 +971,10 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
     if (match_k < 0) return 0;
 
     /* 7. Lexicalize the CILI concept into the prompt's language via substrate standings. */
-    return lexicalize_cili_concept(e, fw->kinship[match_k].concept_id, out_word_id, out_conf);
+    AttestedReading name;
+    if (!room(e) || !lexicalize_concept(e->st,fw->kinship[match_k].concept_id,&name)) return 0;
+    *out_word_id=name.row.word;
+    *out_conf=name.confidence;
+    remember_annotation(e,name.proof,&name.rating);
+    return 1;
 }

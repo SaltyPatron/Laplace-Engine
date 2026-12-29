@@ -122,6 +122,13 @@ typedef struct {
     lp_id transfer_acquire_id[FW_CHAIN * 2];
     char transfer_release[FW_CHAIN * 2][96]; int ntransfer_release;
     lp_id transfer_release_id[FW_CHAIN * 2];
+    char chess_concepts[7][96], chess_context[FW_CHAIN][96];
+    char chess_queenside[FW_CHAIN][96], chess_kingside[FW_CHAIN][96];
+    int nchess_concepts, nchess_context, nchess_queenside, nchess_kingside;
+    lp_id chess_concept_id[7], chess_context_id[FW_CHAIN];
+    lp_id chess_queenside_id[FW_CHAIN], chess_kingside_id[FW_CHAIN];
+    char polar[2][96]; int npolar;
+    lp_id polar_id[2];
     char possessive_feature[2][32]; int npossessive_feature;
     lp_id possessive_feature_id;
     char article_feature[2][32]; int narticle_feature;

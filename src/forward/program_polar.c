@@ -107,16 +107,24 @@ static int occ_is_resolved_upos(const State *st, const lp_highway *hw, const lp_
     return rec && lp_id_eq(&st->role_read[i], &rec->id);
 }
 
-/* Strip ConceptNet surfaceText bracket markup [[ ... ]] cleanly for realization. */
-static size_t clean_example_surface(const char *src, char *dst, size_t cap){
-    if (!src || !dst || !cap) return 0;
-    size_t n = 0;
-    for (const char *p = src; *p && n + 1 < cap; p++) {
-        if ((p[0] == '[' && p[1] == '[') || (p[0] == ']' && p[1] == ']')) { p++; continue; }
-        dst[n++] = *p;
-    }
-    dst[n] = 0;
-    return n;
+/* The answer remains a scoped lexical handle until REALIZE. Preserve
+ * the proposition's proof separately from the claim naming its verdict. */
+static FrameProjection polar_answer(State *st,int positive,double confidence,
+                                    lp_id proof,lp_id explanation){
+    FrameProjection out={.active=1,.ordinal=-1,
+        .reason="abstained: no attested verdict in the prompt language"};
+    AttestedReading name;
+    if (st->fw->npolar!=2 || !lexicalize_concept(st,st->fw->polar_id[!positive],&name)) return out;
+    out.ordinal=0;
+    out.reason=NULL;
+    out.prior_stored=out.attested_surface=1;
+    out.polar_lexical_claim=name.proof;
+    out.polar_explanation=explanation;
+    out.proposal=(Prop){.id=name.row.word,.chain_claim=proof,.kind=P_COMPUTED,
+                         .occ=-1,.shape=INFINITY,.conf=confidence,.force=confidence};
+    bit_union(st->pool,&out.proposal.by[CH_STRAND],&st->open);
+    out.proposal.grounds=lp_owed(st,&out.proposal.by[CH_STRAND],&st->open);
+    return out;
 }
 
 typedef struct {
@@ -897,30 +905,8 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
     lp_id ev_claim = is_yes ? best_pos_claim : best_neg_claim;
     lp_id ev_text_id = is_yes ? best_pos_ev_text : best_neg_ev_text;
 
-    char *raw_ev = !lp_id_eq(&ev_text_id, &(lp_id){{0}}) ? reader_text(st->rd, &ev_text_id, 0) : NULL;
-    char clean_ev[384] = {0};
-    if (raw_ev && *raw_ev) clean_example_surface(raw_ev, clean_ev, sizeof clean_ev);
-    free(raw_ev);
-
-    char ans_buf[512];
-    int alen = clean_ev[0]
-        ? snprintf(ans_buf, sizeof ans_buf, "%s (%s)", is_yes ? "Yes" : "No", clean_ev)
-        : snprintf(ans_buf, sizeof ans_buf, "%s", is_yes ? "Yes" : "No");
-    if (alen <= 0 || (size_t)alen >= sizeof ans_buf) return out;
-
-    lp_id ans_id = lp_text_decompose(st->c, (const uint8_t *)ans_buf, (size_t)alen, NULL, NULL).id;
-    out.active = 1;
-    out.ordinal = 0;
-    out.prior_answer = lp_alloc((size_t)alen + 1);
-    memcpy(out.prior_answer, ans_buf, (size_t)alen + 1);
-    out.prior_length = (size_t)alen;
-    out.proposal = (Prop){
-        .id = ans_id, .chain_claim = ev_claim, .kind = P_COMPUTED,
-        .occ = -1, .shape = INFINITY, .conf = conf, .force = conf
-    };
-    bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
-    out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
-    out.reason = NULL;
+    out=polar_answer(st,is_yes,conf,ev_claim,ev_text_id);
+    if (out.ordinal < 0) return out;
     if (receipt_out) {
         char ch[33]; lp_id_hex(&ev_claim, ch);
         fprintf(receipt_out, "{\"event\":\"polar\",\"verdict\":\"%s\",\"copular\":true,\"confidence\":%.6f,\"claim\":\"%s\"}\n",
@@ -1670,32 +1656,8 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
     lp_id ev_claim = is_yes ? best_pos_claim : best_neg_claim;
     lp_id ev_text_id = is_yes ? best_pos_ev_text : best_neg_ev_text;
 
-    char *raw_ev = !lp_id_eq(&ev_text_id, &(lp_id){{0}}) ? reader_text(st->rd, &ev_text_id, 0) : NULL;
-    char clean_ev[384] = {0};
-    if (raw_ev && *raw_ev) clean_example_surface(raw_ev, clean_ev, sizeof clean_ev);
-    free(raw_ev);
-
-    char ans_buf[512];
-    int alen = 0;
-    if (clean_ev[0])
-        alen = snprintf(ans_buf, sizeof ans_buf, "%s (%s)", is_yes ? "Yes" : "No", clean_ev);
-    else
-        alen = snprintf(ans_buf, sizeof ans_buf, "%s", is_yes ? "Yes" : "No");
-    if (alen <= 0 || (size_t)alen >= sizeof ans_buf) return out;
-
-    lp_id ans_id = lp_text_decompose(st->c, (const uint8_t *)ans_buf, (size_t)alen, NULL, NULL).id;
-    out.active = 1;
-    out.ordinal = 0;
-    out.prior_answer = lp_alloc((size_t)alen + 1);
-    memcpy(out.prior_answer, ans_buf, (size_t)alen + 1);
-    out.prior_length = (size_t)alen;
-    out.proposal = (Prop){
-        .id = ans_id, .chain_claim = ev_claim, .kind = P_COMPUTED,
-        .occ = -1, .shape = INFINITY, .conf = conf, .force = conf
-    };
-    bit_union(st->pool, &out.proposal.by[CH_STRAND], &st->open);
-    out.proposal.grounds = lp_owed(st, &out.proposal.by[CH_STRAND], &st->open);
-    out.reason = NULL;
+    out=polar_answer(st,is_yes,conf,ev_claim,ev_text_id);
+    if (out.ordinal < 0) return out;
     if (receipt_out) {
         char ch[33]; lp_id_hex(&ev_claim, ch);
         fprintf(receipt_out, "{\"event\":\"polar\",\"verdict\":\"%s\",\"asymmetric\":%s,\"confidence\":%.6f,\"claim\":\"%s\"}\n",
