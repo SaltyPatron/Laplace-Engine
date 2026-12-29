@@ -195,6 +195,10 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
     for entry in entries:
         name, count, body = entry.split(",", 2)
         name = name.strip()
+        if name == "READ_SCOPE":
+            stamp = "".join(re.findall(r'"([^"]*)"', body)).partition(")::text FROM")[0]
+            if not all(token in stamp for token in ("laplace_read_generation()", "p.probin", "p.xmin")):
+                violations.append(f"{path}: read cache must distinguish a native-only extension rebind")
         if re.search(r'\bLATERAL\b', "".join(re.findall(r'"([^"]*)"', body)), re.I):
             violations.append(f"{path}: {name} must batch its operands in a native contract")
         if name not in contracts:

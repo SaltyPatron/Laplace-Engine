@@ -896,12 +896,18 @@ LP_SQL(HAS_SCAN_COUNTERS, 0,
     "SELECT pg_catalog.to_regprocedure('@extschema@.laplace_scan_counters(boolean)') IS NOT NULL")
 LP_SQL(SCAN_COUNTERS, 0,
     "SELECT gin_scans, postings_nominated, heap_visited, exact_pages, lossy_pages FROM @extschema@.laplace_scan_counters(false)")
+/* A native-only deployment rebinds pg_proc without changing the extension
+ * version, the database start time, or the four-table revision vector.
+ * Include the actual generation function binding in the same snapshot. */
 LP_SQL(READ_SCOPE, 1,
     "SELECT CASE WHEN $1::boolean THEN pg_catalog.pg_export_snapshot() END,"
     " pg_catalog.json_build_array(@extschema@.laplace_read_generation()::text,"
     " pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true),"
     " pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true),"
-    " e.oid,e.extversion,e.xmin)::text FROM pg_catalog.pg_extension e WHERE e.extname='laplace'")
+    " e.oid,e.extversion,e.xmin,p.oid,p.xmin,p.probin,p.prosrc)::text"
+    " FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_proc p ON p.pronamespace=e.extnamespace"
+    " AND p.proname='laplace_read_generation' AND p.pronargs=0"
+    " WHERE e.extname='laplace' AND p.probin IS NOT NULL")
 LP_SQL(SENSE_HANDLES, 4,
     "SELECT sense, lemma, language_id, synset, gloss, confidence, witnesses, arity"
     " FROM @extschema@.laplace_lexical_senses($1::@extschema@.blake3, $2::@extschema@.blake3,"
