@@ -329,6 +329,10 @@ LP_ENGINE_API int32_t lp_engine_response_field(LpEngineHandle *, const lp_id *se
     int32_t count, int32_t keep, int32_t rounds, int32_t nearest, const char *language, const char *snapshot,
     const LpEngineAuthorityScope *, LpEngineCancelled, void *, LpEngineField **, int32_t *,
     char *error, size_t capacity);
+LP_ENGINE_API int32_t lp_engine_shared_targets(LpEngineHandle *, const lp_id *seeds,
+    int32_t count, int32_t keep, const char *language, const char *snapshot,
+    const LpEngineAuthorityScope *, LpEngineCancelled, void *, LpEngineField **, int32_t *,
+    char *error, size_t capacity);
 LP_ENGINE_API void lp_engine_response_field_free(LpEngineField *, int32_t);
 
 /* Only selected subjects are rendered. A failure never returns a partial

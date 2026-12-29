@@ -83,6 +83,7 @@ static bool admitted(int id){
      * snapshot. Parameter bytes include filters, order, page and bounds. */
     case LP_SQL_COOCCURRENCE_HANDLES: case LP_SQL_EXPLORE_FACETS:
     case LP_SQL_FILE_METADATA: case LP_SQL_CODE_HANDLES: case LP_SQL_CODE_SPANS:
+    case LP_SQL_SHARED_TARGETS:
     case LP_SQL_RESPONSE_HANDLES: case LP_SQL_LEXICAL_HOLDERS: case LP_SQL_SENSE_HANDLES:
     case LP_SQL_BAND_LEADERS:
     case LP_SQL_MCP_WITNESS_INVENTORY:

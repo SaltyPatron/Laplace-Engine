@@ -13,6 +13,7 @@ typedef struct {
     const char *language;
     LpEngineField *page;
     int rows;
+    bool shared;
 } FieldRequest;
 
 void lp_engine_response_field_free(LpEngineField *page,int32_t count){
@@ -98,9 +99,9 @@ static int read_field(PGconn *pg,void *data,char *error,size_t capacity){
     Args a={0};
     arg_ids(&a,p->seeds,p->n);
     if(p->keep<0)arg_null(&a);else arg_i32(&a,p->keep);
-    arg_i32(&a,p->rounds);arg_i32(&a,p->nearest);
+    if(!p->shared){arg_i32(&a,p->rounds);arg_i32(&a,p->nearest);}
     if(p->language)arg_text(&a,p->language);else arg_null(&a);
-    PGresult *q=db_call_try(pg,LP_SQL_RESPONSE_HANDLES,&a,error,capacity);
+    PGresult *q=db_call_try(pg,p->shared ? LP_SQL_SHARED_TARGETS : LP_SQL_RESPONSE_HANDLES,&a,error,capacity);
     args_free(&a);
     if(!q)return -1;
     p->rows=PQntuples(q);
@@ -129,7 +130,7 @@ static int read_field(PGconn *pg,void *data,char *error,size_t capacity){
     return *error?-1:p->rows;
 }
 
-int32_t lp_engine_response_field(LpEngineHandle *h,const lp_id *seeds,int32_t n,int32_t keep,
+static int32_t field_page(bool shared,LpEngineHandle *h,const lp_id *seeds,int32_t n,int32_t keep,
     int32_t rounds,int32_t nearest,const char *language,const char *snapshot,const LpEngineAuthorityScope *authority,
     LpEngineCancelled cancelled,void *context,LpEngineField **page,int32_t *count,char *error,size_t capacity){
     if(!page || !count || !error || capacity<2)return 2;
@@ -137,9 +138,21 @@ int32_t lp_engine_response_field(LpEngineHandle *h,const lp_id *seeds,int32_t n,
     if(n<0 || (n && !seeds) || keep==0 || keep< -1 || rounds<1 || nearest<0){
         snprintf(error,capacity,"Invalid response field arguments");return 2;
     }
-    FieldRequest p={seeds,n,keep,rounds,nearest,language,NULL,0};
+    FieldRequest p={seeds,n,keep,rounds,nearest,language,NULL,0,shared};
     int32_t rc=lp_engine_read_page(h,authority,snapshot,cancelled,context,read_field,&p,error,capacity);
     if(rc)lp_engine_response_field_free(p.page,p.rows);
     else{*page=p.page;*count=p.rows;}
     return rc;
+}
+
+int32_t lp_engine_response_field(LpEngineHandle *h,const lp_id *seeds,int32_t n,int32_t keep,
+    int32_t rounds,int32_t nearest,const char *language,const char *snapshot,const LpEngineAuthorityScope *authority,
+    LpEngineCancelled cancelled,void *context,LpEngineField **page,int32_t *count,char *error,size_t capacity){
+    return field_page(false,h,seeds,n,keep,rounds,nearest,language,snapshot,authority,cancelled,context,page,count,error,capacity);
+}
+
+int32_t lp_engine_shared_targets(LpEngineHandle *h,const lp_id *seeds,int32_t n,int32_t keep,
+    const char *language,const char *snapshot,const LpEngineAuthorityScope *authority,
+    LpEngineCancelled cancelled,void *context,LpEngineField **page,int32_t *count,char *error,size_t capacity){
+    return field_page(true,h,seeds,n,keep,1,0,language,snapshot,authority,cancelled,context,page,count,error,capacity);
 }

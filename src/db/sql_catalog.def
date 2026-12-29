@@ -826,6 +826,10 @@ LP_SQL(FACT_TESTIMONY, 2,
     " WHERE witness AND ($2::@extschema@.blake3[] IS NULL OR trunk=ANY($2::@extschema@.blake3[]))")
 LP_SQL(FILE_METADATA, 1,
     "SELECT entity, pathname, filename, syntax, is_file FROM @extschema@.laplace_file_handles($1::@extschema@.blake3[])")
+LP_SQL(SHARED_TARGETS, 3,
+    "SELECT round, occ, source, target, route, claim, relation, rating, deviation, volatility,"
+    " matches, witnesses, tier, distance, outbound, origins, targets, binding_claims"
+    " FROM @extschema@.laplace_shared_targets($1::@extschema@.blake3[], $2::int, $3::text)")
 LP_SQL(RESPONSE_HANDLES, 5,
     "SELECT round, occ, source, target, route, claim, relation, rating, deviation, volatility,"
     " matches, witnesses, tier, distance, outbound, origins, targets, binding_claims"
