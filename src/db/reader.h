@@ -134,6 +134,23 @@ typedef struct {
 } LpRosterRow;
 int lp_read_players(PGconn *,const LpRosterQuery *,LpRosterRow *out,char *err,size_t errsz);
 typedef struct {
+    lp_id seed, member, trajectory;
+    int hops, fanout, max_nodes;
+    double hop_tax;
+} LpWebQuery;
+typedef struct {
+    lp_id source, relation, target, claim;
+    lp_rating rating;
+    lp_mask256 mask;
+    int64_t witnesses, matches;
+    double confidence, complete_weight, cost;
+    int16_t hop;
+    bool refuted, truncated;
+} LpWebRow;
+/* max_nodes includes the seed. The output holds up to max_nodes-1 edges.
+ * An optional reader retains the validated winning paths for realization. */
+int lp_read_web(PGconn *,Reader *,const LpWebQuery *,LpWebRow *,char *err,size_t errsz);
+typedef struct {
     lp_id claim, predicate, subject, object;
     lp_rating rating;
     int64_t matches;

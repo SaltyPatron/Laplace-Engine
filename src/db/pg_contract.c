@@ -519,6 +519,7 @@ static int path_mask_column(LpSqlId id)
         case LP_SQL_BRIDGE_EVIDENCE: return 7;
         case LP_SQL_LEADER_HANDLES: return 10;
         case LP_SQL_NAME_HANDLES: return 4;
+        case LP_SQL_ENTITY_WEB_HANDLES: return 14;
         default: return -1;
     }
 }

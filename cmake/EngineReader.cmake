@@ -24,7 +24,7 @@ function(laplace_define_engine_reader engine_src)
     add_library(Laplace::ts_runtime ALIAS ts_runtime)
   endif()
 
-  foreach(f db/read.c db/read_ids.c db/read_leaders.c db/read_names.c db/read_subjects.c db/read_text.c db/pg.c db/pg_plan.c db/pg_contract.c db/pg_ddl.c db/walk.c
+  foreach(f db/read.c db/read_graph.c db/read_ids.c db/read_leaders.c db/read_names.c db/read_subjects.c db/read_text.c db/pg.c db/pg_plan.c db/pg_contract.c db/pg_ddl.c db/walk.c
             core/traj_field.c
             math/math_cache.c math/proof_search.c
             chess/chess_rules.c chess/chess_content.c chess/chess_tablebase.c chess/chess_search.c ${LAPLACE_ENGINE_READER_HEADERS})
@@ -36,6 +36,7 @@ function(laplace_define_engine_reader engine_src)
   if(NOT TARGET laplace_engine_reader)
     add_library(laplace_engine_reader STATIC
       "${engine_src}/db/read.c"
+      "${engine_src}/db/read_graph.c"
       "${engine_src}/db/read_ids.c"
       "${engine_src}/db/read_leaders.c"
       "${engine_src}/db/read_names.c"
