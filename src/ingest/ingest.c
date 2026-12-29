@@ -904,6 +904,20 @@ int cmd_ingest(int argc, char **argv){
         fold_free(fold); return 1;
     }
     if (end_rc) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "source finalization failed"); return 1; }
+    for (int i = 0; i < nfiles; i++) {
+        if (!files[i].partial && !files[i].known && !files[i].skipped && !files[i].incomplete && !files[i].invalid) {
+            uint64_t qn = files[i].quarantined + files[i].quarantined_unknown;
+            if (qn) {
+                double ppm = files[i].records ? ((double)qn * 1e6 / (double)files[i].records) : 0.0;
+                char qmsg[256];
+                snprintf(qmsg, sizeof qmsg, "quarantined %llu/%llu records (%.1f ppm <= %u ppm limit)",
+                    (unsigned long long)qn, (unsigned long long)files[i].records, ppm,
+                    files[i].source ? files[i].source->quarantine_ppm : 0u);
+                fprintf(stderr, "  %s: %s\n", files[i].path, qmsg);
+                progress_write_msg("quarantine-summary", &files[i], NULL, NULL, qmsg);
+            }
+        }
+    }
     t_dec += now() - source_finish - (completion.database_seconds - database_before);
     if (do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "final stream window flush failed"); return 1; }
     if (do_load) printf("\n  streaming persistence: %'llu shared working windows, resident budget %'llu bytes\n",
@@ -925,6 +939,11 @@ int cmd_ingest(int argc, char **argv){
     printf("\n== decomposition: %d files, %.1f MB, content recomposed byte for byte or curated %d, mismatched %d%s\n", done, bytes / 1e6, exact, mism, batches > 1 ? ", a batch at a time" : "");
     if (do_load) printf("   files reusing a stored trunk with testimony from this reading: %'llu\n", (unsigned long long)st.known);
     printf("   %'llu compositions, %'llu reused; %'llu claims said by records\n",(unsigned long long)table_total(), (unsigned long long)table_hits(), (unsigned long long)nev);
+    {
+        uint64_t total_q = 0;
+        for (int i = 0; i < nfiles; i++) total_q += files[i].quarantined + files[i].quarantined_unknown;
+        if (total_q) printf("   %'llu upstream-defective records quarantined within declared tolerance\n", (unsigned long long)total_q);
+    }
     uint64_t incomplete = !aligned_inputs(files, nfiles);
     for (int i=0; i<nfiles; i++) incomplete+=files[i].incomplete;
     uint64_t omissions=say_obligations(stdout);

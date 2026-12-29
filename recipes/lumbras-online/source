@@ -1,0 +1,12 @@
+name lumbras-online
+category chess
+opt-in
+# LumbrasGigaBase online games archive (online/LumbrasGigaBase_Online_*.pgn, ~5.8 GB).
+# Opt-in bulk expansion; core chess uses twic and lumbras-otb-elite.
+witness LumbrasGigaBase (Online)
+lineage LumbrasGigaBase
+class StructuredCorpus
+quarantine 1000
+root $LAPLACE_DATA/Games/Chess/Lumbras
+files $LAPLACE_DATA/Games/Chess/Lumbras/online/*.pgn
+after unicode

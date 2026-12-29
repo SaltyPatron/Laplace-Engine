@@ -1,8 +1,9 @@
-# The order the sources go in: one name on a line. What everything is written in first, then languages, concepts,
-# words and what is said of them, the mappings between the resources, annotated text, what is said between terms,
-# and only then whole sentences and texts, names of places, and the sets about harm.
+# The order the sources go in: one name on a line, ordered by signal density and structural dependencies.
+# Core high-ROI structured knowledge comes first (Foundation -> World/Commonsense/Reference -> Mathematics ->
+# Core Chess -> Core Geography -> Core Social -> Models/Media), and bulk/optional expansions plus local/personal
+# opt-in sources come after.
 
-# --- Foundation: atoms, languages, concepts, WordNets, frame & role lexicons, Universal Dependencies ---
+# --- 1. Foundation: atoms, languages, concepts, WordNets, frame & role lexicons, Universal Dependencies ---
 unicode
 iso-639
 cili
@@ -19,34 +20,53 @@ mapnet
 verbatlas
 wordframenet
 universal-dependencies-tools
-universal-dependencies-documentation
 universal-dependencies
 
-# --- Enrichment & Reference: annotated corpora, dictionaries, commonsense, texts & usage ---
-wsd-evaluation-framework
-wiktionary-kaikki
-wiktionary
+# --- 2. Core World Knowledge, Commonsense & Curated Reference ---
+wikidata-catalog
+wikidata-cili-world
+wikidata-world-core
 conceptnet
 atomic-2020
 framebase
-atomic-10x
-tatoeba
-opensubtitles
-project-gutenberg
 webster-1913
 roget-thesaurus
 britannica-1911
 sloane-electrical
-tokenizers
+project-gutenberg
 brown
+wsd-evaluation-framework
+atomic-10x
 
-# --- Geography ---
+# --- 3. Mathematics & Formal Corpora ---
+openmath
+unicode-math
+latex-math
+wikidata-math
+metamath
+oeis
+mathlib4
+the-algorithms
+openai-erh-2026
+alpoge-rh-2026
+
+# --- 4. Core Chess (identities, openings, systems, study books, master/elite OTB, Syzygy) ---
+openings
+eco-json
+chess-systems
+fide
+fide-links
+wikidata-chess
+chess-books
+laplace-chess
+twic
+lumbras-otb-elite
+syzygy
+
+# --- 5. Core Geography ---
 natural-earth
-geonames
-wikidata
-wikipedia
 
-# --- Social & harm sets (separate category, not foundation) ---
+# --- 6. Core Social & Harm Sets (separate category, not foundation) ---
 hatecheck
 sghatecheck
 xstest
@@ -56,42 +76,28 @@ prosocial-dialog
 real-toxicity-prompts
 toxigen
 measuring-hate-speech
-civil-comments
 
-# --- Chess (FIDE identities before FIDE links and Wikidata chess) ---
-openings
-eco-json
-chess-systems
-fide
-fide-links
-wikidata-chess
-chess-books
-laplace-chess
-chess-com
-twic
-lumbras-gigabase
-syzygy
-
-# --- Media ---
-coco
+# --- 7. Models & Core Media ---
+tokenizers
 laplace-assets
 
-# --- Mathematics & formal corpora ---
-openmath
-unicode-math
-latex-math
-wikidata-catalog
-wikidata-cili-world
-wikidata-world-core
-wikidata-math
-metamath
-oeis
-mathlib4
-the-algorithms
-alpoge-rh-2026
-openai-erh-2026
+# --- 8. Optional / Bulk-Scale Expansions (opt-in; run explicitly or with --allow-opt-in) ---
+universal-dependencies-documentation
+wiktionary-kaikki
+tatoeba
+geonames
+civil-comments
+chess-com
+lumbras-otb
+lumbras-online
+lumbras-gigabase
+coco
+opensubtitles
+wiktionary
+wikidata
+wikipedia
 
-# --- Opt-in & local/personal sources (never run by bare `laplace ingest`) ---
+# --- 9. Opt-in Local, Operator & Personal Sources ---
 laplace-operational
 agent-transcripts
 workspace-code

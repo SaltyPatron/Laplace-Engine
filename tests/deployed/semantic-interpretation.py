@@ -7,7 +7,7 @@ exactly, as does a validated chess subset; the committed claims read back throug
 rereads the file it changes; and a rejected reading publishes no witness and reports failure, never completion.
 
 Scope: every source is the check's own (check-semantic-interpretation-<part>): the stock recipes of
-universal-dependencies, tatoeba, wiktionary-kaikki, social-chemistry-101, social-chemistry-101-validated, twic-validated
+universal-dependencies, tatoeba, wiktionary-kaikki, social-chemistry-101, twic
 and propbank copied under the check's witnesses, and the original's ad hoc sources (alignment, open identifiers). Where
 the original declared a real lineage ("Social-Chem-101 Dataset", "The Week in Chess", "Wiktionary"), the copy declares the
 check's own witness, so no fixture claim plays in a real source's matchup. Every series is read under the check's own
@@ -152,21 +152,13 @@ def main():
         shutil.copyfile(TESTS / 'fixtures/social-chemistry/social-chem-101.v1.0.tsv',
                         fixture.data / 'chemistry/social-chem-101.v1.0.tsv')
         chemistry_witness = fixture.witness_of(chemistry)
-        validated, validated_root = fixture.source('validated', f'class AcademicCurated\nlineage {chemistry_witness}',
-                                                   copy_from='social-chemistry-101-validated')
+        validated, validated_root = fixture.source('validated', f'class AcademicCurated\nlineage {chemistry_witness}\nquarantine 1000',
+                                                   copy_from='social-chemistry-101')
         shutil.copyfile(TESTS / 'fixtures/social-chemistry/social-chem-101.v1.0.tsv', validated_root / 'social-chem-101.v1.0.tsv')
-        (validated_root / 'quarantined-records.tsv').write_text(INVALID_SELECTIONS, encoding='utf-8', newline='\n')
-        (validated_root / 'subset-receipt.json').write_text(
-            json.dumps({'quarantined_rows': 3, 'invalid_references': 3}), encoding='utf-8', newline='\n')
-        (validated_root / 'invalid-character-references.csv').write_text(
-            'row,column,value\n2,rot-char-targeting,char-2\n', encoding='utf-8', newline='\n')
 
         chess_lineage = fixture.name('chess-publisher')[1]
-        chess, chess_root = fixture.source('chess', f'class StructuredCorpus\nlineage {chess_lineage}', copy_from='twic-validated')
-        shutil.copy2(TESTS / 'chess/kinds.pgn', chess_root / 'twic-fixture.pgn')
-        (chess_root / 'quarantined-game-fixture-1.txt').write_text(MISSING_MOVE, encoding='utf-8', newline='\n')
-        (chess_root / 'subset-receipt.json').write_text('{"excluded_games":1}\n', encoding='utf-8', newline='\n')
-        (chess_root / 'grammar-validated-exclusions.json').write_text('{"game_ordinal":1}\n', encoding='utf-8', newline='\n')
+        chess, chess_root = fixture.source('chess', f'class StructuredCorpus\nlineage {chess_lineage}\nquarantine 1000', copy_from='twic')
+        shutil.copy2(TESTS / 'chess/kinds.pgn', chess_root / 'twic1999.pgn')
 
         fixture.forget()
 

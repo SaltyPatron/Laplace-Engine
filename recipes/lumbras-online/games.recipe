@@ -1,0 +1,4 @@
+name lumbras-online-games
+match LumbrasGigaBase_Online_*.pgn
+# Read as chess-com's games are (chess.c, grammar pgn, records played).
+like chess-com-games

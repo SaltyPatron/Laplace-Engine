@@ -1,0 +1,11 @@
+name lumbras-otb-elite
+category chess
+# LumbrasGigaBase OTB_ELITE_ELO2400 selection (pgn/export_ELO2400.pgn): 2400+ Elo over-the-board master games.
+# Core high-Elo chess trajectory corpus; full historical OTB and online archives are separate opt-in expansions.
+witness LumbrasGigaBase (OTB Elite 2400+)
+lineage LumbrasGigaBase
+class StructuredCorpus
+quarantine 1000
+root $LAPLACE_DATA/Games/Chess/Lumbras
+files $LAPLACE_DATA/Games/Chess/Lumbras/pgn/export_ELO2400.pgn
+after unicode

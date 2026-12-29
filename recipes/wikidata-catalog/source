@@ -1,5 +1,5 @@
 name wikidata-catalog
-category mathematics
+category reference
 # Wikidata Property Catalog (all P... definitions, datatypes, labels, descriptions) and ontology root classes.
 witness Wikidata Property Catalog
 lineage Wikidata

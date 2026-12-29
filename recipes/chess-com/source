@@ -1,5 +1,6 @@
 name chess-com
 category chess
+opt-in
 # Games played on chess.com, as its public archive gives them: one PGN file a player's archive (a fetch of the chess
 # lab, FabianoCaruana_chesscom.pgn: 4,673 games). PGN is the PGN standard's export format; chess.com writes its own
 # tags beside the Seven Tag Roster (Link, Timezone, StartTime, EndDate, EndTime, CurrentPosition, ECO, ECOUrl,
@@ -9,6 +10,7 @@ category chess
 witness Chess.com
 # StructuredCorpus: the class Sequence 9 (the estate) gives the game collections
 class StructuredCorpus
+quarantine 1000
 root $LAPLACE_DATA/Games/Chess
 except *.etag *.pb.gz *.sha256
 # A player's archive is kept at the set's top (hart-server) or in Initial-Corpus (HART-DESKTOP); the books, openings,

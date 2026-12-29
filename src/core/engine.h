@@ -194,6 +194,7 @@ typedef struct {
     char category[32];                                /* canonical corpus category slug (lexical, social, reference, geography, mathematics, chess, media, models, opt-in) */
     int foundation;                                   /* 1: member of the ordered bootstrap foundation ladder */
     int opt_in;                                       /* 1: excluded from bare `laplace ingest` and bulk category sweeps unless explicitly named or --allow-opt-in */
+    uint32_t quarantine_ppm;                          /* 0: zero tolerance; >0: bounded upstream-record quarantine ceiling in parts-per-million */
 } Source;
 int     recipes_load(const char *dir, Recipe **out);
 int     recipes_load_declarations(const char *dir, Recipe **out);
@@ -237,7 +238,7 @@ typedef int (*record_batch_fn)(void *, const Ref *, size_t, const Ref *, size_t,
 struct FileAssembly;
 
 /* A file decomposed: its trunk, and what its recipe's queries attested. */
-typedef struct { const char *path; Recipe *recipe; Ref trunk, witness, lineage, packaging; int has_packaging, has_lineage; uint64_t bytes, incomplete, invalid; int exact, skipped, known; RecipeCoverage coverage; Events ev;
+typedef struct { const char *path; Recipe *recipe; Ref trunk, witness, lineage, packaging; int has_packaging, has_lineage; uint64_t bytes, incomplete, invalid, quarantined, quarantined_unknown; int exact, skipped, known; RecipeCoverage coverage; Events ev;
                  const Source *source;                 /* the source it is a file of, or NULL for a file given by itself */
                  double trust;                         /* how far its witness is trusted */
                  Ref file; int has_file;               /* the file in the DAG: its trunk, over its metadata and its content */
@@ -255,6 +256,11 @@ typedef struct { const char *path; Recipe *recipe; Ref trunk, witness, lineage, 
 static inline void file_read_failed(File *file,const char *reason){
     if (!file->read_error) { file->read_error=reason; file->incomplete++; }
     file->exact=-1;
+}
+static inline int file_quarantine_allowed(const File *file, uint64_t count){
+    if (!count) return 1;
+    if (!file || !file->source || !file->source->quarantine_ppm || !file->records) return 0;
+    return count * UINT64_C(1000000) <= file->records * (uint64_t)file->source->quarantine_ppm;
 }
 void file_stream_begin(File *);
 void file_stream_add(File *, const Ref *, size_t, const Ref *, size_t, uint64_t);

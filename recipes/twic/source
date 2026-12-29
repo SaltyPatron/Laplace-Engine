@@ -5,6 +5,7 @@ category chess
 # records, as chess-com's archive is: White and Black are participants named in each record, never witnesses.
 witness The Week in Chess
 class StructuredCorpus
+quarantine 1000
 root $LAPLACE_DATA/Games/Chess/twic
 files $LAPLACE_DATA/Games/Chess/twic/*.pgn
 after unicode

@@ -925,7 +925,8 @@ static void chess_records(const Recipe *rcp, File *f, const uint8_t *src, SRecor
             table_resident_bytes() + recs.cap * sizeof(Ref) + f->ev.cap * sizeof(Event) >= f->emit_budget)
             submit_games(f,&recs,rc);
     }
-    f->incomplete += unread;
+    if (unread && f->source && f->source->quarantine_ppm) f->quarantined += unread;
+    else f->incomplete += unread;
     submit_games(f,&recs,rc);
     lp_vec_free(&recs);
     totals->games += games;

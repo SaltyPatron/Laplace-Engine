@@ -1,5 +1,6 @@
 name coco
 category media
+opt-in
 # COCO 2017 validation images (val2017/*.jpg); each image decomposes via grammar image into
 # canonical 2D spatial/pixel structure.
 witness COCO

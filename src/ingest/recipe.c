@@ -387,6 +387,13 @@ static int source_parse(const char *path, Source *s, int metadata){
         }
         else if (!strcmp(tok, "foundation")) s->foundation = 1;
         else if (!strcmp(tok, "opt-in")) s->opt_in = 1;
+        else if (!strcmp(tok, "quarantine")) {
+            tok = strtok(NULL, " \t\r\n");
+            if (!tok || strtok(NULL, " \t\r\n")) { fprintf(stderr, "%s: quarantine expects one ppm integer (1..100000)\n", path); fclose(f); return 0; }
+            char *end = NULL; unsigned long v = strtoul(tok, &end, 10);
+            if (!end || *end || v < 1 || v > 100000) { fprintf(stderr, "%s: quarantine ppm out of range (1..100000): %s\n", path, tok); fclose(f); return 0; }
+            s->quarantine_ppm = (uint32_t)v;
+        }
         else if (!strcmp(tok, "witness")) rest_of(s->witness, sizeof s->witness);
         else if (!strcmp(tok, "lineage")) rest_of(s->lineage, sizeof s->lineage);
         else if (!strcmp(tok, "class")) s->trust = class_trust(path, strtok(NULL, " \t\r\n"));

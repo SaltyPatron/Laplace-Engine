@@ -19,7 +19,7 @@ const DiagnosticLabel record_diagnostic_labels[DIAG_COUNT] = {
     {"unverified field positions:", sizeof("unverified field positions:")-1, 0}
 };
 
-static struct { char recipe[64], name[160]; uint64_t n; char what; } *OBL; static size_t NOBL, COBL; static uint64_t OBL_MORE, UNKNOWN, EXCLUDED;
+static struct { char recipe[64], name[160]; uint64_t n; char what; } *OBL; static size_t NOBL, COBL; static uint64_t OBL_MORE, UNKNOWN, EXCLUDED, QUARANTINED;
 
 typedef struct {
     const DiagnosticLabel *label;
@@ -132,14 +132,27 @@ void record_note_road_value(RecordWorker *k, const Dis *m, const Ref *v){
 void record_statement_count(RecordWorker *k, const Dis *m){
     record_obligation_note(k, 's', m->statement_label, (const uint8_t *)m->name, m->name_length, NULL, 0); }
 
-void record_collect_diagnostics(const char *recipe, const RecordWorker *k){
+void record_collect_diagnostics_ex(const char *recipe, const RecordWorker *k, int quarantine_unknown){
     #pragma omp critical(laplace_obligations)
-    { OBL_MORE += k->obl_more; UNKNOWN += k->unknown; EXCLUDED += k->excluded;
+    { OBL_MORE += k->obl_more; if (!quarantine_unknown) UNKNOWN += k->unknown; EXCLUDED += k->excluded;
       for (int i = 0; i < k->nobl; i++) { size_t j = 0; char name[160]; format_obligation(&k->obl[i], name);
           for (; j < NOBL; j++) if (OBL[j].what == k->obl[i].what && !strcmp(OBL[j].recipe, recipe) && !strcmp(OBL[j].name, name)) break;
           if (j == NOBL) { if (NOBL == COBL) { COBL = COBL ? COBL * 2 : 64; OBL = xrealloc(OBL, sizeof *OBL * COBL); }
               snprintf(OBL[j].recipe, sizeof OBL[j].recipe, "%s", recipe); snprintf(OBL[j].name, sizeof OBL[j].name, "%s", name); OBL[j].n = 0; OBL[j].what = k->obl[i].what; NOBL++; }
           OBL[j].n += k->obl[i].count; } }
+}
+
+void record_collect_diagnostics(const char *recipe, const RecordWorker *k){
+    record_collect_diagnostics_ex(recipe, k, 0);
+}
+
+void record_quarantine_commit(uint64_t count, int accepted){
+    if (!count) return;
+    #pragma omp critical(laplace_obligations)
+    {
+        if (accepted) QUARANTINED += count;
+        else UNKNOWN += count;
+    }
 }
 
 static int obl_cmp(const void *x, const void *y){ const char *a = (const char *)x, *b = (const char *)y; int c = strcmp(a, b); return c ? c : strcmp(a + 64, b + 64); }
@@ -160,7 +173,8 @@ uint64_t say_obligations(FILE *o){
         for (size_t i = 0; i < NOBL; i++) if (OBL[i].what == 'm') fprintf(o, "   %-22s %-80s %'14llu\n", OBL[i].recipe, OBL[i].name, (unsigned long long)OBL[i].n); }
     if (UNKNOWN) fprintf(o,"   unresolved identifier references (included above): %'llu; see per-file field/value samples\n",(unsigned long long)UNKNOWN);
     if (EXCLUDED) fprintf(o,"\n== declared reference-domain exclusions: %'llu records outside the recipe's admitted provider domain\n",(unsigned long long)EXCLUDED);
-    free(OBL); OBL = NULL; NOBL = COBL = 0; OBL_MORE = UNKNOWN = EXCLUDED = 0;
+    if (QUARANTINED) fprintf(o,"\n== quarantined upstream defects: %'llu unresolved references isolated within declared tolerance\n",(unsigned long long)QUARANTINED);
+    free(OBL); OBL = NULL; NOBL = COBL = 0; OBL_MORE = UNKNOWN = EXCLUDED = QUARANTINED = 0;
     return n;
 }
 

@@ -57,13 +57,33 @@ assert len(catalog["formats"]) == len(list(root.glob("*.recipe")))
 assert sources["agent-transcripts"]["opt_in"] is True
 assert sources["agent-transcripts"]["foundation"] is False
 assert sources["natural-earth"]["category"] == "geography"
-assert sources["geonames"]["category"] == "geography"
-assert sources["universal-dependencies-documentation"]["foundation"] is True
+assert sources["geonames"]["category"] == "geography" and sources["geonames"]["opt_in"] is True
+assert sources["universal-dependencies-documentation"]["foundation"] is False
+assert sources["universal-dependencies-documentation"]["opt_in"] is True
 assert sources["universal-dependencies"]["foundation"] is True
+assert sources["wikidata-catalog"]["category"] == "reference"
+assert sources["wikidata-cili-world"]["category"] == "reference"
+assert sources["wikidata-world-core"]["category"] == "reference"
+assert sources["lumbras-otb-elite"]["category"] == "chess" and sources["lumbras-otb-elite"]["opt_in"] is False
+for bulk in ("wiktionary-kaikki", "wiktionary", "opensubtitles", "tatoeba", "geonames",
+             "civil-comments", "chess-com", "lumbras-otb", "lumbras-online", "lumbras-gigabase", "coco"):
+    assert sources[bulk]["opt_in"] is True, bulk
 assert sources["hatecheck"]["category"] == "social" and sources["hatecheck"]["foundation"] is False
 assert all(not s["foundation"] for s in catalog["sources"] if s["category"] == "social")
 order_names = [s["name"] for s in catalog["sources"]]
-assert order_names.index("universal-dependencies") < order_names.index("wiktionary-kaikki") < order_names.index("conceptnet") < order_names.index("hatecheck")
+assert (order_names.index("universal-dependencies")
+        < order_names.index("wikidata-cili-world")
+        < order_names.index("conceptnet")
+        < order_names.index("openmath")
+        < order_names.index("lumbras-otb-elite")
+        < order_names.index("hatecheck")
+        < order_names.index("wiktionary-kaikki")
+        < order_names.index("opensubtitles")
+        < order_names.index("wiktionary"))
+# All core (non-opt-in) sources must precede optional/bulk/local opt-in sources in recipes/order
+last_core = max(i for i, s in enumerate(catalog["sources"]) if not s["opt_in"])
+first_opt = min(i for i, s in enumerate(catalog["sources"]) if s["opt_in"])
+assert last_core < first_opt, (last_core, first_opt)
 
 cat_res = subprocess.run([str(engine), "ingest", "-r", str(root), "--list-categories"],
                          env=env, capture_output=True, text=True, check=True)

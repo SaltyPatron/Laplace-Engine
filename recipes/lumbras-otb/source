@@ -1,0 +1,12 @@
+name lumbras-otb
+category chess
+opt-in
+# LumbrasGigaBase complete over-the-board archive (otb/LumbrasGigaBase_OTB_*.pgn, ~8 GB).
+# Opt-in bulk expansion; core chess uses lumbras-otb-elite (2400+ Elo).
+witness LumbrasGigaBase (OTB)
+lineage LumbrasGigaBase
+class StructuredCorpus
+quarantine 1000
+root $LAPLACE_DATA/Games/Chess/Lumbras
+files $LAPLACE_DATA/Games/Chess/Lumbras/otb/*.pgn
+after unicode

@@ -1,0 +1,4 @@
+name lumbras-otb-elite-games
+match export_ELO2400.pgn
+# Read as chess-com's games are (chess.c, grammar pgn, records played).
+like chess-com-games

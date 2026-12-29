@@ -174,6 +174,10 @@ const Ref *file_stream_roots(File *file, size_t *count){
     *count = n; return assembly->roots;
 }
 void file_stream_finish(File *file){
+    if (file->quarantined && !file_quarantine_allowed(file, file->quarantined + file->quarantined_unknown)) {
+        file->incomplete += file->quarantined;
+        file->quarantined = 0;
+    }
     struct FileAssembly *assembly = file->assembly;
     Ref metadata = {0}; int has_metadata = assembly->metadata.total != 0;
     if (has_metadata) metadata = file_block_finish(&assembly->metadata);
@@ -206,6 +210,10 @@ Ref file_packaging(const File *f){
 
 /* The file is whole: its trunk, over its metadata, its content, and any records its structure attests. */
 void file_close(File *f){
+    if (f->quarantined && !file_quarantine_allowed(f, f->quarantined + f->quarantined_unknown)) {
+        f->incomplete += f->quarantined;
+        f->quarantined = 0;
+    }
     if(f->incomplete || f->invalid){f->has_file=0;return;}
     if (f->laid) return;
     Ref os; int has_os = file_os(f->recipe, f, &os);                       /* the OS's record of it, one node (say.c) */

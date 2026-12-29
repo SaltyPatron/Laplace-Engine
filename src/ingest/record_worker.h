@@ -91,6 +91,8 @@ void record_event_push(RecordWorker *worker, const Event *event);
 void record_workers_free(RecordWorker *sinks, size_t count);
 void record_highway_entry(RecordWorker *k, int what, int line, const Ref *thing, const char *a, size_t al, const char *b, size_t bl);
 void record_collect_diagnostics(const char *recipe, const RecordWorker *k);
+void record_collect_diagnostics_ex(const char *recipe, const RecordWorker *k, int quarantine_unknown);
+void record_quarantine_commit(uint64_t count, int accepted);
 void record_execute(RecordWorker *worker, const SemanticRecord *t, int32_t root, uint64_t ordinal, int bind_keys);
 void record_prepared_clear(PreparedRecord *record);
 void record_bind_keys(RecordWorker *worker, PreparedRecord *record, int final);

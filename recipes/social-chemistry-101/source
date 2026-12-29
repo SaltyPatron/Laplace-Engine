@@ -5,6 +5,7 @@ category social
 # "Social-Chem-101 Dataset".
 witness Social-Chem-101 Dataset
 class AcademicCurated
+quarantine 1000
 root $LAPLACE_DATA/Safety/SocialChemistry101/social-chem-101
 after unicode iso-639
 reads text

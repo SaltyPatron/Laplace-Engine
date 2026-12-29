@@ -649,22 +649,14 @@ def main():
         missing_move.write_text('[Event "Missing move fixture"]\n[Result "1-0"]\n\n1. e4 -- 2. Nf3 1-0\n', encoding='utf-8')
         rejected = run('ingest', '--no-load', '-s', 'twic', missing_move, expected=1)
         assert 'incomplete_parts=1' in rejected and '-- is no legal move' in rejected, rejected
-        twic_subset = root / 'data/twic-validated'
-        twic_subset.mkdir()
-        shutil.copy2(chess, twic_subset / 'twic-fixture.pgn')
-        shutil.copy2(missing_move, twic_subset / 'quarantined-game-fixture-1.txt')
-        (twic_subset / 'subset-receipt.json').write_text('{"excluded_games":1}\n', encoding='utf-8')
-        (twic_subset / 'grammar-validated-exclusions.json').write_text('{"game_ordinal":1}\n', encoding='utf-8')
-        subset_source = recipes / 'twic-validated/source'
-        subset_source.write_text('\n'.join(
-            'root ' + twic_subset.as_posix() if line.startswith('root ') else line
-            for line in subset_source.read_text(encoding='utf-8').splitlines()) + '\n', encoding='utf-8')
+        twic_dlq = root / 'twic1999.pgn'
+        valid_game = '[Event "Valid TWIC {i}"]\n[Site "Test"]\n[Date "2026.01.01"]\n[Round "{i}"]\n[White "Alpha"]\n[Black "Beta"]\n[Result "1-0"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n\n'
+        twic_dlq.write_text(''.join(valid_game.format(i=i) for i in range(1, 1051)) +
+                            '[Event "Missing move fixture"]\n[Result "1-0"]\n\n1. e4 -- 2. Nf3 1-0\n', encoding='utf-8')
         for workers in (1, 4):
-            text = run('ingest', '--claims-tsv', '-j', workers, '-s', 'twic-validated', twic_subset)
-            claims = [line for line in text.splitlines() if line.startswith('claim\t')]
-            assert len(claims) == 7 and all('Missing move fixture' not in claim for claim in claims), text
-            assert 'mismatched 0' in text and '1 kept as text' not in text, text
-        print('PASS validated TWIC source preserves quarantined bytes without inventing legal transitions')
+            text = run('ingest', '--no-load', '-j', workers, '-s', 'twic', twic_dlq)
+            assert 'mismatched 0' in text and 'quarantined 1/1051 records' in text, text
+        print('PASS canonical TWIC rejects over-threshold missing moves and quarantines isolated upstream defects within ppm ceiling')
 
         chemistry = Path(__file__).resolve().parent / 'fixtures/social-chemistry'
         expected_selections = [
@@ -690,24 +682,17 @@ def main():
         assert 'semantic_omissions=3' in rejected, rejected
         print('PASS row-local character pointers, explicit no-one answers, absent answers and invalid-index rejection')
 
-        validated_chemistry = root / 'data/Safety/SocialChemistry101/validated-subset'
-        validated_chemistry.mkdir(parents=True)
-        shutil.copyfile(chemistry / 'social-chem-101.v1.0.tsv',
-                        validated_chemistry / 'social-chem-101.v1.0.tsv')
-        shutil.copyfile(invalid_selections, validated_chemistry / 'quarantined-records.tsv')
-        (validated_chemistry / 'subset-receipt.json').write_text(
-            json.dumps({'quarantined_rows': 3, 'invalid_references': 3}), encoding='utf-8')
-        (validated_chemistry / 'invalid-character-references.csv').write_text(
-            'row,column,value\n2,rot-char-targeting,char-2\n', encoding='utf-8')
+        chemistry_dlq = root / 'dlq-chemistry'
+        chemistry_dlq.mkdir(parents=True)
+        dlq_tsv = chemistry_dlq / 'social-chem-101.v1.0.tsv'
+        dlq_tsv.write_text('rot\tcharacters\trot-char-targeting\n' +
+            ''.join(f'Valid rule {i}.\tnarrator|friend\tchar-1\n' for i in range(1050)) +
+            'Invalid rule.\tnarrator|friend\tchar-2\n', encoding='utf-8')
         for workers in (1, 4):
-            text = run('ingest', '--claims-tsv', '-j', workers,
-                       '-s', 'social-chemistry-101-validated', validated_chemistry)
-            claims = [tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
-            selections = [claim for claim in claims if len(claim) == 3 and claim[1] in {x[1] for x in expected_selections}]
-            assert sorted(selections) == sorted(expected_selections), (workers, claims, text)
-            assert not any(claim[0].startswith('Invalid ') for claim in claims), claims
+            text = run('ingest', '--no-load', '-j', workers, '-s', 'social-chemistry-101', dlq_tsv)
             assert 'unresolved obligations: 0 ' in text and 'mismatched 0' in text, text
-        print('PASS named validated subset retains quarantined bytes as provenance without interpreting invalid judgments')
+            assert 'quarantined 1/1051 records' in text and 'quarantined upstream defects: 1 ' in text, text
+        print('PASS canonical Social-Chem-101 quarantines isolated invalid character indices within ppm ceiling')
 
         readings = {}
         for workers in (1, 4):

@@ -505,11 +505,13 @@ static void finish_laid(RecordPipeline *pipeline){
         for (size_t i = 0; i < nc; i++)
             for (uint64_t j = 0; j < part[i].ev.n; j++) ev_push(&f->ev, &part[i].ev.e[j]);
     }
+    int can_quarantine = f->source && f->source->quarantine_ppm > 0;
     for (size_t i = 0; i < nc; i++) {
         for (size_t j = 0; j < part[i].things.n; j++) record_refs_push(&things, &part[i].things.c[j]);
         for (size_t j = 0; j < part[i].meta.n; j++) record_refs_push(&meta, &part[i].meta.c[j]);
-        open += part[i].open[0]; record_collect_diagnostics(r->name, &part[i]);
-        if(part[i].unknown || part[i].obl_more)f->invalid=1;
+        open += part[i].open[0]; record_collect_diagnostics_ex(r->name, &part[i], can_quarantine);
+        if (can_quarantine) { f->quarantined_unknown += part[i].unknown; if (part[i].obl_more) f->invalid = 1; }
+        else if (part[i].unknown || part[i].obl_more) f->invalid = 1;
         for(int j=0;j<part[i].nobl;j++)if(part[i].obl[j].what=='o' && part[i].obl[j].count)f->invalid=1;
     }
     if (open) { fprintf(stderr, "\n  %s: %llu named parts of %s have no disposition in the recipe: they are left open, not read:", r->name, (unsigned long long)open, f->path);
@@ -524,6 +526,15 @@ static void finish_laid(RecordPipeline *pipeline){
       if (unk) { fprintf(stderr, "\n  %s: %llu keys in %s name a type no list of the highway holds, and say nothing; for instance:", r->name, (unsigned long long)unk, f->path);
           for (size_t i = 0, shown = 0; i < nc && shown < 3; i++) for (int j = 0; j < part[i].nunk && shown < 3; j++, shown++) fprintf(stderr, " [%s]", part[i].unknm[j]); fputc('\n', stderr); } }
     if (part[0].excluded) fprintf(stderr,"\n  %s: declared reference-domain exclusions: %llu records in %s\n",r->name,(unsigned long long)part[0].excluded,f->path);
+    if (!f->partial && f->quarantined_unknown) {
+        if (file_quarantine_allowed(f, f->quarantined + f->quarantined_unknown)) {
+            record_quarantine_commit(f->quarantined_unknown, 1);
+        } else {
+            record_quarantine_commit(f->quarantined_unknown, 0);
+            f->invalid = 1;
+            f->quarantined_unknown = 0;
+        }
+    }
     if (f->emit) { file_stream_finish(f); free(things.c); free(meta.c); record_workers_free(part, nc); free(pipeline); return; }
     if (hw) {                                                                /* for the highway: what the file says of its types, in the file's order */
         for (size_t i = 0; i < nc; i++) { for (size_t j = 0; j < part[i].nhr; j++) { HwRec *x = &part[i].hr[j]; const HwLine *h = &sy->hw[x->line];
