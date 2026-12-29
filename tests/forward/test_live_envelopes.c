@@ -139,6 +139,10 @@ int test_live_envelopes(const AbiVtable *abi){
      * pass from a warm retry, or hide a separate FAST failure. */
     lp_envelope fast_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
     lp_envelope tiny_env = lp_envelope_preset(LP_ENVELOPE_FAST);
+    /* Native presets bound deterministic work only. This benchmark is
+     * the caller of the ABI and owns its original 1 s and 100 ms deadlines. */
+    fast_env.max_wall_us = 1000000;
+    tiny_env.max_wall_us = 100000;
     int envelope_failed = 0;
     for (int run = 0; run < 3; run++) {
         const char *label = run == 0 ? "cold STANDARD" : run == 1 ? "warm STANDARD" : "warm FAST";
