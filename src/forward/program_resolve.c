@@ -1317,6 +1317,7 @@ void state_free(State *st){
     lp_vec_free(&st->years);
     lp_idmap_free(st->registered_sources);
     lp_idmap_free(st->testimony_scope);
+    lp_idmap_free(st->path_testimony);
     lp_idmap_free(st->pred_bridge);
     lp_vec_free(&st->ooda_rejected);
     for (size_t i = 0; i < st->ooda_rejected_text_n; i++) free(st->ooda_rejected_text[i]);

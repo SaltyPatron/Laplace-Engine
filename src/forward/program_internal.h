@@ -225,7 +225,7 @@ typedef struct {
     lp_idmap *catalog_dates;
     lp_vec(CatalogDate) boundaries;
     lp_vec(YearPosition) years;
-    lp_idmap *registered_sources, *testimony_scope;
+    lp_idmap *registered_sources, *testimony_scope, *path_testimony;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
     lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
