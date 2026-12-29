@@ -571,6 +571,7 @@ enum {
     LP_PAGE_PREVIEW_LABELS = 19,
     LP_PAGE_RESOLVE_REFS = 20,
     LP_PAGE_DISPLAY_LABELS = 21,
+    LP_PAGE_WITNESS_INVENTORY = 22,
 };
 LP_ENGINE_API int32_t lp_engine_visit_snapshot(LpEngineHandle *,const LpEngineAuthorityScope *,
     LpEngineCancelled,void *,LpEngineVisitSnapshot,void *,char *,size_t);

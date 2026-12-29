@@ -30,6 +30,7 @@ static const int sections[]={
     [LP_PAGE_PREVIEW_LABELS]=LP_SQL_PAGE_PREVIEW_LABELS,
     [LP_PAGE_RESOLVE_REFS]=LP_SQL_PAGE_RESOLVE_REFS,
     [LP_PAGE_DISPLAY_LABELS]=LP_SQL_PAGE_DISPLAY_LABELS,
+    [LP_PAGE_WITNESS_INVENTORY]=LP_SQL_MCP_WITNESS_INVENTORY,
 };
 
 typedef struct {
@@ -51,6 +52,8 @@ static int bind_keys(Args *a,const LpEngineSectionQuery *q){
 
 static int bind_section(Args *a,const LpEngineSectionQuery *q){
     switch(q->section){
+    case LP_PAGE_WITNESS_INVENTORY:
+        arg_null(a);break;
     case LP_PAGE_CONTRAST:
         if(q->nids!=2)return 0;
         arg_id(a,q->ids);arg_id(a,q->ids+1);arg_i32(a,q->limit);break;
@@ -147,7 +150,8 @@ int32_t lp_engine_entity_section(LpEngineHandle *h,const LpEngineSectionQuery *q
     if(!out || !count || !error || cap<2)return 2;
     *out=NULL;*count=0;*error=0;
     if(!q || q->section<=0 || (size_t)q->section>=sizeof sections/sizeof *sections ||
-       !q->ids || q->nids<1 || q->nterms<0 || (q->nterms && !q->terms)){
+       (q->section==LP_PAGE_WITNESS_INVENTORY ? q->nids!=0 : !q->ids || q->nids<1) ||
+       q->nterms<0 || (q->nterms && !q->terms)){
         snprintf(error,cap,"Invalid entity section");return 2;
     }
     Section s={.query=q};
