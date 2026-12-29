@@ -172,7 +172,10 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
         "COUPLE": (13, "laplace_couple", 13),
         "COUPLE_SCAN": (13, "laplace_couple", 13),
         "PROGRAM_ENDPOINTS": (12, "laplace_claims_each", 12),
-        "CLAIMS_EACH_TO_GOAL": (12, "laplace_claims_each", 12),
+        "CLAIMS_EACH_TO_GOAL": (12, "laplace_claims_each_to_goal", 12),
+        "LEXICAL_HOLDERS": (6, "laplace_lexical_holders", 6),
+        "HELD_FILES": (4, "laplace_held_files_scoped", 4),
+        "STORED_PATH_MASKS": (2, "laplace_path_masks", 2),
         "LAYER_ENDPOINTS": (16, "laplace_claims_each", 12),
         "FORWARD_SUFFIX_SOURCES": (2, "laplace_forward_suffix_sources", 3),
         "FORWARD_SUFFIX_SOURCES_SCOPED": (3, "laplace_forward_suffix_sources", 3),
@@ -186,6 +189,8 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
     for entry in entries:
         name, count, body = entry.split(",", 2)
         name = name.strip()
+        if re.search(r'\bLATERAL\b', "".join(re.findall(r'"([^"]*)"', body)), re.I):
+            violations.append(f"{path}: {name} must batch its operands in a native contract")
         if name not in contracts:
             if re.search(r"\blaplace_(?:couple|forward_holders)\s*\(", body):
                 violations.append(f"{path}: unregistered forward caller {name}")

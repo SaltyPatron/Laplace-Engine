@@ -467,11 +467,11 @@ HeldFile *held_in_scoped(PGconn *pg,const lp_id *scope,int nscope,int scoped,
     lp_vec(HeldFile) out={0};
     for(int row=0;row<PQntuples(rows);row++){
         *hubs|=(uint64_t)col_i64(rows,row,2);
-        int depth=(int)col_i64(rows,row,3); if(depth>*levels)*levels=depth;
+        int depth=(int)col_i32(rows,row,3); if(depth>*levels)*levels=depth;
         *cut|=col_bool(rows,row,4);
         if(PQgetisnull(rows,row,0))continue;
         HeldFile held={.file=*col_id(rows,row,0),.unit=*col_id(rows,row,5),.keys=(uint64_t)col_i64(rows,row,1),
-                       .length=col_i64(rows,row,6),.tier=(int)col_i64(rows,row,8)};
+                       .length=col_i64(rows,row,6),.tier=(int)col_i16(rows,row,8)};
         /* counts: a binary int8[] of one dimension, each element its length then its value */
         const uint8_t *a=(const uint8_t *)PQgetvalue(rows,row,7);int bytes=PQgetlength(rows,row,7);
         if(bytes>=20 && lp_be(a,4)==1){

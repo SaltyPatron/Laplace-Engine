@@ -71,8 +71,7 @@ LP_SQL(HELD_CLOSURE, 5,
     " FROM @extschema@.laplace_held_closure($1::@extschema@.blake3[], $2::smallint, $3::bigint, $4::integer, $5::integer)")
 LP_SQL(HELD_FILES, 4,
     "SELECT file, keys, hubs, levels, cut, unit, unit_length, counts, unit_tier"
-    " FROM unnest(COALESCE($2::@extschema@.blake3[], ARRAY[NULL::@extschema@.blake3])) AS allowed(trunk)"
-    " CROSS JOIN LATERAL @extschema@.laplace_held_files($1::@extschema@.blake3[], allowed.trunk, $3::bigint, $4::bigint)")
+    " FROM @extschema@.laplace_held_files_scoped($1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::bigint, $4::bigint)")
 LP_SQL(WITNESS_TRUST, 1,
     "SELECT witness, trust FROM @extschema@.laplace_witness_trust($1::@extschema@.blake3[])")
 LP_SQL(WITNESS_TRUST_ALL, 0,
@@ -252,39 +251,38 @@ LP_SQL(EXT_CONTROL_DIR, 0,
 LP_SQL(EXT_STORAGE_COMPAT, 1,
     "SELECT COALESCE(("
     " SELECT"
-    "  pg_catalog.obj_description(pg_catalog.to_regclass(ext.ns || '.entity'), 'pg_class') = $1::text"
+    "  pg_catalog.obj_description(pg_catalog.to_regclass(n.nspname || '.entity'), 'pg_class') = $1::text"
     "  OR ("
-    "    pg_catalog.to_regclass(ext.ns || '.entity') IS NOT NULL"
-    "    AND (pg_catalog.obj_description(pg_catalog.to_regclass(ext.ns || '.entity'), 'pg_class') IS NULL"
-    "         OR pg_catalog.obj_description(pg_catalog.to_regclass(ext.ns || '.entity'), 'pg_class') LIKE 'laplace-storage:%')"
-    "    AND EXISTS (SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace = ext.nsoid AND t.typname = 'blake3' AND t.typlen = 16)"
+    "    pg_catalog.to_regclass(n.nspname || '.entity') IS NOT NULL"
+    "    AND (pg_catalog.obj_description(pg_catalog.to_regclass(n.nspname || '.entity'), 'pg_class') IS NULL"
+    "         OR pg_catalog.obj_description(pg_catalog.to_regclass(n.nspname || '.entity'), 'pg_class') LIKE 'laplace-storage:%')"
+    "    AND EXISTS (SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid AND t.typname = 'blake3' AND t.typlen = 16)"
     "    AND (SELECT p.partstrat::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)"
     "         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'entity') = 'r:16'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'entity') = 'r:16'"
     "    AND (SELECT pg_catalog.string_agg(a.attname, ',' ORDER BY a.attnum)"
     "         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'entity' AND a.attnum > 0 AND NOT a.attisdropped) = 'id,coord,hilbert,mask'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'entity' AND a.attnum > 0 AND NOT a.attisdropped) = 'id,coord,hilbert,mask'"
     "    AND (SELECT p.partstrat::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)"
     "         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'physicality') = 'r:9'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'physicality') = 'r:9'"
     "    AND (SELECT pg_catalog.string_agg(a.attname, ',' ORDER BY a.attnum)"
     "         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'physicality' AND a.attnum > 0 AND NOT a.attisdropped) = 'entity,tier,path,mask'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'physicality' AND a.attnum > 0 AND NOT a.attisdropped) = 'entity,tier,path,mask'"
     "    AND (SELECT p.partstrat::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)"
     "         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'attestation') = 'r:16'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'attestation') = 'r:16'"
     "    AND (SELECT pg_catalog.string_agg(a.attname, ',' ORDER BY a.attnum)"
     "         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'attestation' AND a.attnum > 0 AND NOT a.attisdropped) = 'claim,witness,lineage,games,tokens,score,position,trust'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'attestation' AND a.attnum > 0 AND NOT a.attisdropped) = 'claim,witness,lineage,games,tokens,score,position,trust'"
     "    AND (SELECT p.partstrat::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)"
     "         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'consensus') = 'r:16'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'consensus') = 'r:16'"
     "    AND (SELECT pg_catalog.string_agg(a.attname, ',' ORDER BY a.attnum)"
     "         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
-    "         WHERE c.relnamespace = ext.nsoid AND c.relname = 'consensus' AND a.attnum > 0 AND NOT a.attisdropped) = 'claim,rating,deviation,volatility,matches'"
+    "         WHERE c.relnamespace = n.oid AND c.relname = 'consensus' AND a.attnum > 0 AND NOT a.attisdropped) = 'claim,rating,deviation,volatility,matches'"
     "  )"
-    " FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace,"
-    "      LATERAL (SELECT n.oid AS nsoid, n.nspname AS ns) ext"
+    " FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace"
     " WHERE e.extname = 'laplace'"
     "), false)")
 LP_SQL(EXT_MODULE_PATH, 0,
