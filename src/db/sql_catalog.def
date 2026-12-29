@@ -902,3 +902,7 @@ LP_SQL(SENSE_HANDLES, 4,
     "SELECT sense, lemma, language_id, synset, gloss, confidence, witnesses, arity"
     " FROM @extschema@.laplace_lexical_senses($1::@extschema@.blake3, $2::@extschema@.blake3,"
     " $3::@extschema@.blake3[], $4::int)")
+LP_SQL(BAND_LEADERS, 3,
+    "SELECT band, band_name, id, parts_json, confidence, witnesses, label"
+    " FROM @extschema@.laplace_leaderboard($1::int4[], $2::int4, 0, 1::bigint, 160, $3::text, NULL::smallint, false)"
+    " ORDER BY band, confidence DESC, matches DESC, id")

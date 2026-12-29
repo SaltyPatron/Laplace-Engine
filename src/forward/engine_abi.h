@@ -422,6 +422,21 @@ typedef struct {
 LP_ENGINE_API int32_t lp_engine_lexical_senses(LpEngineHandle *,const LpEngineSenseQuery *,const char *snapshot,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineSense **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_senses_free(LpEngineSense *,int32_t);
+typedef struct {
+    const int32_t *bands;
+    const char *language;
+    int32_t count, per_band;
+} LpEngineBands;
+typedef struct {
+    lp_id claim;
+    char *name, *parts, *trajectory;
+    double confidence;
+    int64_t witnesses;
+    int32_t band;
+} LpEngineBandRow;
+LP_ENGINE_API int32_t lp_engine_band_leaders(LpEngineHandle *,const LpEngineBands *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineBandRow **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_band_leaders_free(LpEngineBandRow *,int32_t);
 
 typedef struct {
     LpEngineLabel source, relation, target, claim;

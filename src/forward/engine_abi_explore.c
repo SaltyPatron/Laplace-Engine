@@ -132,6 +132,67 @@ static bool allocate_edges(Selection *s,int n,char *error,size_t capacity){
     return true;
 }
 
+_Static_assert(sizeof(LpEngineBands)==24 && sizeof(LpEngineBandRow)==64 &&
+    offsetof(LpEngineBandRow,band)==56,"Band leaderboard ABI");
+typedef struct {
+    const LpEngineBands *query;
+    LpEngineBandRow *page;
+    int n;
+} BandPage;
+
+void lp_engine_band_leaders_free(LpEngineBandRow *p,int32_t n){
+    for(int i=0;p && i<n;i++){
+        free(p[i].name);free(p[i].parts);free(p[i].trajectory);
+    }
+    free(p);
+}
+
+/* Preserve the localization, ordered tuples and witness counts of the governed
+ * bands. Zero is the consensus band, accepted alongside any named bands. */
+static int band_leaders(PGconn *pg,void *data,char *error,size_t capacity){
+    BandPage *p=data;
+    const LpEngineBands *req=p->query;
+    Args args={0};
+    arg_i32_array(&args,req->bands,req->count);
+    arg_i32(&args,req->per_band);
+    if(req->language)arg_text(&args,req->language);else arg_null(&args);
+    PGresult *q=db_call_try(pg,LP_SQL_BAND_LEADERS,&args,error,capacity);
+    args_free(&args);
+    if(!q)return -1;
+    p->n=PQntuples(q);
+    if(PQnfields(q)!=7 || p->n>(int64_t)req->per_band*req->count ||
+        (p->n && !(p->page=calloc((size_t)p->n,sizeof *p->page))))
+        snprintf(error,capacity,"Invalid band page or insufficient memory");
+    for(int i=0;i<p->n && !*error;i++){
+        if(PQgetlength(q,i,0)!=4 || PQgetisnull(q,i,1) || PQgetlength(q,i,2)!=16 ||
+            PQgetisnull(q,i,3) || PQgetlength(q,i,4)!=8 || PQgetlength(q,i,5)!=8){
+            snprintf(error,capacity,"Invalid named leaderboard row %d",i);break;
+        }
+        LpEngineBandRow *row=p->page+i;
+        *row=(LpEngineBandRow){.band=col_i32(q,i,0),.claim=*col_id(q,i,2),
+            .name=strdup(PQgetvalue(q,i,1)),.parts=strdup(PQgetvalue(q,i,3)),
+            .confidence=col_f64(q,i,4),.witnesses=col_i64(q,i,5),.trajectory=strdup(PQgetvalue(q,i,6))};
+        if(!row->name || !row->parts || !row->trajectory)snprintf(error,capacity,"Cannot copy band labels");
+    }
+    PQclear(q);
+    return *error?-1:p->n;
+}
+
+int32_t lp_engine_band_leaders(LpEngineHandle *h,const LpEngineBands *req,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineBandRow **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!req || !req->bands || req->count<=0 || req->per_band<=0){
+        snprintf(error,capacity,"Missing bands or invalid page size");return 2;
+    }
+    BandPage p={.query=req};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,band_leaders,&p,error,capacity);
+    if(rc)lp_engine_band_leaders_free(p.page,p.n);
+    else{*page=p.page;*count=p.n;}
+    return rc;
+}
+
 static int leaders(PGconn *pg,void *data,char *error,size_t capacity){
     Selection *s=data;
     const LpEngineLeaderQuery *q=s->query;
