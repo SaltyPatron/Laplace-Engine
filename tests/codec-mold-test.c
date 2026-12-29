@@ -1271,12 +1271,59 @@ static void test_qa_literal_handles(void){
     reader_free(rd);
 }
 
+static void test_mold_metric_handles(void){
+    Reader *rd=reader_new(NULL);
+    lp_text *tx=lp_text_new(T0);
+    const char *samples[]={"abaaba","\u03B2\u03B1\u03B2","a\U0001F680e\u0301"};
+    lp_id ids[3];
+    double coords[12];
+    for(size_t i=0;i<3;i++){
+        lp_ref ref=reader_cache_input(rd,tx,(const uint8_t *)samples[i],strlen(samples[i]));
+        ids[i]=ref.id;
+        lp_coord_xyzm(&ref.c,coords+4*i);
+    }
+    MoldCurves cache={0};
+    EdgeBuf edges={0};
+    assert(lp_mold_build_metric_plane(&edges,"frechet",rd,ids,coords,0,3,&cache));
+    assert(edges.n==6);
+    for(size_t i=0;i<3;i++){
+        double expected[32];
+        size_t len=lp_text_scalar_curve(T0,(const uint8_t *)samples[i],strlen(samples[i]),expected,8);
+        assert(len && len==cache.lengths[i]);
+        assert(!memcmp(cache.points[i],expected,4*len*sizeof(double)));
+    }
+    double **points=cache.points;
+    lp_mold_eb_free(&edges);
+    edges=(EdgeBuf){0};
+    assert(lp_mold_build_metric_plane(&edges,"dtw",rd,ids,coords,0,3,&cache));
+    assert(cache.points==points && edges.n==6);
+    lp_mold_eb_free(&edges);
+    lp_mold_free_curves(&cache,3);
+    assert(!reader_trips(rd) && !reader_render_trips(rd));
+    char *tokens[3]={0};
+    assert(lp_mold_realize_tokens(rd,ids,tokens,0,3,false));
+    for(size_t i=0;i<3;i++){
+        assert(!strcmp(tokens[i],samples[i]));
+        free(tokens[i]);
+    }
+    assert(lp_mold_realize_tokens(rd,ids,tokens,0,3,true));
+    for(size_t i=0;i<3;i++){
+        char hex[33];lp_id_hex(ids+i,hex);
+        assert(strlen(tokens[i])==37 && !memcmp(tokens[i],"<lp:",4));
+        assert(!memcmp(tokens[i]+4,hex,32) && tokens[i][36]=='>');
+        free(tokens[i]);
+    }
+    lp_text_free(tx);
+    reader_free(rd);
+}
+
 int main(void){
     test_mold_seed_recipe();
     tier0_open(NULL);
     table_init();
     ctx_open(1);
     test_qa_literal_handles();
+    test_mold_metric_handles();
     test_image_codec();
     test_audio_and_video();
     test_parquet_and_shapefile();

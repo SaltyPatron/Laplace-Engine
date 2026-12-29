@@ -129,9 +129,12 @@ double lp_mold_firmware_plane_weight(const Firmware *fw, int has_fw, const Plane
 int    lp_mold_is_refused_witness(const Firmware *fw, int has_fw, const lp_id *wit_id, const char *wit_name);
 double lp_mold_signed_claim_conductance(const lp_rating *r, double fw_k, int force_inhibitory);
 int    lp_mold_resolve_firmware_path(const char *arg, char *out, size_t cap);
-void   lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, const lp_tier0_record *t0,
-                                  const char *const *tokens, const double *coords4d,
-                                  size_t seeded_count, size_t nv);
+typedef struct { double **points; size_t *lengths; } MoldCurves;
+bool   lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, Reader *rd,
+                                  const lp_id *ids, const double *coords4d,
+                                  size_t seeded_count, size_t nv, MoldCurves *cache);
+void   lp_mold_free_curves(MoldCurves *,size_t);
+bool   lp_mold_realize_tokens(Reader *,const lp_id *,char **,size_t,size_t,bool);
 int    lp_mold_cmp_def_cand(const void *a, const void *b);
 
 /* mold_query.c */
@@ -152,7 +155,7 @@ void   lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *
                                 lp_idmap *touched_claims, EdgeBuf *attr_ebuf,
                                 LpMoldFact **facts_out, size_t *n_facts_out);
 double *lp_mold_qa_compute_salience(PGconn *pg, const lp_highway *hw, const Firmware *fw, int has_fw,
-                                    const lp_id *token_ids, const char *const *tokens, size_t nv,
+                                    const lp_id *token_ids, size_t nv,
                                     size_t bos_id, size_t eos_id);
 
 #endif
