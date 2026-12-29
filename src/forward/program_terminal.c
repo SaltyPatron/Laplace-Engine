@@ -3,13 +3,23 @@
 #include "program_evidence.h"
 #include "program_endpoints.h"
 
+/* Explicitly scoped navigation has already folded these exact witnesses.
+ * Reuse that standing only when no source is removed by factual policy. */
+static bool testimony_narrows(const State *st){
+    if (!st->fw->nobservation_witness) return false;
+    if (!st->witness_scoped) return true;
+    for (int i=0;i<st->nwitness_scope;i++)
+        if (lp_observation_source(st->fw,st->witness_scope+i)) return true;
+    return false;
+}
+
 /* Preserve the caller's full navigation scope. Intersect only factual
  * testimony and ordered continuation sources with the firmware policy. */
 bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scoped){
     *ids=st->witness_scope;
     *count=st->nwitness_scope;
     *scoped=st->witness_scoped;
-    if (!st->fw->nobservation_witness) return !*scoped || *count>0;
+    if (!testimony_narrows(st)) return !*scoped || *count>0;
     if (!st->testimony_scope) {
         if (!*scoped) {
             const lp_idmap *reg=lp_program_witnesses(st);
@@ -35,7 +45,7 @@ bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scop
  * each trajectory. Keep the order of the caller's keys across transfers. */
 void lp_program_testimony_paths(State *st,lp_idmap *paths){
     size_t n=lp_idmap_count(paths);
-    if (!n || !st->pg || !st->fw->nobservation_witness) return;
+    if (!n || !st->pg || !testimony_narrows(st)) return;
     const lp_id *scope=NULL, *keys=lp_idmap_keys(paths);
     int ns=0,scoped=0;
     if (!lp_program_testimony_scope(st,&scope,&ns,&scoped) || !scoped) {
@@ -79,7 +89,7 @@ static int local_trust(const State *st, const Cell *x, lp_id proof, double *trus
     if (missing(proof)) { *trust = 0.0; return 1; }
     if (lp_ordered_evidence(x, proof)) { *trust = x->evidence_conf; return 1; }
     /* A navigation standing may contain observation-only votes. */
-    if (!st->fw->nobservation_witness && x && x->has_r && eq(proof, x->claim_id)) {
+    if (x && x->has_r && eq(proof, x->claim_id) && !testimony_narrows(st)) {
         *trust = lp_confidence(&x->r, st->fw->k);
         return 1;
     }
@@ -143,7 +153,7 @@ static int resolve_set(State *st, lp_idmap *ids){
 }
 
 int lp_terminal_field(State *st, const Field *fd, const Bits *anchors){
-    if (!st->pg || (!st->fw->nobservation_witness && !(st->fw->confidence_floor > 0.0))) return 1;
+    if (!st->pg || (!(st->fw->confidence_floor > 0.0) && !testimony_narrows(st))) return 1;
     lp_idmap *ids = lp_idmap_new();
     for (int i = 0; i < fd->n; i++) {
         const Cell *x = &fd->c[i];
