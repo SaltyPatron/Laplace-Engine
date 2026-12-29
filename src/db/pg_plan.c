@@ -17,6 +17,9 @@ static void notice(void *context,const PGresult *result){
         const char *msg=PQresultErrorField(result,PG_DIAG_MESSAGE_PRIMARY);
         if(msg && !strncmp(msg,"Laplace ",8) && !strpbrk(msg,"\r\n") &&
            (!strncmp(msg+8,"GIN ",4) || !strncmp(msg+8,"bitmap ",7) ||
+            !strncmp(msg+8,"masked ",7) || !strncmp(msg+8,"proof keys: ",12) ||
+            !strncmp(msg+8,"posting pages ",14) || !strncmp(msg+8,"posting pairs ",14) ||
+            !strncmp(msg+8,"posting statistics: ",20) ||
             !strncmp(msg+8,"salience excluded ",18) || strstr(msg+8," bitmap keys=") ||
             !strncmp(msg+8,"covering index-only ",20)))
             fprintf(stderr,"[PG] backend=%d %s\n",PQbackendPID((PGconn *)context),msg+8);
