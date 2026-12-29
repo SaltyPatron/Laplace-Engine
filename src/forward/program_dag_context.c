@@ -717,7 +717,13 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         lp_idmap_put(piv_t2_set, &piv_src_rows[r].entity, &fresh);
         if (!fresh) continue;
         piv_row_idx[n_piv_rows++] = r;
-
+    }
+    lp_program_testimony_paths(st,piv_t2_set);
+    int kept_pivots=0;
+    for (int i=0;i<n_piv_rows;i++) {
+        int r=piv_row_idx[i];
+        if (lp_idmap_find(piv_t2_set,&piv_src_rows[r].entity)<0) continue;
+        piv_row_idx[kept_pivots++]=r;
         lp_path p = lp_path_of(piv_src_rows[r].path, (size_t)piv_src_rows[r].path_len);
         wbuf.n = 0;
         for (size_t k = 0; k < p.n; k++) {
@@ -750,6 +756,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         }
     }
 
+    n_piv_rows=kept_pivots;
     if (n_piv_rows == 0) {
         if (piv_extra) holds_free(piv_extra, n_piv_extra);
         lp_vec_free(&wbuf); lp_free(piv_row_idx);
@@ -817,6 +824,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                 lp_idmap_put(par_ids, col_id(q_up, r, 0), NULL);
         }
         PQclear(q_up);
+        lp_program_testimony_paths(st,par_ids);
         n_above_parents = lp_idmap_count(par_ids);
 
         /* Stage C: Batch-unpack parent paths, discarding claim/tuple wrappers,

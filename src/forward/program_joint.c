@@ -282,6 +282,17 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
         index_paths(out,anchors,seen,out->extra[kind],out->counts[kind]);
     }
     lp_free(missing);
+    if (st->pg && st->fw->nobservation_witness && out->slices.n) {
+        lp_idmap_clear(seen);
+        for (size_t i=0;i<out->slices.n;i++)
+            lp_idmap_put(seen,&out->slices.v[i].path->entity,NULL);
+        lp_program_testimony_paths(st,seen);
+        size_t kept=0;
+        for (size_t i=0;i<out->slices.n;i++)
+            if (lp_idmap_find(seen,&out->slices.v[i].path->entity)>=0)
+                out->slices.v[kept++]=out->slices.v[i];
+        out->slices.n=kept;
+    }
     lp_idmap_free(seen);
     /* Preserve the original fold order by pivot, entity ID, then partner. */
     if (out->slices.n>1) lp_sort(out->slices.v,out->slices.n,sizeof(JointSlice),slice_order);

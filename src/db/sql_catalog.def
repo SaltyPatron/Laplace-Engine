@@ -526,6 +526,8 @@ LP_SQL(SALIENCE, 2,
 LP_SQL(SALIENCE_DF, 1,
     "SELECT ord, id, tier, df, total, info_bits, span_lift, loss_contrast, salience"
     " FROM @extschema@.laplace_salience_df($1::@extschema@.blake3[])")
+LP_SQL(TESTIFIED_ENTITIES, 2,
+    "SELECT ordinal,entity FROM @extschema@.laplace_testified_entities($1::@extschema@.blake3[],$2::@extschema@.blake3[])")
 LP_SQL(STANDINGS_SCOPED, 2,
     "SELECT ordinal, rating, deviation, volatility, matches"
     " FROM @extschema@.laplace_standings_scoped($1::@extschema@.blake3[], $2::@extschema@.blake3[])")

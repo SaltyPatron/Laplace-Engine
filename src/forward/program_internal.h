@@ -313,6 +313,7 @@ static inline bool lp_observation_source(const Firmware *fw,const lp_id *source)
     return false;
 }
 bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scoped);
+void lp_program_testimony_paths(State *st,lp_idmap *paths);
 const lp_idmap *lp_program_witnesses(State *st);
 void lp_program_positions(State *st, int count);
 void lp_program_positions_free(State *st);

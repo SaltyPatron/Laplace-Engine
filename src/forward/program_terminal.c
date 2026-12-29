@@ -30,6 +30,51 @@ bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scop
     return *count>0;
 }
 
+/* Navigation may see source code. Before counting distinct trajectories as
+ * factual corroboration, require a direct or inherited content witness on
+ * each trajectory. Keep the order of the caller's keys across transfers. */
+void lp_program_testimony_paths(State *st,lp_idmap *paths){
+    size_t n=lp_idmap_count(paths);
+    if (!n || !st->pg || !st->fw->nobservation_witness) return;
+    const lp_id *scope=NULL, *keys=lp_idmap_keys(paths);
+    int ns=0,scoped=0;
+    if (!lp_program_testimony_scope(st,&scope,&ns,&scoped) || !scoped) {
+        lp_idmap_clear(paths);
+        return;
+    }
+    uint8_t *allowed=lp_zalloc(n);
+    size_t base=0;
+    while (base<n && require_probes(st,1)) {
+        size_t count=n-base;
+        if (count>DB_ID_WINDOW) count=DB_ID_WINDOW;
+        Args args={0};
+        arg_ids(&args,keys+base,count);
+        arg_ids(&args,scope,(size_t)ns);
+        PGresult *q=call_st(st,LP_SQL_TESTIFIED_ENTITIES,&args);
+        args_free(&args);
+        if (!q) { st->path_error=1; break; }
+        for (int r=0;r<PQntuples(q);r++) {
+            int64_t ordinal=col_i64(q,r,0);
+            if (ordinal<1 || (size_t)ordinal>count || PQgetlength(q,r,1)!=sizeof(lp_id) ||
+                !lp_id_eq(col_id(q,r,1),keys+base+ordinal-1)) {
+                st->path_error=1;
+                break;
+            }
+            allowed[base+ordinal-1]=1;
+        }
+        PQclear(q);
+        if (st->path_error) break;
+        base+=count;
+    }
+    Ids visible={0};
+    if (base==n)
+        for (size_t i=0;i<n;i++) if (allowed[i]) lp_push(&visible,keys[i]);
+    lp_free(allowed);
+    lp_idmap_clear(paths);
+    for (size_t i=0;i<visible.n;i++) lp_idmap_put(paths,visible.v+i,NULL);
+    lp_vec_free(&visible);
+}
+
 static int local_trust(const State *st, const Cell *x, lp_id proof, double *trust){
     if (missing(proof)) { *trust = 0.0; return 1; }
     if (lp_ordered_evidence(x, proof)) { *trust = x->evidence_conf; return 1; }
