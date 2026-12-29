@@ -109,7 +109,7 @@ typedef struct {
     int64_t label_df; /* join planning only */
     uint8_t has_mask;
     /* Unified catalog/label origin metadata (firmware `label_predicate` [E, label|alias, [lang, surf]]). */
-    uint8_t label_origin, label_indirect;
+    uint8_t label_origin, label_indirect, label_projected;
     Bits label_support;
     double label_conf;
     lp_id label_claim;
