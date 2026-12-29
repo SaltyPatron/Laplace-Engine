@@ -275,6 +275,7 @@ int test_live_regressions(const AbiVtable *abi){
             if (has_wd) {
                 static const struct { const char *prompt; const char *expect; int abstain; } WD_CASES[] = {
                     { "Who wrote Hamlet?", "Shakespeare", 0 },
+                    { "Who is the author of Hamlet?", "Shakespeare", 0 },
                     { "What is the chemical symbol for gold?", "Au", 0 },
                     { "Which city is France's capital?", "Paris", 0 },
                     { "What is the capital of France?", "Paris", 0 },
