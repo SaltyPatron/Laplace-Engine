@@ -84,17 +84,86 @@ static void test_contextual_windows(Firmware *fw){
     assert(entry);
     bit_set(s->pool,&entry->span,1);
     int flags[10];
-    lp_program_prepare_sources(s,keys,5,flags,true);
+    lp_program_prepare_sources(s,keys,5,flags,LP_SOURCE_PROMPT);
     assert(flags[0]==LP_INPUT_CONTEXT && flags[1]==LP_INPUT_CONTEXT);
     assert(!flags[2] && !flags[4] && flags[6]==LP_INPUT_CONTEXT && !flags[8]);
     s->polarity[2]=-1;
-    lp_program_prepare_sources(s,keys,5,flags,true);
+    lp_program_prepare_sources(s,keys,5,flags,LP_SOURCE_PROMPT);
     assert(!flags[6] && !flags[7]);
     s->polarity[2]=1;
     lp_push(&s->disc,keys[3]);
-    lp_program_prepare_sources(s,keys,5,flags,true);
+    lp_program_prepare_sources(s,keys,5,flags,LP_SOURCE_PROMPT);
     assert(!flags[6] && !flags[7]);
     state_free(s);
+}
+
+/* Returned paths may cover more words than the initial window. Classify
+ * every matched occurrence before deciding if a second transfer is due. */
+static void test_packed_context(Firmware *fw){
+    State *s=calloc(1,sizeof *s);
+    int old_window=fw->window;
+    fw->window=2;
+    lp_program_positions(s,13);
+    const lp_id witness={{71}};
+    s->fw=fw; s->df_ready=1; s->roles_resolved=1;
+    s->witness_scoped=1; s->witness_scope=&witness; s->nwitness_scope=1;
+    for (int j=0;j<13;j++) {
+        s->occ[j]=(lp_id){{(uint8_t)(j%2 ? 250 : 1+j%6)}};
+        if (j%2) continue;
+        s->composed[j]=1; s->polarity[j]=1;
+        s->role[j]=0.0625;
+        bit_set(s->pool,&s->open,j);
+    }
+    s->occ[12]=(lp_id){{42}};
+    s->oov_occ[12]=1; s->role[12]=1.0;
+    lp_id_compose(s->occ,13,&s->prompt);
+    lp_program_window_masks(s,NULL,0,NULL,NULL);
+    lp_program_collect_spans(s);
+    lp_program_index_occurrences(s);
+    lp_idmap *keys=lp_idmap_new();
+    for (int i=0;i<s->nspans;i++) lp_idmap_put(keys,&s->spans[i].id,NULL);
+    lp_idmap_put(keys,&s->prompt,NULL);
+    Hold rows[2]={0};
+    uint8_t buf[2][320];
+    lp_id ids[2];
+    for (int r=0;r<2;r++) {
+        const lp_id *v=s->occ+8*r;
+        rows[r].path=buf[r];
+        rows[r].path_len=(int)lp_ewkb_path(v,5,buf[r],sizeof buf[r]);
+        lp_id_compose(v,5,ids+r);
+        rows[r].entity=ids[r];
+    }
+    lp_envelope envelope={.max_db_probes=1};
+    s->envelope=&envelope; s->work.db_probes=1;
+    size_t before=s->span_addresses.n;
+    assert(lp_program_packed_spans(s,keys,rows,2)==2);
+    assert(s->span_addresses.n==before+3 && !s->work.truncated);
+    const SpanAddress *a=s->span_addresses.v+before;
+    assert(a[0].begin==0 && a[0].end==5 && a[1].begin==6 && a[1].end==11);
+    assert(a[0].slot==a[1].slot && a[2].begin==8 && a[2].end==13);
+    for (int i=0;i<3;i++) assert(a[i].source==LP_SPAN_PACKED);
+    int flags[4];
+    ForwardHolders h=lp_program_inputs(s,ids,1,flags,3,LP_SOURCE_PROMPT);
+    assert(!h.n && !h.owner && !s->work.truncated && !s->trips);
+    assert(flags[0]==LP_INPUT_CONTEXT && flags[1]==LP_INPUT_CONTEXT);
+    lp_program_prepare_sources(s,ids,2,flags,LP_SOURCE_SHAPE);
+    assert(!flags[0] && !flags[1] && !flags[2] && !flags[3]);
+    s->polarity[10]=-1;
+    lp_program_prepare_sources(s,ids,2,flags,LP_SOURCE_PROMPT);
+    assert(!flags[0] && !flags[1]);
+    s->polarity[10]=1;
+    lp_push(&s->disc,ids[0]);
+    lp_program_prepare_sources(s,ids,2,flags,LP_SOURCE_PROMPT);
+    assert(!flags[0] && !flags[1]);
+    s->disc.n=0;
+    h=lp_program_inputs(s,ids,2,flags,3,LP_SOURCE_PROMPT);
+    assert(!h.n && !h.owner && s->work.truncated && !s->trips && s->work.db_probes==1);
+    assert(s->work.exhausted_reason==LP_LIMIT_DB_PROBES);
+    assert(flags[0]==LP_INPUT_CONTEXT && flags[1]==LP_INPUT_CONTEXT);
+    assert(flags[2]==LP_INPUT_UNPROBED && flags[3]==LP_INPUT_UNPROBED);
+    assert(!lp_input_probed(flags[0]) && !lp_input_probed(flags[2]));
+    lp_idmap_free(keys); state_free(s);
+    fw->window=old_window;
 }
 
 void test_predicate_policy(void){
@@ -219,6 +288,7 @@ void test_predicate_policy(void){
     fw->salience_floor = 0.125;
     test_ordered_windows(fw);
     test_contextual_windows(fw);
+    test_packed_context(fw);
     {
         State *s=calloc(1,sizeof *s);
         lp_program_positions(s,3);
@@ -232,16 +302,16 @@ void test_predicate_policy(void){
         }
         lp_program_index_occurrences(s);
         int flags[]={2,2,2,2};
-        lp_program_prepare_sources(s,keys,2,flags,false);
+        lp_program_prepare_sources(s,keys,2,flags,LP_SOURCE_SHAPE);
         assert(!flags[0] && !flags[1] && !flags[2] && !flags[3]);
-        lp_program_prepare_sources(s,keys,2,flags,true);
+        lp_program_prepare_sources(s,keys,2,flags,LP_SOURCE_PROMPT);
         assert(flags[0]==LP_INPUT_CONTEXT && flags[1]==LP_INPUT_CONTEXT && !flags[2]);
         s->polarity[2]=-1;
-        lp_program_prepare_sources(s,keys,2,flags,true);
+        lp_program_prepare_sources(s,keys,2,flags,LP_SOURCE_PROMPT);
         assert(!flags[0] && !flags[1]);
         s->polarity[2]=1;
         lp_push(&s->disc,keys[0]);
-        lp_program_prepare_sources(s,keys,2,flags,true);
+        lp_program_prepare_sources(s,keys,2,flags,LP_SOURCE_PROMPT);
         assert(!flags[0] && !flags[1] && s->disc.n==1);
         state_free(s);
     }
