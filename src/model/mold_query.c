@@ -248,16 +248,8 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         lp_idmap_put(vmap, &sr.id, NULL);
     }
 
-    static const char *const DEFAULT_SEEDS[] = {
-        "king", "queen", "monarch", "water", "light", "earth", "time", "science",
-        "music", "city", "language", "number", "animal", "plant", "person", "energy",
-        "history", "France", "Paris", "photosynthesis", "dog", "cat", "tree", "sun",
-        "book", "work", "life", "world", "system", "state", "force", "mind",
-        "Hamlet", "gold", "Mars", "capital", "author", "symbol", "domesticated", "canine"
-    };
-    size_t n_seed_in = rs.n_seeds > 0 ? rs.n_seeds : (sizeof DEFAULT_SEEDS / sizeof DEFAULT_SEEDS[0]);
-    for (size_t i = 0; i < n_seed_in && lp_idmap_count(vmap) < max_vocab; i++) {
-        const char *sw = rs.n_seeds > 0 ? rs.seeds[i] : DEFAULT_SEEDS[i];
+    for (size_t i = 0; i < rs.n_seeds && lp_idmap_count(vmap) < max_vocab; i++) {
+        const char *sw = rs.seeds[i];
         lp_id sid;
         size_t slen = strlen(sw);
         if (slen == 37u && !strncmp(sw, "<lp:", 4) && sw[36] == '>' && lp_id_unhex(sw + 4, &sid)) {

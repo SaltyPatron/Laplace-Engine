@@ -112,6 +112,34 @@ static int positive_integer(const lp_json *j,uint32_t obj,const char *key,uint32
     return 1;
 }
 
+static int read_seeds(const lp_json *j, uint32_t voc, RecipeSchedule *rs){
+    uint32_t seeds = lp_json_get(j, voc, "seeds");
+    if (seeds == LP_JSON_NONE) return 1;
+    if (lp_json_kind(j, seeds) != LP_JSON_ARRAY) return 0;
+    uint32_t n = lp_json_count(j, seeds);
+    if (n > MAX_MOLD_SEEDS) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        size_t len = 0;
+        const char *s = lp_json_string(j, lp_json_item(j, seeds, i), &len);
+        if (!s || !len || len >= sizeof rs->seeds[0] || memchr(s, 0, len)) return 0;
+        memcpy(rs->seeds[rs->n_seeds++], s, len);
+    }
+    return 1;
+}
+
+static int default_seeds(RecipeSchedule *rs){
+    static const unsigned char recipe[] = {
+#include "mold_defaults.inc"
+    };
+    lp_json *j = lp_json_parse((const char *)recipe, sizeof(recipe) - 1);
+    if (!j) return 0;
+    uint32_t voc = lp_json_get(j, LP_JSON_ROOT, "vocab");
+    int ok = voc != LP_JSON_NONE && lp_json_kind(j, voc) == LP_JSON_OBJECT &&
+             read_seeds(j, voc, rs) && rs->n_seeds;
+    lp_json_free(j);
+    return ok;
+}
+
 int lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     memset(rs, 0, sizeof *rs);
     rs->vocab_hops = MOLD_PROFILE_VOCAB_HOPS;
@@ -119,7 +147,7 @@ int lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     rs->vocab_size = MOLD_PROFILE_VOCAB_SIZE;
     rs->rms_eps = MOLD_PROFILE_RMS_NORM_EPS;
     rs->rope_base = MOLD_PROFILE_ROPE_THETA;
-    if (!json || !*json) return 1;
+    if (!json || !*json) return default_seeds(rs);
     lp_json *j = lp_json_parse(json, strlen(json));
     if (!j || lp_json_kind(j, LP_JSON_ROOT) != LP_JSON_OBJECT) {
         if (j) lp_json_free(j);
@@ -162,17 +190,7 @@ int lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
             !positive_integer(j,voc,"fanout",&fanout) || fanout>INT_MAX) goto invalid;
         rs->vocab_hops=(int)hops;
         rs->vocab_fanout=(int)fanout;
-        uint32_t seeds = lp_json_get(j, voc, "seeds");
-        if (seeds != LP_JSON_NONE && lp_json_kind(j, seeds) == LP_JSON_ARRAY) {
-            uint32_t ns = lp_json_count(j, seeds);
-            if (ns>MAX_MOLD_SEEDS) goto invalid;
-            for (uint32_t i = 0; i < ns; i++) {
-                size_t sl = 0;
-                const char *sv = lp_json_string(j, lp_json_item(j, seeds, i), &sl);
-                if (!sv || !sl || sl>=sizeof rs->seeds[0]) goto invalid;
-                memcpy(rs->seeds[rs->n_seeds++],sv,sl);
-            }
-        }
+        if (!read_seeds(j, voc, rs)) goto invalid;
     }
 
     uint32_t layers = lp_json_get(j, LP_JSON_ROOT, "layers");
@@ -215,7 +233,7 @@ int lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     }
 
     lp_json_free(j);
-    return 1;
+    return rs->n_seeds ? 1 : default_seeds(rs);
 invalid:
     lp_json_free(j);
     return 0;

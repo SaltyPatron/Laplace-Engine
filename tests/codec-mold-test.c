@@ -1,5 +1,6 @@
 #include "codecs.h"
 #include "model/model.h"
+#include "model/mold_internal.h"
 #include "model/safetensors_writer.h"
 #include "laplace_config.h"
 #include "laplace/json.h"
@@ -1242,7 +1243,23 @@ static void test_mold_qa_multiword(void){
     printf("[PASS] Mold-a-Model --mode qa multi-word RoPE+SwiGLU QA (paraphrases, 1-shot stop, 0%% hallucination abstention)\n");
 }
 
+static void test_mold_seed_recipe(void){
+    RecipeSchedule rs;
+    assert(lp_mold_parse_recipe(NULL, &rs) && rs.n_seeds > 0);
+    size_t n = rs.n_seeds;
+    char seeds[sizeof rs.seeds];
+    memcpy(seeds, rs.seeds, sizeof seeds);
+    assert(lp_mold_parse_recipe("{\"vocab\":{\"seeds\":[],\"size\":47}}", &rs));
+    assert(rs.vocab_size == 47 && rs.n_seeds == n && !memcmp(seeds, rs.seeds, sizeof seeds));
+    assert(lp_mold_parse_recipe("{\"vocab\":{\"seeds\":[\"α\",\"Α\",\"α\"]}}", &rs));
+    assert(rs.n_seeds == 3 && !strcmp(rs.seeds[0], "α") && !strcmp(rs.seeds[1], "Α") &&
+           !strcmp(rs.seeds[2], "α"));
+    assert(!lp_mold_parse_recipe("{\"vocab\":{\"seeds\":\"invalid\"}}", &rs));
+    assert(!lp_mold_parse_recipe("{\"vocab\":{\"seeds\":[null]}}", &rs));
+}
+
 int main(void){
+    test_mold_seed_recipe();
     tier0_open(NULL);
     table_init();
     ctx_open(1);
