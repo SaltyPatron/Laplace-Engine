@@ -20,6 +20,7 @@ typedef struct {
     double score;
     lp_id  last_container;
     lp_id  ordered[2];
+    int    distance[2];
 } DagCand;
 
 typedef struct {
@@ -294,6 +295,30 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
     lp_idmap_free(syn_w);
 }
 
+/* A direct interval carries its own attested path. For a sibling the
+ * parent is the verified ordered bridge between pivot and evidence.
+ * Prefer direct intervals, then nearer bridges and finally handle order.
+ * Multiple siblings under the same parent give one corroboration. */
+static void retain_ordered_container(DagCand *c,lp_id id,int distance){
+    const lp_id zero={{0}};
+    for (size_t i=0;i<2;i++) {
+        if (lp_id_eq(&id,&c->ordered[i])) {
+            if (distance>=c->distance[i]) return;
+            c->ordered[i]=zero;
+        }
+    }
+    for (size_t i=0;i<2;i++) {
+        if (lp_id_eq(&c->ordered[i],&zero)) {
+            c->ordered[i]=id; c->distance[i]=distance;
+            return;
+        }
+        if (c->distance[i]<distance || (c->distance[i]==distance && lp_id_cmp(&c->ordered[i],&id)<0)) continue;
+        lp_id displaced=c->ordered[i]; int prior=c->distance[i];
+        c->ordered[i]=id; c->distance[i]=distance;
+        id=displaced; distance=prior;
+    }
+}
+
 /* Score non-prompt content words within a bounded content-word gap of ALL secondary anchors'
  * CILI neighborhoods inside one narrative sentence path. Every secondary anchor `k = 0..n_other-1`
  * must match in this sentence (prevents 1-of-2 anchor leaks on 3-anchor prompts). */
@@ -383,11 +408,7 @@ static void score_segment(const State *st, const lp_id *container_id,
             memset(dc, 0, sizeof *dc);
             dc->id = *vid;
         }
-        if (!sent_dist) {
-            if (lp_id_eq(&dc->ordered[0], &(lp_id){{0}})) dc->ordered[0] = *container_id;
-            else if (!lp_id_eq(&dc->ordered[0], container_id) &&
-                     lp_id_eq(&dc->ordered[1], &(lp_id){{0}})) dc->ordered[1] = *container_id;
-        }
+        retain_ordered_container(dc,*container_id,sent_dist);
         if (dc->hits == 0 || !lp_id_eq(&dc->last_container, container_id)) {
             dc->last_container = *container_id;
             dc->hits++;
@@ -893,7 +914,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         size_t nkeep = 0;
         for (size_t i = 0; i < nc; i++) {
             const DagCand *dc = lp_idmap_at(cands, i);
-            /* Strict multi-container corroboration: never commit on a single stray sentence. */
+            /* Require two different testified intervals after ordered recheck. */
             if (lp_id_eq(&dc->ordered[1], &(lp_id){{0}})) continue;
             /* Conditional compound-name filter: reject surnames/halves fused right next to pivot
              * (e.g. "Sherlock Holmes", "Napoleon Bonaparte") by P(adjacent | co-occurs with pivot). */
