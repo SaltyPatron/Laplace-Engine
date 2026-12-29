@@ -8,6 +8,33 @@
 #define receipt_step lp_program_receipt_step
 #define receipt_witnessed lp_program_receipt_witnessed
 #define receipt_unwitnessed lp_program_receipt_unwitnessed
+/* The canonical word and its proof stay unchanged. Sentence casing and
+ * stripping example-link markup apply only to the final display bytes. */
+static char *polar_display(State *st,char *word,size_t *length,lp_id explanation){
+    size_t at=0;
+    uint32_t cp;
+    if (!lp_utf8_next((const uint8_t *)word,*length,&at,&cp)) return word;
+    char *example=missing(explanation) ? NULL : reader_text(st->rd,&explanation,0);
+    size_t n=*length+(example ? strlen(example) : 0)+sizeof(" ()")+4;
+    char *display=lp_alloc(n);
+    size_t used=lp_utf8_put((uint32_t)u_totitle((UChar32)cp),(uint8_t *)display);
+    memcpy(display+used,word+at,*length-at);
+    used+=*length-at;
+    if (example && *example){
+        display[used++]=' ';
+        display[used++]='(';
+        for (const char *p=example;*p;p++){
+            if ((*p=='[' || *p==']') && p[1]==*p){ p++; continue; }
+            display[used++]=*p;
+        }
+        display[used++]=')';
+    }
+    display[used]=0;
+    *length=used;
+    free(word); free(example);
+    return display;
+}
+
 int lp_stage_realize(StepState *ss){
     State *st = ss->st;
     const LpForwardRequest *req = ss->req;
@@ -163,6 +190,8 @@ int lp_stage_realize(StepState *ss){
         if (fresh) ss->step--;
         return 2;
     }
+    int polar=sel.kind==P_COMPUTED && !missing(ss->projection->polar_lexical_claim);
+    if (polar) tx=polar_display(st,tx,&tl,ss->projection->polar_explanation);
     if (ss->nemit > 0 && fw->combine_clauses && sel.kind == P_CHAIN && tx && tl > 0) {
         const Cell *cx = cell_find(fd, &sel.id);
         int via_l = 0; uint32_t via_s = 0;
@@ -194,6 +223,7 @@ int lp_stage_realize(StepState *ss){
                                ss->step + 1, skind, tx, sel.grounds / 1000.0, sel.cont, sel.conf);
     const Cell *scx = local_value ? NULL : cell_find(fd, &sel.id);
     lp_id attribution = sel.kind == P_CHAIN ? lp_answer_attribution(scx, sel.chain_claim) : (lp_id){{0}};
+    if (polar) attribution=sel.chain_claim;
     if (req->receipt_out) {
         const lp_id *claim = lp_id_eq(&attribution, &(lp_id){{0}}) ? NULL : &attribution;
         receipt_step(req->receipt_out, st, ss->step + 1, skind, &sel, claim, &attribution, scx, ss->out_buf + at);
@@ -205,6 +235,7 @@ int lp_stage_realize(StepState *ss){
     ss->conf_sum += sel.conf;
     lp_push(&st->emitted_claims, attribution);
     lp_id binding = scx && lp_id_eq(&attribution, &scx->evidence) ? scx->binding_claim : (lp_id){{0}};
+    if (polar) binding=ss->projection->polar_lexical_claim;
     lp_push(&st->binding_claims, binding);
     lp_push(&st->emitted, sel.id);
     ss->nemit++;

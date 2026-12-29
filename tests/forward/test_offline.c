@@ -497,6 +497,13 @@ void test_forward_unicode_and_multiclause(void){
         Firmware pfw = { 0 }; char perr[512] = "";
         assert(firmware_load_checked("program", FW_PULL, &pfw, perr, sizeof perr) == 0 && perr[0] == 0);
         assert(pfw.nlateral_relation >= 10);
+        assert(pfw.npolar==2);
+        assert(!firmware_ids_checked(&pfw,perr,sizeof perr));
+        assert(!lp_id_eq(&pfw.polar_id[0], &pfw.polar_id[1]));
+        for (int i=0;i<2;i++){
+            lp_id expected=text_ref(CTX[0],(const uint8_t *)pfw.polar[i],strlen(pfw.polar[i])).id;
+            assert(lp_id_eq(&expected,&pfw.polar_id[i]));
+        }
         assert(pfw.ntransfer_acquire >= 8 && pfw.ntransfer_release >= 10);
         assert(pfw.nkinship >= 30 && pfw.npossessive_feature == 2);
     }

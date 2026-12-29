@@ -122,6 +122,8 @@ typedef struct {
     lp_id transfer_acquire_id[FW_CHAIN * 2];
     char transfer_release[FW_CHAIN * 2][96]; int ntransfer_release;
     lp_id transfer_release_id[FW_CHAIN * 2];
+    char polar[2][96]; int npolar;
+    lp_id polar_id[2];
     char possessive_feature[2][32]; int npossessive_feature;
     lp_id possessive_feature_id;
     char article_feature[2][32]; int narticle_feature;

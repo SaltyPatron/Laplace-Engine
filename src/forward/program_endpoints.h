@@ -29,6 +29,17 @@ static inline lp_id lexical_sense_claim(const State *st, const LexicalRow *row){
 LexicalRows read_lexical_rows_langs(State *, const lp_id *concepts, int count, const lp_id *langs, int nlang);
 LexicalRows read_lexical_rows(State *, const lp_id *concepts, int count);
 
+typedef struct {
+    LexicalRow row;
+    lp_id proof;
+    lp_rating rating;
+    int64_t usage;
+    double confidence;
+} AttestedReading;
+typedef lp_vec(AttestedReading) AttestedReadings;
+AttestedReadings read_attested_readings(State *,const lp_id *,int);
+int lexicalize_concept(State *,lp_id,AttestedReading *);
+
 /* Store only fields shared by the consumers. The source key is already
  * known. Relation is the second logical operand, including a leading run.
  * Consumers that need interior positions borrow the original packed path. */

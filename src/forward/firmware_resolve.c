@@ -214,6 +214,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->transfer_acquire[i], &fw->transfer_acquire_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntransfer_release; i++)
         rc = firmware_name_chk(c, fw, fw->transfer_release[i], &fw->transfer_release_id[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->npolar; i++)
+        rc = firmware_name_chk(c,fw,fw->polar[i],&fw->polar_id[i],err,err_cap);
     if (!rc && fw->npossessive_feature == 2) {
         lp_id pf[2] = { NAMED(fw->possessive_feature[0]), NAMED(fw->possessive_feature[1]) };
         lp_id_compose(pf, 2, &fw->possessive_feature_id);
