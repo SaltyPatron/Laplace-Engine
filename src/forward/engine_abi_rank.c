@@ -152,6 +152,11 @@ done:
     clear_trajectory(&doc);clear_trajectory(&query);
     return result;
 }
+/* Display the weighted overlap and reciprocal form distance. The stable
+ * ranking itself remains lexicographic, with evidence ahead of geometry. */
+double lp_engine_rank_score(double coverage,double frechet){
+    return coverage+(isfinite(frechet) && frechet>=0 ? 1.0/(1.0+frechet) : 0.0);
+}
 void lp_engine_rerank_free(LpEngineRank *rows,int32_t n){(void)n;free(rows);}
 int32_t lp_engine_rerank(LpEngineHandle *h,const LpEngineRankQuery *q,const char *snapshot,
     const LpEngineAuthorityScope *scope,LpEngineCancelled cancel,void *ctx,

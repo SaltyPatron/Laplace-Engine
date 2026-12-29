@@ -288,3 +288,39 @@ int32_t lp_engine_health(LpEngineHandle *h,LpEngineCancelled cancel,void *contex
     *out=(LpEngineHealth){0};*error=0;
     return lp_engine_read_page(h,NULL,NULL,cancel,context,readiness,out,error,capacity);
 }
+
+_Static_assert(sizeof(LpEngineInventory)==24 && offsetof(LpEngineInventory,has_entities)==16,"inventory ABI");
+
+void lp_engine_inventory_free(LpEngineInventory *p){
+    if(!p)return;
+    free(p->fingerprint);
+    free(p->estate_json);
+    *p=(LpEngineInventory){0};
+}
+
+static int inventory(PGconn *pg,void *data,char *error,size_t capacity){
+    LpEngineInventory *p=data;
+    PGresult *r=db_call_try(pg,LP_SQL_SUBSTRATE_INVENTORY,NULL,error,capacity);
+    if(!r)return -1;
+    bool valid=PQntuples(r)==1 && PQnfields(r)==4;
+    for(int j=0;valid && j<4;j++)valid=!PQgetisnull(r,0,j);
+    if(valid){
+        p->fingerprint=strdup(PQgetvalue(r,0,0));
+        p->has_entities=col_bool(r,0,1);
+        p->has_standings=col_bool(r,0,2);
+        p->estate_json=strdup(PQgetvalue(r,0,3));
+        valid=p->fingerprint && p->estate_json;
+    }
+    PQclear(r);
+    if(!valid)snprintf(error,capacity,"Incomplete substrate inventory");
+    return valid?1:-1;
+}
+
+int32_t lp_engine_inventory(LpEngineHandle *h,LpEngineCancelled cancel,void *context,
+    LpEngineInventory *out,char *error,size_t capacity){
+    if(!out || !error || capacity<2)return 2;
+    *out=(LpEngineInventory){0};*error=0;
+    int rc=lp_engine_read_page(h,NULL,NULL,cancel,context,inventory,out,error,capacity);
+    if(rc)lp_engine_inventory_free(out);
+    return rc;
+}

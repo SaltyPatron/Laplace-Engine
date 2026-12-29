@@ -426,6 +426,13 @@ typedef struct {
 
 typedef struct { lp_id source; int32_t limit; } LpEngineSourceQuery;
 typedef struct { const lp_id *claims; int32_t count; } LpEngineAttributionQuery;
+typedef struct {
+    char *fingerprint, *estate_json;
+    int32_t has_entities, has_standings;
+} LpEngineInventory;
+LP_ENGINE_API int32_t lp_engine_inventory(LpEngineHandle *,LpEngineCancelled,void *,
+    LpEngineInventory *,char *,size_t);
+LP_ENGINE_API void lp_engine_inventory_free(LpEngineInventory *);
 typedef struct { int64_t registrations; int32_t registry_ready,mask_present; } LpEngineHealth;
 LP_ENGINE_API int32_t lp_engine_health(LpEngineHandle *,LpEngineCancelled,void *,
     LpEngineHealth *,char *,size_t);
@@ -523,6 +530,7 @@ typedef struct { LpEngineUtf8 query; const LpEngineUtf8 *documents; int32_t coun
 typedef struct { int32_t index,shared; double coverage,frechet; uint64_t bytes; } LpEngineRank;
 LP_ENGINE_API int32_t lp_engine_rerank(LpEngineHandle *,const LpEngineRankQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineRank **,int32_t *,char *,size_t);
+LP_ENGINE_API double lp_engine_rank_score(double coverage,double frechet);
 LP_ENGINE_API void lp_engine_rerank_free(LpEngineRank *,int32_t);
 
 /* Preorder syntax including anonymous terminals, extras and recovery nodes.

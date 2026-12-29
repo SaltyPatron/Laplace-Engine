@@ -445,6 +445,9 @@ LP_SQL(MCP_ACTIVITY, 0,
     " FROM pg_catalog.pg_stat_activity"
     " WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()"
     " AND state IS DISTINCT FROM 'idle' ORDER BY query_start NULLS LAST, pid")
+LP_SQL(SUBSTRATE_INVENTORY, 0,
+    "SELECT @extschema@.laplace_fingerprint(), n.has_entities, n.has_standings,"
+    " @extschema@.laplace_estate_summary(false)::text FROM @extschema@.laplace_nonempty() n")
 LP_SQL(READINESS, 0,
     "SELECT registry_ready, has_matching_mask,"
     " (SELECT count(*) FROM @extschema@.laplace_witness_trust())"
