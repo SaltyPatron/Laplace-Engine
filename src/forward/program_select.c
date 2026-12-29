@@ -213,9 +213,22 @@ int lp_stage_steer(StepState *ss){
             fprintf(st->trace_out, "           candidates=%d showing=%d\n", np, preview);
             for (int dz = 0; dz < preview; dz++) {
                 char id[33]; id_text(&pp[dz].id, id);
-                fprintf(st->trace_out, "           cand %d: %s g=%d cont=%d agr=%d hds=%zu cooc=%ld wk=%ld conf=%.3f meeting_df=%lld f=%.5f inl=%d\n",
+                fprintf(st->trace_out, "           cand %d: %s g=%d cont=%d agr=%d hds=%zu cooc=%ld wk=%ld conf=%.12g meeting_df=%lld f=%.5f inl=%d\n",
                         dz + 1, id, pp[dz].grounds, pp[dz].cont, pp[dz].agree, pp[dz].heads,
                         pp[dz].cooc, pp[dz].walk, pp[dz].conf, (long long)pp[dz].meeting_df, pp[dz].force, pp[dz].inlang);
+                const Cell *proof=cell_find(fd,&pp[dz].id);
+                if (proof && proof->catalog_proof) {
+                    char claim[33], binding[33];
+                    id_text(&proof->evidence,claim);
+                    id_text(&proof->binding_claim,binding);
+                    fprintf(st->trace_out,"             evidence=%s binding=%s confidence=%.12g catalog=",claim,binding,proof->evidence_conf);
+                    for (size_t k=proof->catalog_proof;k;k=st->catalog.v[k-1].previous) {
+                        char link[33];
+                        id_text(&st->catalog.v[k-1].claim,link);
+                        fprintf(st->trace_out,"%s%s",k==proof->catalog_proof ? "" : ",",link);
+                    }
+                    fputc('\n',st->trace_out);
+                }
             }
         }
     }
