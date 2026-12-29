@@ -8,6 +8,7 @@ typedef struct {
     const Hold *path;
     int pivot;
     size_t start, end;
+    int predicate;
 } JointSlice;
 typedef struct {
     lp_vec(int) ranks;

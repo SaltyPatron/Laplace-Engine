@@ -949,17 +949,11 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
     for (size_t s=0;s<joint.slices.n;s++) {
         const JointSlice *slice=joint.slices.v+s;
         const Hold *path=slice->path;
-        if (lp_id_eq(&path->entity,&st->prompt) ||
-            lp_is_internal_metadata_path(st->c,path->path,(size_t)path->path_len)) continue;
-        if (path->claim && !path->stood) continue;
         path_into(&prn,lp_path_of(path->path,(size_t)path->path_len));
         int piv_occ=anchors[slice->pivot].ordinal;
-        int predicate=0;
+        int predicate=slice->predicate;
         double sc=0;
         if (path->claim) {
-            if (prn.n < 3 || !head_read(fw, prn.v, prn.n)) continue;
-            predicate = lp_match_prompt_predicate_occ(st, prn.v, prn.n, NULL, NULL, NULL);
-            if (!predicate && is_lateral_hop_rel(st, &prn.v[1])) continue;
             sc = lp_cond_series(lp_confidence(&path->r, fw->k), strand_weight(fw, fw->id.weigh, prn.v, (int)prn.n));
         }
         for (size_t j=slice->start;j<slice->end;j++,vote_seq++) {
