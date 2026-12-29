@@ -207,6 +207,10 @@ static PGconn *lane_pg(LpEngineHandle *h,EngineLane *lane){
     return lane->pg;
 }
 
+_Static_assert(sizeof(LpEnginePoolStatus)==112 &&
+    offsetof(LpEnginePoolStatus,by_class)==16 && offsetof(LpEnginePoolStatus,leases)==32 &&
+    offsetof(LpEnginePoolStatus,cache_entries)==96 && offsetof(LpEnginePoolStatus,evictions)==104,
+    "Engine pool ABI layout changed");
 int32_t lp_engine_pool_status(LpEngineHandle *h,LpEnginePoolStatus *status){
     if(!h || !status)return 2;
     lp_pool_inspect(h->pool,status);
@@ -215,7 +219,7 @@ int32_t lp_engine_pool_status(LpEngineHandle *h,LpEnginePoolStatus *status){
     status->cache_hits=m.hits;status->cache_misses=m.misses;
     status->path_hits=m.path_hits;status->path_misses=m.path_misses;
     status->salience_hits=m.salience_hits;status->registry_hits=m.registry_hits;
-    status->cache_bytes=m.bytes;
+    status->cache_bytes=m.bytes;status->cache_entries=m.entries;status->evictions=m.evictions;
     return 0;
 }
 

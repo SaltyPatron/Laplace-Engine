@@ -45,6 +45,7 @@ static void evict(Shard *s){
     *locate(s,&e->key)=e->next;
     unlink_entry(s,e);
     s->metrics.bytes-=e->charge;
+    s->metrics.entries--;s->metrics.evictions++;
     PQclear(e->rows);free(e);
 }
 void db_cache_free(DbReadCache *c){
@@ -63,6 +64,7 @@ void db_cache_inspect(DbReadCache *c,DbReadMetrics *m){
         pthread_mutex_lock(&s->lock);
         DbReadMetrics a=s->metrics;
         pthread_mutex_unlock(&s->lock);
+        m->entries+=a.entries;m->evictions+=a.evictions;
         m->hits+=a.hits;m->misses+=a.misses;m->bytes+=a.bytes;
         m->path_hits+=a.path_hits;m->path_misses+=a.path_misses;
         m->salience_hits+=a.salience_hits;m->registry_hits+=a.registry_hits;
@@ -77,6 +79,7 @@ static bool salience(int id){
 }
 static bool admitted(int id){
     switch(id){
+    case LP_SQL_CLAIMS_EACH_FULL:
     case LP_SQL_PHYSICALITIES: case LP_SQL_STORED_PATH_MASKS:
     case LP_SQL_WITNESS_TRUST_ID_ORDERED: case LP_SQL_WITNESS_TRUST_ORDERED:
     case LP_SQL_WITNESS_TRUST_ALL: case LP_SQL_TESTIFIED_ENTITIES:
@@ -138,6 +141,6 @@ void db_cache_store(const DbReadScope *scope,const lp_id *key,PGresult *rows){
     }
     while(s->metrics.bytes>scope->cache->limit-charge)evict(s);
     *locate(s,key)=e;
-    promote(s,e);s->metrics.bytes+=charge;
+    promote(s,e);s->metrics.bytes+=charge;s->metrics.entries++;
     pthread_mutex_unlock(&s->lock);
 }

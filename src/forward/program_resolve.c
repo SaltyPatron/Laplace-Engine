@@ -7,16 +7,8 @@ static double occ_info_fraction(const State *st, int i);
 
 typedef struct { lp_id witness, lang; } WitnessLangPair;
 typedef lp_vec(WitnessLangPair) WitnessLangVec;
-static pthread_mutex_t lp_wit_lang_mu = PTHREAD_MUTEX_INITIALIZER;
-static struct {
-    int ready;
-    lp_id digest;
-    WitnessLangPair *pairs;
-    size_t n;
-} lp_wit_lang_cache;
-
-/* One ordered registry read per turn serves both language and testimony.
- * Reuse across turns would require a matching registry generation. */
+/* The lease cache owns snapshot-stamped registry and language projections.
+ * These per-turn records share only the current reader's child arena. */
 const lp_idmap *lp_program_witnesses(State *st){
     if (st->registered_sources) return st->registered_sources;
     if (!require_probes(st,1)) return NULL;
@@ -45,29 +37,12 @@ const lp_idmap *lp_program_witnesses(State *st){
     return st->registered_sources;
 }
 
-static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
+static void read_witness_languages(State *st, WitnessLangVec *out){
     if (!st || !st->pg) return;
     const lp_idmap *wr=lp_program_witnesses(st);
     if (!wr) return;
     int nw=(int)lp_idmap_count(wr);
     const lp_id *wids=lp_idmap_keys(wr);
-    blake3_hasher bh; blake3_hasher_init(&bh);
-    int64_t nw64 = nw; blake3_hasher_update(&bh, &nw64, sizeof nw64);
-    for (int i = 0; i < nw; i++) {
-        blake3_hasher_update(&bh, wids[i].b, sizeof(lp_id));
-    }
-    lp_id digest = {{0}};
-    blake3_hasher_finalize(&bh, digest.b, sizeof digest.b);
-
-    pthread_mutex_lock(&lp_wit_lang_mu);
-    if (lp_wit_lang_cache.ready && lp_id_eq(&lp_wit_lang_cache.digest, &digest)) {
-        for (size_t i = 0; i < lp_wit_lang_cache.n; i++) lp_push(out, lp_wit_lang_cache.pairs[i]);
-        pthread_mutex_unlock(&lp_wit_lang_mu);
-        return;
-    }
-    pthread_mutex_unlock(&lp_wit_lang_mu);
-
-    WitnessLangVec fresh = {0};
     if (nw > 0) {
         lp_id lang_rel = lp_text_decompose(st->c, (const uint8_t *)"language", 8, NULL, NULL).id;
         Args args = {0};
@@ -91,23 +66,12 @@ static void refresh_witness_lang_cache(State *st, WitnessLangVec *out){
                 if (p.n != 3) continue;
                 lp_id p0 = lp_path_id(p, 0), p1 = lp_path_id(p, 1), p2 = lp_path_id(p, 2);
                 if (!lp_id_eq(&p0, &wids[ord - 1]) || !lp_id_eq(&p1, &lang_rel)) continue;
-                lp_push(&fresh, ((WitnessLangPair){ p0, p2 }));
+                lp_push(out, ((WitnessLangPair){ p0, p2 }));
             }
             PQclear(lr);
         }
     }
 
-    pthread_mutex_lock(&lp_wit_lang_mu);
-    free(lp_wit_lang_cache.pairs);
-    lp_wit_lang_cache.n = fresh.n;
-    lp_wit_lang_cache.pairs = fresh.n ? malloc(fresh.n * sizeof *lp_wit_lang_cache.pairs) : NULL;
-    if (lp_wit_lang_cache.pairs) memcpy(lp_wit_lang_cache.pairs, fresh.v, fresh.n * sizeof *fresh.v);
-    lp_wit_lang_cache.digest = digest;
-    lp_wit_lang_cache.ready = 1;
-    pthread_mutex_unlock(&lp_wit_lang_mu);
-
-    for (size_t i = 0; i < fresh.n; i++) lp_push(out, fresh.v[i]);
-    lp_vec_free(&fresh);
 }
 
 /* When registered witnesses carry attested language links ([W, "language", L],
@@ -122,7 +86,7 @@ void lp_program_resolve_lang_witnesses(State *st, bool need_lexical){
     st->lang_witnesses = NULL;
     st->nlang_witnesses = 0;
     WitnessLangVec pairs = {0};
-    if (!st->witness_scoped) refresh_witness_lang_cache(st, &pairs);
+    if (!st->witness_scoped) read_witness_languages(st, &pairs);
     if (!pairs.n && !need_lexical) { lp_vec_free(&pairs); return; }
 
     if (!st->lexical.np && !lexicalization_of(st->c, st->fw, &st->lexical)) {

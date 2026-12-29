@@ -12,6 +12,12 @@
 static bool same_id(const lp_id &a,const lp_id &b){return !memcmp(&a,&b,sizeof a);}
 static bool same(const LpEngineTurnResponse &a,const LpEngineTurnResponse &b){
     if(a.work.db_probes!=b.work.db_probes || a.work.rows_scanned!=b.work.rows_scanned ||
+       a.work.bytes_alloc!=b.work.bytes_alloc)
+        fprintf(stderr,"expected/actual probes=%llu/%llu rows=%llu/%llu bytes=%llu/%llu\n",
+                (unsigned long long)a.work.db_probes,(unsigned long long)b.work.db_probes,
+                (unsigned long long)a.work.rows_scanned,(unsigned long long)b.work.rows_scanned,
+                (unsigned long long)a.work.bytes_alloc,(unsigned long long)b.work.bytes_alloc);
+    if(a.work.db_probes!=b.work.db_probes || a.work.rows_scanned!=b.work.rows_scanned ||
        a.work.hops!=b.work.hops || a.work.tokens_out!=b.work.tokens_out ||
        a.work.exhausted_reason!=b.work.exhausted_reason || a.work.bytes_alloc!=b.work.bytes_alloc ||
        a.status_code || b.status_code || a.work.truncated || b.work.truncated ||
@@ -128,7 +134,7 @@ int main(int argc,char **argv){
                (unsigned long long)(status.registry_hits-before.registry_hits),
                (unsigned long long)status.cache_bytes);
         fflush(stdout);
-        ok=!rc && matches==n && status.capacity && status.peak==(n<status.capacity?n:status.capacity)
+        ok=!rc && matches==n && status.capacity && status.peak==(argc==4 || n>=status.capacity?status.capacity:n)
             && !status.active && !status.waiting;
         if(n==16 && before.path_misses)ok=ok && hits>0 && hits>=9*misses;
     }

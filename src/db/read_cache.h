@@ -11,7 +11,7 @@ typedef struct {
     lp_id generation;
 } DbReadScope;
 typedef struct {
-    uint64_t hits, misses, path_hits, path_misses, salience_hits, registry_hits, bytes;
+    uint64_t hits, misses, path_hits, path_misses, salience_hits, registry_hits, bytes, entries, evictions;
 } DbReadMetrics;
 DbReadCache *db_cache_new(uint64_t budget);
 void db_cache_free(DbReadCache *);
