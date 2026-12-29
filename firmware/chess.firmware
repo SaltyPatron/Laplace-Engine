@@ -42,7 +42,9 @@
 include chess-dialogue.firmware
 for pull
 lexicalization wn-lmf Sense language synset
-tier 4 6
+# Conversational lexical claims include tier-3 sense assertions.
+# The chess search reads position and game trajectories at their own tiers.
+tier 3 6
 verifier chess
 shape frechet
 ooda 1

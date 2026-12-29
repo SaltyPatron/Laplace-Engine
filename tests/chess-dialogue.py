@@ -8,8 +8,12 @@ import subprocess
 import uuid
 
 
-def turn(cli, session, prompt, write=False):
+def turn(cli, session, prompt, write=False, firmware=None, witness=None):
     args = [cli, "turn", "--session", session, "--receipt-stdout"]
+    if witness:
+        args.extend(["--witness-ids", witness])
+    if firmware:
+        args.extend(["--firmware", firmware])
     if not write:
         args.append("--read")
     result = subprocess.run([*args, prompt], capture_output=True, encoding="utf-8", timeout=180)
@@ -18,6 +22,8 @@ def turn(cli, session, prompt, write=False):
     events = {e["event"]: e for e in map(json.loads, result.stdout.splitlines())}
     if events["work"]["truncated"] or bool(events["witness"]["witnessed"]) != write:
         raise AssertionError(events)
+    if witness:
+        assert events["resolve"]["scoped"]
     print(prompt, events["realize"]["disposition"], events.get("chess"))
     return events
 
@@ -26,6 +32,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli")
     parser.add_argument("--write-session", action="store_true")
+    parser.add_argument("--unrelated-witness", help="ID with no testimony for the Spanish pawn sense")
     args = parser.parse_args()
     session = "chess-dialogue-" + uuid.uuid4().hex
     print("Session", session, flush=True)
@@ -44,6 +51,16 @@ def main():
     other = turn(args.cli, "stateless", "Peón a E4")["chess"]
     assert not other["recovered"] and other["before"] == first["before"]
     assert other["user_uci"] == first["user_uci"]
+    assert other["position"] == first["position"]
+    policy = turn(args.cli, "stateless", "Peón a E4", firmware="chess")["chess"]
+    assert policy["user_uci"] == first["user_uci"] and policy["position"] == first["position"]
+    knight = turn(args.cli, "stateless", "Knight to f3", firmware="chess")["chess"]
+    assert knight["user_uci"] == "g1f3" and knight["reply_uci"]
+    if args.unrelated_witness:
+        short = turn(args.cli, "stateless", "Peón E4", firmware="chess")
+        assert short["chess"]["position"] == first["position"]
+        scoped = turn(args.cli, "stateless", "Peón E4", firmware="chess", witness=args.unrelated_witness)
+        assert "chess" not in scoped and scoped["realize"]["disposition"].startswith("rejected:")
     unsupported = turn(args.cli, session, "dog e4")
     assert "chess" not in unsupported and "chess" not in unsupported["realize"]["disposition"]
 
