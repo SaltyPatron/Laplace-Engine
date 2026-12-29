@@ -912,10 +912,13 @@ LP_SQL(SENSE_HANDLES, 4,
     "SELECT sense, lemma, language_id, synset, gloss, confidence, witnesses, arity"
     " FROM @extschema@.laplace_lexical_senses($1::@extschema@.blake3, $2::@extschema@.blake3,"
     " $3::@extschema@.blake3[], $4::int)")
-LP_SQL(BAND_LEADERS, 3,
-    "SELECT band, band_name, id, parts_json, confidence, witnesses, label"
-    " FROM @extschema@.laplace_leaderboard($1::int4[], $2::int4, 0, 1::bigint, 160, $3::text, NULL::smallint, false)"
-    " ORDER BY band, confidence DESC, matches DESC, id")
+LP_SQL(BAND_LEADERS, 6,
+    "SELECT band, band_name, id, parts_json, confidence, witnesses, label, tier, rating, deviation, matches"
+    " FROM @extschema@.laplace_leaderboard($1::int4[], $2::int4, $4::int4, 1::bigint, 160, $3::text, $5::smallint, $6::boolean)"
+    " ORDER BY band, CASE WHEN $6 THEN matches END DESC, confidence DESC, matches DESC, id")
+LP_SQL(PAGE_WALK_BRANCHES, 6,
+    "SELECT hops, chain_text, confidence, cost, witnesses"
+    " FROM @extschema@.laplace_walk_trace($1::text,$2::text,$3::text,$4::int,$5::int,$6::int)")
 LP_SQL(FORWARD_BATCH, 4,
     "SELECT ordinal, separator, next, times FROM @extschema@.laplace_forward_batch("
     " $1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[], $4::@extschema@.blake3[])")

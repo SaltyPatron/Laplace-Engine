@@ -31,6 +31,8 @@ static const int sections[]={
     [LP_PAGE_RESOLVE_REFS]=LP_SQL_PAGE_RESOLVE_REFS,
     [LP_PAGE_DISPLAY_LABELS]=LP_SQL_PAGE_DISPLAY_LABELS,
     [LP_PAGE_WITNESS_INVENTORY]=LP_SQL_MCP_WITNESS_INVENTORY,
+    [LP_PAGE_LEADERBOARD]=LP_SQL_BAND_LEADERS,
+    [LP_PAGE_WALK_BRANCHES]=LP_SQL_PAGE_WALK_BRANCHES,
 };
 
 typedef struct {
@@ -54,6 +56,21 @@ static int bind_section(Args *a,const LpEngineSectionQuery *q){
     switch(q->section){
     case LP_PAGE_WITNESS_INVENTORY:
         arg_null(a);break;
+    case LP_PAGE_LEADERBOARD:
+        if(q->limit<1 || q->fanout<0 || (q->nodes!=0 && q->nodes!=1) ||
+           (q->minimum!=INT32_MIN && (q->minimum<0 || q->minimum>INT16_MAX)))return 0;
+        arg_null(a);arg_i32(a,q->limit);
+        if(q->language)arg_text(a,q->language);else arg_null(a);
+        arg_i32(a,q->fanout);
+        if(q->minimum==INT32_MIN)arg_null(a);else arg_i16(a,(int16_t)q->minimum);
+        arg_bool(a,q->nodes!=0);break;
+    case LP_PAGE_WALK_BRANCHES:
+        if(q->nterms!=3 || (!q->terms[0] && !q->terms[1]) ||
+           q->nodes<1 || q->fanout<1 || q->limit<1)return 0;
+        for(int i=0;i<q->nterms;i++){
+            if(q->terms[i])arg_text(a,q->terms[i]);else arg_null(a);
+        }
+        arg_i32(a,q->nodes);arg_i32(a,q->fanout);arg_i32(a,q->limit);break;
     case LP_PAGE_CONTRAST:
         if(q->nids!=2)return 0;
         arg_id(a,q->ids);arg_id(a,q->ids+1);arg_i32(a,q->limit);break;
@@ -150,7 +167,8 @@ int32_t lp_engine_entity_section(LpEngineHandle *h,const LpEngineSectionQuery *q
     if(!out || !count || !error || cap<2)return 2;
     *out=NULL;*count=0;*error=0;
     if(!q || q->section<=0 || (size_t)q->section>=sizeof sections/sizeof *sections ||
-       (q->section==LP_PAGE_WITNESS_INVENTORY ? q->nids!=0 : !q->ids || q->nids<1) ||
+       ((q->section==LP_PAGE_WITNESS_INVENTORY || q->section==LP_PAGE_LEADERBOARD ||
+         q->section==LP_PAGE_WALK_BRANCHES) ? q->nids!=0 : !q->ids || q->nids<1) ||
        q->nterms<0 || (q->nterms && !q->terms)){
         snprintf(error,cap,"Invalid entity section");return 2;
     }

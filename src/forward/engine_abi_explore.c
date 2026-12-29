@@ -156,11 +156,12 @@ static int band_leaders(PGconn *pg,void *data,char *error,size_t capacity){
     arg_i32_array(&args,req->bands,req->count);
     arg_i32(&args,req->per_band);
     if(req->language)arg_text(&args,req->language);else arg_null(&args);
+    arg_i32(&args,0);arg_null(&args);arg_bool(&args,false);
     PGresult *q=db_call_try(pg,LP_SQL_BAND_LEADERS,&args,error,capacity);
     args_free(&args);
     if(!q)return -1;
     p->n=PQntuples(q);
-    if(PQnfields(q)!=7 || p->n>(int64_t)req->per_band*req->count ||
+    if(PQnfields(q)!=11 || p->n>(int64_t)req->per_band*req->count ||
         (p->n && !(p->page=calloc((size_t)p->n,sizeof *p->page))))
         snprintf(error,capacity,"Invalid band page or insufficient memory");
     for(int i=0;i<p->n && !*error;i++){
