@@ -482,8 +482,8 @@ static int path_mask_column(LpSqlId id)
 {
     switch (id) {
         case LP_SQL_PHYSICALITIES:
-        case LP_SQL_PHYSICALITIES_BY_ID:
         case LP_SQL_STORED_PATH_MASKS: return 2;
+        case LP_SQL_LIBRARY_PAGE:
         case LP_SQL_CONTAINERS_ABOVE: return 3;
         case LP_SQL_HOLDERS:
         case LP_SQL_HOLDERS_WITH_STANDINGS:
