@@ -118,7 +118,7 @@ int32_t lp_engine_code_symbols(LpEngineHandle *h,const lp_id *files,int32_t n,in
     if(n<0 || (n && !files) || !declaration || (include_text!=0 && include_text!=1)){
         snprintf(error,capacity,"Invalid code symbols request");return 2;
     }
-    SymbolRead p={files,declaration,n,include_text};
+    SymbolRead p={files,declaration,n,include_text,0,NULL};
     int rc=lp_engine_read_page(h,scope,snapshot,cancel,context,read_symbols,&p,error,capacity);
     if(rc)lp_engine_code_symbols_free(p.page,p.count);
     else{*page=p.page;*count=p.count;}

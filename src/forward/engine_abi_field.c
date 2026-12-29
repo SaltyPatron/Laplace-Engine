@@ -137,7 +137,7 @@ int32_t lp_engine_response_field(LpEngineHandle *h,const lp_id *seeds,int32_t n,
     if(n<0 || (n && !seeds) || keep==0 || keep< -1 || rounds<1 || nearest<0){
         snprintf(error,capacity,"Invalid response field arguments");return 2;
     }
-    FieldRequest p={seeds,n,keep,rounds,nearest,language};
+    FieldRequest p={seeds,n,keep,rounds,nearest,language,NULL,0};
     int32_t rc=lp_engine_read_page(h,authority,snapshot,cancelled,context,read_field,&p,error,capacity);
     if(rc)lp_engine_response_field_free(p.page,p.rows);
     else{*page=p.page;*count=p.rows;}

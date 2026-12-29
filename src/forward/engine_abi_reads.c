@@ -80,7 +80,7 @@ int32_t lp_engine_claim_subjects(LpEngineHandle *h,
         snprintf(error,capacity,"Invalid subject query");
         return 2;
     }
-    SubjectPage request={members,relations,excluded,n,nr,nx,limit,offset};
+    SubjectPage request={members,relations,excluded,n,nr,nx,limit,offset,NULL,0};
     int32_t rc=lp_engine_read_page(h,authority,NULL,cancelled,context,read_subjects,&request,error,capacity);
     if(rc)lp_engine_claim_subjects_free(request.page,request.rows);
     else{*page=request.page; *count=request.rows;}

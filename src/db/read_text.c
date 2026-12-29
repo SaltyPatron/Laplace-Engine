@@ -192,8 +192,13 @@ RegisteredWitness *reader_witness_records(Reader *r,const PGresult *rows){
         reader_want(r,&out[i].trunk);
     }
     fetch(r);
-    for (int i=0;i<n;i++)
-        out[i].has_record=reader_parts(r,&out[i].trunk,&out[i].record,1)==1;
+    /* The registry points at physical vertex zero, irrespective of said.
+     * Only text rendering filters occurrence roles. */
+    for (int i=0;i<n;i++){
+        size_t count=0;
+        const lp_realize_child *v=reader_children(r,&out[i].trunk,&count,NULL);
+        if(v && count){out[i].record=v[0].id;out[i].has_record=true;}
+    }
     return out;
 }
 void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){

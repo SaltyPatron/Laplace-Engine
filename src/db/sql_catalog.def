@@ -228,6 +228,11 @@ LP_SQL(HIGHWAY_AUDIT, 0,
     " FROM @extschema@.laplace_highway_audit()")
 LP_SQL(ESTATE_SUMMARY, 1,
     "SELECT @extschema@.laplace_estate_summary($1::boolean)::text")
+LP_SQL(EDITION_TRUNKS, 1,
+    "SELECT witness, trust FROM @extschema@.laplace_witness_trust() WHERE lineage=$1::@extschema@.blake3 ORDER BY witness")
+LP_SQL(EDITION_SUPPORT, 2,
+    "SELECT claim, source FROM @extschema@.laplace_testimony($1::@extschema@.blake3[], $2::@extschema@.blake3[])"
+    " WHERE occurrences>0 AND score=1")
 LP_SQL(WITNESSES_NAMED, 0,
     "SELECT witness, trust, lineage, record_id, name, parts, readings FROM @extschema@.laplace_witnesses_named() ORDER BY witness")
 LP_SQL(AFTER_RECORDED, 1,

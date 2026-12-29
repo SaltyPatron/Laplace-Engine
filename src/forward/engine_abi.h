@@ -412,6 +412,22 @@ LP_ENGINE_API void lp_engine_edges_free(LpEngineEdge *,int32_t);
 LP_ENGINE_API int32_t lp_engine_chess_players(LpEngineHandle *,const LpEngineRosterQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePlayer **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_chess_players_free(LpEnginePlayer *,int32_t);
+/* The edition registry is selected by the authenticated lineage. A root is
+ * returned only when the very same witness supplies its testimony. */
+typedef struct {
+    const char *lineage,*project;
+    const lp_id *witness;
+} LpEngineEditionQuery;
+typedef struct {
+    lp_id lineage,witness,root;
+    LpEngineLabel title;
+    double trust;
+    char project[33];
+} LpEngineEdition;
+LP_ENGINE_API int32_t lp_engine_writer_edition_read(LpEngineHandle *,const LpEngineEditionQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdition **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_editions_free(LpEngineEdition *,int32_t);
+
 /* ROM inventory contains no assertion about database presence or standing. */
 typedef struct {
     const char *name,*description,*bank,*identifier;
