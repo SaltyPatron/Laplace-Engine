@@ -412,6 +412,35 @@ LP_ENGINE_API void lp_engine_edges_free(LpEngineEdge *,int32_t);
 LP_ENGINE_API int32_t lp_engine_chess_players(LpEngineHandle *,const LpEngineRosterQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePlayer **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_chess_players_free(LpEnginePlayer *,int32_t);
+/* ROM inventory contains no assertion about database presence or standing. */
+typedef struct {
+    const char *name,*description,*bank,*identifier;
+    lp_id entity;
+    uint32_t slots,slot;
+} LpEngineDivision;
+LP_ENGINE_API int32_t lp_engine_highway_divisions(const char *,int32_t,int32_t,
+    LpEngineDivision **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_highway_divisions_free(LpEngineDivision *,int32_t);
+
+typedef struct { const lp_id *ids; int32_t count; } LpEngineOccurrenceQuery;
+typedef struct {
+    lp_id id;
+    int64_t df,total;
+    double info_bits,span_lift,loss_contrast,salience;
+    int32_t ordinal;
+    int16_t tier;
+} LpEngineSalience;
+LP_ENGINE_API int32_t lp_engine_salience(LpEngineHandle *,const LpEngineOccurrenceQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineSalience **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_salience_free(LpEngineSalience *,int32_t);
+
+typedef struct { const uint8_t *text; size_t bytes; } LpEngineUtf8;
+typedef struct { LpEngineUtf8 query; const LpEngineUtf8 *documents; int32_t count,limit; } LpEngineRankQuery;
+typedef struct { int32_t index,shared; double coverage,frechet; uint64_t bytes; } LpEngineRank;
+LP_ENGINE_API int32_t lp_engine_rerank(LpEngineHandle *,const LpEngineRankQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineRank **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_rerank_free(LpEngineRank *,int32_t);
+
 /* Preorder syntax including anonymous terminals, extras and recovery nodes.
  * Byte offsets address the caller's original buffer. The grammar registry
  * owns type names. The caller releases the nodes with lp_engine_ast_free. */
