@@ -37,15 +37,29 @@ void lp_engine_queries_free(LpEngineQuery *queries,int32_t n){
 }
 
 static Read operation(const LpEngineQuery *q){
-    if(q->count<2 || !q->tokens)return NULL;
-    bool options=true;
-    for(int j=0;j<q->count;j++){
+    if(q->count<1 || !q->tokens || !q->tokens[0])return NULL;
+    /* Read tools cannot choose a file, change process configuration or
+     * redirect their output. opts() does not consume a -- terminator. */
+    static const char *const restricted[]={"-d","-t","-o","--firmware","--times","--routes","--tsv"};
+    for(int j=1;j<q->count;j++){
         const char *t=q->tokens[j];
         if(!t)return NULL;
-        if(!strcmp(t,"--"))options=false;
-        if(options && (!strcmp(t,"-d") || !strcmp(t,"--firmware") || !strcmp(t,"--times")))return NULL;
+        for(size_t k=0;k<sizeof restricted/sizeof *restricted;k++)
+            if(!strcmp(t,restricted[k]))return NULL;
     }
     const char *name=q->tokens[0];
+    if(!strcmp(name,"status") || !strcmp(name,"bench")){
+        if(q->count==2 && !strcmp(q->tokens[1],"--joins"))return lp_query_joins;
+        return q->count==1 && !strcmp(name,"status")?lp_query_status:NULL;
+    }
+    if(!strcmp(name,"firmware"))return lp_query_firmware;
+    if(!strcmp(name,"sources") && q->count==1)return lp_query_sources;
+    if(q->count<2)return NULL;
+    if((!strcmp(name,"sources") || !strcmp(name,"ingest")) && q->count==2 &&
+       !strcmp(q->tokens[1],"--catalog"))return lp_query_sources;
+    if(!strcmp(name,"held"))return lp_query_held;
+    if(!strcmp(name,"fills"))return lp_query_fills;
+    if(!strcmp(name,"pgn"))return lp_query_pgn;
     if(!strcmp(name,"text"))return lp_query_text;
     if(!strcmp(name,"hop"))return lp_query_hop;
     if(!strcmp(name,"translate"))return lp_query_translate;
@@ -81,7 +95,15 @@ int32_t lp_engine_query_batch(LpEngineHandle *h,LpEngineQuery *queries,int32_t n
     if(!n)return 0;
     for(int i=0;i<n;i++){queries[i].text=NULL;queries[i].bytes=0;}
     Batch batch={queries,n,cancel,context};
-    int rc=lp_engine_read_page(h,NULL,NULL,cancel,context,reports,&batch,error,capacity);
+    bool local=true;
+    for(int i=0;i<n;i++){
+        Read read=operation(queries+i);
+        if(!read){snprintf(error,capacity,"Unsupported read at ordinal %d",i);return 2;}
+        if(read!=lp_query_text && read!=lp_query_firmware &&
+           !(read==lp_query_sources && queries[i].count==2))local=false;
+    }
+    int rc=local?lp_engine_local_page(h,cancel,context,reports,&batch,error,capacity):
+        lp_engine_read_page(h,NULL,NULL,cancel,context,reports,&batch,error,capacity);
     if(rc)lp_engine_queries_free(queries,n);
     return rc;
 }

@@ -1027,6 +1027,22 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
     return lp_engine_lane_page(LP_INTERACTIVE,h,authority,snapshot,cancelled,context,read,request,error,capacity);
 }
 
+/* A local report still needs a private decomposer table and a reader slot.
+ * It never needs a connection, snapshot or generation query. */
+int32_t lp_engine_local_page(LpEngineHandle *h,LpEngineCancelled cancel,void *context,
+    LpPageRead read,void *request,char *error,size_t capacity){
+    if(!h || !read || !error || capacity<2)return 2;
+    EngineLane *lane=borrow_lane(h,LP_INTERACTIVE,cancel,context);
+    if(!lane){snprintf(error,capacity,"Local reader unavailable");return 1;}
+    int rows=read(NULL,request,error,capacity);
+    release_lane(h,lane);
+    if(rows<0 || *error || (cancel && cancel(context))){
+        if(!*error)snprintf(error,capacity,"Local operation failed or cancelled");
+        return 1;
+    }
+    return 0;
+}
+
 int32_t lp_engine_lane_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAuthorityScope *authority,
     const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
     char *error,size_t capacity){

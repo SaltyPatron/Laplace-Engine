@@ -32,7 +32,7 @@ static PGresult *status_query(PGconn *pg, LpSqlId id){
     char err[512]; PGresult *r = db_call_try(pg, id, NULL, err, sizeof err);
     if (!r) {
         fprintf(stderr, "laplace status: %s\n", err);
-        PQfinish(pg); exit(1);
+        return NULL;
     }
     return r;
 }
@@ -154,7 +154,7 @@ static int route_file(char path[4096]){
     return 0;
 }
 
-static int routes_match(PGconn *pg,const char *file,int local){
+static int routes_match(PGconn *pg,const char *file,int local,FILE *report){
     const lp_perfcache *image=lp_perfcache_map(file);
     if(!image || strcmp(image->module,"pull-routes-v2") ||
        !lp_perfcache_bound(image,lp_tier0_map(NULL))){
@@ -168,7 +168,7 @@ static int routes_match(PGconn *pg,const char *file,int local){
     PGresult *r=db_call_try(pg,LP_SQL_ROUTE_IMAGE,NULL,err,sizeof err);
     int valid=r && PQntuples(r)==1 && !PQgetisnull(r,0,0) && !PQgetisnull(r,0,1);
     int ok=valid && (!local || !strcmp(file,col_str(r,0,0))) && !strcmp(hex,col_str(r,0,1));
-    if(valid)printf("routes     %s\n           %s\n           %s\n",col_str(r,0,0),
+    if(valid)fprintf(report,"routes     %s\n           %s\n           %s\n",col_str(r,0,0),
                     col_str(r,0,1),ok?"the same as this engine's":"DIFFERS from the Engine release");
     if(!ok)fprintf(stderr,"laplace: server routes mismatch for %s, expected %s (%s)\n",
                    file,hex,*err?err:"check cache paths and firmware");
@@ -340,7 +340,7 @@ int cmd_deploy(int argc, char **argv){
             }
             timed_ok(t,names[i]);
         }
-        if(have_routes && !routes_match(pg,routes,1)){PQfinish(pg);return 1;}
+        if(have_routes && !routes_match(pg,routes,1,stdout)){PQfinish(pg);return 1;}
     }
     if(!run_sql(pg,LP_SQL_TX_COMMIT,NULL,"publish verified extension")){PQfinish(pg);return 1;}
     PQfinish(pg);
@@ -359,80 +359,90 @@ int cmd_index(int argc, char **argv){
     PQfinish(pg); return !ok;
 }
 
-int cmd_status(int argc, char **argv){
+int lp_query_joins(PGconn *,FILE *,int,char **);
+int lp_query_status(PGconn *leased,FILE *report,int argc,char **argv){
+    if(leased && argc==2 && !strcmp(argv[1],"--joins"))return lp_query_joins(leased,report,argc,argv);
     int compatible=1;
-    PGconn *pg = db_connect(conn_arg(argc, argv)); setlocale(LC_NUMERIC, "en_US.UTF-8");
+    PGconn *pg=leased?leased:db_connect(conn_arg(argc, argv)); if(!leased)setlocale(LC_NUMERIC, "en_US.UTF-8");
     PGresult *meta = status_query(pg, LP_SQL_STATUS_META);
+    if(!meta){if(!leased)PQfinish(pg);return 1;}
     char *ver = dup_text_col(meta, 0), *isa = dup_text_col(meta, 1),
          *t0 = dup_text_col(meta, 2), *fp = dup_text_col(meta, 3),
          *size = dup_text_col(meta, 4), *srv = dup_text_col(meta, 5),
          *hw = dup_text_col(meta, 6), *hfp = dup_text_col(meta, 7),
          *ch = dup_text_col(meta, 8), *cfp = dup_text_col(meta, 9);
     PQclear(meta);
-    printf("\ndatabase   %s, %s\nserver     %s\nextension  laplace %s; %s\n", PQdb(pg), size ? size : "?", srv ? srv : "?", ver ? ver : "(not installed)", isa ? isa : "");
-    printf("tier 0     %s\n           %s\n", t0 && *t0 ? t0 : "(the extension's default)", fp ? fp : "(fingerprint unavailable)");
+    fprintf(report,"\ndatabase   %s, %s\nserver     %s\nextension  laplace %s; %s\n", PQdb(pg), size ? size : "?", srv ? srv : "?", ver ? ver : "(not installed)", isa ? isa : "");
+    fprintf(report,"tier 0     %s\n           %s\n", t0 && *t0 ? t0 : "(the extension's default)", fp ? fp : "(fingerprint unavailable)");
     const lp_tier0_record *mine = lp_tier0_map(NULL);
     if (mine && !T0) T0 = mine;   /* the process's tier 0: the chess cache below is bound to it, never to none */
     if (mine && fp) { uint8_t h[32]; char hex[65]; lp_tier0_fingerprint(mine, h); lp_hex(h, 32, hex);
                       int differs=strcmp(hex,fp);compatible&=!differs;
-                      printf("           %s\n", differs ? "DIFFERS from this engine's tier 0: the two would give the same content different coordinates" : "the same as this engine's"); }
+                      fprintf(report,"           %s\n", differs ? "DIFFERS from this engine's tier 0: the two would give the same content different coordinates" : "the same as this engine's"); }
     else {fputs("laplace status: client or database Tier-0 cache is unavailable\n",stderr);compatible=0;}
     { const lp_highway *h = lp_highway_map(NULL);
-      printf("highway    %s\n           %s\n", hw && *hw ? hw : "(the extension's default)", hfp ? hfp : "(not generated: laplace highway)");
+      fprintf(report,"highway    %s\n           %s\n", hw && *hw ? hw : "(the extension's default)", hfp ? hfp : "(not generated: laplace highway)");
       if (h && hfp) { uint8_t b[32]; char hex[65]; lp_highway_fingerprint(h, b); lp_hex(b, 32, hex);
                       int differs=strcmp(hex,hfp);compatible&=!differs;
-                      printf("           %s\n", differs ? "DIFFERS from this engine's highway: the two would give a type different slots" : "the same as this engine's"); }
+                      fprintf(report,"           %s\n", differs ? "DIFFERS from this engine's highway: the two would give a type different slots" : "the same as this engine's"); }
       free(hw); free(hfp); }
     { const lp_perfcache *c = T0 ? chess_cache() : NULL;   /* without a tier 0 there is nothing to bind it to */
-      printf("chess      %s\n           %s\n", ch && *ch ? ch : "(the extension's default)", cfp ? cfp : "(not generated: laplace chess)");
+      fprintf(report,"chess      %s\n           %s\n", ch && *ch ? ch : "(the extension's default)", cfp ? cfp : "(not generated: laplace chess)");
       if (c && cfp) { uint8_t b[32]; char hex[65]; lp_perfcache_fingerprint(c, b); lp_hex(b, 32, hex);
                       int differs=strcmp(hex,cfp);compatible&=!differs;
-                      printf("           %s\n", differs ? "DIFFERS from this engine's chess perf-cache: the two hold other positions or another vocabulary" : "the same as this engine's"); }
+                      fprintf(report,"           %s\n", differs ? "DIFFERS from this engine's chess perf-cache: the two hold other positions or another vocabulary" : "the same as this engine's"); }
       free(ch); free(cfp); }
 
     {
         char routes[4096];
         int have_routes=route_file(routes);
-        if(have_routes<0 || (have_routes && !routes_match(pg,routes,0)))compatible=0;
+        if(have_routes<0 || (have_routes && !routes_match(pg,routes,0,report)))compatible=0;
     }
     /* the tier is a column, not a partition: counted from a 1% sample of the rows, the size from the partitions */
     PGresult *r = status_query(pg, LP_SQL_STATUS_TIER_SAMPLE);
-    printf("\nentities, by tier (from a 1%% sample)\n");
-    for (int i = 0; i < PQntuples(r); i++) printf("  tier %-3d %'16lld\n", (int)col_i16(r, i, 0), (long long)col_i64(r, i, 1));
+    if(!r){compatible=0;goto cleanup;}
+    fprintf(report,"\nentities, by tier (from a 1%% sample)\n");
+    for (int i = 0; i < PQntuples(r); i++) fprintf(report,"  tier %-3d %'16lld\n", (int)col_i16(r, i, 0), (long long)col_i64(r, i, 1));
     PQclear(r);
     r = status_query(pg, LP_SQL_STATUS_ENTITY_PHYSICALITY);
+    if(!r){compatible=0;goto cleanup;}
     if (PQntuples(r)) {
-        if(PQgetisnull(r,0,0) || col_i64(r,0,0)<0) printf("  entities and paths %14s   %s\n","not counted yet",col_str(r,0,1));
-        else printf("  entities and paths %'14lld rows   %s\n",(long long)col_i64(r,0,0),col_str(r,0,1));
+        if(PQgetisnull(r,0,0) || col_i64(r,0,0)<0) fprintf(report,"  entities and paths %14s   %s\n","not counted yet",col_str(r,0,1));
+        else fprintf(report,"  entities and paths %'14lld rows   %s\n",(long long)col_i64(r,0,0),col_str(r,0,1));
     }
     PQclear(r);
     /* the witnesses (each a source's trunk) and the standings, the partitions of a table summed: a partition the planner
      * has not counted yet (reltuples -1) makes the sum not counted */
     r = status_query(pg, LP_SQL_STATUS_PARTITIONS);
-    printf("\nsemantics\n");
+    if(!r){compatible=0;goto cleanup;}
+    fprintf(report,"\nsemantics\n");
     for (int i = 0; i < PQntuples(r); i++) {
         int64_t rows = col_i64(r, i, 1);
-        if (rows < 0) printf("  %-24s %16s   %s\n", col_str(r, i, 0), "not counted yet", col_str(r, i, 2));
-        else printf("  %-24s %'16lld   %s\n", col_str(r, i, 0), (long long)rows, col_str(r, i, 2));
+        if (rows < 0) fprintf(report,"  %-24s %16s   %s\n", col_str(r, i, 0), "not counted yet", col_str(r, i, 2));
+        else fprintf(report,"  %-24s %'16lld   %s\n", col_str(r, i, 0), (long long)rows, col_str(r, i, 2));
     }
     PQclear(r);
     r = status_query(pg, LP_SQL_STATUS_INDEXES);
-    if (PQntuples(r)) printf("\nindexes    container (GIN) %lld, 4D (GiST) %lld, of %lld on entity and physicality\n",
+    if(!r){compatible=0;goto cleanup;}
+    if (PQntuples(r)) fprintf(report,"\nindexes    container (GIN) %lld, 4D (GiST) %lld, of %lld on entity and physicality\n",
         (long long)col_i64(r, 0, 0), (long long)col_i64(r, 0, 1), (long long)col_i64(r, 0, 2));
     PQclear(r);
-    free(ver); free(isa); free(t0); free(fp); free(size); free(srv); PQfinish(pg);
+cleanup:
+    free(ver); free(isa); free(t0); free(fp); free(size); free(srv); if(!leased)PQfinish(pg);
     return !compatible;
 }
+int cmd_status(int argc,char **argv){return lp_query_status(NULL,stdout,argc,argv);}
 
 /* laplace sources: the sources there are recipes for, in the order they go in, where each is, and whether it is in. */
-int cmd_sources(int argc, char **argv){
-    if (argc == 2 && !strcmp(argv[1], "--catalog")) return recipes_catalog(laplace_recipes(), stdout, 1);
-    PGconn *pg = db_connect(conn_arg(argc, argv)); tier0_open(NULL); lp_text *tx = lp_text_new(T0);
+int lp_query_sources(PGconn *leased,FILE *report,int argc,char **argv){
+    if (argc == 2 && !strcmp(argv[1], "--catalog")) return recipes_catalog(laplace_recipes(), report, 1);
+    PGconn *pg=leased?leased:db_connect(conn_arg(argc, argv)); if(!leased)tier0_open(NULL); lp_text *tx = lp_text_new(T0);
     Recipe *rec = NULL; int nrec = recipes_load(laplace_recipes(), &rec), n; Source *s = sources_loaded(&n);
-    printf("%-4s %-28s %-8s %-9s %s\n", "", "source", "recipes", "in", "kept at");
+    fprintf(report,"%-4s %-28s %-8s %-9s %s\n", "", "source", "recipes", "in", "kept at");
     /* a source is in when a witness is its trunk: [its record, its files' trunks], its record the source's name */
     lp_idmap *records = lp_idmap_new();
     PGresult *rows=db_call(pg,LP_SQL_WITNESS_TRUST_ALL,NULL);
+    if(!rows){lp_idmap_free(records);lp_text_free(tx);if(!leased)PQfinish(pg);return 1;}
     Reader *rd=reader_new(pg);
     RegisteredWitness *registered=reader_witness_records(rd,rows);
     for (int j=0;j<PQntuples(rows);j++)
@@ -446,9 +456,10 @@ int cmd_sources(int argc, char **argv){
         const char *called = source_called(&s[i]);
         if (called) { lp_id w = lp_text_decompose(tx, (const uint8_t *)called, strlen(called), NULL, NULL).id; in = lp_idmap_find(records, &w) >= 0; }
         char where[1200]; if (s[i].unset[0]) snprintf(where, sizeof where, "($%s is not set)", s[i].unset); else snprintf(where, sizeof where, "%s", s[i].found[0] ? s[i].found : "(not at any of its roots)");
-        printf("%-4d %-28s %-8d %-9s %s\n", i + 1, s[i].name, mine, in ? "yes" : "no", where);
-        if (s[i].nafter) { printf("     %-28s after", ""); for (int a = 0; a < s[i].nafter; a++) printf(" %s", s[i].after[a]); printf("\n"); }
+        fprintf(report,"%-4d %-28s %-8d %-9s %s\n", i + 1, s[i].name, mine, in ? "yes" : "no", where);
+        if (s[i].nafter) { fprintf(report,"     %-28s after", ""); for (int a = 0; a < s[i].nafter; a++) fprintf(report," %s", s[i].after[a]); fprintf(report,"\n"); }
     }
-    lp_idmap_free(records); lp_text_free(tx); PQfinish(pg);
+    lp_idmap_free(records); lp_text_free(tx); if(!leased)PQfinish(pg);
     return 0;
 }
+int cmd_sources(int argc,char **argv){return lp_query_sources(NULL,stdout,argc,argv);}

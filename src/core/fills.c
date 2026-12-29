@@ -50,16 +50,21 @@ static int by_occ(const void *a, const void *b){
     return lp_id_cmp(&x->id,&y->id);
 }
 
-static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int limit);
-int cmd_fills(int argc, char **argv){
+static int fills(PGconn *leased, FILE *report,const char *conninfo, Ctx *ctx, const char *phrase_text, int limit);
+int lp_query_fills(PGconn *leased,FILE *report,int argc,char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL; int limit = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-n", .kind = 'i', .at = &limit }, { .flag = "-t", .kind = 's', .at = &t0p }, { 0 } });
     if (a >= argc || limit<0) { fprintf(stderr, "usage: laplace fills [-d conninfo] [-n N] phrase\n"); return 2; }
-    tier0_open(t0p); table_init(); ctx_open(1);
-    return fills(conninfo, CTX[0], argv[a], limit);
+    if(!leased)tier0_open(t0p);
+    table_init();
+    Ctx *ctx=lp_text_new(T0);
+    int rc=fills(leased,report,conninfo,ctx,argv[a],limit);
+    lp_text_free(ctx);
+    return rc;
 }
+int cmd_fills(int argc,char **argv){return lp_query_fills(NULL,stdout,argc,argv);}
 
-static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int limit){
+static int fills(PGconn *leased, FILE *report,const char *conninfo, Ctx *ctx, const char *phrase_text, int limit){
     double T = now();
     /* 1. the phrase's constituents, computed on the client */
     /* A one-segment trunk collapses to its child. Reading that trunk's
@@ -70,7 +75,7 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
     text_occurrences(ctx,(const uint8_t *)phrase_text,bytes,ph,bytes,&np);
     if (!np || np>bytes) { lp_free(ph); fputs("fills: invalid occurrence coverage\n",stderr); return 2; }
 
-    PGconn *pg = db_read(conninfo);
+    PGconn *pg=leased?leased:db_read(conninfo);
     lp_idmap *d = lp_idmap_sized(sizeof(DNode)), *acc = lp_idmap_sized(sizeof(Acc));
     typedef struct { size_t node; lp_id *f; size_t nf; } Cont; lp_vec(Cont) conts = { 0 };
 
@@ -83,6 +88,9 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
     Args a = { 0 }; arg_ids(&a, keys.v, keys.n);
     PGresult *r = db_call(pg, LP_SQL_CONTAINERS_DEFAULT, &a);
     Ids front = { 0 };
+    int rc=1;
+    Followed *f=NULL;
+    if(!r)goto cleanup;
     for (int i = 0; i < PQntuples(r); i++) {
         lp_path p = col_path(r, i, 1);
         size_t k = lp_path_follows(p, ph, (size_t)np, NULL, 0);
@@ -97,8 +105,6 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
     }
     size_t direct = conts.n; PQclear(r); double t_cont = now() - t;
 
-    int rc=1;
-    Followed *f=NULL;
     /* 3. leaf to trunk */
     t = now(); int levels = 0; uint64_t fetched = 0;
     while (front.n) {
@@ -107,6 +113,7 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
             size_t k = front.n - i0 < DB_ID_WINDOW ? front.n - i0 : DB_ID_WINDOW;
             args_reset(&a); arg_ids(&a, front.v + i0, k);
             PGresult *q = db_call(pg, LP_SQL_FILLS, &a);
+            if(!q){lp_vec_free(&next);goto cleanup;}
             fetched += (uint64_t)PQntuples(q);
             for (int j = 0; j < PQntuples(q); j++) {
                 bool fresh;
@@ -156,20 +163,21 @@ static int fills(const char *conninfo, Ctx *ctx, const char *phrase_text, int li
     Ids display={0};
     for (size_t i=0;i<shown;i++) lp_push(&display,f[i].id);
     reader_prefetch(rd,display.v,display.n,0); lp_vec_free(&display);
-    printf("%-24s %14s %10s\n","follows","occurrences","paths");
+    fprintf(report,"%-24s %14s %10s\n","follows","occurrences","paths");
     for (size_t i=0;i<shown;i++) {
         char *tx=reader_text(rd,&f[i].id,0);
-        printf("%-24s %14llu %10llu\n",tx,(unsigned long long)f[i].a.occ,(unsigned long long)f[i].a.paths);
+        fprintf(report,"%-24s %14llu %10llu\n",tx,(unsigned long long)f[i].a.occ,(unsigned long long)f[i].a.paths);
         free(tx);
     }
-    if (shown<nacc) printf("showing %zu of %zu distinct continuations\n",shown,nacc);
+    if (shown<nacc) fprintf(report,"showing %zu of %zu distinct continuations\n",shown,nacc);
     reader_free(rd);
-    printf("\n%zu paths hold the phrase; %d levels up to the trunks, %zu nodes, %llu parent paths fetched\n", direct, levels, lp_idmap_count(d), (unsigned long long)fetched);
-    printf("containers %.1f ms   leaf to trunk %.1f ms   weighting %.2f ms   total %.1f ms\n", t_cont * 1000, t_up * 1000, t_w * 1000, (now() - T) * 1000);
+    fprintf(report,"\n%zu paths hold the phrase; %d levels up to the trunks, %zu nodes, %llu parent paths fetched\n", direct, levels, lp_idmap_count(d), (unsigned long long)fetched);
+    fprintf(report,"containers %.1f ms   leaf to trunk %.1f ms   weighting %.2f ms   total %.1f ms\n", t_cont * 1000, t_up * 1000, t_w * 1000, (now() - T) * 1000);
     rc=0;
 cleanup:
     for (size_t i=0;i<lp_idmap_count(d);i++) lp_vec_free(&((DNode *)lp_idmap_at(d,i))->down);
     for (size_t i = 0; i < conts.n; i++) lp_free(conts.v[i].f);
     lp_vec_free(&conts); lp_vec_free(&keys); lp_vec_free(&front); args_free(&a); lp_idmap_free(d); lp_idmap_free(acc); free(f); lp_free(ph);
-    PQfinish(pg); return rc;
+    if(!leased)PQfinish(pg);
+    return rc;
 }

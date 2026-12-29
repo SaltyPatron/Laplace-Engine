@@ -20,7 +20,7 @@ static void row(const char *what, double ops, double secs, double bytes){
 
 /* Corpus independence is the terminal declared source lineage. Multiple
  * records or trust scopes in one corpus cannot mint additional witnesses. */
-static int highway_joins(const char *conninfo){
+static int highway_joins(PGconn *leased,FILE *report,const char *conninfo){
     static const char *names[8]={"ili","Synset","fnframe","fnfe","fnlu","vnclass","pbroleset","vaframe"};
     const lp_highway *highway=lp_highway_map(lp_highway_path());
     if(!highway){fprintf(stderr,"cannot map highway: %s\n",lp_highway_path());return 2;}
@@ -31,30 +31,34 @@ static int highway_joins(const char *conninfo){
     uint8_t digest[32];char fingerprint[65];static const char hex[]="0123456789abcdef";
     lp_highway_fingerprint(highway,digest);
     for(size_t i=0;i<32;i++){fingerprint[2*i]=hex[digest[i]>>4];fingerprint[2*i+1]=hex[digest[i]&15];}fingerprint[64]=0;
-    PGconn *pg=db_read(conninfo);
+    PGconn *pg=leased?leased:db_read(conninfo);
     char err[512];PGresult *result=db_call_try(pg,LP_SQL_HIGHWAY_FINGERPRINT,NULL,err,sizeof err);
     if(!result || PQntuples(result)!=1 || PQgetisnull(result,0,0) || strcmp(col_str(result,0,0),fingerprint)){
         fprintf(stderr,"highway fingerprint differs between client and database: %s\n",result?"fingerprint mismatch":err);
-        PQclear(result);PQfinish(pg);return 2;
+        PQclear(result);if(!leased)PQfinish(pg);return 2;
     }
     PQclear(result);
     result=db_call_try(pg,LP_SQL_HIGHWAY_AUDIT,NULL,err,sizeof err);
     if(!result || PQntuples(result)!=8){
         fprintf(stderr,"highway joins: %s\n",result?"expected 8 namespace rows":err);
-        PQclear(result);PQfinish(pg);return 2;
+        PQclear(result);if(!leased)PQfinish(pg);return 2;
     }
     if(col_i64(result,0,9)!=0){
-        fputs("highway joins: cyclic source lineage has no terminal root\n",stderr);PQclear(result);PQfinish(pg);return 2;
+        fputs("highway joins: cyclic source lineage has no terminal root\n",stderr);PQclear(result);if(!leased)PQfinish(pg);return 2;
     }
-    printf("highway joins   fingerprint=%s   independence=terminal-source-lineage\n",fingerprint);
-    puts("crosswalk columns count source reachability over existing cache edges; they do not add attestations or change standings");
-    puts("namespace\tcached\tattested\tindependent_ge2\tindependent_ge3\tindependent_ge4\tcrosswalk_1hop_ge2\tcrosswalk_1hop_ge3\tcrosswalk_1hop_ge4");
+    fprintf(report,"highway joins   fingerprint=%s   independence=terminal-source-lineage\n",fingerprint);
+    fputs("crosswalk columns count source reachability over existing cache edges; they do not add attestations or change standings\n",report);
+    fputs("namespace\tcached\tattested\tindependent_ge2\tindependent_ge3\tindependent_ge4\tcrosswalk_1hop_ge2\tcrosswalk_1hop_ge3\tcrosswalk_1hop_ge4\n",report);
     for(int r=0;r<8;r++){
-        printf("%s",col_str(result,r,0));
-        for(int c=1;c<9;c++) printf("\t%lld",(long long)col_i64(result,r,c));
-        putchar('\n');
+        fprintf(report,"%s",col_str(result,r,0));
+        for(int c=1;c<9;c++) fprintf(report,"\t%lld",(long long)col_i64(result,r,c));
+        fputc('\n',report);
     }
-    PQclear(result);PQfinish(pg);return 0;
+    PQclear(result);if(!leased)PQfinish(pg);return 0;
+}
+int lp_query_joins(PGconn *leased,FILE *report,int argc,char **argv){
+    if(!leased || argc!=2 || strcmp(argv[1],"--joins"))return 2;
+    return highway_joins(leased,report,NULL);
 }
 int cmd_highway_joins(int argc,char **argv){
     const char *conninfo=laplace_db();
@@ -63,7 +67,7 @@ int cmd_highway_joins(int argc,char **argv){
         if(!strcmp(argv[i],"-d") && i+1<argc){conninfo=argv[++i];continue;}
         fprintf(stderr,"usage: laplace %s --joins [-d conninfo]\n",argv[0]);return 2;
     }
-    return highway_joins(conninfo);
+    return highway_joins(NULL,stdout,conninfo);
 }
 int cmd_bench(int argc, char **argv){
     for(int i=1;i<argc;i++)if(!strcmp(argv[i],"--joins"))return cmd_highway_joins(argc,argv);

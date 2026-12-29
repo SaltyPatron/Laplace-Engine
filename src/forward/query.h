@@ -218,6 +218,13 @@ void   take_top(Claim *, int n, int want, const Firmware *, unsigned *seed);    
 typedef int (*ChainFork)(void *ctx, const Claim *cl, int n);           /* at a fork of a chain: the branch to take, or -1 for the chain's own order */
 int    chain_follow(PGconn *, Reader *, Firmware *, const lp_id *word, const lp_id *reading, unsigned *seed, ChainFork fork, void *fork_ctx, lp_id *answer, ClaimStanding *last, int *alt);                             /* each claim's confidence by its weight, and the set in that order */                  /* what the firmware refuses, taken out */
 
+int lp_query_held(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_firmware(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_fills(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_status(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_joins(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_pgn(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_sources(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_text(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_hop(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_degrees(PGconn *leased,FILE *report,int argc,char **argv);

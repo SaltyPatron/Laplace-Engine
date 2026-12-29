@@ -44,7 +44,7 @@ int lp_query_text(PGconn *leased,FILE *report,int argc,char **argv){
     int segments = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag="--segments", .kind='b', .at=&segments }, {0} });
     if (a >= argc) { fprintf(stderr, "usage: laplace text [--segments] text\n"); return 2; }
-    double t = now(); if(!leased)tier0_open(NULL); Ctx *c = lp_text_new(T0);
+    double t = now(); if(!T0)tier0_open(NULL); Ctx *c = lp_text_new(T0);
     if (segments) {
         const uint8_t *bytes = (const uint8_t *)argv[a]; size_t length = strlen(argv[a]), count;
         lp_id *ids = malloc(sizeof(lp_id) * (length ? length : 1)); table_init();

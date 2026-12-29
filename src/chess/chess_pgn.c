@@ -424,19 +424,19 @@ static void verify_ids(Db *d, Stat *st){
     }
 }
 
-int cmd_pgn(int argc, char **argv){
+int lp_query_pgn(PGconn *leased,FILE *report,int argc,char **argv){
     const char *conninfo = laplace_db(), *outp = NULL, *t0p = NULL; int verify = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag = "-d", .kind = 's', .at = &conninfo }, { .flag = "-t", .kind = 's', .at = &t0p }, { .flag = "-o", .kind = 's', .at = &outp }, { .flag = "--verify", .kind = 'b', .at = &verify }, { 0 } });
     if (a >= argc) { fprintf(stderr, "usage: laplace pgn [-d conninfo] [-o file] [--verify] ID...   (a file's, a record's or a line's ID)\n"); return 2; }
-    tier0_open(t0p); rules_load();
+    if(!leased)tier0_open(t0p); rules_load();
     IdVec roots = { 0 };
-    for (int i = a; i < argc; i++) { lp_id x; if (!id_parse(argv[i], &x)) { fprintf(stderr, "%s is no ID\n", argv[i]); return 2; } lp_push(&roots, x); }
-    PGconn *pg = db_read(conninfo); double t = now(); Db *d = reader_new(pg);
+    for (int i = a; i < argc; i++) { lp_id x; if (!id_parse(argv[i], &x)) { fprintf(stderr, "%s is no ID\n", argv[i]); lp_vec_free(&roots); return 2; } lp_push(&roots, x); }
+    PGconn *pg=leased?leased:db_read(conninfo); double t = now(); Db *d = reader_new(pg);
     fprintf(stderr, "laplace pgn: database %s\n", PQdb(pg));
     reader_prefetch_closure(d,roots.v,roots.n,INT_MAX,0);
     fprintf(stderr, "  %zu nodes fetched in %.2f s\n", reader_entry_count(d), now() - t);
     Stat st = { 0 }; Seen sn = { lp_idmap_sized(sizeof(lp_id)), lp_idmap_new(), lp_strmap_sized(sizeof(lp_id)) };
-    FILE *out = outp ? fopen(outp, "wb") : stdout; if (!out) { perror(outp); return 1; }
+    FILE *out = outp ? fopen(outp, "wb") : report; if (!out) { perror(outp); return 1; }
     for (size_t i = 0; i < roots.n; i++) {
         IdVec recs = { 0 }; records_in(d, &roots.v[i], &recs, 0);
         if (!recs.n && recorded(d,&roots.v[i],NULL)) lp_push(&recs, roots.v[i]);
@@ -456,5 +456,6 @@ int cmd_pgn(int argc, char **argv){
                         (unsigned long long)st.ids, (unsigned long long)st.id_bad, (unsigned long long)st.leaves, (unsigned long long)st.leaf_bad, (unsigned long long)st.dangling);
     reader_free(d);
     lp_idmap_free(sn.first); lp_idmap_free(sn.edge); lp_strmap_free(sn.key); lp_vec_free(&roots);
-    PQfinish(pg); return (st.replay_bad || st.id_bad || st.leaf_bad || st.dangling || st.splits) ? 1 : 0;
+    if(!leased)PQfinish(pg); return (st.replay_bad || st.id_bad || st.leaf_bad || st.dangling || st.splits) ? 1 : 0;
 }
+int cmd_pgn(int argc,char **argv){return lp_query_pgn(NULL,stdout,argc,argv);}

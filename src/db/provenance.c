@@ -8,18 +8,18 @@
 #include <string.h>
 
 
-static lp_id *strands_named(PGconn *pg,int argc, char **argv, int a, int *ns, Hold **hs, int *nhs){
+static lp_id *strands_named(PGconn *pg,FILE *report,int argc, char **argv, int a, int *ns, Hold **hs, int *nhs){
     Ctx *c = lp_text_new(T0); if (!HW) HW = lp_highway_map(NULL);
     int np=argc-a,nk=0;size_t capacity=(size_t)(np?np:1);
     lp_id *part=malloc(capacity*sizeof *part),*key=malloc(capacity*sizeof *key);int *have=calloc(capacity,sizeof *have);
-    if(!part || !key || !have){perror("claim selectors");exit(1);}
+    if(!part || !key || !have){free(part);free(key);free(have);lp_text_free(c);return NULL;}
     for (int i = 0; i < np; i++) { const char *p = argv[a + i]; have[i] = strcmp(p, "?") != 0; if (!have[i]) continue;
         const char *colon = strchr(p, ':'); int typed = 0;
         if (colon && colon > p && colon[1]) { char list[64]; snprintf(list, sizeof list, "%.*s", (int)(colon - p), p); Ref r = highway_typed(list, (const uint8_t *)colon + 1, strlen(colon + 1), &typed); if (typed) part[i] = r.id; }
-        if (typed<0) { fprintf(stderr,"%s: ambiguous highway pointer; name its canonical target explicitly\n",p); exit(2); }
+        if (typed<0) { fprintf(stderr,"%s: ambiguous highway pointer; name its canonical target explicitly\n",p);free(part);free(key);free(have);lp_text_free(c);return NULL; }
         if (!typed) part[i] = lp_text_decompose(c, (const uint8_t *)p, strlen(p), NULL, NULL).id;
         key[nk++] = part[i];
-        char hx[33]; id_text(&part[i], hx); printf("  part %d   %-24s %s%s\n", i + 1, p, hx, typed ? "   (a type of the highway)" : ""); }
+        char hx[33]; id_text(&part[i], hx); fprintf(report,"  part %d   %-24s %s%s\n", i + 1, p, hx, typed ? "   (a type of the highway)" : ""); }
     int nh = 0; Hold *h = holds_above(pg,key, nk, -1, 0, 1, &nh); int w = 0; Ids ids = { 0 };
     for (int j = 0; j < nh; j++) { if (!h[j].claim) continue; lp_path p = lp_path_of(h[j].path, (size_t)h[j].path_len); size_t n = path_into(&ids, p);
         if ((int)n != np) continue; int fits = 1; for (int i = 0; i < np && fits; i++) if (have[i] && memcmp(&ids.v[i], &part[i], 16)) fits = 0;
@@ -33,6 +33,7 @@ Attested *lp_provenance_of(PGconn *pg,const lp_id *claims,size_t n,int files,int
     *nout=0;if(!n)return NULL;
     Args args={0};arg_ids(&args,claims,n);
     PGresult *q=db_call(pg,files?LP_SQL_ATTESTED_ALL:LP_SQL_ATTESTED_WITNESS,&args);
+    if(!q){args_free(&args);return NULL;}
     int count=PQntuples(q);Attested *rows=calloc((size_t)(count?count:1),sizeof *rows);
     if(!rows){perror("provenance rows");exit(1);}
     for(int i=0;i<count;i++)rows[i]=(Attested){
@@ -45,30 +46,32 @@ Attested *lp_provenance_of(PGconn *pg,const lp_id *claims,size_t n,int files,int
     if(count>0)witness_resolve_lineage(pg,rows,count);
     *nout=count;PQclear(q);args_free(&args);return rows;
 }
-static void print_rows(PGconn *pg,const lp_id *claims,size_t n,int files,FILE *out){
+static void print_rows(PGconn *pg,FILE *report,const lp_id *claims,size_t n,int files,FILE *out){
     int count=0;Attested *rows=lp_provenance_of(pg,claims,n,files,&count);
     for(int i=0;i<count;i++){
         const Attested *r=&rows[i];char claim[33],trunk[33];id_text(&r->claim,claim);id_text(&r->trunk,trunk);
         if(out)fprintf(out,"%s\t%s\t%.0f\t%.0f\t%.17g\t%u\n",claim,trunk,r->games,r->tokens,r->score,r->position);
-        else printf("  %s  %s %s  games %.0f  tokens %.0f  mean %.9g  trust %.3f\n",
+        else fprintf(report,"  %s  %s %s  games %.0f  tokens %.0f  mean %.9g  trust %.3f\n",
             claim,r->witness?"witness":"container",trunk,r->games,r->tokens,r->games?r->score/r->games:0,r->trust);
     }
     free(rows);
 }
-int cmd_held(int argc,char **argv){
+int lp_query_held(PGconn *leased,FILE *report,int argc,char **argv){
     const char *conninfo=laplace_db(),*tsv=NULL;int files=0,byid=0;
     int a=opts(argc,argv,(const Opt[]){{.flag="-d",.kind='s',.at=&conninfo},{.flag="--files",.kind='b',.at=&files},
         {.flag="--tsv",.kind='s',.at=&tsv},{.flag="--id",.kind='b',.at=&byid},{0}});
     if(a>=argc){fputs("usage: laplace held [-d conninfo] [--files] [--tsv FILE] [--id] PART...\n",stderr);return 2;}
-    tier0_open(NULL);PGconn *pg=db_read(conninfo);lp_id *claims=NULL;Hold *holds=NULL;int n=0,nh=0;
-    if(byid){n=argc-a;claims=malloc((size_t)n*sizeof *claims);if(!claims){perror("claim IDs");exit(1);}
-        for(int i=0;i<n;i++)if(!id_parse(argv[a+i],&claims[i])){fprintf(stderr,"%s: not an ID\n",argv[a+i]);free(claims);PQfinish(pg);return 2;}}
-    else claims=strands_named(pg,argc,argv,a,&n,&holds,&nh);
-    FILE *out=tsv?fopen(tsv,"w"):NULL;if(tsv&&!out){perror(tsv);free(claims);holds_free(holds,nh);PQfinish(pg);return 1;}
-    printf("laplace held   %s   %d claims; Native GIN containment\n",PQdb(pg),n);
-    print_rows(pg,claims,(size_t)n,files,out);
-    if(out)fclose(out);free(claims);holds_free(holds,nh);PQfinish(pg);return 0;
+    if(!leased)tier0_open(NULL);PGconn *pg=leased?leased:db_read(conninfo);lp_id *claims=NULL;Hold *holds=NULL;int n=0,nh=0;
+    if(byid){n=argc-a;claims=malloc((size_t)n*sizeof *claims);if(!claims){if(!leased)PQfinish(pg);return 1;}
+        for(int i=0;i<n;i++)if(!id_parse(argv[a+i],&claims[i])){fprintf(stderr,"%s: not an ID\n",argv[a+i]);free(claims);if(!leased)PQfinish(pg);return 2;}}
+    else claims=strands_named(pg,report,argc,argv,a,&n,&holds,&nh);
+    if(!claims){if(!leased)PQfinish(pg);return 2;}
+    FILE *out=tsv?fopen(tsv,"w"):NULL;if(tsv&&!out){perror(tsv);free(claims);holds_free(holds,nh);if(!leased)PQfinish(pg);return 1;}
+    fprintf(report,"laplace held   %s   %d claims; Native GIN containment\n",PQdb(pg),n);
+    print_rows(pg,report,claims,(size_t)n,files,out);
+    if(out)fclose(out);free(claims);holds_free(holds,nh);if(!leased)PQfinish(pg);return 0;
 }
+int cmd_held(int argc,char **argv){return lp_query_held(NULL,stdout,argc,argv);}
 static void replay_open(PGconn *pg,char table[96]){
     db_exec_contract(pg,LP_SQL_ENSURE_STAGE,NULL);
     db_exec_contract(pg,LP_SQL_STAGE_RETIRE,NULL);
