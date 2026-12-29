@@ -531,8 +531,15 @@ void test_forward_unicode_and_multiclause(void){
         Firmware pfw = { 0 }; char perr[512] = "";
         assert(firmware_load_checked("program", FW_PULL, &pfw, perr, sizeof perr) == 0 && perr[0] == 0);
         assert(pfw.nlateral_relation >= 10);
-        assert(pfw.npolar==2 && pfw.nchess_concepts==7);
+        assert(pfw.npolar==2 && pfw.nchess_concepts==7 && pfw.ngenitive==3);
         assert(!firmware_ids_checked(&pfw,perr,sizeof perr));
+        assert(pfw.nkinship_gender==3 && !lp_id_eq(&pfw.kinship_gender_id[0],&pfw.kinship_gender_id[1]));
+        lp_id feat[2],gen;
+        for (int i=0;i<2;i++) feat[i]=text_ref(CTX[0],(const uint8_t *)pfw.genitive[i],strlen(pfw.genitive[i])).id;
+        lp_id_compose(feat,2,&gen);
+        assert(lp_id_eq(&pfw.genitive_feature_id,&gen));
+        lp_id dep=text_ref(CTX[0],(const uint8_t *)pfw.genitive[2],strlen(pfw.genitive[2])).id;
+        assert(lp_id_eq(&dep,&pfw.genitive_relation_id));
         assert(!lp_id_eq(&pfw.polar_id[0], &pfw.polar_id[1]));
         for (int i=0;i<2;i++){
             lp_id expected=text_ref(CTX[0],(const uint8_t *)pfw.polar[i],strlen(pfw.polar[i])).id;

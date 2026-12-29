@@ -127,6 +127,8 @@ for pull
   # CILI affirmative and negative answer concepts, in that order.
   polar_concepts i74511 i74519
   possessive_feature Poss Yes
+  genitive Case Gen nmod:poss
+  kinship_gender Gender Masc Fem
   article_feature PronType Art
   abbr_feature Abbr Yes
   # CILI kinship basis algebra over {U=parent, D=child, S=spouse} + gender {M, F, U} + canonical flag.

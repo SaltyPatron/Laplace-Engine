@@ -561,6 +561,14 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             rc = names_chk(fw.polar, &fw.npolar, 2, file_path, line, err, err_cap);
             if (!rc && (fw.npolar != 2 || !strcmp(fw.polar[0],fw.polar[1])))
                 rc = fw_fail(err,err_cap,2,"%s:%d: polar_concepts needs distinct affirmative and negative concepts\n",file_path,line);
+        } else if (!strcmp(tok,"kinship_gender") && in==FW_PULL) {
+            rc=names_chk(fw.kinship_gender,&fw.nkinship_gender,3,file_path,line,err,err_cap);
+            if (!rc && (fw.nkinship_gender!=3 || !strcmp(fw.kinship_gender[1],fw.kinship_gender[2])))
+                rc=fw_fail(err,err_cap,2,"%s:%d: kinship_gender ATTR M_VALUE F_VALUE\n",file_path,line);
+        } else if (!strcmp(tok,"genitive") && in==FW_PULL) {
+            rc=names_chk(fw.genitive,&fw.ngenitive,3,file_path,line,err,err_cap);
+            if (!rc && fw.ngenitive!=3)
+                rc=fw_fail(err,err_cap,2,"%s:%d: genitive ATTR VALUE DEPENDENCY\n",file_path,line);
         } else if (!strcmp(tok, "possessive_feature") && in == FW_PULL) {
             char *a_ = strtok(NULL, " \t\r\n"), *b_ = strtok(NULL, " \t\r\n");
             if (!a_ || !b_) rc = fw_fail(err, err_cap, 2, "%s:%d: possessive_feature ATTR VALUE\n", file_path, line);
