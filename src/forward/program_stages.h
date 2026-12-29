@@ -92,6 +92,7 @@ struct WitnessState {
     size_t outn;
 };
 
+int lp_program_publish_turn(const WitnessState *ws, LoadStats *stats, lp_id *turn);
 int lp_open_anchors_covered_in_field(const State *st, const Field *fd, const lp_highway *hw, const Bits *open_ops,
                                      const lp_id *emitted, int nemit, const lp_idmap *skipped);
 double lp_open_mass_covered_in_field(State *st, const Field *fd, const lp_highway *hw, const Bits *open_ops,

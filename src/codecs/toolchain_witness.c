@@ -123,24 +123,8 @@ int lp_toolchain_witness(const LpToolchainReport *rep, lp_id *claim_out, LoadSta
     if (claim_out) *claim_out = cl.id;
     if (rep->trunk_out) *rep->trunk_out=trunk.id;
 
-    if (!rep->conninfo || !*rep->conninfo) {
-        free(f.ev.e);
-        free(norm_label);
-        return 0;
-    }
-
-    Fold *fold = fold_new();
-    fold_events(fold, &f, 1);
-    LoadStats local = { 0 };
-    LoadStats *ls = stats ? stats : &local;
-    LoadWitness lw = { .id = trunk.id, .lineage = wref.id, .trust = trust, .has_lineage = 1 };
-    int rc = load(rep->conninfo, 1, &f, 1, ls);
-    fold_free(fold);
+    int rc = rep->pg ? lp_publish_files(rep->pg, &f, 1, stats) : 0;
     free(f.ev.e);
-    if (rc || load_register(rep->conninfo, 1, &lw, 1, &f, 1) || merge(rep->conninfo, 1, ls)) {
-        free(norm_label);
-        return 1;
-    }
     free(norm_label);
-    return 0;
+    return rc;
 }

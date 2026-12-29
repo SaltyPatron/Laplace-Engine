@@ -107,7 +107,7 @@ void lp_codec_emit_claim_record(File *f, const Ref *subject, const Ref *claims, 
 
 /* Deterministic toolchain execution witness (ToolchainVerification = 0.90) */
 typedef struct {
-    const char *conninfo;
+    PGconn *pg;                 /* borrowed, NULL for construction only */
     const char *witness_name;   /* e.g. "icx", "ctest", "psql" */
     const char *target_label;   /* file / symbol / test identifier */
     const Ref  *subject;        /* AST / delta / test entity being verified */

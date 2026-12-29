@@ -268,22 +268,28 @@ void series_delta_apply(void){
     writer.series_changed |= col_i64(q,0,0)!=0;
     PQclear(q); args_free(&a);
 }
+void encode_series_rows(lp_copy *copy,const Fold *f,const size_t *indices,size_t n,int commit){
+    for (size_t i = 0; i < n; i++) {
+        const Series *s = lp_strmap_at(f->series, indices[i]);
+        lp_copy_row(copy, commit ? 10 : 9); lp_copy_id(copy, &s->claim); lp_copy_id(copy, &s->witness);
+        if (s->has_lineage) lp_copy_id(copy, &s->lineage); else lp_copy_null(copy);
+        lp_copy_i64(copy, (int64_t)s->t.games); lp_copy_i64(copy, (int64_t)(s->t.tokens >= s->t.games ? s->t.tokens : s->t.games));
+        lp_copy_f64(copy, s->t.wins / s->t.games);
+        if (s->t.position) lp_copy_i32(copy, (int32_t)s->t.position); else lp_copy_null(copy);
+        lp_copy_f64(copy, s->trust);
+        lp_copy_f64(copy, s->t.wins);
+        if(commit){
+            if(s->claim_tier)lp_copy_i16(copy,s->claim_tier);
+            else lp_copy_null(copy);
+        }
+    }
+}
 static void copy_series_rows(PGconn *pg, const char *tbl, const Fold *f, const size_t *indices, size_t n, int commit){
     if (!n) return;
     lp_copy copy = {0};
     if (commit) db_copy_open_stage_pending(&copy, pg, tbl);
     else db_copy_open_stage_delta(&copy, pg, tbl);
-    for (size_t i = 0; i < n; i++) {
-        const Series *s = lp_strmap_at(f->series, indices[i]);
-        lp_copy_row(&copy, commit ? 10 : 9); lp_copy_id(&copy, &s->claim); lp_copy_id(&copy, &s->witness);
-        if (s->has_lineage) lp_copy_id(&copy, &s->lineage); else lp_copy_null(&copy);
-        lp_copy_i64(&copy, (int64_t)s->t.games); lp_copy_i64(&copy, (int64_t)(s->t.tokens >= s->t.games ? s->t.tokens : s->t.games));
-        lp_copy_f64(&copy, s->t.wins / s->t.games);
-        if (s->t.position) lp_copy_i32(&copy, (int32_t)s->t.position); else lp_copy_null(&copy);
-        lp_copy_f64(&copy, s->trust);
-        lp_copy_f64(&copy, s->t.wins);
-        if(commit)lp_copy_i16(&copy,s->claim_tier);
-    }
+    encode_series_rows(&copy,f,indices,n,commit);
     copy_close(&copy); lp_buf_free(&copy.buf);
 }
 void flush_series(Loader *pool,Fold *f){

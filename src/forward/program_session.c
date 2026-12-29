@@ -1,5 +1,5 @@
 /* Session turn witnessing, deterministic NDJSON receipts, and CLI commands (`laplace said`, `laplace turn`). */
-#include "internal_firmware.h"
+#include "program_stages.h"
 #include <unistd.h>
 #include <inttypes.h>
 
@@ -26,11 +26,10 @@ Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *han
     *nturn = kept; return tc;
 }
 
-int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id){
+static lp_id compose_turn_files(File *f, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal){
     Ref tp[2] = { pr, resp }; tp[0].said = tp[1].said = 0;
     Ref turn = compose(tp, 2, ref_above(tp, 2));
     const lp_trust_class *uc = lp_trust_class_named("UserPromptContent"), *rc = lp_trust_class_named("ResponseContent");
-    File f[2]; memset(f, 0, sizeof f);
     Ref p1[2] = { handle, turn }; p1[0].said = LP_SAID_TUPLE; p1[1].said = 0;
     Ref c1 = said_claim(compose(p1, 2, ref_above(p1, 2)));
     c1.outcome = (uint8_t)lp_outcome_of(1.0, &c1.spare); c1.position = (uint32_t)ordinal;
@@ -43,21 +42,14 @@ int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, R
     Event e1 = { .claim = c1.id, .witnessed = c1.id, .score = 1.0f, .enter_rating = 1500.0f, .position = (uint32_t)ordinal, .kind = EV_CLAIM }; ev_push(&f[0].ev, &e1);
     f[1].path = "the response"; f[1].witness = by; f[1].lineage = by; f[1].has_lineage = 1; f[1].trust = rc ? rc->prior : 0.2; f[1].trunk = r_trunk; f[1].file = r_trunk; f[1].has_file = 1;
     Event e2 = { .claim = c2.id, .witnessed = c2.id, .score = 1.0f, .enter_rating = 1500.0f, .kind = EV_CLAIM }; ev_push(&f[1].ev, &e2);
-    Fold *fold = fold_new(); fold_events(fold, f, 2);
-    LoadWitness lw[2] = { { .id = u_trunk.id, .lineage = who.id, .trust = f[0].trust, .has_lineage = 1 }, { .id = r_trunk.id, .lineage = by.id, .trust = f[1].trust, .has_lineage = 1 } };
-    int rc_ = (pg && lp_stage_publish_fast(pg, fold, lw, 2, f, 2, ls) == 0) ? 0
-        : (load(conninfo, 1, f, 2, ls) || load_register(conninfo, 1, lw, 2, f, 2) || merge(conninfo, 1, ls));
-    fold_free(fold);
-    free(f[0].ev.e); free(f[1].ev.e);
-    if (rc_) return 1;
-    *turn_id = turn.id; return 0;
+    return turn.id;
 }
 
 /* Witness a declarative / abstained user turn into the session trajectory as
  * the 3-part claim [handle, who, pr] at `ordinal` so subsequent turns recover
  * the user's observation in exact chronological order without fabricating a
  * reply entity. */
-int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref handle, Ref pr, int ordinal, LoadStats *ls, lp_id *turn_id){
+static File compose_prompt_file(Ref who, Ref handle, Ref pr, int ordinal){
     const lp_trust_class *uc = lp_trust_class_named("UserPromptContent");
     File f; memset(&f, 0, sizeof f);
     Ref p1[3] = { handle, who, pr };
@@ -72,15 +64,7 @@ int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref han
     Event e1 = { .claim = c1.id, .witnessed = c1.id, .score = 1.0f, .enter_rating = 1500.0f,
                  .position = (uint32_t)ordinal, .kind = EV_CLAIM };
     ev_push(&f.ev, &e1);
-    Fold *fold = fold_new(); fold_events(fold, &f, 1);
-    LoadWitness lw = { .id = u_trunk.id, .lineage = who.id, .trust = f.trust, .has_lineage = 1 };
-    int rc_ = (pg && lp_stage_publish_fast(pg, fold, &lw, 1, &f, 1, ls) == 0) ? 0
-        : (load(conninfo, 1, &f, 1, ls) || load_register(conninfo, 1, &lw, 1, &f, 1) || merge(conninfo, 1, ls));
-    fold_free(fold);
-    free(f.ev.e);
-    if (rc_) return 1;
-    *turn_id = pr.id;
-    return 0;
+    return f;
 }
 
 /* Witness a turn's decision identity, active firmware hash, disposition,
@@ -88,12 +72,11 @@ int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref han
  * candidates permanently into the 4-table substrate under InternalMonologue
  * trust (0.10), scoped to responder lineage so `laplace forget` cleanly rolls
  * back every entity and attestation with zero residual rows. */
-int lp_program_decision_witness(PGconn *pg, const char *conninfo, Ref by, Ref handle, Ref pr, int has_resp, Ref resp,
-                                const lp_id *decision_id, const lp_id *fw_image_id, const char *disposition,
-                                const lp_id *claims, size_t nclaims,
-                                const lp_id *rejected, const char *const *rejected_text, size_t nrejected,
-                                int ordinal, LoadStats *ls){
-    if (!decision_id || !disposition || (!pg && (!conninfo || !*conninfo))) return 0;
+static File compose_decision_file(Ref by, Ref handle, Ref pr, int has_resp, Ref resp,
+                                  const lp_id *decision_id, const lp_id *fw_image_id, const char *disposition,
+                                  const lp_id *claims, size_t nclaims,
+                                  const lp_id *rejected, const char *const *rejected_text, size_t nrejected,
+                                  int ordinal){
     const lp_trust_class *mc = lp_trust_class_named("InternalMonologue");
     double trust = mc ? mc->prior : 0.10;
 
@@ -204,13 +187,45 @@ int lp_program_decision_witness(PGconn *pg, const char *conninfo, Ref by, Ref ha
     Ref trunk = compose(tr, 3, ref_above(tr, 3));
     f.trunk = trunk; f.file = trunk; f.has_file = 1;
 
-    Fold *fold = fold_new(); fold_events(fold, &f, 1);
-    LoadWitness lw = { .id = trunk.id, .lineage = by.id, .trust = trust, .has_lineage = 1 };
-    int rc_ = (pg && lp_stage_publish_fast(pg, fold, &lw, 1, &f, 1, ls) == 0) ? 0
-        : (load(conninfo, 1, &f, 1, ls) || load_register(conninfo, 1, &lw, 1, &f, 1) || merge(conninfo, 1, ls));
-    fold_free(fold);
-    free(f.ev.e);
-    return rc_ ? 1 : 0;
+    return f;
+}
+
+/* A decision and its observation share one transaction and one publication
+ * frontier. The explicit 'said' command has no generated decision. */
+static int publish_turn(PGconn *pg, Ref who, Ref by, Ref handle, Ref pr, const Ref *response,
+                        int ordinal, const WitnessState *ws, LoadStats *stats, lp_id *id){
+    if (!pg || (ws && !ws->disposition)) return 1;
+    File files[3] = {0};
+    int n = 0;
+    lp_id turn = pr.id;
+    if (response) {
+        turn = compose_turn_files(files, who, by, handle, pr, *response, ordinal);
+        n = 2;
+    } else files[n++] = compose_prompt_file(who, handle, pr, ordinal);
+    if (ws) {
+        const State *st = ws->st;
+        Ids claims = {0};
+        if (response) {
+            for (size_t i = 0; i < st->emitted_claims.n; i++) lp_push(&claims, st->emitted_claims.v[i]);
+            for (size_t i = 0; i < st->binding_claims.n; i++) lp_push(&claims, st->binding_claims.v[i]);
+        }
+        for (size_t i = 0; i < ws->out->operation_claims.n; i++) lp_push(&claims, ws->out->operation_claims.v[i]);
+        files[n++] = compose_decision_file(by, handle, pr, response != NULL, response ? *response : (Ref){0},
+                                           &ws->decision_id, &st->fw->id.image_id, ws->disposition,
+                                           claims.v, claims.n, st->ooda_rejected.v,
+                                           (const char *const *)st->ooda_rejected_text, st->ooda_rejected.n, ordinal);
+        lp_vec_free(&claims);
+    }
+    int failed = lp_publish_files(pg, files, n, stats);
+    for (int i = 0; i < n; i++) free(files[i].ev.e);
+    if (!failed) *id = turn;
+    return failed;
+}
+
+int lp_program_publish_turn(const WitnessState *ws, LoadStats *stats, lp_id *turn){
+    Ref by = text_ref(CTX[0], (const uint8_t *)ws->responder, strlen(ws->responder));
+    return publish_turn(ws->st->pg, ws->who, by, ws->handle, ws->pr, ws->outn ? &ws->resp : NULL,
+                        ws->ordinal, ws, stats, turn);
 }
 
 static void receipt_id(FILE *R, const char *key, const lp_id *id){ char h[33]; lp_id_hex(id, h); fprintf(R, ",\"%s\":\"%s\"", key, h); }
@@ -675,7 +690,7 @@ int cmd_said(int argc, char **argv){
     PGconn *pg = db_read(conninfo); int nturn, ordinal, held = 0;
     Claim *tc = lp_program_session_turns(pg, &fw, &handle.id, &nturn, &ordinal);
     for (int i = 0; i < nturn && !held; i++) if (lp_id_eq(&tc[i].part[1], &turn.id)) held = tc[i].position ? tc[i].position : -1;
-    free(tc); PQfinish(pg);
+    free(tc);
     lp_id program_id = lp_program_compute_program_id(CTX[0], &pr.id, &fw.id.image_id, &handle.id, held > 0 ? held : held ? 0 : ordinal);
     char ti[33], pi[33], ri[33]; lp_id_hex(&turn.id, ti); lp_id_hex(&pr.id, pi); lp_id_hex(&resp.id, ri);
     printf("RESOLVE    prompt %s, tier %d; response %s, tier %d; session \"%s\" of %s, %d turn%s before it\n", pi, pr.tier, ri, resp.tier, session, user, nturn, nturn == 1 ? "" : "s");
@@ -686,11 +701,12 @@ int cmd_said(int argc, char **argv){
         lp_program_receipt_unwitnessed(rcp, &turn.id, held, "the turn is held by the session: nothing is witnessed again");
     } else {
         LoadStats ls = { 0 }; lp_id id;
-        if (lp_program_turn_witness(NULL, conninfo, who, speaker, handle, pr, resp, ordinal, &ls, &id)) { if (rcp) fclose(rcp); free(prompt); free(response); return 1; }
+        if (publish_turn(pg, who, speaker, handle, pr, &resp, ordinal, NULL, &ls, &id)) { PQfinish(pg); if (rcp) fclose(rcp); free(prompt); free(response); return 1; }
         printf("WITNESS    turn %s, at %d in the session: %llu entities new, the user's [session, turn] and %s's [response, prompt]\n", ti, ordinal, (unsigned long long)ls.ent_rows, by);
         lp_program_receipt_witnessed(rcp, &id, &resp.id, ordinal, (unsigned long long)ls.ent_rows);
     }
     printf("\ntotal %.1f ms\n", (now() - T) * 1000);
+    PQfinish(pg);
     if (rcp) fclose(rcp); free(prompt); free(response); return 0;
 }
 

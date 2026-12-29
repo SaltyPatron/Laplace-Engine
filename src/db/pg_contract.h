@@ -31,6 +31,7 @@ void arg_f64_bin(Args *a, double v);
 void arg_f64_array(Args *a, const double *vals, size_t n);
 void arg_oid(Args *a, uint32_t oid);
 void arg_id(Args *a, const lp_id *id);
+void arg_take_binary(Args *a, lp_buf *payload);
 void arg_text_bin(Args *a, const char *s, size_t len);
 void arg_bytea_array(Args *a, const uint8_t *const *items, const size_t *lens, size_t n);
 void arg_i16_array(Args *a, const int16_t *vals, size_t n);

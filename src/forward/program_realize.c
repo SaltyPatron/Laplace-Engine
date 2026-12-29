@@ -4,7 +4,6 @@
 #include <limits.h>
 #include <unicode/uchar.h>
 
-#define turn_witness lp_program_turn_witness
 #define receipt_step lp_program_receipt_step
 #define receipt_witnessed lp_program_receipt_witnessed
 #define receipt_unwitnessed lp_program_receipt_unwitnessed
@@ -398,28 +397,10 @@ int lp_stage_witness(WitnessState *ws){
         receipt_unwitnessed(req->receipt_out, NULL, 0, why);
         return 0;
     }
-    if (!req->read_only && ws->outn && (st->pg || ws->conninfo)) {
-        Ref lap = text_ref(CTX[0], (const uint8_t *)ws->responder, strlen(ws->responder));
-        LoadStats ls = { 0 }; lp_id turn = { 0 };
-        if (turn_witness(st->pg, ws->conninfo, ws->who, lap, ws->handle, ws->pr, ws->resp, ws->ordinal, &ls, &turn))
-            return 1;
-        TABLE_EACH(x) x->keep = 0;
-        {
-            Ids dclaims = {0};
-            for (size_t i = 0; i < st->emitted_claims.n; i++) lp_push(&dclaims, st->emitted_claims.v[i]);
-            for (size_t i = 0; i < st->binding_claims.n; i++) lp_push(&dclaims, st->binding_claims.v[i]);
-            for (size_t i = 0; i < out->operation_claims.n; i++) lp_push(&dclaims, out->operation_claims.v[i]);
-            LoadStats dls = {0};
-            if (lp_program_decision_witness(st->pg, ws->conninfo, lap, ws->handle, ws->pr, 1, ws->resp,
-                                            &ws->decision_id, &st->fw->id.image_id, ws->disposition,
-                                            dclaims.v, dclaims.n,
-                                            st->ooda_rejected.v, (const char *const *)st->ooda_rejected_text, st->ooda_rejected.n,
-                                            ws->ordinal, &dls) == 0) {
-                ls.ent_rows += dls.ent_rows;
-            }
-            TABLE_EACH(x) x->keep = 0;
-            lp_vec_free(&dclaims);
-        }
+    LoadStats ls = {0};
+    lp_id turn = {0};
+    if (!req->read_only && lp_program_publish_turn(ws, &ls, &turn)) return 1;
+    if (!req->read_only && ws->outn) {
         st->admitted = ls.ent_rows;
         out->response_id = ws->resp.id;
         out->turn_id = turn;
@@ -430,23 +411,7 @@ int lp_stage_witness(WitnessState *ws){
                     ti, ws->ordinal, (unsigned long long)ls.ent_rows, ws->responder);
         }
         receipt_witnessed(req->receipt_out, &turn, &ws->resp.id, ws->ordinal, (unsigned long long)ls.ent_rows);
-    } else if (!req->read_only && !ws->outn && (st->pg || ws->conninfo)) {
-        LoadStats ls = { 0 }; lp_id turn = { 0 };
-        if (lp_program_prompt_witness(st->pg, ws->conninfo, ws->who, ws->handle, ws->pr, ws->ordinal, &ls, &turn))
-            return 1;
-        TABLE_EACH(x) x->keep = 0;
-        {
-            Ref lap = text_ref(CTX[0], (const uint8_t *)ws->responder, strlen(ws->responder));
-            LoadStats dls = {0};
-            if (lp_program_decision_witness(st->pg, ws->conninfo, lap, ws->handle, ws->pr, 0, (Ref){0},
-                                            &ws->decision_id, &st->fw->id.image_id, ws->disposition,
-                                            out->operation_claims.v, out->operation_claims.n,
-                                            st->ooda_rejected.v, (const char *const *)st->ooda_rejected_text, st->ooda_rejected.n,
-                                            ws->ordinal, &dls) == 0) {
-                ls.ent_rows += dls.ent_rows;
-            }
-            TABLE_EACH(x) x->keep = 0;
-        }
+    } else if (!req->read_only) {
         st->admitted = ls.ent_rows;
         out->turn_id = turn;
         lp_program_history_admit(st, req, (lp_id){{0}}, NULL, 0);

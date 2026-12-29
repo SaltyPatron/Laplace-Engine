@@ -1125,13 +1125,6 @@ int beside_grounds(const State *st, int i, const lp_id *id);
 /* program_session.c */
 Ref lp_program_session_handle(const char *user, const char *session, Ref *who);
 Claim *lp_program_session_turns(PGconn *pg, const Firmware *fw, const lp_id *handle, int *nturn, int *ordinal);
-int lp_program_turn_witness(PGconn *pg, const char *conninfo, Ref who, Ref by, Ref handle, Ref pr, Ref resp, int ordinal, LoadStats *ls, lp_id *turn_id);
-int lp_program_prompt_witness(PGconn *pg, const char *conninfo, Ref who, Ref handle, Ref pr, int ordinal, LoadStats *ls, lp_id *turn_id);
-int lp_program_decision_witness(PGconn *pg, const char *conninfo, Ref by, Ref handle, Ref pr, int has_resp, Ref resp,
-                                const lp_id *decision_id, const lp_id *fw_image_id, const char *disposition,
-                                const lp_id *claims, size_t nclaims,
-                                const lp_id *rejected, const char *const *rejected_text, size_t nrejected,
-                                int ordinal, LoadStats *ls);
 struct Retrieval;
 void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *program_id, const lp_id *prompt, const lp_id *response, const char *user, const char *session, int ordinal, int nturn, const State *st, const struct Retrieval *batch);
 void lp_program_receipt_obligations(FILE *, int, const State *, const Bits *, const Bits *,

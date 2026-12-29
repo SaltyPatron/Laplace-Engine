@@ -663,12 +663,7 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
             f.trunk = trunk;
             f.file = trunk;
             f.has_file = 1;
-            Fold *fold = fold_new();
-            fold_events(fold, &f, 1);
-            LoadWitness lw = { .id = trunk.id, .lineage = wref.id, .trust = trust, .has_lineage = 1 };
-            LoadStats ls = {0};
-            rc = lp_stage_publish_fast(pg, fold, &lw, 1, &f, 1, &ls);
-            fold_free(fold);
+            rc = lp_publish_files(pg, &f, 1, NULL);
             if (rc == 0) witness_trunk = trunk.id;
         }
         lp_vec_free(&body);

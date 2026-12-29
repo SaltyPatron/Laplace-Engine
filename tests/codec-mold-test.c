@@ -379,7 +379,7 @@ static void test_git_and_toolchain(void){
     Ref dep = text_ref(CTX[0], (const uint8_t *)"datatype_X", 10);
     lp_id fail_id = { { 0 } }, pass_id = { { 0 } };
     LpToolchainReport r_fail = {
-        .conninfo = NULL, .witness_name = "icx", .target_label = "compile",
+        .pg = NULL, .witness_name = "icx", .target_label = "compile",
         .subject = &subj, .constituents = &dep, .nconstituents = 1, .passed = 0, .position = 1
     };
     LpToolchainReport r_pass = r_fail;

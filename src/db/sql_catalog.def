@@ -172,6 +172,9 @@ LP_SQL(STAGE_RESTORE_PRUNED, 4,
     "SELECT @extschema@.laplace_stage_restore_pruned($1::@extschema@.blake3[], $2::text::regclass, $3::text::regclass, $4::@extschema@.blake3)")
 LP_SQL(REGISTER_WITNESSES, 1,
     "SELECT @extschema@.laplace_register_witnesses($1::text::regclass)")
+LP_SQL(PUBLISH_BATCH, 4,
+    "SELECT entity_rows, physicality_rows, updated_rows, admitted, consensus_rows"
+    " FROM @extschema@.laplace_publish_batch($1::bytea, $2::bytea, $3::bytea, $4::bytea)")
 LP_SQL(STAGE_PUBLISH_ATTESTATIONS, 3,
     "SELECT admitted, consensus_rows"
     " FROM @extschema@.laplace_stage_publish_attestations($1::text::regclass, $2::text::regclass, $3::@extschema@.blake3[])")

@@ -467,32 +467,39 @@ static size_t encode_node_path(const Node *x,PathEncoding *path,const Vtx *verti
     if(lp_ewkb_runs_spare(path->ids,path->runs,path->spare,x->nv,path->bytes,size)!=size){fputs("native path size changed during COPY\n",stderr);exit(1);}
     return size;
 }
-static void copy_rows(Loader *pool,PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi,const Vtx *vertices){
-    lp_copy copy={0}; uint8_t geometry[128];
-    db_copy_open_stage_pair(&copy,pg,pool->entity[lane],pool->path[lane]);
+static void encode_entities(lp_copy *copy,const Row *rows,size_t lo,size_t hi){
+    uint8_t geometry[128];
     for(size_t i=lo;i<hi;i++){
         const Node *x=rows[i].node;uint8_t present=x->keep==STORED;
-        lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);
-        if(present){lp_copy_null(&copy);lp_copy_null(&copy);}
+        lp_copy_row(copy,5);lp_copy_id(copy,&x->id);
+        if(present){lp_copy_null(copy);lp_copy_null(copy);}
         else{
             double point[4];for(int axis=0;axis<4;axis++)point[axis]=(double)x->m[axis]/LP_FIXED_ONE;
             size_t size=lp_ewkb_point4(point,geometry,sizeof geometry);
-            lp_copy_field(&copy,geometry,(uint32_t)size);
-            lp_copy_i64(&copy,(int64_t)(rows[i].hilbert^UINT64_C(0x8000000000000000)));
+            lp_copy_field(copy,geometry,(uint32_t)size);
+            lp_copy_i64(copy,(int64_t)(rows[i].hilbert^UINT64_C(0x8000000000000000)));
         }
-        lp_copy_i64(&copy,(int64_t)rows[i].lexical);lp_copy_field(&copy,&present,1);
+        lp_copy_i64(copy,(int64_t)rows[i].lexical);lp_copy_field(copy,&present,1);
     }
-    copy_next(&copy);
+}
+static void encode_paths(lp_copy *copy,const Row *rows,size_t lo,size_t hi,const Vtx *vertices){
     PathEncoding path={0};
     for(size_t i=lo;i<hi;i++){
         const Node *x=rows[i].node;uint8_t present=x->keep==STORED;
-        lp_copy_row(&copy,5);lp_copy_id(&copy,&x->id);lp_copy_i16(&copy,x->tier);
-        if(present && !rows[i].annotations)lp_copy_null(&copy);
-        else{size_t size=encode_node_path(x,&path,vertices);lp_copy_field(&copy,path.bytes,(uint32_t)size);}
-        lp_copy_field(&copy,rows[i].pmask.w,sizeof rows[i].pmask.w);lp_copy_field(&copy,&present,1);
+        lp_copy_row(copy,5);lp_copy_id(copy,&x->id);lp_copy_i16(copy,x->tier);
+        if(present && !rows[i].annotations)lp_copy_null(copy);
+        else{size_t size=encode_node_path(x,&path,vertices);lp_copy_field(copy,path.bytes,(uint32_t)size);}
+        lp_copy_field(copy,rows[i].pmask.w,sizeof rows[i].pmask.w);lp_copy_field(copy,&present,1);
     }
-    copy_close(&copy);lp_buf_free(&copy.buf);
     free(path.ids);free(path.runs);free(path.spare);free(path.bytes);
+}
+static void copy_rows(Loader *pool,PGconn *pg,int lane,const Row *rows,size_t lo,size_t hi,const Vtx *vertices){
+    lp_copy copy={0};
+    db_copy_open_stage_pair(&copy,pg,pool->entity[lane],pool->path[lane]);
+    encode_entities(&copy,rows,lo,hi);
+    copy_next(&copy);
+    encode_paths(&copy,rows,lo,hi,vertices);
+    copy_close(&copy);lp_buf_free(&copy.buf);
 }
 static void maintenance_partitions(IndexPartitions *out,const PGresult *q){
     size_t bytes=(size_t)PQgetlength(q,0,3);const uint8_t *p=(const uint8_t *)PQgetvalue(q,0,3);
@@ -918,6 +925,14 @@ static void restore_files(const lp_idmap *files,const LoadWitness *roots,size_t 
     args_free(&args);
     writer.series_changed=1;
 }
+static void encode_witnesses(lp_copy *copy,const LoadWitness *roots,size_t count){
+    for(size_t i=0;i<count;i++){
+        if(!isfinite(roots[i].trust) || roots[i].trust < -1 || roots[i].trust > 1){fprintf(stderr,"invalid witness trust\n");exit(1);}
+        lp_copy_row(copy,3);lp_copy_id(copy,&roots[i].id);
+        if(roots[i].has_lineage)lp_copy_id(copy,&roots[i].lineage);else lp_copy_null(copy);
+        lp_copy_f64(copy,roots[i].trust);
+    }
+}
 int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t count,const File *files,int nfiles){
     if(!count)return 0;start_loader(conninfo,npg);
     db_tx(writer.series,LP_SQL_TX_BEGIN_RC);
@@ -937,12 +952,7 @@ int load_register(const char *conninfo,int npg,const LoadWitness *roots,size_t c
     lp_idmap_free(known_witnesses);PQclear(existing);args_free(&existing_args);
     lp_copy copy={0};
     db_copy_open_stage_witnesses(&copy,writer.series,writer.witnesses);
-    for(size_t i=0;i<count;i++){
-        if(!isfinite(roots[i].trust) || roots[i].trust < -1 || roots[i].trust > 1){fprintf(stderr,"invalid witness trust\n");exit(1);}
-        lp_copy_row(&copy,3);lp_copy_id(&copy,&roots[i].id);
-        if(roots[i].has_lineage)lp_copy_id(&copy,&roots[i].lineage);else lp_copy_null(&copy);
-        lp_copy_f64(&copy,roots[i].trust);
-    }
+    encode_witnesses(&copy,roots,count);
     copy_close(&copy);lp_buf_free(&copy.buf);
     if(count==1){
         /* Resolve the provisional witness in memory as each range is read. */
@@ -1066,45 +1076,32 @@ int merge(const char *conninfo,int npg,LoadStats *stats){
     lp_idmap_free(writer.registered);lp_idmap_free(writer.new_witnesses);
     lp_vec_free(&writer.touched_partitions);writer=(Loader){0};return maintenance_failed;
 }
-/* Single-connection interactive turn publisher: reuses an idle/read-ended PGconn without spawning extra worker connections. */
+int lp_publish_files(PGconn *pg,File *files,int n,LoadStats *stats){
+    if(!pg || !files || n<=0)return 1;
+    LoadWitness *roots=calloc((size_t)n,sizeof *roots);
+    if(!roots)return 1;
+    for(int i=0;i<n;i++){
+        const File *f=&files[i];
+        if(!f->has_file || f->source){free(roots);return 1;}
+        roots[i]=(LoadWitness){.id=f->file.id,.lineage=f->lineage.id,.trust=f->trust,.has_lineage=f->has_lineage};
+    }
+    Fold *fold=fold_new();
+    fold_events(fold,files,n);
+    int rc=lp_stage_publish_fast(pg,fold,roots,(size_t)n,files,n,stats);
+    fold_free(fold);
+    free(roots);
+    return rc;
+}
+
+/* One borrowed connection, one atomic Native publication. Reuse the binary
+ * COPY row encoders without protocol headers, staging objects or extra lanes. */
 int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nroots,File *files,int nfiles,LoadStats *st){
-    if(!pg || !table_masks_valid())return 1;
-    if(!db_read_end(pg))return 1;
-    if(PQtransactionStatus(pg)!=PQTRANS_IDLE){
-        db_tx_try(pg,LP_SQL_TX_ROLLBACK,NULL,0);
-        if(PQtransactionStatus(pg)!=PQTRANS_IDLE)return 1;
+    if(!pg || !table_masks_valid() || (nroots && !roots))return 1;
+    if(!db_read_end(pg) || PQtransactionStatus(pg)!=PQTRANS_IDLE){
+        fputs("publication requires an idle connection after ending its read snapshot\n",stderr);
+        return 1;
     }
-    PGconn *lane_conn=pg;
-    char ent_tbl[96],path_tbl[96];
-    memset(&writer,0,sizeof writer);
-    writer.from_ingest=1;
-    writer.ncopy=1;
-    writer.copy=&lane_conn;
-    writer.series=pg;
-    writer.known=lp_idmap_sized(sizeof(Published));
-    db_exec_contract(pg,LP_SQL_ENSURE_STAGE,NULL);
-    PGresult *xq=db_call(pg,LP_SQL_CURRENT_XACT,NULL);
-    if(!xq || PQntuples(xq)!=1 || PQgetisnull(xq,0,0)){if(xq)PQclear(xq);lp_idmap_free(writer.known);writer=(Loader){0};return 1;}
-    int64_t xid=col_i64(xq,0,0);PQclear(xq);
-    snprintf(ent_tbl,sizeof ent_tbl,"stage.lp_entity_%lld_0",(long long)xid);
-    snprintf(path_tbl,sizeof path_tbl,"stage.lp_path_%lld_0",(long long)xid);
-    writer.entity=(char (*)[96])ent_tbl;
-    writer.path=(char (*)[96])path_tbl;
-    snprintf(writer.delta,sizeof writer.delta,"stage.lp_delta_%lld",(long long)xid);
-    snprintf(writer.pending,sizeof writer.pending,"stage.lp_pending_%lld",(long long)xid);
-    snprintf(writer.witnesses,sizeof writer.witnesses,"stage.lp_witness_%lld",(long long)xid);
-    snprintf(writer.affected,sizeof writer.affected,"stage.lp_affected_%lld",(long long)xid);
-
-    db_tx(pg,LP_SQL_TX_BEGIN);
-    if(db_stage_create_pair(pg,ent_tbl,path_tbl)!=0 ||
-       db_stage_create_series(pg,writer.delta,writer.pending,writer.witnesses,writer.affected)!=0){
-        db_tx_try(pg,LP_SQL_TX_ROLLBACK,NULL,0);lp_idmap_free(writer.known);writer=(Loader){0};return 1;
-    }
-    const char *owned[6]={ent_tbl,path_tbl,writer.delta,writer.pending,writer.witnesses,writer.affected};
-    Args ownership={0};arg_i64(&ownership,xid);arg_text_array(&ownership,owned,6);
-    db_exec_contract(pg,LP_SQL_STAGE_OWN,&ownership);args_free(&ownership);
-    db_tx(pg,LP_SQL_TX_COMMIT);
-
+    Loader pool={.ncopy=1,.copy=&pg,.series=pg,.known=lp_idmap_sized(sizeof(Published))};
     table_kinds();
     for(int i=0;i<nfiles;i++)for(uint64_t j=0;j<files[i].ev.n;j++){
         const Event *event=&files[i].ev.e[j];Node *node=table_find_active(&event->claim);
@@ -1112,7 +1109,8 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     }
     TABLE_EACH(x) if(x->len<2)x->kind&=(uint8_t)~(1u<<LP_KIND_CLAIM);
     LoadStats local={0};if(!st)st=&local;
-    prune(&writer,files,nfiles,NULL,0,st);
+    prune(&pool,files,nfiles,NULL,0,st);
+    lp_idmap_free(pool.known);
     const PublicationMasks masks=publication_masks(HW);
     lp_vec(Row) selected={0};
     TABLE_EACH(x)if(x->keep==INSERT_NODE || x->keep==STORED){
@@ -1123,74 +1121,48 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         lp_push(&selected,((Row){.node=x,.hilbert=hilbert,.lexical=lexical,.pmask=pmask,.annotations=annotations}));
     }
     size_t count=selected.n;Row *rows=selected.v;
-    if(count){
-        if(!order_publication_rows(rows,count,1)){
-            lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;
+    int failed=1;
+    Args args={0};
+    lp_copy streams[4] = {0};
+    for(size_t i=0;i<4;i++)streams[i].flush_at=SIZE_MAX;
+    if(count && !order_publication_rows(rows,count,1))goto done;
+    encode_entities(&streams[0],rows,0,count);
+    encode_paths(&streams[1],rows,0,count,VTX);
+    encode_witnesses(&streams[2],roots,nroots);
+    if(f && f->dirty.n)encode_series_rows(&streams[3],f,f->dirty.v,f->dirty.n,1);
+    size_t bytes=0;
+    for(size_t i=0;i<4;i++){
+        if(streams[i].buf.n>INT_MAX-bytes){
+            fputs("interactive publication exceeds binary protocol size\n",stderr);
+            goto done;
         }
-        for(size_t lo=0;lo<count;){
-            uint64_t bytes;
-            size_t hi=merge_end(rows,lo,count,lp_db_publish_grain(),&bytes);
-            copy_rows(&writer,pg,0,rows,lo,hi,VTX);
-            Args ma={0};arg_text(&ma,ent_tbl);arg_text(&ma,path_tbl);
-            char err[512];PGresult *q=db_call_try(pg,LP_SQL_MERGE_STAGE_DEFAULT,&ma,err,sizeof err);args_free(&ma);
-            if(!q){merge_failure(pg,ent_tbl,path_tbl,err,NULL);lp_vec_free(&selected);lp_idmap_free(writer.known);writer=(Loader){0};return 1;}
-            st->ent_rows+=(uint64_t)col_i64(q,0,0);st->phy_rows+=(uint64_t)col_i64(q,0,1);
-            PQclear(q);lo=hi;
-        }
+        bytes+=streams[i].buf.n;
+        arg_take_binary(&args,&streams[i].buf);
     }
+    char err[512]={0};
+    PGresult *q=db_call_try(pg,LP_SQL_PUBLISH_BATCH,&args,err,sizeof err);
+    if(!q || PQntuples(q)!=1 || PQnfields(q)!=5){
+        fprintf(stderr,"interactive publication failed: %s\n",err[0]?err:"invalid counter result");
+        if(q)PQclear(q);
+        goto done;
+    }
+    for(int i=0;i<5;i++)if(PQgetisnull(q,0,i)||PQgetlength(q,0,i)!=8||col_i64(q,0,i)<0){
+        fputs("interactive publication returned invalid counters\n",stderr);
+        PQclear(q);
+        goto done;
+    }
+    st->ent_rows+=(uint64_t)col_i64(q,0,0);
+    st->phy_rows+=(uint64_t)col_i64(q,0,1);
+    st->attestations+=(uint64_t)col_i64(q,0,3);
+    st->attestations_measured=1;
+    PQclear(q);
+    failed=0;
+done:
+    args_free(&args);
+    for(size_t i=0;i<4;i++)lp_buf_free(&streams[i].buf);
     lp_vec_free(&selected);
-    flush_series(&writer,f);
-
-    uint64_t admitted=0;
-    if(nroots>0 && roots){
-        db_tx(pg,LP_SQL_TX_BEGIN_RC);
-        writer.registered=lp_idmap_new();writer.new_witnesses=lp_idmap_new();
-        lp_id *wids=malloc(nroots*sizeof *wids);
-        for(size_t i=0;i<nroots;i++){wids[i]=roots[i].id;lp_idmap_put(writer.registered,wids+i,NULL);}
-        Args ea={0};arg_ids(&ea,wids,nroots);free(wids);
-        PGresult *eq=db_call(pg,LP_SQL_WITNESSES_EXISTING,&ea);
-        lp_idmap *known_w=lp_idmap_new();
-        for(int r=0;r<PQntuples(eq);r++)lp_idmap_put(known_w,col_id(eq,r,0),NULL);
-        for(size_t i=0;i<nroots;i++)if(lp_idmap_find(known_w,&roots[i].id)<0){
-            lp_idmap_put(writer.new_witnesses,&roots[i].id,NULL);writer.witness_changed=1;
-        }
-        lp_idmap_free(known_w);PQclear(eq);args_free(&ea);
-        lp_copy wcopy={0};db_copy_open_stage_witnesses(&wcopy,pg,writer.witnesses);
-        for(size_t i=0;i<nroots;i++){
-            lp_copy_row(&wcopy,3);lp_copy_id(&wcopy,&roots[i].id);
-            if(roots[i].has_lineage)lp_copy_id(&wcopy,&roots[i].lineage);else lp_copy_null(&wcopy);
-            lp_copy_f64(&wcopy,roots[i].trust);
-        }
-        copy_close(&wcopy);lp_buf_free(&wcopy.buf);
-        if(writer.series_changed || writer.witness_changed){
-            Args ra={0};arg_text(&ra,writer.witnesses);
-            db_exec_contract(pg,LP_SQL_REGISTER_WITNESSES,&ra);
-            args_free(&ra);
-            Args pa={0};arg_text(&pa,writer.pending);
-            arg_text(&pa,writer.affected);
-            if(lp_idmap_count(writer.new_witnesses))
-                arg_ids(&pa,lp_idmap_keys(writer.new_witnesses),lp_idmap_count(writer.new_witnesses));
-            else arg_null(&pa);
-            PGresult *pub=db_call(pg,LP_SQL_STAGE_PUBLISH_ATTESTATIONS,&pa);args_free(&pa);
-            if(!pub || PQntuples(pub)!=1 || PQgetisnull(pub,0,0)){
-                if(pub)PQclear(pub);db_tx_try(pg,LP_SQL_TX_ROLLBACK,NULL,0);
-                lp_idmap_free(writer.known);lp_idmap_free(writer.registered);lp_idmap_free(writer.new_witnesses);
-                writer=(Loader){0};return 1;
-            }
-            admitted=(uint64_t)col_i64(pub,0,0);PQclear(pub);
-        }
-        db_tx(pg,LP_SQL_TX_COMMIT);
-    }
-    db_tx(pg,LP_SQL_TX_BEGIN_RC);
-    db_stage_drop(pg,owned,6);
-    db_tx(pg,LP_SQL_TX_COMMIT);
-    st->attestations+=admitted;st->attestations_measured=1;
-    lp_idmap_free(writer.known);
-    if(writer.registered)lp_idmap_free(writer.registered);
-    if(writer.new_witnesses)lp_idmap_free(writer.new_witnesses);
-    writer=(Loader){0};
-    TABLE_EACH(x) x->keep=0;
-    return 0;
+    TABLE_EACH(x)x->keep=0;
+    return failed;
 }
 int cmd_merge(int argc,char **argv){
     const char *conninfo=laplace_db();

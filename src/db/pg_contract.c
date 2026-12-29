@@ -163,6 +163,12 @@ void arg_id(Args *a, const lp_id *id) {
     lp_buf_put(&s->b, id->b, sizeof id->b);
 }
 
+void arg_take_binary(Args *a, lp_buf *payload) {
+    SqlArg *s = arg_slot(a, SQL_BIN);
+    s->b = *payload;
+    *payload = (lp_buf){0};
+}
+
 void arg_text_bin(Args *a, const char *str, size_t len) {
     SqlArg *s = arg_slot(a, SQL_BIN);
     if (len) lp_buf_put(&s->b, str, len);
