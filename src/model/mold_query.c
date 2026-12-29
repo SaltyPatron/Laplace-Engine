@@ -1267,7 +1267,10 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                 ebufs[p].n_features = lp_idmap_count(unary_feats);
         }
     }
-    lp_mold_free_curves(&curves,nv);
+    /* Spectral harmonics use the original scalar curves even when the
+     * tokenizer itself emits only identifiers. */
+    if (!failure && !is_qa_mode && !lp_mold_project_curves(&curves,rd,token_ids,nv))
+        failure = "incomplete spectral curve";
     if (failure) goto invalid_vocabulary;
 
     /* Intrinsic UPOS mask plane (entity.mask bits 8..24 Jaccard overlap). */
@@ -1443,6 +1446,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     if (total_edges == 0) {
         failure = "zero substrate edges in scope";
 invalid_vocabulary:
+        lp_mold_free_curves(&curves,nv);
         for (size_t p = 0; p < rs.n_planes; p++) lp_mold_eb_free(&ebufs[p]);
         free(ebufs); lp_idmap_free(unary_feats); lp_idmap_free(touched_claims); lp_idmap_free(seed_langs);
         if (t1_cache) lp_idmap_free(t1_cache);
@@ -1511,6 +1515,7 @@ invalid_vocabulary:
     char **tokens = calloc(nv, sizeof *tokens);
     for (size_t i = 0; i < seeded_count; i++) tokens[i] = strdup(seeded_strs[i]);
     bool handles = mold_mode == LP_MOLD_MODE_HANDLE || mold_mode == LP_MOLD_MODE_QA_HANDLE;
+    if (is_qa_mode && !handles) lp_handle_prefetch(rd, token_ids+seeded_count, nv-seeded_count);
     bool realized = lp_mold_realize_tokens(rd, token_ids, tokens, seeded_count, nv, handles);
     reader_free(rd);
 
@@ -1536,7 +1541,8 @@ invalid_vocabulary:
         .fw_def_plane_w = fw_def_pw
     };
 
-    int rc = !realized ? 1 : is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export(&spec);
+    int rc = !realized ? 1 : is_qa_mode ? lp_mold_export_qa(&spec) : lp_mold_export_prepared(&spec,&curves);
+    lp_mold_free_curves(&curves,nv);
     free(qa_sal);
     free(qa_facts);
 

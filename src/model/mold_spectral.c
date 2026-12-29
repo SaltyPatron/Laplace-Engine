@@ -700,13 +700,15 @@ static void eval_s3_fourier_mode(const double *anchors4d, size_t n, size_t mode_
 
 void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPlane *planes, size_t n_planes,
                                         const lp_tier0_record *t0, size_t n, size_t D,
-                                        const double *anchors4d, float *E_out, size_t *rank_out){
+                                        const double *anchors4d, float *E_out, size_t *rank_out, const MoldCurves *curves){
     size_t target_rank = D < n ? D : n;
     double *vecs = calloc(target_rank * n, sizeof(double));
 
-    double **tok_curves = calloc(n, sizeof(double *));
-    size_t *tok_lens = calloc(n, sizeof(size_t));
-    if (t0) {
+    /* In-engine exports supply exact trajectory curves. A standalone
+     * text export has caller-provided strings as its source material. */
+    double **tok_curves = curves ? curves->points : calloc(n, sizeof(double *));
+    size_t *tok_lens = curves ? curves->lengths : calloc(n, sizeof(size_t));
+    if (!curves) {
         for (size_t i = 0; i < n; i++) {
             const char *s = (spec->tokens && spec->tokens[i]) ? spec->tokens[i] : "";
             size_t slen = strlen(s);
@@ -719,12 +721,6 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
             }
             tok_curves[i] = c4;
             tok_lens[i] = m;
-        }
-    } else {
-        for (size_t i = 0; i < n; i++) {
-            tok_curves[i] = malloc(sizeof(double) * 4u);
-            memcpy(tok_curves[i], anchors4d + i * 4u, sizeof(double) * 4u);
-            tok_lens[i] = 1;
         }
     }
 
@@ -895,8 +891,10 @@ void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPla
         free(basis_chk);
     }
 
-    for (size_t i = 0; i < n; i++) free(tok_curves[i]);
-    free(tok_curves); free(tok_lens);
+    if (!curves) {
+        MoldCurves local = {tok_curves,tok_lens};
+        lp_mold_free_curves(&local,n);
+    }
 
     if (target_rank >= 4u) {
         double *A4 = malloc(sizeof(double) * n * 4u);

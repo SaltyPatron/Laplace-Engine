@@ -527,14 +527,14 @@ void lp_mold_free_curves(MoldCurves *cache,size_t nv){
 
 /* Every curve plane sees the same complete, ordered scalar occurrences.
  * Identity lookup is local to the ROM and never consumes display labels. */
-static bool project_curves(MoldCurves *cache,Reader *rd,const lp_id *ids,size_t first,size_t nv){
+bool lp_mold_project_curves(MoldCurves *cache,Reader *rd,const lp_id *ids,size_t nv){
     if (cache->points) return true;
-    lp_handle_prefetch(rd,ids+first,nv-first);
+    lp_handle_prefetch(rd,ids,nv);
     cache->points = calloc(nv,sizeof *cache->points);
     cache->lengths = calloc(nv,sizeof *cache->lengths);
     Ids path = {0};
     if (!cache->points || !cache->lengths) goto fail;
-    for (size_t i = first; i < nv; i++) {
+    for (size_t i = 0; i < nv; i++) {
         if (!lp_handle_scalars(rd,ids+i,SIZE_MAX/(4*sizeof(double)),&path)) goto fail;
         cache->lengths[i] = path.n;
         cache->points[i] = malloc(4*sizeof(double)*path.n);
@@ -569,7 +569,7 @@ bool lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, Reader *rd,
         else if (!strcmp(subtype, "hausdorff")) mode = M_HAUSDORFF;
     }
     int need_curves = (mode >= M_FRECHET);
-    if (need_curves && !project_curves(cache,rd,ids,seeded_count,nv)) return false;
+    if (need_curves && !lp_mold_project_curves(cache,rd,ids,nv)) return false;
 
     HilbSlot *order = malloc(sizeof(HilbSlot) * nc);
     double *radii = (mode == M_RADIAL) ? malloc(sizeof(double) * nv) : NULL;

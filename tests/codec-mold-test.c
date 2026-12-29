@@ -1006,6 +1006,39 @@ static void test_mold_handle_mode(void){
         assert(strstr(tok, "dog") == NULL && strstr(tok, "France") == NULL && strstr(tok, "kung") == NULL);
     }
 
+    /* An engine export already knows IDs, coordinates and curves. Its
+     * handle-only tokenizer labels must not enter the spectral basis. */
+    Reader *rd = reader_new(NULL);
+    lp_text *tx = lp_text_new(T0);
+    lp_id ids[12];
+    double coords[12*4];
+    char *labels[12] = {0};
+    for (size_t i = 0; i < V; i++) {
+        lp_ref ref = reader_cache_input(rd,tx,(const uint8_t *)WORDS[i],strlen(WORDS[i]));
+        ids[i] = ref.id;
+        lp_coord_xyzm(&ref.c,coords+4*i);
+        if (i < 3) labels[i] = strdup(WORDS[i]);
+    }
+    MoldCurves curves = {0};
+    assert(lp_mold_project_curves(&curves,rd,ids,V));
+    assert(lp_mold_realize_tokens(rd,ids,labels,3,V,true));
+    LpMoldSpec prepared = sp;
+    prepared.out_path = "laplace_mold_handle_cached.gguf";
+    prepared.token_ids = ids;
+    prepared.coords4d = coords;
+    prepared.tokens = (const char **)labels;
+    assert(lp_mold_export_prepared(&prepared,&curves) == 0);
+    size_t cached_n = 0;
+    const uint8_t *cached = lp_map_file(prepared.out_path,0,&cached_n);
+    assert(cached && cached_n == gsz && !memcmp(gb,cached,gsz));
+    assert(!reader_trips(rd) && !reader_render_trips(rd));
+    lp_unmap_file(cached,cached_n);
+    remove(prepared.out_path);
+    lp_mold_free_curves(&curves,V);
+    for (size_t i = 0; i < V; i++) free(labels[i]);
+    lp_text_free(tx);
+    reader_free(rd);
+
     lp_gguf_close(g);
     lp_unmap_file(gb, gsz);
     remove(gguf_path);

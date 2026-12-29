@@ -97,6 +97,11 @@ typedef struct {
     double  w;
 } DefCand;
 
+typedef struct { double **points; size_t *lengths; } MoldCurves;
+bool lp_mold_project_curves(MoldCurves *,Reader *,const lp_id *,size_t);
+bool lp_mold_vocab_refs(const LpMoldSpec *,const lp_tier0_record *,uint8_t *,double *);
+int lp_mold_export_prepared(const LpMoldSpec *,const MoldCurves *);
+
 /* mold_spectral.c */
 CompactPlane lp_mold_compact_plane_from_raw(LpMoldPlaneKind kind, const char *tag,
                                             const int *rows, const int *cols, const double *weights,
@@ -108,7 +113,7 @@ void lp_mold_sparse_apply_plane(const CompactPlane *pl, size_t eos_id,
                                 const double *Y_in, double *Y_out, size_t n, size_t D);
 void lp_mold_build_multiplane_embedding(const LpMoldSpec *spec, const CompactPlane *planes, size_t n_planes,
                                         const lp_tier0_record *t0, size_t n, size_t D,
-                                        const double *anchors4d, float *E_out, size_t *rank_out);
+                                        const double *anchors4d, float *E_out, size_t *rank_out, const MoldCurves *curves);
 
 /* mold_recipe.c */
 size_t lp_mold_schedule_add_plane(RecipeSchedule *rs, LpMoldPlaneKind kind, const char *subtype);
@@ -129,7 +134,6 @@ double lp_mold_firmware_plane_weight(const Firmware *fw, int has_fw, const Plane
 int    lp_mold_is_refused_witness(const Firmware *fw, int has_fw, const lp_id *wit_id, const char *wit_name);
 double lp_mold_signed_claim_conductance(const lp_rating *r, double fw_k, int force_inhibitory);
 int    lp_mold_resolve_firmware_path(const char *arg, char *out, size_t cap);
-typedef struct { double **points; size_t *lengths; } MoldCurves;
 bool   lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, Reader *rd,
                                   const lp_id *ids, const double *coords4d,
                                   size_t seeded_count, size_t nv, MoldCurves *cache);

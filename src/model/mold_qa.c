@@ -87,29 +87,12 @@ int lp_mold_export_qa(const LpMoldSpec *spec){
 
     const lp_tier0_record *t0 = T0 ? T0 : lp_tier0_map(NULL);
     if (!t0) return -1;
-    lp_text *tx = lp_text_new(t0);
-    if (!tx) return -1;
-
     uint8_t *ids16 = malloc(16u * n);
     double *anchors = malloc(sizeof(double) * 4u * n);
-    for (size_t i = 0; i < n; i++) {
-        static const lp_id zero = { { 0 } };
-        bool identified = spec->token_ids && !lp_id_eq(&spec->token_ids[i], &zero);
-        lp_ref tr = {0};
-        if (!identified || !spec->coords4d) {
-            const char *ts = spec->tokens[i] ? spec->tokens[i] : "";
-            tr = lp_text_decompose(tx, (const uint8_t *)ts, strlen(ts), NULL, NULL);
-        }
-        memcpy(ids16 + i * 16u, identified ? spec->token_ids[i].b : tr.id.b, 16u);
-        if (spec->coords4d) {
-            for (size_t c = 0; c < 4; c++) anchors[i * 4u + c] = spec->coords4d[i * 4u + c];
-        } else {
-            double c4[4];
-            lp_coord_xyzm(&tr.c, c4);
-            for (size_t c = 0; c < 4; c++) anchors[i * 4u + c] = c4[c];
-        }
+    if (!lp_mold_vocab_refs(spec,t0,ids16,anchors)) {
+        free(ids16); free(anchors);
+        return -1;
     }
-    lp_text_free(tx);
 
     /* Build deterministic, quasi-orthogonal unit-norm W_BAND embeddings for all n tokens.
      * Combine S3/B4 anchors + deterministic BLAKE3 Rademacher-like isotropic frame so every
