@@ -103,6 +103,18 @@ typedef struct {
     int16_t tier;
     bool has_predicate, has_parts, has_path;
 } LpLeaderRow;
+typedef struct {
+    lp_id subject, claim, relation, object;
+    double confidence;
+    int64_t matches;
+    int16_t tier;
+} LpSubjectProof;
+/* Supply space for limit proofs. All members must occur in the subject.
+ * Only the decoded predicate and object satisfy the two claim filters. */
+int lp_read_claim_subjects(PGconn *, const lp_id *members, size_t member_count,
+                           const lp_id *relations, size_t relation_count,
+                           const lp_id *excluded, size_t excluded_count,
+                           int limit, int offset, LpSubjectProof *out, char *err, size_t errsz);
 /* NULL predicates selects all standings. A non-NULL empty set selects none.
  * Supply space for limit rows. A negative result is a contract/query error. */
 int lp_read_leaders(PGconn *, const lp_id *predicates, size_t count,

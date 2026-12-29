@@ -440,6 +440,10 @@ LP_SQL(MCP_CATALOG, 0,
     " 'registered_witness_rows', x.s->>'registered_witness_rows',"
     " 'as_of', pg_catalog.statement_timestamp(), 'count_kind', x.s->>'count_kind')::text"
     " FROM x")
+LP_SQL(CLAIM_SUBJECTS, 5,
+    "SELECT subject_id, tier, claim_id, relation_id, object_id, confidence, matches"
+    " FROM @extschema@.laplace_claim_subjects($1::@extschema@.blake3[],"
+    " $2::@extschema@.blake3[], $3::@extschema@.blake3[], $4::integer, $5::integer)")
 LP_SQL(LEADER_HANDLES, 7,
     "SELECT claim_id, predicate_id, subject_id, object_id, rating, deviation, volatility,"
     " matches, confidence, tier, mask FROM @extschema@.laplace_leaderboard("
