@@ -64,6 +64,7 @@ typedef struct {
     OpeningBookCache *book;
 } EngineLane;
 static __thread EngineLane *active_lane;
+static __thread LpEngineHandle *active_handle;
 OpeningBookCache **lp_engine_chess_book_slot(void){return &active_lane->book;}
 
 struct LpEngineHandle {
@@ -72,6 +73,9 @@ struct LpEngineHandle {
     LpTrajField *opening;
     const LpChessLaw *opening_law;
     lp_id opening_generation,opening_id;
+    OpeningBookCache *shared_book;
+    lp_id shared_book_generation;
+    bool shared_book_stamped;
     char *conninfo;
     LpLanePool *pool;
     DbReadCache *cache;
@@ -80,6 +84,33 @@ struct LpEngineHandle {
     AbiFwCacheEntry fw_cache[ABI_FW_CACHE_CAP];
     size_t          fw_cache_n;
 };
+
+OpeningBookCache *lp_engine_chess_book_get(const lp_id *generation){
+    if(!active_handle || !generation)return NULL;
+    OpeningBookCache *hit=NULL;
+    pthread_mutex_lock(&active_handle->chess_mu);
+    if(active_handle->shared_book && active_handle->shared_book_stamped &&
+       lp_id_eq(&active_handle->shared_book_generation,generation)){
+        hit=active_handle->shared_book;
+        lp_chess_book_retain(hit);
+    }
+    pthread_mutex_unlock(&active_handle->chess_mu);
+    return hit;
+}
+
+void lp_engine_chess_book_put(OpeningBookCache *book){
+    if(!active_handle || !book)return;
+    const DbReadScope *scope=active_lane && active_lane->pg ? db_cache_active(active_lane->pg) : NULL;
+    if(!scope)return;
+    pthread_mutex_lock(&active_handle->chess_mu);
+    OpeningBookCache *old=active_handle->shared_book;
+    lp_chess_book_retain(book);
+    active_handle->shared_book=book;
+    active_handle->shared_book_generation=scope->generation;
+    active_handle->shared_book_stamped=true;
+    pthread_mutex_unlock(&active_handle->chess_mu);
+    lp_chess_book_free(old);
+}
 
 static int load_cached_firmware_locked(LpEngineHandle *h, const char *fw_path, Firmware *out, char *err, size_t err_cap){
     AbiFwCacheEntry *entry=NULL;
@@ -263,6 +294,7 @@ static EngineLane *borrow_lane(LpEngineHandle *h,LpLaneClass kind,LpEngineCancel
     if(slot<0)return NULL;
     EngineLane *lane=h->lanes+slot;
     active_lane=lane;
+    active_handle=h;
     lane_context=lane->text;
     table_reader_begin((unsigned)slot,0);
     return lane;
@@ -280,6 +312,7 @@ static void release_lane(LpEngineHandle *h,EngineLane *lane){
     table_reader_end();
     lane_context=NULL;
     active_lane=NULL;
+    active_handle=NULL;
     lp_pool_return(h->pool,(int)(lane-h->lanes));
 }
 
@@ -1294,11 +1327,19 @@ int32_t lp_engine_evidence_page(LpLaneClass kind,LpEngineHandle *h,const LpEngin
         if(selected<0 && !*error)snprintf(error,capacity,"Snapshot projection failed");
         return *error || selected<0 || (cancelled && cancelled(context)) ? 1 : 0;
     }
+    TurnGuard guard={
+        .caller=cancelled,
+        .context=context,
+        .start=now(),
+        .deadline_us=(kind==LP_INTERACTIVE || kind==LP_CHESS) ? UINT64_C(120000000) : 0
+    };
+    LpEngineCancelled check=(cancelled || guard.deadline_us) ? turn_cancelled : NULL;
+    void *check_ctx=check ? &guard : NULL;
     int rows=-1;
-    EngineLane *lane=borrow_lane(h,kind,cancelled,context);
-    if(!lane){snprintf(error,capacity,"Page cancelled or lane unavailable");return 1;}
-    if(cancelled && cancelled(context)){
-        snprintf(error,capacity,"Page selection cancelled");
+    EngineLane *lane=borrow_lane(h,kind,check,check_ctx);
+    if(!lane){snprintf(error,capacity,"%s",guard.expired?"Page read timed out waiting for lane":"Page cancelled or lane unavailable");return 1;}
+    if(check && check(check_ctx)){
+        snprintf(error,capacity,"%s",guard.expired?"Page read timed out":"Page selection cancelled");
     }else{
         PGconn *pg=lane_pg(h,lane);
         if(!pg && optional && !authority && !snapshot){
@@ -1309,7 +1350,8 @@ int32_t lp_engine_evidence_page(LpLaneClass kind,LpEngineHandle *h,const LpEngin
             snprintf(error,capacity,"Read snapshot unavailable");
         }else{
             db_contract_turn_guard(pg,error,capacity);
-            db_contract_cancel_hook(pg,cancelled,context);
+            db_contract_cancel_hook(pg,check,check_ctx);
+            if(guard.deadline_us)db_contract_deadline(pg,guard.start+(double)guard.deadline_us/1e6);
             rows=read(pg,request,error,capacity);
             db_contract_cancel_hook(pg,NULL,NULL);
             if(!db_read_end(pg)){
@@ -1319,8 +1361,8 @@ int32_t lp_engine_evidence_page(LpLaneClass kind,LpEngineHandle *h,const LpEngin
         }
     }
     release_lane(h,lane);
-    if(rows<0 || *error || (cancelled && cancelled(context))){
-        if(!*error)snprintf(error,capacity,"Page selection failed or cancelled");
+    if(rows<0 || *error || (check && check(check_ctx))){
+        if(!*error)snprintf(error,capacity,"%s",guard.expired?"Page read timed out":"Page selection failed or cancelled");
         return 1;
     }
     return 0;
@@ -1340,6 +1382,7 @@ void lp_engine_free(LpEngineHandle *h){
     db_cache_free(h->cache);
     for(size_t i=0;i<h->fw_cache_n;i++)free(h->fw_cache[i].fw);
     free(h->conninfo);
+    lp_chess_book_free(h->shared_book);
     lp_traj_field_free(h->opening);
     pthread_mutex_destroy(&h->chess_mu);
     pthread_mutex_destroy(&h->firmware_mu);

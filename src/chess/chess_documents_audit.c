@@ -43,6 +43,12 @@ static int phase_bucket(unsigned ph){
 
 typedef struct { uint64_t w1, w2; } MaskWords;
 
+static __thread LpEngineCancelled audit_cancel_fn;
+static __thread void *audit_cancel_ctx;
+static inline int audit_is_cancelled(void){
+    return audit_cancel_fn && audit_cancel_fn(audit_cancel_ctx);
+}
+
 /* Partition-pruned binary fetch of 256-bit masks via contract LP_SQL_CHESS_MASKS_TIER. */
 static void fetch_masks_batch_tier(PGconn *pg, const lp_id *ids, size_t n,
                                    int tier_min, int tier_max, lp_idmap *out){
@@ -50,6 +56,7 @@ static void fetch_masks_batch_tier(PGconn *pg, const lp_id *ids, size_t n,
     int16_t tlo = tier_min >= 0 ? (int16_t)tier_min : 0;
     int16_t thi = tier_max >= tlo ? (int16_t)tier_max : 32767;
     for (size_t off = 0; off < n; off += CHUNK) {
+        if (audit_is_cancelled()) break;
         size_t take = (n - off < CHUNK) ? (n - off) : CHUNK;
         Args args = { 0 };
         arg_ids(&args, ids + off, take);
@@ -58,7 +65,7 @@ static void fetch_masks_batch_tier(PGconn *pg, const lp_id *ids, size_t n,
         char err[128] = "";
         PGresult *q = db_call_try(pg, LP_SQL_CHESS_MASKS_TIER, &args, err, sizeof err);
         args_free(&args);
-        if (!q) continue;
+        if (!q) { if (audit_is_cancelled() || PQstatus(pg) != CONNECTION_OK) break; continue; }
         if (PQresultStatus(q) == PGRES_TUPLES_OK) {
             int nr = PQntuples(q);
             for (int r = 0; r < nr; r++) {
@@ -97,6 +104,7 @@ static void fetch_paths_tier_binary(PGconn *pg, const lp_id *ids, size_t n,
     int16_t tlo = (int16_t)tier_min, thi = (int16_t)tier_max;
     const size_t CHUNK = 8192;
     for (size_t off = 0; off < uniq.n; off += CHUNK) {
+        if (audit_is_cancelled()) break;
         size_t take = (uniq.n - off < CHUNK) ? (uniq.n - off) : CHUNK;
         Args args = { 0 };
         arg_ids(&args, uniq.v + off, take);
@@ -105,7 +113,7 @@ static void fetch_paths_tier_binary(PGconn *pg, const lp_id *ids, size_t n,
         char err[128] = "";
         PGresult *q = db_call_try(pg, LP_SQL_CHESS_PATHS_TIER, &args, err, sizeof err);
         args_free(&args);
-        if (!q) continue;
+        if (!q) { if (audit_is_cancelled() || PQstatus(pg) != CONNECTION_OK) break; continue; }
         if (PQresultStatus(q) == PGRES_TUPLES_OK) {
             int nr = PQntuples(q);
             if (nr > 0) {
@@ -1017,7 +1025,7 @@ void chess_read_game_audit(ChessDocument *c, const lp_json *body){
 
     int opening_ply = -1;
     const LpOpeningEntry *deep_op = (boards && nply > 0)
-        ? lp_chess_opening_deepest(pos_ids, nply + 1, &opening_ply)
+        ? lp_chess_opening_deepest_boards(pos_ids, boards, nply + 1, &opening_ply)
         : NULL;
 
     /* Game line's own Glicko-2 standing in consensus */
@@ -1543,6 +1551,21 @@ static void emit_audited_game(lp_buf *o, const AuditedGame *g, const char *lens,
     lp_buf_byte(o, '}');
 }
 
+typedef struct {
+    AuditedGame *g;
+    double x[5];
+} ParetoPoint;
+
+static int cmp_pareto_lex_desc(const void *pa, const void *pb){
+    const ParetoPoint *a = (const ParetoPoint *)pa;
+    const ParetoPoint *b = (const ParetoPoint *)pb;
+    for (int d = 0; d < 5; d++) {
+        if (a->x[d] > b->x[d]) return -1;
+        if (a->x[d] < b->x[d]) return 1;
+    }
+    return 0;
+}
+
 void chess_read_player_audit(ChessDocument *c, const lp_json *body){
     const char *name = lp_input_input_field(body, "name");
     if (!name) { chess_answer(c, 400, "{\"error\":\"name: player handle or FIDE ID\"}"); return; }
@@ -1641,20 +1664,23 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
     }
     lp_json_free(j);
 
+    audit_cancel_fn = c->cancel;
+    audit_cancel_ctx = c->cancel_context;
+
     /* Batch 1 (partition-pruned & binary): game Elos, record masks (t5..t7), line paths (t4), line 4D coords */
     int *w_elos = calloc(elo_recs.n ? elo_recs.n : 1, sizeof(int));
     int *b_elos = calloc(elo_recs.n ? elo_recs.n : 1, sizeof(int));
     int *rec_has_clk = calloc(elo_recs.n ? elo_recs.n : 1, sizeof(int));
-    if (elo_recs.n) fetch_game_elos_fast(pg, rd, elo_recs.v, elo_recs.n, w_elos, b_elos, rec_has_clk);
+    if (elo_recs.n && !audit_is_cancelled()) fetch_game_elos_fast(pg, rd, elo_recs.v, elo_recs.n, w_elos, b_elos, rec_has_clk);
     lp_vec_free(&elo_recs);
 
     lp_idmap *rec_masks = lp_idmap_sized(sizeof(MaskWords));
-    if (rec_ids.n) fetch_masks_batch_tier(pg, rec_ids.v, rec_ids.n, 5, 7, rec_masks);
+    if (rec_ids.n && !audit_is_cancelled()) fetch_masks_batch_tier(pg, rec_ids.v, rec_ids.n, 5, 7, rec_masks);
     Paths line_paths = { 0 };
-    if (line_ids.n) fetch_line_paths_binary(pg, line_ids.v, line_ids.n, &line_paths);
+    if (line_ids.n && !audit_is_cancelled()) fetch_line_paths_binary(pg, line_ids.v, line_ids.n, &line_paths);
 
     /* Batch 1b: 4D B^4 coordinates of every game line in ONE reader call (~80ms) */
-    if (line_ids.n) {
+    if (line_ids.n && !audit_is_cancelled()) {
         double *coords = calloc(line_ids.n * 4, sizeof(double));
         uint8_t *has_c = calloc(line_ids.n, 1);
         coords_of(pg, line_ids.v, (int)line_ids.n, coords, has_c);
@@ -1665,6 +1691,18 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
             }
         }
         free(coords); free(has_c);
+    }
+
+    if (audit_is_cancelled()) {
+        lp_chess_paths_free(&line_paths);
+        lp_idmap_free(rec_masks);
+        lp_vec_free(&rec_ids); lp_vec_free(&line_ids);
+        free(ag_to_elo); free(w_elos); free(b_elos); free(rec_has_clk); free(ag);
+        lp_chess_fide_profile_free(&fide);
+        reader_free(rd);
+        audit_cancel_fn = NULL; audit_cancel_ctx = NULL;
+        chess_error(c, 499, "cancelled", "Player audit cancelled");
+        return;
     }
 
     /* Collect unique position IDs across all audited games */
@@ -1682,8 +1720,46 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
 
     /* Batch 2: Partition-pruned binary fetch of all tier=3 position 256-bit masks */
     lp_idmap *pos_masks = lp_idmap_sized(sizeof(MaskWords));
-    if (pos_uniq.n) fetch_masks_batch_tier(pg, pos_uniq.v, pos_uniq.n, 3, 3, pos_masks);
+    if (pos_uniq.n && !audit_is_cancelled()) fetch_masks_batch_tier(pg, pos_uniq.v, pos_uniq.n, 3, 3, pos_masks);
     lp_vec_free(&pos_uniq);
+
+    /* Batch 3: Batched partial-board opening system check on early-opening positions strictly deeper than exact ECO */
+    lp_idmap *sys_hits = NULL;
+    int max_sp = lp_chess_opening_max_system_ply();
+    if (max_sp > 0 && !audit_is_cancelled()) {
+        lp_idmap *sys_seen = lp_idmap_new();
+        lp_vec(lp_id) sys_cand = { 0 };
+        for (size_t i = 0; i < nag; i++) {
+            const Verts *lv = lp_chess_path_at(&line_paths, &ag[i].line_id);
+            if (!lv || lv->n < 2) continue;
+            int exact_ply = -1;
+            (void)lp_chess_opening_deepest(lv->id, lv->n, &exact_ply);
+            size_t lim = (size_t)max_sp + 1 < lv->n ? (size_t)max_sp + 1 : lv->n;
+            size_t start = exact_ply >= 1 ? (size_t)exact_ply + 1 : 1;
+            for (size_t p = start; p < lim; p++) {
+                bool fr; lp_idmap_put(sys_seen, &lv->id[p], &fr);
+                if (fr) lp_push(&sys_cand, lv->id[p]);
+            }
+        }
+        lp_idmap_free(sys_seen);
+        if (sys_cand.n) sys_hits = lp_chess_opening_systems_batch(pg, sys_cand.v, sys_cand.n);
+        lp_vec_free(&sys_cand);
+    }
+    bool cancelled_after_masks = audit_is_cancelled();
+    audit_cancel_fn = NULL;
+    audit_cancel_ctx = NULL;
+    if (cancelled_after_masks) {
+        if (sys_hits) lp_idmap_free(sys_hits);
+        lp_idmap_free(pos_masks);
+        lp_idmap_free(rec_masks);
+        lp_chess_paths_free(&line_paths);
+        lp_vec_free(&rec_ids); lp_vec_free(&line_ids);
+        free(ag_to_elo); free(w_elos); free(b_elos); free(rec_has_clk); free(ag);
+        lp_chess_fide_profile_free(&fide);
+        reader_free(rd);
+        chess_error(c, 499, "cancelled", "Player audit cancelled");
+        return;
+    }
 
     /* Career profile & repertoire accumulators */
     int evaluated = 0, evaluated_wins = 0, short_wins = 0, missing_masks = 0;
@@ -1738,9 +1814,9 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
         g->plies = (int)(lv->n - 1);
         sum_plies += g->plies;
 
-        /* Instant opening resolution from process-wide OpeningBookCache (0 DB queries!) */
+        /* Instant opening resolution from process-wide OpeningBookCache + batched partial-board system hits */
         int op_ply = -1;
-        const LpOpeningEntry *op = lp_chess_opening_deepest(lv->id, lv->n, &op_ply);
+        const LpOpeningEntry *op = lp_chess_opening_deepest_with_hits(lv->id, lv->n, sys_hits, &op_ply);
         if (op) {
             if (op->name[0]) snprintf(g->opening_name, sizeof g->opening_name, "%s", op->name);
             if (op->eco[0]) snprintf(g->opening_eco, sizeof g->opening_eco, "%s", op->eco);
@@ -1933,26 +2009,50 @@ void chess_read_player_audit(ChessDocument *c, const lp_json *body){
     }
 
     size_t frontier_size = 0;
-    /* Exact 5-axis Pareto frontier over pool (uncompensated discipline, mutual rigor, Elo, craft, depth/resilience) */
-    for (size_t i = 0; i < pool.n; i++) {
-        AuditedGame *a = pool.v[i];
-        double a1 = 1.0 - a->self_blunder_rate, a2 = 1.0 - a->opp_hang_rate, a3 = (double)a->opp_elo;
-        double a4 = a->craft_density + (a->self_sacs > 0 ? 0.35 : 0.0);
-        double a5 = (double)(a->eg_plies > a->plies_down ? a->eg_plies : a->plies_down);
-        int dominated = 0;
-        for (size_t k = 0; k < pool.n; k++) {
-            if (k == i) continue;
-            AuditedGame *b = pool.v[k];
-            double b1 = 1.0 - b->self_blunder_rate, b2 = 1.0 - b->opp_hang_rate, b3 = (double)b->opp_elo;
-            double b4 = b->craft_density + (b->self_sacs > 0 ? 0.35 : 0.0);
-            double b5 = (double)(b->eg_plies > b->plies_down ? b->eg_plies : b->plies_down);
-            if (b1 >= a1 && b2 >= a2 && b3 >= a3 && b4 >= a4 && b5 >= a5 &&
-                (b1 > a1 || b2 > a2 || b3 > a3 || b4 > a4 || b5 > a5)) {
-                dominated = 1;
-                break;
+    /* Exact 5-axis Pareto frontier via Sort-Filter-Skyline (lexicographic descending
+     * order guarantees only earlier skyline points can strictly dominate later points,
+     * with move-to-front ordering on dominating points; identical 5-tuples stay non-dominated). */
+    if (pool.n > 0) {
+        ParetoPoint *pts = malloc(pool.n * sizeof(ParetoPoint));
+        ParetoPoint *sky = malloc(pool.n * sizeof(ParetoPoint));
+        size_t nsky = 0;
+        for (size_t i = 0; i < pool.n; i++) {
+            AuditedGame *a = pool.v[i];
+            pts[i].g = a;
+            pts[i].x[0] = 1.0 - a->self_blunder_rate;
+            pts[i].x[1] = 1.0 - a->opp_hang_rate;
+            pts[i].x[2] = (double)a->opp_elo;
+            pts[i].x[3] = a->craft_density + (a->self_sacs > 0 ? 0.35 : 0.0);
+            pts[i].x[4] = (double)(a->eg_plies > a->plies_down ? a->eg_plies : a->plies_down);
+        }
+        if (pool.n > 1)
+            lp_sort(pts, pool.n, sizeof(ParetoPoint), cmp_pareto_lex_desc);
+        for (size_t i = 0; i < pool.n; i++) {
+            const double *ax = pts[i].x;
+            int dominated = 0, exact_dup = 0;
+            for (size_t k = 0; k < nsky; k++) {
+                const double *bx = sky[k].x;
+                if (bx[0] >= ax[0] && bx[1] >= ax[1] && bx[2] >= ax[2] && bx[3] >= ax[3] && bx[4] >= ax[4]) {
+                    if (bx[0] > ax[0] || bx[1] > ax[1] || bx[2] > ax[2] || bx[3] > ax[3] || bx[4] > ax[4]) {
+                        dominated = 1;
+                        if (k > 0) {
+                            ParetoPoint tmp = sky[k];
+                            sky[k] = sky[k - 1];
+                            sky[k - 1] = tmp;
+                        }
+                        break;
+                    }
+                    exact_dup = 1;
+                }
+            }
+            if (!dominated) {
+                pts[i].g->pareto = 1;
+                frontier_size++;
+                if (!exact_dup) sky[nsky++] = pts[i];
             }
         }
-        if (!dominated) { a->pareto = 1; frontier_size++; }
+        free(sky);
+        free(pts);
     }
 
     if (pool.n > 1) lp_sort(pool.v, pool.n, sizeof(AuditedGame *), audit_cmp_masterpiece);

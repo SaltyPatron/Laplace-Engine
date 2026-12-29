@@ -133,9 +133,12 @@ static int read_search(PGconn *pg,void *data,char *error,size_t capacity){
     Reader *r=reader_new(pg);
     reader_error_buffer(r,error,capacity);
     int off=0;
+    int chunk=(s->filter && *s->filter) ? 4096 : 0;
     while(s->count<s->limit && !*error){
         int need=s->limit-s->count+s->skip;
-        Args a={0};arg_ids(&a,s->terms,(size_t)s->n);arg_i32(&a,need);arg_i32(&a,off);
+        int fetch=need;
+        if(chunk && fetch<chunk)fetch=chunk;
+        Args a={0};arg_ids(&a,s->terms,(size_t)s->n);arg_i32(&a,fetch);arg_i32(&a,off);
         PGresult *q=db_call_try(pg,LP_SQL_CODE_HANDLES,&a,error,capacity);
         args_free(&a);
         if(!q){if(!*error)snprintf(error,capacity,"Cannot read code candidates");break;}
@@ -143,8 +146,9 @@ static int read_search(PGconn *pg,void *data,char *error,size_t capacity){
         if(n && (n>INT32_MAX-off || !consume_group(r,q,s)) && !*error)
             snprintf(error,capacity,"Invalid code hit or path");
         PQclear(q);
-        if(n<need || *error)break;
+        if(n<fetch || *error)break;
         off+=n;
+        if(chunk && chunk<65536)chunk*=4;
     }
     if(!*error && !snippets(r,s) && !*error)snprintf(error,capacity,"Missing selected code excerpt");
     reader_free(r);
