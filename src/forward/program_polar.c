@@ -758,48 +758,40 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
         fputc('\n',st->trace_out);
     }
     if (nsc > 0 && npc > 0) {
-        /* A pair can share more than one lexfile. Keep every compatible
-         * origin through the walk so an incidental sense ordered first
-         * cannot hide a witnessed inclusion in another domain. */
+        /* Inclusion can cross lexical domains (a class may have a more
+         * general parent). Keep all attested senses in the walk. Only
+         * the sibling comparison below requires a common lexfile. */
         int shared=0;
         for (size_t i=0;i<npc && !shared;i++) shared=has_lexfile(s_con,nsc,p_con[i].lexfile);
-        CopConcept *s_sel=s_con,*p_sel=p_con;
-        size_t ns_sel=0,np_sel=0;
-        for (size_t i=0;i<nsc;i++)
-            if (!shared || s_con[i].lexfile<=0 || has_lexfile(p_con,npc,s_con[i].lexfile))
-                s_sel[ns_sel++]=s_con[i];
-        for (size_t i=0;i<npc;i++)
-            if (!shared || p_con[i].lexfile<=0 || has_lexfile(s_sel,ns_sel,p_con[i].lexfile))
-                p_sel[np_sel++]=p_con[i];
 
         lp_idmap *s_anc = lp_idmap_sized(sizeof(TaxAncInfo));
         lp_idmap *p_anc = lp_idmap_sized(sizeof(TaxAncInfo));
-        walk_taxonomic_ancestors(st, hw, s_sel, ns_sel, p_sel, np_sel,
+        walk_taxonomic_ancestors(st, hw, s_con, nsc, p_con, npc,
             lp_idmap_keys(isa_rels), (int)lp_idmap_count(isa_rels),
             lp_idmap_keys(sub_rels), (int)lp_idmap_count(sub_rels), s_anc, p_anc);
 
         /* Check taxonomic inclusion: is any selected Pred concept an ancestor of Subj? */
         int included = 0;
         int matched_seed = 0;
-        for (size_t pi = 0; pi < np_sel; pi++) {
-            const TaxAncInfo *hit = lp_idmap_lookup(s_anc, &p_sel[pi].id);
+        for (size_t pi = 0; pi < npc; pi++) {
+            const TaxAncInfo *hit = lp_idmap_lookup(s_anc, &p_con[pi].id);
             if (!hit) continue;
             included = 1;
             int vote = 1 * prompt_pol;
-            lp_id evc = !lp_id_eq(&hit->first_claim, &(lp_id){{0}}) ? hit->first_claim : p_sel[pi].proof;
+            lp_id evc = !lp_id_eq(&hit->first_claim, &(lp_id){{0}}) ? hit->first_claim : p_con[pi].proof;
             if (vote > 0) {
                 pos_votes++;
                 if (hit->conf > best_pos_conf) {
                     best_pos_conf = hit->conf;
                     best_pos_claim = evc;
-                    if (hit->seed_idx >= 0 && (size_t)hit->seed_idx < ns_sel) matched_seed = hit->seed_idx;
+                    if (hit->seed_idx >= 0 && (size_t)hit->seed_idx < nsc) matched_seed = hit->seed_idx;
                 }
             } else {
                 neg_votes++;
                 if (hit->conf > best_neg_conf) {
                     best_neg_conf = hit->conf;
                     best_neg_claim = evc;
-                    if (hit->seed_idx >= 0 && (size_t)hit->seed_idx < ns_sel) matched_seed = hit->seed_idx;
+                    if (hit->seed_idx >= 0 && (size_t)hit->seed_idx < nsc) matched_seed = hit->seed_idx;
                 }
             }
         }
@@ -811,8 +803,8 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
          * same lexfile domain (excluding vague domain roots like `animal`). */
         if (!included && !envelope_hit(st) && pos_votes == 0 && shared && cop_upos == LP_UPOS_SLOT_NOUN) {
             int rev_included = 0;
-            for (size_t si = 0; si < ns_sel && !rev_included; si++)
-                if (lp_idmap_lookup(p_anc, &s_sel[si].id)) rev_included = 1;
+            for (size_t si = 0; si < nsc && !rev_included; si++)
+                if (lp_idmap_lookup(p_anc, &s_con[si].id)) rev_included = 1;
             if (!rev_included) {
                 ancestor_lexfiles(st, hw, s_anc);
                 int best_lca_sum = INT_MAX;
@@ -825,9 +817,9 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
                     const TaxAncInfo *pa = lp_idmap_lookup(p_anc, aid);
                     if (!pa || sa->depth < 1 || pa->depth < 1) continue;
                     if (sa->seed_idx<0 || pa->seed_idx<0 ||
-                        (size_t)sa->seed_idx>=ns_sel || (size_t)pa->seed_idx>=np_sel) continue;
-                    int shared_lf=s_sel[sa->seed_idx].lexfile;
-                    if (shared_lf<=0 || p_sel[pa->seed_idx].lexfile!=shared_lf || sa->lexfile!=shared_lf) continue;
+                        (size_t)sa->seed_idx>=nsc || (size_t)pa->seed_idx>=npc) continue;
+                    int shared_lf=s_con[sa->seed_idx].lexfile;
+                    if (shared_lf<=0 || p_con[pa->seed_idx].lexfile!=shared_lf || sa->lexfile!=shared_lf) continue;
                     /* Require at least one strictly deeper ancestor in s_anc still inside
                      * shared_lf so `aid` is a proper sub-taxon (e.g. vertebrate), never
                      * the top-level kingdom root (`animal`). */
@@ -843,7 +835,7 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
                         best_lca_sum = dsum;
                         lca_conf = c;
                         lca_claim = sa->first_claim;
-                        if (sa->seed_idx >= 0 && (size_t)sa->seed_idx < ns_sel) best_lca_seed = sa->seed_idx;
+                        if (sa->seed_idx >= 0 && (size_t)sa->seed_idx < nsc) best_lca_seed = sa->seed_idx;
                     }
                 }
                 if (best_lca_sum < INT_MAX && lca_conf > 0.0) {
@@ -867,14 +859,14 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
             for (int g = 0; g < st->fw->ngloss_predicate; g++)
                 lp_idmap_put(grels, st->fw->id.gloss_rel + g, NULL);
             if (lp_idmap_count(grels) > 0) {
-                EndpointRows gr = read_filtered_endpoints(st, &s_sel[matched_seed].id, 1,
+                EndpointRows gr = read_filtered_endpoints(st, &s_con[matched_seed].id, 1,
                     lp_idmap_keys(grels), (int)lp_idmap_count(grels));
                 Ids pts={0},descriptions={0};
                 lp_vec(double) ratings={0};
                 for (int r=0;r<gr.n;r++){
                     if (!gr.rows[r].claim || !gr.rows[r].stood || gr.rows[r].r.rating<=LP_GLICKO_RATING) continue;
                     path_into(&pts,endpoint_path(&gr.rows[r]));
-                    if (pts.n!=3 || !lp_id_eq(&pts.v[0],&s_sel[matched_seed].id) ||
+                    if (pts.n!=3 || !lp_id_eq(&pts.v[0],&s_con[matched_seed].id) ||
                         !is_gloss_rel(st,&pts.v[1])) continue;
                     lp_push(&descriptions,pts.v[2]);
                     lp_push(&ratings,gr.rows[r].r.rating);
