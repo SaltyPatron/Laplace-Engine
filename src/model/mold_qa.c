@@ -11,6 +11,7 @@
  *   - Readout (output.weight): Band C answer readout + Band A self-repetition stop + calibrated </s>
  *     abstention threshold when zero facts/definitions ground the prompt's obligations. */
 #include "mold_internal.h"
+#include "db/handle_path.h"
 #include "gguf_writer.h"
 #include "safetensors_writer.h"
 #include <math.h>
@@ -826,6 +827,21 @@ void lp_mold_qa_seed_framing(PGconn *pg, lp_text *tx, const Firmware *fw, int ha
     lp_vec_free(&pts);
 }
 
+/* Symbol eligibility counts scalars, not UTF-8 bytes. Consecutive decimal
+ * digits indicate a catalog code, and a number alone is not a symbol. */
+bool lp_mold_qa_literal(Reader *rd, const lp_id *id){
+    Ids path = {0};
+    bool valid = lp_handle_scalars(rd,id,6,&path) && path.n >= 2;
+    bool alpha = false, digit = false;
+    for (size_t i = 0; valid && i < path.n; i++) {
+        if (lp_handle_alpha(&path.v[i])) { alpha = true; digit = false; }
+        else if (!digit && lp_handle_digit(&path.v[i]) >= 0) digit = true;
+        else valid = false;
+    }
+    lp_vec_free(&path);
+    return valid && alpha;
+}
+
 void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0, const lp_highway *hw,
                               const Firmware *fw, int has_fw,
                               const lp_id *wscope, int nwscope, int scoped,
@@ -1120,7 +1136,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                         if (pv_has_lbl[i]) lp_push(&p_lbl_ids, pv_lbl[i]);
                         else if (!pv_any_lbl[i]) lp_push(&p_lbl_ids, pv_ids[i]);
                     }
-                    if (p_lbl_ids.n > 0) reader_prefetch(prd, p_lbl_ids.v, p_lbl_ids.n, 128);
+                    lp_handle_prefetch(prd, p_lbl_ids.v, p_lbl_ids.n);
                     lp_vec_free(&p_lbl_ids);
 
                     lp_idmap *pword_map = lp_idmap_new();
@@ -1136,33 +1152,8 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                         lp_id obj_id = (v_u >= 0 && pv_has_lbl[v_u]) ? pv_lbl[v_u] : qts[ti].v_id;
                         if (!lp_mold_is_valid_vocab_entity(t0, hw, &obj_id)) continue;
 
-                        /* For unlabeled literals (not a labeled Q-entity), keep only short alphabetic/chemical
-                         * symbols (e.g. "Au", "H2O", "CO2", "FR"); skip pure numeric IDs ("2007") and opaque
-                         * alphanumeric catalog codes with 2+ consecutive digits ("Q520", "Q101410", "VIAL001104"). */
                         int is_labeled_ent = (v_u >= 0 && pv_has_lbl[v_u]);
-                        if (!is_labeled_ent) {
-                            char *ltxt = reader_text(prd, &obj_id, 64);
-                            int ok_lit = 0;
-                            if (ltxt && *ltxt) {
-                                size_t ll = strlen(ltxt);
-                                if (ll >= 2u && ll <= 6u) {
-                                    int has_alpha = 0, consec_dig = 0, max_consec_dig = 0;
-                                    ok_lit = 1;
-                                    for (size_t ci = 0; ci < ll; ci++) {
-                                        unsigned char ch = (unsigned char)ltxt[ci];
-                                        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-                                            has_alpha = 1; consec_dig = 0;
-                                        } else if (ch >= '0' && ch <= '9') {
-                                            consec_dig++;
-                                            if (consec_dig > max_consec_dig) max_consec_dig = consec_dig;
-                                        } else { ok_lit = 0; break; }
-                                    }
-                                    if (!has_alpha || max_consec_dig >= 2) ok_lit = 0;
-                                }
-                            }
-                            free(ltxt);
-                            if (!ok_lit) continue;
-                        }
+                        if (!is_labeled_ent && !lp_mold_qa_literal(prd,&obj_id)) continue;
 
                         int64_t oi = lp_idmap_find(vmap, &obj_id);
                         if (oi < 0 && lp_idmap_count(vmap) < fact_vocab_limit) oi = (int64_t)lp_idmap_put(vmap, &obj_id, NULL);
@@ -1175,33 +1166,26 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                         double fact_w = (1.20 + ent_bonus + qts[ti].rank_w + 0.08 * qts[ti].conf + obj_prom) * hop1_decay;
 
                         lp_id plbl_id = pv_lbl[p_u];
-                        char *plbl_txt = reader_text(prd, &plbl_id, 128);
-                        if (plbl_txt && *plbl_txt) {
-                            lp_ref parts[16];
-                            size_t nparts = 0;
-                            lp_ref whole = lp_text_parts(tx, (const uint8_t *)plbl_txt, strlen(plbl_txt), parts, 16, &nparts);
-                            /* A single-word label (tier <= 1, e.g. "capital", "author") decomposes via lp_text_parts
-                             * into tier-0 characters; keep `whole` itself as the 1 lexical predicate word! */
-                            if (whole.tier <= 1 || nparts == 0) { parts[0] = whole; nparts = 1; }
+                        Ids parts = {0};
+                        if (lp_handle_segments(prd, &plbl_id, &parts)) {
                             size_t n_word_parts = 0;
-                            for (size_t si = 0; si < nparts && si < 16u; si++) {
-                                if (!lp_mold_is_separator_entity(t0, &parts[si].id) && parts[si].tier > 0) n_word_parts++;
+                            for (size_t si = 0; si < parts.n; si++) {
+                                if (lp_tier0_codepoint(t0,&parts.v[si]) < 0) n_word_parts++;
                             }
-                            /* Skip sprawling >3-word admin property labels ("on focus list of Wikimedia project"). */
                             if (n_word_parts >= 1u && n_word_parts <= 3u) {
-                                for (size_t si = 0; si < nparts && si < 16u; si++) {
-                                    if (!lp_mold_is_valid_vocab_entity(t0, hw, &parts[si].id)) continue;
-                                    if (lp_mold_is_separator_entity(t0, &parts[si].id)) continue;
-                                    if (parts[si].tier == 0) continue;
-                                    int64_t pi = lp_idmap_find(vmap, &parts[si].id);
-                                    if (pi < 0 && lp_idmap_count(vmap) < fact_vocab_limit) pi = (int64_t)lp_idmap_put(vmap, &parts[si].id, NULL);
+                                for (size_t si = 0; si < parts.n; si++) {
+                                    if (!lp_mold_is_valid_vocab_entity(t0, hw, &parts.v[si])) continue;
+                                    if (lp_mold_is_separator_entity(t0, &parts.v[si])) continue;
+                                    if (lp_tier0_codepoint(t0,&parts.v[si]) >= 0) continue;
+                                    int64_t pi = lp_idmap_find(vmap, &parts.v[si]);
+                                    if (pi < 0 && lp_idmap_count(vmap) < fact_vocab_limit) pi = (int64_t)lp_idmap_put(vmap, &parts.v[si], NULL);
                                     if (pi >= 0) {
                                         qa_fact_push(&facts, &nf, &fcap, qts[ti].s_vidx, (int)pi, (int)oi, fact_w, 0, &qts[ti].cl_id);
                                         if (touched_claims) lp_idmap_put(touched_claims, &qts[ti].cl_id, NULL);
                                         if (attr_ebuf) lp_mold_eb_push(attr_ebuf, qts[ti].s_vidx, (int)oi, (1.3 + qts[ti].conf) * hop1_decay, &qts[ti].cl_id, NULL);
                                         /* Only bridge single-word relational nouns (e.g. author -> write -> wrote). */
                                         if (n_word_parts == 1u) {
-                                            size_t pwu = lp_idmap_put(pword_map, &parts[si].id, NULL);
+                                            size_t pwu = lp_idmap_put(pword_map, &parts.v[si], NULL);
                                             if (npwl == pwl_cap) { pwl_cap = pwl_cap ? pwl_cap * 2u : 128u; pwl = xrealloc(pwl, sizeof *pwl * pwl_cap); }
                                             pwl[npwl++] = (PWordLink){ pwu, qts[ti].s_vidx, (int)oi, qts[ti].cl_id, qts[ti].conf };
                                         }
@@ -1209,7 +1193,7 @@ void lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0
                                 }
                             }
                         }
-                        free(plbl_txt);
+                        lp_vec_free(&parts);
                     }
 
                     /* Compact activity + lemma bridge on single-word predicates (e.g. author -> write -> wrote). */

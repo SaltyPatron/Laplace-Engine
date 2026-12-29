@@ -1,5 +1,6 @@
 /* Multi-Channel Substrate Extraction & Glicko-2 Fisher Attribution for Mold-a-Model (Sequence 25 / Export.md §25.2-25.7). */
 #include "mold_internal.h"
+#include "db/handle_path.h"
 #include "mold_profile.h"
 #include <math.h>
 #include <stdio.h>
@@ -41,26 +42,21 @@ static int causal_is_surface(PGconn *pg, lp_idmap *t1_cache, const lp_id *id){
     return at >= 0 && *(const uint8_t *)lp_idmap_at(t1_cache, (size_t)at) != 0u;
 }
 
-typedef struct {
-    const lp_tier0_record *t0;
-    const lp_highway      *hw;
-    lp_idmap              *freq;
-} QaWordFreqCtx;
-
-static void qa_count_uax29_word(void *sink, size_t offset, size_t length, const lp_ref *value){
-    (void)offset; (void)length;
-    QaWordFreqCtx *c = (QaWordFreqCtx *)sink;
-    if (!c || !value || value->tier > 1) return;
-    /* Words come from realized human sentences — do NOT reject via lp_highway_contains,
-     * which collides with ISO-639-3 3-letter codes ("the"=Tharu, "for"=Fore, "and"=Ansus,
-     * "was"=Washo, "who"=...) and RDF shorthand "a"! Only require tier-0 letters/digits. */
-    int64_t cp = lp_tier0_codepoint(c->t0, &value->id);
-    if (cp >= 0 && !u_isalnum((UChar32)cp)) return;
-    if (lp_mold_is_separator_entity(c->t0, &value->id)) return;
-    bool fresh = false;
-    size_t fi = lp_idmap_put(c->freq, &value->id, &fresh);
-    uint32_t *cp_cnt = (uint32_t *)lp_idmap_at(c->freq, fi);
-    *cp_cnt = fresh ? 1u : (*cp_cnt + 1u);
+/* Keep the original atom or direct scalar composition restriction. A
+ * Highway collision does not turn a sentence occurrence into a code. */
+static void qa_count_word(Reader *rd, lp_idmap *freq, const lp_id *id){
+    if (lp_tier0_codepoint(T0,id) >= 0) {
+        if (!lp_handle_alpha(id) && lp_handle_digit(id) < 0) return;
+    } else {
+        const lp_realize_child *ch;
+        size_t n;
+        if (!reader_cached_children(rd,id,&ch,&n) || !n) return;
+        for (size_t i = 0; i < n; i++)
+            if (lp_tier0_codepoint(T0,&ch[i].id) < 0) return;
+    }
+    bool fresh;
+    uint32_t *count = lp_idmap_get(freq,id,&fresh);
+    *count = fresh ? 1u : *count + 1u;
 }
 
 int lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngineMoldResponse *out){
@@ -90,10 +86,11 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
         if (strlen(req->recipe_id_prefix) == 32 && lp_id_unhex(req->recipe_id_prefix, &rid)) {
             Reader *rrd = reader_new(pg);
             if (rrd) {
-                reader_want(rrd, &rid);
-                loaded_recipe = reader_text(rrd, &rid, 65536);
+                /* An explicit recipe is parser input, never candidate evidence. */
+                size_t len = 0;
+                loaded_recipe = reader_full_text(rrd, &rid, &len);
                 reader_free(rrd);
-                if (loaded_recipe && *loaded_recipe == '{') recipe_src = loaded_recipe;
+                if (loaded_recipe && len && !memchr(loaded_recipe,0,len)) recipe_src = loaded_recipe;
             }
         }
         if (!recipe_src) {
@@ -814,15 +811,14 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
                     if (obs_ids.n > 0) {
                         Reader *frd = reader_new(pg);
                         if (frd) {
-                            reader_prefetch(frd, obs_ids.v, obs_ids.n, 256);
-                            QaWordFreqCtx wfc = { .t0 = t0, .hw = hw, .freq = qa_traj_freq };
+                            lp_handle_prefetch(frd, obs_ids.v, obs_ids.n);
+                            Ids words = {0};
                             for (size_t oi = 0; oi < obs_ids.n; oi++) {
-                                char *otxt = reader_text(frd, &obs_ids.v[oi], 256);
-                                if (!otxt || !*otxt) { free(otxt); continue; }
-                                lp_text_decompose_segments(tx, (const uint8_t *)otxt, strlen(otxt),
-                                                           NULL, NULL, qa_count_uax29_word, &wfc);
-                                free(otxt);
+                                if (!lp_handle_segments(frd, &obs_ids.v[oi], &words)) continue;
+                                for (size_t wi = 0; wi < words.n; wi++)
+                                    qa_count_word(frd, qa_traj_freq, &words.v[wi]);
                             }
+                            lp_vec_free(&words);
                             reader_free(frd);
                         }
                     }

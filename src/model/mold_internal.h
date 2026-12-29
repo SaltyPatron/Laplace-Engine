@@ -141,6 +141,7 @@ int    lp_engine_mold_execute(PGconn *pg, const LpEngineMoldRequest *req, LpEngi
 /* mold_qa.c */
 void   lp_mold_qa_seed_framing(PGconn *pg, lp_text *tx, const Firmware *fw, int has_fw,
                                lp_idmap *vmap, uint32_t max_vocab);
+bool   lp_mold_qa_literal(Reader *,const lp_id *);
 void   lp_mold_qa_collect_facts(PGconn *pg, lp_text *tx, const lp_tier0_record *t0, const lp_highway *hw,
                                 const Firmware *fw, int has_fw,
                                 const lp_id *wscope, int nwscope, int scoped,
