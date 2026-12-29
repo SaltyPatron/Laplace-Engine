@@ -519,11 +519,11 @@ static int recipes_in(const char *dir, int source, Recipe **out, RecipeOverlay *
  * between them, and only then whole sentences and texts. A source still comes after every source it names
  * (after ...), and one the file does not name comes after those it does. */
 static char order_dir[4096];
-static void sources_order(void){
+static void sources_order(const char *directory,Recipe *recipes,int count){
     int n = nsources ? nsources : 1;
     Source *o = malloc(sizeof(Source) * (size_t)n); int *at = malloc(sizeof(int) * (size_t)n), *done = calloc((size_t)n, sizeof(int)), *rank = malloc(sizeof(int) * (size_t)n), k = 0;
     for (int i = 0; i < nsources; i++) rank[i] = 1 << 20;
-    { char p[4200], line[256]; snprintf(p, sizeof p, "%s/order", order_dir); FILE *f = fopen(p, "r"); int r = 0;
+    { char p[4200], line[256]; snprintf(p, sizeof p, "%s/order", directory); FILE *f = fopen(p, "r"); int r = 0;
       while (f && fgets(line, sizeof line, f)) { char *c = line; while (*c == ' ' || *c == '\t') c++; if (*c == '#' || *c == '\n' || !*c) continue;
           char *e = c; while (*e && *e != ' ' && *e != '\t' && *e != '\n' && *e != '\r') e++; *e = 0;
           int j = 0; while (j < nsources && strcmp(sources[j].name, c)) j++;
@@ -544,8 +544,7 @@ static void sources_order(void){
         at[best] = k; o[k++] = sources[best]; done[best] = 1;
     }
     memcpy(sources, o, sizeof(Source) * (size_t)nsources); free(o); free(done); free(rank);
-    extern Recipe *recipes_now; extern int nrecipes_now;
-    for (int i = 0; i < nrecipes_now; i++) if (recipes_now[i].source >= 0) recipes_now[i].source = at[recipes_now[i].source];
+    for (int i = 0; i < count; i++) if (recipes[i].source >= 0) recipes[i].source = at[recipes[i].source];
     free(at);
 }
 Recipe *recipes_now; int nrecipes_now;
@@ -602,13 +601,22 @@ static void recipe_dependencies(Recipe *recipes,size_t count){
     }
     free(offsets);free(components);free(heads);free(next);lp_vec_free(&children);
 }
+/* Metadata deliberately omits relation bodies. Keep catalog and executable
+ * views distinct even when a single Engine serves both requests. */
+typedef struct { Recipe *recipes; Source *items; int count, size; char directory[4096]; } Catalog;
+static Catalog catalog;
 static Recipe *recipes_decl; static int nrecipes_decl; static char recipes_decl_dir[4096];
 static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
-    if (recipes_now) { *out = recipes_now; return nrecipes_now; }
+    if (metadata == 1 && catalog.recipes && !strcmp(dir,catalog.directory)) {
+        *out=catalog.recipes;
+        return catalog.count;
+    }
+    if (metadata != 1 && recipes_now) { *out = recipes_now; return nrecipes_now; }
     if (metadata == 2 && recipes_decl && !strcmp(recipes_decl_dir, dir)) { *out = recipes_decl; return nrecipes_decl; }
+    const char *saved_root=metadata_root;
     metadata_root = dir;
     Source *saved_sources = NULL; int saved_nsources = 0;
-    if (metadata == 2) { saved_sources = sources; saved_nsources = nsources; sources = NULL; nsources = 0; }
+    if (metadata) { saved_sources = sources; saved_nsources = nsources; sources = NULL; nsources = 0; }
     Recipe *r = NULL; RecipeOverlay *ov = NULL; int n = recipes_in(dir, -1, &r, &ov, 0, metadata);
     /* A recipe reads like one that may itself read like another (twic-validated-games -> twic-games -> chess-com-games):
      * each is resolved once what it names is, in rounds, whatever order the files load in. One left after a round that
@@ -710,19 +718,36 @@ static int recipes_load_mode(const char *dir, Recipe **out, int metadata){
         }
     }
     recipe_dependencies(r,(size_t)n);
+    if(metadata)metadata_root=saved_root;
+    if(metadata==1){
+        sources_order(dir,r,n);
+        catalog.recipes=r; catalog.count=n;
+        catalog.items=sources; catalog.size=nsources;
+        snprintf(catalog.directory,sizeof catalog.directory,"%s",dir);
+        sources=saved_sources; nsources=saved_nsources;
+        *out=r;
+        return n;
+    }
     if (metadata == 2) {
         for (int i=0;i<nsources;i++) source_free_errata(&sources[i]);
         free(sources); sources = saved_sources; nsources = saved_nsources;
         recipes_decl = r; nrecipes_decl = n; snprintf(recipes_decl_dir, sizeof recipes_decl_dir, "%s", dir);
         *out = r; return n;
     }
-    recipes_now = r; nrecipes_now = n; snprintf(order_dir, sizeof order_dir, "%s", dir); sources_order();
+    recipes_now = r; nrecipes_now = n; snprintf(order_dir, sizeof order_dir, "%s", dir); sources_order(dir,r,n);
     *out = r; return n;
 }
-int recipes_load(const char *dir, Recipe **out){ return recipes_load_mode(dir, out, 0); }
-int recipes_load_declarations(const char *dir, Recipe **out){ return recipes_load_mode(dir, out, 2); }
-
 static pthread_mutex_t decl_mu = PTHREAD_MUTEX_INITIALIZER;
+static int load_view(const char *dir,Recipe **out,int mode,Catalog *view){
+    pthread_mutex_lock(&decl_mu);
+    int count=recipes_load_mode(dir,out,mode);
+    if(view)*view=catalog;
+    pthread_mutex_unlock(&decl_mu);
+    return count;
+}
+int recipes_load(const char *dir, Recipe **out){ return load_view(dir,out,0,NULL); }
+int recipes_load_declarations(const char *dir, Recipe **out){ return load_view(dir,out,2,NULL); }
+
 static char decl_index_dir[4096];
 static lp_strmap *decl_files;
 static lp_strmap *decl_cache;
@@ -902,13 +927,13 @@ static void catalog_recipe(FILE *out, const Recipe *r){
 int recipes_catalog(const char *dir, FILE *out, int json){
     char order[4096]; snprintf(order, sizeof order, "%s/order", dir);
     if (!os_exists(order)) { fprintf(stderr, "recipe estate has no order declaration: %s\n", dir); return 2; }
-    Recipe *r = NULL; int n = recipes_load_mode(dir, &r, 1);
-    if (!nsources) { fputs("recipe estate contains no sources\n", stderr); return 2; }
+    Catalog view; Recipe *r = NULL; int n = load_view(dir, &r, 1, &view);
+    if (!view.size) { fputs("recipe estate contains no sources\n", stderr); return 2; }
     for (int i = 0; i < n; i++) if (r[i].broken) { fprintf(stderr, "catalog recipe metadata did not load: %s\n", r[i].file); return 2; }
-    if (!json) { for (int i = 0; i < nsources; i++) fprintf(out, "%s\n", sources[i].name); return ferror(out) ? 1 : 0; }
+    if (!json) { for (int i = 0; i < view.size; i++) fprintf(out, "%s\n", view.items[i].name); return ferror(out) ? 1 : 0; }
     fputs("{\"sources\":[", out);
-    for (int i = 0; i < nsources; i++) {
-        const Source *s = &sources[i]; if (i) fputc(',', out);
+    for (int i = 0; i < view.size; i++) {
+        const Source *s = &view.items[i]; if (i) fputc(',', out);
         fputs("{\"name\":", out); lp_fput_json(out, s->name);
         fputs(",\"aliases\":", out); catalog_strings(out, (const char *)s->aliases, sizeof s->aliases[0], s->naliases);
         fputs(",\"category\":", out); lp_fput_json(out, s->category);
@@ -936,12 +961,12 @@ int recipes_catalog(const char *dir, FILE *out, int json){
 int recipes_categories(const char *dir, FILE *out){
     char order[4096]; snprintf(order, sizeof order, "%s/order", dir);
     if (!os_exists(order)) { fprintf(stderr, "recipe estate has no order declaration: %s\n", dir); return 2; }
-    Recipe *r = NULL; int n = recipes_load_mode(dir, &r, 1);
-    if (!nsources) { fputs("recipe estate contains no sources\n", stderr); return 2; }
+    Catalog view; Recipe *r = NULL; int n = load_view(dir, &r, 1, &view);
+    if (!view.size) { fputs("recipe estate contains no sources\n", stderr); return 2; }
     for (int i = 0; i < n; i++) if (r[i].broken) { fprintf(stderr, "catalog recipe metadata did not load: %s\n", r[i].file); return 2; }
     lp_strmap *seen=lp_strmap_sized(sizeof(char));
-    for (int i = 0; i < nsources; i++) {
-        const char *category=sources[i].category;
+    for (int i = 0; i < view.size; i++) {
+        const char *category=view.items[i].category;
         if (!category[0]) continue;
         bool fresh;
         lp_strmap_get(seen,category,strlen(category),&fresh);
