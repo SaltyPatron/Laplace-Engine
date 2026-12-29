@@ -1,0 +1,220 @@
+/* All graph and roster projections finish on the caller's leased snapshot.
+ * The operator owns order, truncation, direction and eligibility. */
+#include "engine_abi_reads.h"
+#include "core/engine.h"
+#include "db/reader.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+_Static_assert(sizeof(LpEngineLabel)==32 && sizeof(LpEngineEdge)==240 &&
+    offsetof(LpEngineEdge,mask)==128 && offsetof(LpEngineEdge,hops)==224 &&
+    offsetof(LpEngineEdge,tier)==232,"Edge ABI");
+_Static_assert(sizeof(LpEngineLeaderQuery)==48 && sizeof(LpEngineWalkQuery)==56 &&
+    sizeof(LpEngineWebQuery)==72 && sizeof(LpEngineRosterQuery)==72 &&
+    sizeof(LpEnginePlayer)==136 && offsetof(LpEnginePlayer,games)==112,"Explorer ABI");
+
+typedef struct {
+    const void *query;
+    LpEngineEdge *edges;
+    LpEnginePlayer *players;
+    int n;
+} Selection;
+
+void lp_engine_edges_free(LpEngineEdge *p,int32_t n){
+    for(int i=0;p && i<n;i++){
+        free(p[i].source.text);free(p[i].relation.text);
+        free(p[i].target.text);free(p[i].claim.text);
+    }
+    free(p);
+}
+void lp_engine_chess_players_free(LpEnginePlayer *p,int32_t n){
+    for(int i=0;p && i<n;i++){
+        free(p[i].name.text);free(p[i].digits.text);free(p[i].title.text);
+    }
+    free(p);
+}
+
+typedef struct { lp_vec(LpEngineLabel *) fields; Ids ids; } Display;
+static void select_label(Display *d,LpEngineLabel *out,lp_id id){
+    out->id=id;
+    lp_push(&d->fields,out);
+    lp_push(&d->ids,id);
+}
+static void display(Reader *r,Display *d,char *error,size_t capacity){
+    reader_prefetch(r,d->ids.v,d->ids.n,0);
+    for(size_t i=0;i<d->fields.n && !*error;i++){
+        LpEngineLabel *field=d->fields.v[i];
+        field->text=reader_full_text(r,&field->id,&field->bytes);
+        if(!field->text && !*error)snprintf(error,capacity,"Cannot realize selected label %zu",i);
+    }
+    lp_vec_free(&d->ids);lp_vec_free(&d->fields);
+}
+static bool allocate_edges(Selection *s,int n,char *error,size_t capacity){
+    if(n<=0)return false;
+    s->edges=calloc((size_t)n,sizeof *s->edges);
+    if(!s->edges){snprintf(error,capacity,"Cannot allocate edge page");return false;}
+    s->n=n;
+    return true;
+}
+
+static int leaders(PGconn *pg,void *data,char *error,size_t capacity){
+    Selection *s=data;
+    const LpEngineLeaderQuery *q=s->query;
+    if(q->count<0 || q->limit<0 || (unsigned)q->by_matches>1)return -1;
+    LpLeaderRow *rows=q->limit?calloc((size_t)q->limit,sizeof *rows):NULL;
+    int n=lp_read_leaders(pg,q->predicates,(size_t)q->count,q->required,q->tier,q->minimum,
+        q->limit,q->offset,q->by_matches,rows,error,capacity);
+    if(allocate_edges(s,n,error,capacity)){
+        Display d={0};
+        Reader *r=reader_new(pg);reader_error_buffer(r,error,capacity);
+        for(int i=0;i<n;i++){
+            LpLeaderRow *x=rows+i;
+            LpEngineEdge *e=s->edges+i;
+            *e=(LpEngineEdge){.rating=x->rating,.confidence=x->confidence,.matches=x->matches,
+                .mask=x->mask,.tier=x->tier,.has_path=x->has_path,.parent=-1};
+            select_label(&d,&e->claim,x->claim);
+            if(x->has_predicate)select_label(&d,&e->relation,x->predicate);
+            if(x->has_parts){select_label(&d,&e->source,x->subject);select_label(&d,&e->target,x->object);}
+        }
+        display(r,&d,error,capacity);
+        reader_free(r);
+    }
+    free(rows);
+    return n;
+}
+
+static int graph(PGconn *pg,void *data,char *error,size_t capacity){
+    Selection *s=data;
+    const LpEngineWalkQuery *q=s->query;
+    if(q->nrelations<0 || (unsigned)q->directed>1)return -1;
+    LpWalkQuery query={.seed=q->seed,.relations=q->relations,.nrelations=(size_t)q->nrelations,
+        .depth=q->depth,.breadth=q->breadth,.limit=q->limit,.directed=q->directed,.hop_tax=q->hop_tax};
+    Reader *r=reader_new(pg);reader_error_buffer(r,error,capacity);
+    LpWalkRow *rows=NULL;
+    int n=lp_read_walk(pg,r,&query,&rows,error,capacity);
+    if(allocate_edges(s,n,error,capacity)){
+        Display d={0};
+        for(int i=0;i<n;i++){
+            LpWalkRow *x=rows+i;
+            LpEngineEdge *e=s->edges+i;
+            *e=(LpEngineEdge){.rating=x->rating,.confidence=x->confidence,.matches=x->matches,
+                .mask=x->mask,.has_path=1,.hops=x->hops,.parent=x->parent,.forward=x->forward,
+                .cost=x->cost,.witnesses=x->witnesses,.truncated=x->truncated};
+            select_label(&d,&e->source,x->predecessor);select_label(&d,&e->target,x->target);
+            select_label(&d,&e->claim,x->claim);
+            if(x->has_relation)select_label(&d,&e->relation,x->relation);
+        }
+        display(r,&d,error,capacity);
+    }
+    lp_free(rows);reader_free(r);
+    return n;
+}
+
+static int web(PGconn *pg,void *data,char *error,size_t capacity){
+    Selection *s=data;
+    const LpEngineWebQuery *q=s->query;
+    LpWebQuery query={.seed=q->seed,.member=q->member,.trajectory=q->trajectory,.hops=q->hops,
+        .fanout=q->fanout,.max_nodes=q->max_nodes,.hop_tax=q->hop_tax};
+    Reader *r=reader_new(pg);reader_error_buffer(r,error,capacity);
+    LpWebRow *rows=q->max_nodes>1?calloc((size_t)(q->max_nodes-1),sizeof *rows):NULL;
+    int n=lp_read_web(pg,r,&query,rows,error,capacity);
+    if(allocate_edges(s,n,error,capacity)){
+        Display d={0};
+        for(int i=0;i<n;i++){
+            LpWebRow *x=rows+i;
+            LpEngineEdge *e=s->edges+i;
+            *e=(LpEngineEdge){.rating=x->rating,.confidence=x->confidence,.matches=x->matches,
+                .mask=x->mask,.has_path=1,.hops=x->hop,.parent=-1,.forward=1,.refuted=x->refuted,
+                .complete_weight=x->complete_weight,.cost=x->cost,.witnesses=x->witnesses,
+                .truncated=x->truncated};
+            select_label(&d,&e->source,x->source);select_label(&d,&e->target,x->target);
+            select_label(&d,&e->claim,x->claim);select_label(&d,&e->relation,x->relation);
+        }
+        display(r,&d,error,capacity);
+    }
+    free(rows);reader_free(r);
+    return n;
+}
+
+static int players(PGconn *pg,void *data,char *error,size_t capacity){
+    Selection *s=data;
+    const LpEngineRosterQuery *q=s->query;
+    if(q->nkeys<0 || q->ntiers<0 || q->nbits<0 || q->limit<=0)return -1;
+    LpRosterQuery query={.keys=q->keys,.fide=q->fide,.nkeys=(size_t)q->nkeys,
+        .filters={.tiers=q->tiers,.ntiers=(size_t)q->ntiers,.entity_bits=q->bits,.nbits=(size_t)q->nbits,
+                  .required=q->required,.hilbert=q->hilbert,.limit=q->limit,.offset=q->offset,.cap=q->capacity}};
+    LpRosterRow *rows=calloc((size_t)q->limit,sizeof *rows);
+    int n=lp_read_players(pg,&query,rows,error,capacity);
+    if(n>0){
+        s->players=calloc((size_t)n,sizeof *s->players);
+        if(!s->players){free(rows);snprintf(error,capacity,"Cannot allocate roster page");return -1;}
+        s->n=n;
+        Display d={0};
+        Reader *r=reader_new(pg);reader_error_buffer(r,error,capacity);
+        for(int i=0;i<n;i++){
+            LpRosterRow *x=rows+i;
+            LpEnginePlayer *o=s->players+i;
+            *o=(LpEnginePlayer){.fide=x->fide,.games=x->games,.total=x->total,
+                .registered=x->registered,.truncated=x->truncated};
+            select_label(&d,&o->name,x->name);
+            if(x->has_fide)select_label(&d,&o->digits,x->digits);
+            if(x->has_title)select_label(&d,&o->title,x->title);
+        }
+        display(r,&d,error,capacity);
+        reader_free(r);
+    }
+    free(rows);
+    return n;
+}
+
+int32_t lp_engine_leaderboard(LpEngineHandle *h,const LpEngineLeaderQuery *query,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineEdge **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query){snprintf(error,capacity,"Missing leader query");return 2;}
+    Selection s={.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,leaders,&s,error,capacity);
+    if(rc)lp_engine_edges_free(s.edges,s.n);
+    else{*page=s.edges;*count=s.n;}
+    return rc;
+}
+
+int32_t lp_engine_graph_walk(LpEngineHandle *h,const LpEngineWalkQuery *query,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineEdge **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query){snprintf(error,capacity,"Missing walk query");return 2;}
+    Selection s={.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,graph,&s,error,capacity);
+    if(rc)lp_engine_edges_free(s.edges,s.n);
+    else{*page=s.edges;*count=s.n;}
+    return rc;
+}
+
+int32_t lp_engine_entity_web(LpEngineHandle *h,const LpEngineWebQuery *query,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineEdge **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query){snprintf(error,capacity,"Missing web query");return 2;}
+    Selection s={.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,web,&s,error,capacity);
+    if(rc)lp_engine_edges_free(s.edges,s.n);
+    else{*page=s.edges;*count=s.n;}
+    return rc;
+}
+
+int32_t lp_engine_chess_players(LpEngineHandle *h,const LpEngineRosterQuery *query,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEnginePlayer **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query){snprintf(error,capacity,"Missing roster query");return 2;}
+    Selection s={.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,players,&s,error,capacity);
+    if(rc)lp_engine_chess_players_free(s.players,s.n);
+    else{*page=s.players;*count=s.n;}
+    return rc;
+}

@@ -337,6 +337,70 @@ LP_ENGINE_API int32_t lp_engine_code_search(LpEngineHandle *,const lp_id *terms,
     const char *filter,int32_t limit,int32_t offset,int32_t preview_bytes,const char *snapshot,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineCodeHit **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_code_search_free(LpEngineCodeHit *,int32_t);
+typedef struct {
+    lp_id id;
+    char *text;
+    size_t bytes;
+} LpEngineLabel;
+
+typedef struct {
+    LpEngineLabel source, relation, target, claim;
+    lp_mask256 mask;
+    lp_rating rating;
+    double confidence, cost, complete_weight;
+    int64_t matches, witnesses;
+    int32_t hops, parent;
+    int16_t tier;
+    uint8_t has_path, forward, refuted, truncated;
+} LpEngineEdge;
+
+typedef struct {
+    const lp_id *predicates;
+    const lp_mask256 *required;
+    int64_t minimum;
+    int32_t count, limit, offset, by_matches;
+    int16_t tier;
+} LpEngineLeaderQuery;
+
+typedef struct {
+    lp_id seed;
+    const lp_id *relations;
+    double hop_tax;
+    int32_t nrelations, depth, breadth, limit, directed;
+} LpEngineWalkQuery;
+
+typedef struct {
+    lp_id seed, member, trajectory;
+    double hop_tax;
+    int32_t hops, fanout, max_nodes;
+} LpEngineWebQuery;
+
+typedef struct {
+    const lp_id *keys, *fide;
+    const int16_t *tiers;
+    const int32_t *bits;
+    const lp_mask256 *required;
+    const int64_t *hilbert;
+    int32_t nkeys, ntiers, nbits, limit, offset, capacity;
+} LpEngineRosterQuery;
+
+typedef struct {
+    LpEngineLabel name, digits, title;
+    lp_id fide;
+    int64_t games, total;
+    uint8_t registered, truncated;
+} LpEnginePlayer;
+
+LP_ENGINE_API int32_t lp_engine_leaderboard(LpEngineHandle *,const LpEngineLeaderQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
+LP_ENGINE_API int32_t lp_engine_graph_walk(LpEngineHandle *,const LpEngineWalkQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
+LP_ENGINE_API int32_t lp_engine_entity_web(LpEngineHandle *,const LpEngineWebQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_edges_free(LpEngineEdge *,int32_t);
+LP_ENGINE_API int32_t lp_engine_chess_players(LpEngineHandle *,const LpEngineRosterQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePlayer **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_chess_players_free(LpEnginePlayer *,int32_t);
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus
