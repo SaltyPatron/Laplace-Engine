@@ -1,5 +1,52 @@
 #include "test_common.h"
 
+/* Keep the subject and the requested relation distinct under a restricted
+ * vocabulary. Resolve all registered editions on this database. The caller
+ * uses the same Engine handle for the subsequent unrestricted checks. */
+static void check_dictionary_scope(PGconn *pg, const AbiVtable *abi, LpEngineHandle *h){
+    Args args = {0};
+    PGresult *names = db_call(pg, LP_SQL_WITNESSES_NAMED, &args);
+    args_free(&args);
+    lp_id *ids = calloc((size_t)PQntuples(names) + 1, sizeof *ids);
+    assert(ids);
+    int n = 0;
+    for (int row = 0; row < PQntuples(names); ++row) {
+        if (!PQgetisnull(names, row, 4) && !strcmp(PQgetvalue(names, row, 4), "Open English WordNet"))
+            ids[n++] = *col_id(names, row, 0);
+    }
+    PQclear(names);
+    if (!n) {
+        puts("[SKIP] Dictionary scope requires Open English WordNet");
+        free(ids);
+        return;
+    }
+    const LpEngineAuthorityScope scope = { .witnesses=ids, .nwitnesses=n, .scoped=1,
+        .capabilities=LP_CAP_READ, .disposition=LP_DISPOSE_ALLOW };
+    static const struct { const char *prompt, *expected; } checks[] = {
+        { "Who is Sherlock Holmes?", "fictitious detective" },
+        { "Who is the partner of Sherlock Holmes?", NULL },
+        { "Who is the painter of Sherlock Holmes?", NULL }
+    };
+    lp_envelope standard = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; ++i) {
+        const LpEngineChatMessage msg = { .role="user", .content=checks[i].prompt };
+        LpEngineTurnRequest req = { .model_name="program", .messages=&msg, .nmessages=1,
+            .read_only=1, .authority=&scope, .envelope=&standard };
+        LpEngineTurnResponse out = {0};
+        int rc = abi->turn(h, &req, &out);
+        int ok = !rc && !out.work.truncated && (checks[i].expected
+            ? out.text && strstr(out.text, checks[i].expected) != NULL
+            : !out.text_len && strstr(out.disposition, "abstained:") != NULL);
+        fprintf(stderr, "[%s] dictionary scope %s rc=%d trunc=%u probes=%llu wall_us=%llu %s %s\n",
+            ok ? "PASS" : "FAIL", checks[i].prompt, rc, (unsigned)out.work.truncated,
+            (unsigned long long)out.work.db_probes, (unsigned long long)out.work.wall_us,
+            out.disposition, out.text ? out.text : "");
+        abi->turn_free(&out);
+        assert(ok);
+    }
+    free(ids);
+}
+
 int test_live_regressions(const AbiVtable *abi){
     const char *conninfo = laplace_db();
     PGconn *pg = db_try(conninfo);
@@ -455,6 +502,7 @@ int test_live_regressions(const AbiVtable *abi){
             uint8_t has_sh = 0;
             posting_stats_of(pg, &w_sherlock, 1, NULL, &has_sh, NULL);
             if (has_sh) {
+                check_dictionary_scope(pg, abi, h);
                 static const struct { const char *prompt; const char *expect; int abstain; int standard; } DAG_CASES[] = {
                     { "Who is Sherlock's partner?", "Watson", 0, 1 },
                     { "What is the name of Sherlock's partner?", "Watson", 0, 1 },
