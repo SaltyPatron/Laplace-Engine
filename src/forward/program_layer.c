@@ -1426,7 +1426,12 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                     } else {
                         x->spec_conf = lp_cond_parallel(x->spec_conf, edge_sc);
                     }
-                    if (new_sp >= 2 && x->spec_conf > 0.0) {
+                    /* A single witnessed phrase can already cover several
+                     * occurrences. Passing its whole support to a descendant
+                     * is navigation. A meeting requires a contribution on
+                     * each side, just as for the mixed-direction join. */
+                    if (new_sp > prev_sp && new_sp > bit_count_and(&pspec, &LAYER_ANCHORS) &&
+                        x->spec_conf > 0.0) {
                         meet_sup = x->spec_support;
                         meet_conf = x->spec_conf;
                     }
