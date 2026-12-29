@@ -153,7 +153,7 @@ static void ensure_tags(void){
 }
 
 const char *math_cache_path(void){
-    static char path[4096];
+    static _Thread_local char path[4096];
     return lp_perfcache_beside_tier0("LAPLACE_MATH_CACHE", ".math", path, sizeof path);
 }
 
@@ -324,8 +324,9 @@ static int math_build_collect(const char *data_root, MathBuild *b){
     /* 1. Unicode-Math/projection/classes.tsv: symbol, codepoint, math_class, math_class_name, ... */
     snprintf(path, sizeof path, "%s/Unicode-Math/projection/classes.tsv", data_root);
     FILE *f = fopen(path, "r");
-    if (f) {
-        b->files_read++;
+    if (!f) goto source_error;
+    {
+        size_t prior_pairs = b->pairs.n;
         int first = 1;
         while (fgets(line, sizeof line, f)) {
             if (first) { first = 0; continue; }
@@ -338,14 +339,17 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             if (sym.tier > 0) rec_push(&b->sec[MS_UNICODE_SYM], rec_from_ref(sym, 0));
             pair_push(&b->pairs, sym.id, tag_c, cls.id);
         }
-        fclose(f);
+        int complete = feof(f) && !ferror(f) && b->pairs.n > prior_pairs;
+        if (fclose(f) != 0 || !complete) goto source_error;
+        b->files_read++;
     }
 
     /* 2. Unicode-Math/projection/latex_commands.tsv: symbol, command, tex_class, description */
     snprintf(path, sizeof path, "%s/Unicode-Math/projection/latex_commands.tsv", data_root);
     f = fopen(path, "r");
-    if (f) {
-        b->files_read++;
+    if (!f) goto source_error;
+    {
+        size_t prior_pairs = b->pairs.n;
         int first = 1;
         while (fgets(line, sizeof line, f)) {
             if (first) { first = 0; continue; }
@@ -358,14 +362,17 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             pair_push(&b->pairs, cmd.id, tag_u, sym.id);
             pair_push(&b->pairs, sym.id, tag_l, cmd.id);
         }
-        fclose(f);
+        int complete = feof(f) && !ferror(f) && b->pairs.n > prior_pairs;
+        if (fclose(f) != 0 || !complete) goto source_error;
+        b->files_read++;
     }
 
     /* 3. Unicode-Math/projection/tex_aliases.tsv: symbol, command */
     snprintf(path, sizeof path, "%s/Unicode-Math/projection/tex_aliases.tsv", data_root);
     f = fopen(path, "r");
-    if (f) {
-        b->files_read++;
+    if (!f) goto source_error;
+    {
+        size_t prior_pairs = b->pairs.n;
         int first = 1;
         while (fgets(line, sizeof line, f)) {
             if (first) { first = 0; continue; }
@@ -378,14 +385,17 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             pair_push(&b->pairs, cmd.id, tag_u, sym.id);
             pair_push(&b->pairs, sym.id, tag_l, cmd.id);
         }
-        fclose(f);
+        int complete = feof(f) && !ferror(f) && b->pairs.n > prior_pairs;
+        if (fclose(f) != 0 || !complete) goto source_error;
+        b->files_read++;
     }
 
     /* 4. OpenMath/projection/symbols.tsv: id, dictionary, symbol, role, description, ... */
     snprintf(path, sizeof path, "%s/OpenMath/projection/symbols.tsv", data_root);
     f = fopen(path, "r");
-    if (f) {
-        b->files_read++;
+    if (!f) goto source_error;
+    {
+        size_t prior_pairs = b->pairs.n;
         int first = 1;
         while (fgets(line, sizeof line, f)) {
             if (first) { first = 0; continue; }
@@ -403,14 +413,17 @@ static int math_build_collect(const char *data_root, MathBuild *b){
                 }
             }
         }
-        fclose(f);
+        int complete = feof(f) && !ferror(f) && b->pairs.n > prior_pairs;
+        if (fclose(f) != 0 || !complete) goto source_error;
+        b->files_read++;
     }
 
     /* 5. LaTeX-Math/notation.tsv: id, notation */
     snprintf(path, sizeof path, "%s/LaTeX-Math/notation.tsv", data_root);
     f = fopen(path, "r");
-    if (f) {
-        b->files_read++;
+    if (!f) goto source_error;
+    {
+        size_t prior_pairs = b->pairs.n;
         int first = 1;
         while (fgets(line, sizeof line, f)) {
             if (first) { first = 0; continue; }
@@ -423,13 +436,21 @@ static int math_build_collect(const char *data_root, MathBuild *b){
             pair_push(&b->pairs, om.id, tag_l, not.id);
             pair_push(&b->pairs, not.id, tag_o, om.id);
         }
-        fclose(f);
+        int complete = feof(f) && !ferror(f) && b->pairs.n > prior_pairs;
+        if (fclose(f) != 0 || !complete) goto source_error;
+        b->files_read++;
     }
 
     for (int i = MS_MATH_CLASS; i < MS_CROSSWALK; i++) finalize_sparse(&b->sec[i]);
     finalize_pairs(&b->pairs);
     lp_text_free(tx);
     return 0;
+
+source_error:
+    fprintf(stderr, "math-cache: incomplete or unreadable input: %s\n", path);
+    lp_text_free(tx);
+    math_build_free(b);
+    return 1;
 }
 
 static void print_hex32(const uint8_t h[32], char out[65]){
