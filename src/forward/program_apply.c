@@ -5,6 +5,7 @@
  * The input supplies the literals, never testimony about the result. */
 #include "internal_firmware.h"
 #include "math/operation.h"
+#include "db/handle_path.h"
 #include <unicode/uchar.h>
 
 static int try_embedded_math_slice(const State *st, const LpForwardRequest *req, MathProgram *p){
@@ -200,10 +201,15 @@ static int apply_np_in_question(const State *st, const lp_id *forms, const int *
     return 0;
 }
 
-static int is_pure_ascii_uint_str(const char *s){
-    if (!s || !*s) return 0;
-    for (const char *p = s; *p; p++) if (*p < '0' || *p > '9') return 0;
-    return 1;
+typedef struct { uint8_t d[15], n; } Cardinal;
+
+static int same_cardinal(Cardinal a, Cardinal b){
+    return a.n == b.n && !memcmp(a.d, b.d, a.n);
+}
+
+static void record_cardinal(Cardinal *value, int *ambiguous, Cardinal incoming){
+    if (!value->n) *value = incoming;
+    else if (!same_cardinal(*value, incoming)) *ambiguous = 1;
 }
 
 /* CILI-grounded multi-step narrative arithmetic projection (zero hardcoded
@@ -531,17 +537,16 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
         int nhc = 0;
         Hold *hc = holds_any(st->pg, u_cids, nu, &nhc);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nhc;
-        char u_digit[64][16]; int u_ambig[64];
+        Cardinal u_digit[64]; int u_ambig[64];
         memset(u_digit, 0, sizeof u_digit);
         memset(u_ambig, 0, sizeof u_ambig);
-        /* Also keep language-agnostic vote fallback in case a target language lacks ASCII digit lemmas. */
-        char u_fb_digit[64][16]; int u_fb_votes[64]; int u_fb_tie[64];
+        /* Also keep language-agnostic vote fallback in case a target language lacks digit lemmas. */
+        Cardinal u_fb_digit[64]; int u_fb_votes[64]; int u_fb_tie[64];
         memset(u_fb_digit, 0, sizeof u_fb_digit);
         memset(u_fb_votes, 0, sizeof u_fb_votes);
         memset(u_fb_tie, 0, sizeof u_fb_tie);
         lp_id *peer_ids = nhc > 0 ? lp_alloc((size_t)nhc * sizeof *peer_ids) : NULL;
         int *peer_ci = nhc > 0 ? lp_alloc((size_t)nhc * sizeof *peer_ci) : NULL;
-        uint8_t *peer_inlang = nhc > 0 ? lp_alloc((size_t)nhc) : NULL;
         int np_ids = 0;
         for (int r = 0; r < nhc; r++) {
             lp_path hp = lp_path_of(hc[r].path, (size_t)hc[r].path_len);
@@ -555,14 +560,12 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
             lp_id w_id = lp_path_id(hp, 0);
             int32_t cp = lp_tier0_codepoint(T0, &w_id);
             if (cp >= 0) {
-                if (cp >= '0' && cp <= '9') {
-                    char db[2] = { (char)cp, 0 };
-                    if (in_lang) {
-                        if (!u_digit[ci][0]) strcpy(u_digit[ci], db);
-                        else if (strcmp(u_digit[ci], db) != 0) u_ambig[ci] = 1;
-                    }
-                    if (!u_fb_digit[ci][0] || strcmp(u_fb_digit[ci], db) == 0) {
-                        strcpy(u_fb_digit[ci], db); u_fb_votes[ci]++;
+                int digit = lp_handle_digit(&w_id);
+                if (digit >= 0) {
+                    Cardinal value = { .d = { (uint8_t)digit }, .n = 1 };
+                    if (in_lang) record_cardinal(&u_digit[ci], &u_ambig[ci], value);
+                    if (!u_fb_digit[ci].n || same_cardinal(u_fb_digit[ci], value)) {
+                        u_fb_digit[ci] = value; u_fb_votes[ci]++;
                     } else if (u_fb_votes[ci] == 1) {
                         u_fb_tie[ci] = 1;
                     }
@@ -572,47 +575,51 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
             if (!in_lang) continue;
             int dup = 0;
             for (int k = 0; k < np_ids && !dup; k++) dup = (peer_ci[k] == ci && lp_id_eq(&peer_ids[k], &w_id));
-            if (!dup && np_ids < nhc) { peer_ids[np_ids] = w_id; peer_ci[np_ids] = ci; peer_inlang[np_ids++] = 1; }
+            if (!dup && np_ids < nhc) { peer_ids[np_ids] = w_id; peer_ci[np_ids++] = ci; }
         }
         holds_free(hc, nhc);
         if (np_ids > 0) {
             uint64_t r0 = reader_trips(st->rd);
-            reader_prefetch_direct(st->rd, peer_ids, (size_t)np_ids);
+            lp_handle_prefetch(st->rd, peer_ids, (size_t)np_ids);
             uint64_t rt = reader_trips(st->rd) - r0;
             st->trips += rt; st->work.db_probes += rt;
+            Ids scalars = {0};
             for (int k = 0; k < np_ids; k++) {
                 int ci = peer_ci[k];
-                char *wt = reader_text(st->rd, &peer_ids[k], 16);
-                if (wt && is_pure_ascii_uint_str(wt) && strlen(wt) < 16) {
-                    if (!u_digit[ci][0]) strcpy(u_digit[ci], wt);
-                    else if (strcmp(u_digit[ci], wt) != 0) u_ambig[ci] = 1;
+                Cardinal value = {0};
+                if (!lp_handle_scalars(st->rd, &peer_ids[k], sizeof value.d, &scalars)) continue;
+                for (size_t j = 0; j < scalars.n; j++) {
+                    int digit = lp_handle_digit(&scalars.v[j]);
+                    if (digit < 0) break;
+                    value.d[value.n++] = (uint8_t)digit;
                 }
-                free(wt);
+                if (value.n == scalars.n) record_cardinal(&u_digit[ci], &u_ambig[ci], value);
             }
+            lp_vec_free(&scalars);
         }
-        lp_free(peer_inlang); lp_free(peer_ci); lp_free(peer_ids);
+        lp_free(peer_ci); lp_free(peer_ids);
         for (int ci = 0; ci < nu; ci++) {
-            if (!u_digit[ci][0] && u_fb_digit[ci][0] && !u_fb_tie[ci]) strcpy(u_digit[ci], u_fb_digit[ci]);
+            if (!u_digit[ci].n && u_fb_digit[ci].n && !u_fb_tie[ci]) u_digit[ci] = u_fb_digit[ci];
         }
         for (int w = 0; w < n_cand_written; w++) {
             int o = cand_written[w];
-            char val[16] = ""; int amb = 0;
+            Cardinal val = {0}; int amb = 0;
             for (int i = 0; i < n_num_c; i++) {
                 if (num_c_occ[i] != o) continue;
                 if (!lp_id_eq(&dom_lang, &(lp_id){{0}}) && !lp_id_eq(&num_c_lang[i], &dom_lang)) continue;
                 int ci = -1;
                 for (int j = 0; j < nu && ci < 0; j++) if (lp_id_eq(&u_cids[j], &num_cids[i])) ci = j;
-                if (ci < 0 || !u_digit[ci][0]) continue;
+                if (ci < 0 || !u_digit[ci].n) continue;
                 if (u_ambig[ci]) { amb = 1; break; }
-                if (!val[0]) strcpy(val, u_digit[ci]);
-                else if (strcmp(val, u_digit[ci]) != 0) { amb = 1; break; }
+                record_cardinal(&val, &amb, u_digit[ci]);
+                if (amb) break;
             }
-            if (!val[0] || amb || n_qty >= 16) {
+            if (!val.n || amb || n_qty >= 16) {
                 lp_free(verb_cls); lp_free(is_curr_w); lp_free(is_freq_w); lp_free(is_hour_w);
                 return 0;
             }
             ArithQty q = { .occ = o, .sent = st->sentence[o], .is_written = 1, .verb_occ = -1, .mul_subj_occ = -1 };
-            strcpy(q.num, val);
+            for (size_t j = 0; j < val.n; j++) q.num[j] = (char)('0' + val.d[j]);
             qtys[n_qty++] = q;
         }
     }
@@ -937,30 +944,84 @@ done:
     return ok;
 }
 
-static int parse_clean_numeric_value(const char *s, char *num_out, size_t ncap, char *unit_out, size_t ucap){
-    if (!s || !*s || !num_out || ncap < 4) return 0;
-    while (*s == ' ' || *s == '\t') s++;
-    size_t n = 0;
-    int digits = 0, dots = 0;
-    if (*s == '-' || *s == '+') { num_out[n++] = *s++; }
-    while (*s && n + 1 < ncap) {
-        if (*s >= '0' && *s <= '9') { num_out[n++] = *s++; digits++; }
-        else if (*s == ',' && digits > 0 && s[1] >= '0' && s[1] <= '9') { s++; }
-        else if (*s == '.' && !dots) { num_out[n++] = *s++; dots = 1; }
-        else break;
+static int horizontal_space(int32_t cp){
+    return cp == ' ' || cp == '\t';
+}
+
+/* Only the math compiler consumes ASCII syntax. Keep Unicode decimal values
+ * and the exact, case-sensitive sequence of unit handles separate. */
+int lp_apply_number(const Ids *path, char *num, size_t cap, lp_id *unit){
+    size_t i = 0, n = 0;
+    bool digits = false, dot = false;
+    *unit = (lp_id){{0}};
+    while (i < path->n && horizontal_space(lp_tier0_codepoint(T0, &path->v[i]))) i++;
+    for (; i < path->n; i++) {
+        int32_t cp = lp_tier0_codepoint(T0, &path->v[i]);
+        int digit = lp_handle_digit(&path->v[i]);
+        if (digit >= 0) { cp = '0' + digit; digits = true; }
+        else if (cp == ',' && digits && i + 1 < path->n && lp_handle_digit(&path->v[i+1]) >= 0) continue;
+        else if (cp == '.' && !dot) dot = true;
+        else if (n || (cp != '+' && cp != '-')) break;
+        if (n + 1 >= cap) return 0;
+        num[n++] = (char)cp;
     }
     if (!digits) return 0;
-    num_out[n] = 0;
-    while (*s == ' ' || *s == '\t') s++;
-    if (unit_out && ucap > 0) {
-        size_t u = 0;
-        while (*s && *s != ' ' && *s != '\t' && *s != '\r' && *s != '\n' && u + 1 < ucap)
-            unit_out[u++] = *s++;
-        unit_out[u] = 0;
-        while (*s == ' ' || *s == '\t') s++;
-        if (*s != 0) return 0; /* Reject prose sentences that merely start with a digit */
+    num[n] = 0;
+    while (i < path->n && horizontal_space(lp_tier0_codepoint(T0, &path->v[i]))) i++;
+    size_t begin = i;
+    for (; i < path->n; i++) {
+        int32_t cp = lp_tier0_codepoint(T0, &path->v[i]);
+        if (horizontal_space(cp)) break;
+        if (cp <= 0 || u_isUWhiteSpace(cp)) return 0;
     }
-    return 1;
+    if (i != begin) lp_id_compose(&path->v[begin], i - begin, unit);
+    while (i < path->n && horizontal_space(lp_tier0_codepoint(T0, &path->v[i]))) i++;
+    return i == path->n;
+}
+
+typedef struct { char num[64]; lp_id unit; int valid; } FieldNumber;
+
+static unsigned number_side(const Cell *c, int a, int b){
+    if (!c->has_r || c->lateral_hop || !c->evidence_predicate || lp_id_eq(&c->rel, &(lp_id){{0}})) return 0;
+    int left = bit_test(&c->direct_support, a), right = bit_test(&c->direct_support, b);
+    return left == right ? 0u : left ? 1u : 2u;
+}
+
+/* Resolve only paired relations. One batched closure, one parse per distinct
+ * value even when multiple witnesses or opposing anchors reuse that value. */
+static lp_idmap *field_numbers(State *st, const Field *fd, int a, int b){
+    lp_idmap *sides = lp_idmap_sized(sizeof(unsigned));
+    lp_idmap *numbers = lp_idmap_sized(sizeof(FieldNumber));
+    for (int i = 0; i < fd->n; i++) {
+        const Cell *c = fd->c + i;
+        unsigned side = number_side(c, a, b);
+        if (!side) continue;
+        bool fresh;
+        unsigned *mask = lp_idmap_get(sides, &c->rel, &fresh);
+        *mask = fresh ? side : (*mask | side);
+    }
+    for (int i = 0; i < fd->n; i++) {
+        const Cell *c = fd->c + i;
+        if (!number_side(c, a, b)) continue;
+        unsigned *mask = lp_idmap_lookup(sides, &c->rel);
+        if (*mask == 3u) lp_idmap_put(numbers, &c->id, NULL);
+    }
+    lp_idmap_free(sides);
+    size_t n = lp_idmap_count(numbers);
+    if (!n) return numbers;
+    const lp_id *keys = lp_idmap_keys(numbers);
+    uint64_t r0 = reader_trips(st->rd);
+    lp_handle_prefetch(st->rd, keys, n);
+    uint64_t rt = reader_trips(st->rd) - r0;
+    st->trips += rt; st->work.db_probes += rt;
+    Ids path = {0};
+    for (size_t i = 0; i < n; i++) {
+        FieldNumber *value = lp_idmap_at(numbers, i);
+        value->valid = lp_handle_scalars(st->rd, keys+i, SIZE_MAX, &path) &&
+                       lp_apply_number(&path, value->num, sizeof value->num, &value->unit);
+    }
+    lp_vec_free(&path);
+    return numbers;
 }
 
 /* Post-retrieval APPLY over grounded substrate numeric properties:
@@ -1025,42 +1086,35 @@ FrameProjection lp_program_apply_from_field(const InternalFirmware *image, State
 
     /* Scan field for direct-evidence value cells on a shared prompt-matched relation
      * for anchor A and anchor B separately. */
-    typedef struct { const Cell *c; char num[64]; char unit[32]; } NumVal;
+    lp_idmap *numbers = field_numbers(st, fd, a_occ, b_occ);
+    typedef struct { const Cell *c; const FieldNumber *value; } NumVal;
     NumVal best_a = {0}, best_b = {0};
     lp_id matched_rel = {{0}};
     double best_pair_conf = 0.0;
     for (int i = 0; i < fd->n; i++) {
         const Cell *ca = &fd->c[i];
-        if (!ca->has_r || ca->lateral_hop || lp_id_eq(&ca->rel, &(lp_id){{0}})) continue;
-        if (!bit_test(&ca->direct_support, a_occ) || bit_test(&ca->direct_support, b_occ)) continue;
-        if (!ca->evidence_predicate) continue;
+        if (number_side(ca, a_occ, b_occ) != 1u) continue;
+        const FieldNumber *a = lp_idmap_lookup(numbers, &ca->id);
+        if (!a || !a->valid) continue;
         for (int j = 0; j < fd->n; j++) {
             const Cell *cb = &fd->c[j];
-            if (j == i || !cb->has_r || cb->lateral_hop || !lp_id_eq(&cb->rel, &ca->rel)) continue;
-            if (!bit_test(&cb->direct_support, b_occ) || bit_test(&cb->direct_support, a_occ)) continue;
-            if (!cb->evidence_predicate) continue;
+            if (number_side(cb, a_occ, b_occ) != 2u || !lp_id_eq(&cb->rel, &ca->rel)) continue;
             double pc = lp_cond_series(ca->evidence_conf, cb->evidence_conf);
             if (!(pc > best_pair_conf)) continue;
-            char *ta = reader_text(st->rd, &ca->id, 64);
-            char *tb = reader_text(st->rd, &cb->id, 64);
-            char na[64], nb[64], ua[32], ub[32];
-            int ok_num = ta && tb &&
-                         parse_clean_numeric_value(ta, na, sizeof na, ua, sizeof ua) &&
-                         parse_clean_numeric_value(tb, nb, sizeof nb, ub, sizeof ub) &&
-                         strcasecmp(ua, ub) == 0;
-            free(ta); free(tb);
-            if (!ok_num) continue;
+            const FieldNumber *b = lp_idmap_lookup(numbers, &cb->id);
+            if (!b || !b->valid || !lp_id_eq(&a->unit, &b->unit)) continue;
             best_pair_conf = pc;
             matched_rel = ca->rel;
-            best_a.c = ca; strcpy(best_a.num, na); strcpy(best_a.unit, ua);
-            best_b.c = cb; strcpy(best_b.num, nb); strcpy(best_b.unit, ub);
+            best_a = (NumVal){ca,a};
+            best_b = (NumVal){cb,b};
         }
     }
-    if (!best_a.c || !best_b.c) return out;
+    if (!best_a.c || !best_b.c) { lp_idmap_free(numbers); return out; }
 
     /* Evaluate exact rational difference via witnessed APPLY arithmetic! */
     char expr[160];
-    snprintf(expr, sizeof expr, "(%s) - (%s)", best_a.num, best_b.num);
+    snprintf(expr, sizeof expr, "(%s) - (%s)", best_a.value->num, best_b.value->num);
+    lp_idmap_free(numbers);
     char diff_str[MATH_RESULT] = {0};
     double op_conf = 0.0;
     const char *eval_reason = NULL;

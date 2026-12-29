@@ -25,6 +25,7 @@ laplace_define_engine_reader("${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 set(ENGINE_QUERY_SOURCES
     src/db/claim_read.c
+    src/db/handle_path.c
     src/core/fills.c
     src/forward/pull.c
     src/forward/pull_degrees.c

@@ -1,7 +1,62 @@
 #include "test_common.h"
+#include "db/handle_path.h"
 #include "chess/syzygy_position.h"
 #include "chess/chess_cache.h"
 #include "math/math_cache.h"
+
+static void path_fixture(Reader *rd, const lp_id *id, const lp_id *ids, const uint64_t *m, size_t n){
+    size_t len = lp_ewkb_runs(ids, m, n, NULL, 0);
+    uint8_t *packed = malloc(len);
+    assert(packed && lp_ewkb_runs(ids, m, n, packed, len) == len);
+    reader_store_path(rd, id, lp_path_of(packed, len), 0);
+    free(packed);
+}
+
+static void test_handle_arithmetic(void){
+    Reader *rd = reader_new(NULL);
+    Ids path = {0};
+    lp_id pair[2], sub;
+    lp_id_codepoint(0x0661, pair);
+    lp_id_codepoint(0x0662, pair+1);
+    lp_id_compose(pair, 2, &sub);
+    uint64_t run[] = {1,1};
+    path_fixture(rd, &sub, pair, run, 2);
+    lp_id fields[] = {sub,sub,sub,sub}, root;
+    lp_id_compose(fields, 4, &root);
+    /* Two occurrences of a composition followed by non-text annotations. */
+    uint64_t m[] = {2,lp_m_full(1,LP_SAID_CLAIM,0,0),lp_m_full(1,LP_SAID_VOICE,0,0)};
+    path_fixture(rd, &root, fields, m, 3);
+    assert(!lp_handle_scalars(rd, &root, 3, &path) && !path.n);
+    assert(lp_handle_scalars(rd, &root, 4, &path) && path.n == 4);
+    for (size_t i = 0; i < path.n; i++) assert(lp_id_eq(&path.v[i], &pair[i%2]));
+    char syntax[32];
+    lp_id unit;
+    assert(lp_apply_number(&path, syntax, sizeof syntax, &unit));
+    assert(!strcmp(syntax,"1212") && lp_id_eq(&unit,&(lp_id){{0}}));
+    assert(!lp_apply_number(&path, syntax, 4, &unit));
+    const char *examples[] = {" -1,203.5 mW", "+4 MW", "12 m per second", "no", "3\tkg\n"};
+    lp_id units[2];
+    for (size_t i = 0; i < sizeof examples/sizeof *examples; i++) {
+        path.n = 0;
+        for (const char *p = examples[i]; *p; p++) {
+            lp_id atom;
+            lp_id_codepoint((unsigned char)*p, &atom);
+            lp_push(&path, atom);
+        }
+        assert(lp_apply_number(&path, syntax, sizeof syntax, &unit) == (i < 2));
+        if (i < 2) {
+            assert(!strcmp(syntax, i ? "+4" : "-1203.5"));
+            units[i] = unit;
+        }
+    }
+    assert(!lp_id_eq(units,units+1));
+    lp_id unknown;
+    lp_id_compose(fields,3,&unknown);
+    assert(!lp_handle_scalars(rd, &unknown, SIZE_MAX, &path) && !path.n);
+    assert(!reader_trips(rd) && !reader_render_trips(rd));
+    lp_vec_free(&path);
+    reader_free(rd);
+}
 
 static void test_local_refs(void){
     lp_id square;
@@ -64,6 +119,7 @@ static void test_highway_codes(Firmware *fw){
 
 void test_firmware_suite(void){
     test_local_refs();
+    test_handle_arithmetic();
     InternalFirmware image;
     char error[192];
     assert(!lp_internal_load(CTX[0],&image,error,sizeof error));

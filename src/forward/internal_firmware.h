@@ -93,6 +93,7 @@ int lp_internal_decode(const uint8_t *,size_t,InternalFirmware *,char *,size_t);
 int lp_internal_load(lp_text *,InternalFirmware *,char *,size_t);
 const InternalCostEnvelope *lp_internal_envelope(void);
 FrameProjection lp_internal_prepare(const InternalFirmware *,State *,const LpForwardRequest *);
+int lp_apply_number(const Ids *,char *,size_t,lp_id *);
 FrameProjection lp_program_apply(const InternalFirmware *,State *,const LpForwardRequest *);
 int lp_program_apply_eval_expr(const InternalFirmware *, State *, const LpForwardRequest *,
                                const char *expr, char *result_out, size_t result_cap,
