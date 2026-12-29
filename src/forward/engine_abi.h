@@ -575,6 +575,18 @@ typedef struct { LpEngineUtf8 query; const LpEngineUtf8 *documents; int32_t coun
 typedef struct { int32_t index,shared; double coverage,frechet; uint64_t bytes; } LpEngineRank;
 LP_ENGINE_API int32_t lp_engine_rerank(LpEngineHandle *,const LpEngineRankQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineRank **,int32_t *,char *,size_t);
+/* The first curve is the reference. Remaining inputs are exact witnessed
+ * surfaces in nomination order. All buffers belong to the caller. */
+typedef struct { int32_t offset, length; int64_t witnesses; } LpEngineForm;
+typedef struct {
+    int32_t ordinal, edits;
+    int64_t witnesses;
+    double frechet;
+    uint64_t hilbert_gap;
+    int32_t break_edits;
+} LpEngineFormMatch;
+LP_ENGINE_API int32_t lp_engine_rank_forms(const lp_coord *,const uint32_t *,int32_t,
+    const LpEngineForm *,int32_t,LpEngineFormMatch *);
 LP_ENGINE_API double lp_engine_rank_score(double coverage,double frechet);
 LP_ENGINE_API void lp_engine_rerank_free(LpEngineRank *,int32_t);
 
