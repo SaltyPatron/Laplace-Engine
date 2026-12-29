@@ -256,228 +256,6 @@ static void init_content_positions(State *st){
     }
 }
 
-static void add_span(State *st,lp_id id,int start,int end){
-    int k=st->nspans;
-    lp_reserve((void **)&st->spans,&st->span_cap,(size_t)k+1,sizeof *st->spans);
-    st->spans[k].support=(Bits){0};
-    st->spans[k].native_starts=(Bits){0};
-    st->spans[k].flat=1;
-    st->spans[k].start=start;
-    st->spans[k].length=end-start+1;
-    st->spans[st->nspans++].id=id;
-}
-
-/* Nomination identifies the bytes once. Resolve every exact occurrence
- * against the same index for both locally composed and packed phrases.
- * Navigation sees all positions. Evidence retains each interval separately. */
-void lp_index_span_readings(State *st, lp_idmap *map, int slot){
-    const int start=st->spans[slot].start, length=st->spans[slot].length;
-    const lp_id *pattern=st->occ+start;
-    const Bits *native=&st->spans[slot].native_starts;
-    const Bits *starts=st->spans[slot].flat ? lp_idmap_lookup(st->occurrence_keys,pattern) : NULL;
-    WitnessPositions *entry=position_entry(map,&st->spans[slot].id);
-    entry->first=st->span_readings.n;
-    for (int w=0;w<position_words(st);w++){
-        uint64_t candidates=bit_word(native,w) | (starts ? bit_word(starts,w) : 0);
-        for (uint64_t live=candidates;live;live&=live-1){
-            int a=64*w+__builtin_ctzll(live);
-            if (a>st->nocc-length) break;
-            int b=a+length-1;
-            if (!bit_test(native,a) && (!st->composed[b] || st->sentence[a]!=st->sentence[b] ||
-                (a!=start && memcmp(pattern,st->occ+a,(size_t)length*sizeof *pattern)))) continue;
-            Bits reading={0};
-            for (int i=a;i<=b;i++) if (st->composed[i]){
-                bit_set(st->pool,&entry->span,i);
-                if (st->polarity[i]>=0) bit_set(st->pool,&reading,i);
-            }
-            if (bit_any(&reading)) lp_push(&st->span_readings,reading);
-        }
-    }
-    entry->count=st->span_readings.n-entry->first;
-    st->spans[slot].support=entry->span;
-}
-
-/* Prompt-local sliding-window candidate (read-time addressing only; never stored). */
-typedef struct {
-    lp_id id;
-    int   start, end;
-    int   flat;
-} SpanCand;
-
-static void push_span_cand(lp_idmap *seen, SpanCand **cands, size_t *nc, size_t *cap,
-                           const State *st, lp_id id, int start, int end, int flat){
-    if (lp_id_eq(&id, &st->prompt)) return;
-    bool fresh = false;
-    lp_idmap_put(seen, &id, &fresh);
-    if (!fresh) return;
-    lp_reserve((void **)cands, cap, *nc + 1, sizeof **cands);
-    (*cands)[(*nc)++] = (SpanCand){ .id = id, .start = start, .end = end, .flat = flat };
-}
-
-/* Neighbouring anchors may enclose any number of UAX segments.
- * Keep every separator and intervening word in the content identity. */
-static void collect_anchor_spans(const State *st, Bits anchors, lp_idmap *seen,
-                                 SpanCand **cands, size_t *nc, size_t *cap){
-    int previous = -1;
-    for (int i = 0; i < st->nocc; i++) {
-        if (!bit_test(&anchors, i)) continue;
-        if (previous >= 0 && st->sentence[previous] == st->sentence[i]) {
-            lp_id span;
-            lp_id_compose(st->occ + previous, (size_t)(i - previous + 1), &span);
-            push_span_cand(seen, cands, nc, cap, st, span, previous, i, 1);
-        }
-        previous = i;
-    }
-}
-
-/* Prompt-local sliding-window lattice (widths 2..4 composed tokens within each
- * sentence, exact + lowercase-initial variant), batch-verified against entity PK
- * via recorded() in a single <5 ms probe so only compositions that actually
- * exist in the substrate enter st->spans and downstream GIN probes. */
-void lp_program_collect_spans(State *st){
-    st->nspans = 0;
-    if (!st->fw->multi_tier) return;
-    lp_idmap *cand_seen = lp_idmap_new();
-    SpanCand *cands = NULL;
-    size_t nc = 0, ccap = 0;
-
-    Bits salient = {0}, roles = {0}, words = {0};
-    const double floor = st->fw->salience_floor * st->max_salience;
-    const double mean = lp_mean_composed_role(st);
-    for (int i = 0; i < st->nocc; i++) {
-        if (!st->composed[i]) continue;
-        bit_set(st->pool, &words, i);
-        if (st->salience[i] > 0.0 && st->salience[i] >= floor)
-            bit_set(st->pool, &salient, i);
-        if (lp_is_anchor_occ(st, i, mean)) bit_set(st->pool, &roles, i);
-    }
-    collect_anchor_spans(st, salient, cand_seen, &cands, &nc, &ccap);
-    collect_anchor_spans(st, roles, cand_seen, &cands, &nc, &ccap);
-    collect_anchor_spans(st, words, cand_seen, &cands, &nc, &ccap);
-
-    /* When connected to the unscoped substrate, expand a prompt-local sliding-window
-     * lattice (widths 2..4 composed tokens per sentence, exact + lowercase-initial),
-     * filtered against st->span_present (populated during resolve_salience's single
-     * posting_stats_of probe at zero extra DB round trips). Offline (st->pg == NULL)
-     * and witness-scoped turns keep only adjacent spans. */
-    if (st->pg && !st->witness_scoped) {
-        int max_win = (st->fw && st->fw->window >= 2 && st->fw->window <= 8) ? st->fw->window : 5;
-        int *widx = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *widx);
-        lp_id *tmp_ids = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *tmp_ids);
-        for (int i = 0; i < st->nocc; ) {
-            unsigned sent = st->sentence[i];
-            int nw = 0;
-            while (i < st->nocc && st->sentence[i] == sent) {
-                if (st->composed[i]) widx[nw++] = i;
-                i++;
-            }
-            int lim = nw > 64 ? 64 : nw;
-            for (int w = 2; w <= max_win && w <= lim; w++) {
-                for (int a = 0; a + w <= lim; a++) {
-                    int s = widx[a], e = widx[a + w - 1];
-                    size_t len = (size_t)(e - s + 1);
-                    lp_id wid;
-                    lp_id_compose(st->occ + s, len, &wid);
-                    push_span_cand(cand_seen, &cands, &nc, &ccap, st, wid, s, e, 1);
-                    if (st->has_occ_lower[s]) {
-                        memcpy(tmp_ids, st->occ + s, len * sizeof *tmp_ids);
-                        tmp_ids[0] = st->occ_lower[s];
-                        lp_id lwid;
-                        lp_id_compose(tmp_ids, len, &lwid);
-                        push_span_cand(cand_seen, &cands, &nc, &ccap, st, lwid, s, e, 0);
-                    }
-                }
-            }
-        }
-        lp_free(tmp_ids);
-        lp_free(widx);
-    }
-
-    lp_idmap *seen = lp_idmap_new();
-    for (size_t k = 0; k < nc; k++) {
-        if (st->span_present && lp_idmap_find(st->span_present, &cands[k].id) < 0) continue;
-        bool fresh = false;
-        size_t slot = lp_idmap_put(seen, &cands[k].id, &fresh);
-        if (fresh) {
-            add_span(st, cands[k].id, cands[k].start, cands[k].end);
-            st->spans[slot].flat = cands[k].flat;
-            if (!cands[k].flat) bit_set(st->pool, &st->spans[slot].native_starts, cands[k].start);
-        }
-    }
-    lp_free(cands);
-    lp_idmap_free(cand_seen);
-
-    for (size_t j = 0; j < st->parents.n; j++) {
-        const PromptParent *parent = st->parents.v + j;
-        bool fresh;
-        size_t slot = lp_idmap_put(seen, &parent->id, &fresh);
-        if (fresh) {
-            add_span(st, parent->id, parent->begin, parent->end - 1);
-            st->spans[slot].flat = 0;
-        }
-        if (st->spans[slot].length != parent->end - parent->begin) {
-            st->path_error = 1;
-            continue;
-        }
-        bit_set(st->pool, &st->spans[slot].native_starts, parent->begin);
-    }
-    lp_idmap_free(seen);
-}
-
-/* Match a complete returned composition to contiguous prompt IDs, never
- * to a bag of its words. Check ordered identity including runs and gaps. */
-int lp_program_packed_spans(State *st,lp_idmap *keys,const Hold *h,int n){
-    if (!st->fw->multi_tier || !n || st->nocc<2) return 0;
-    typedef struct { int begin,end; } SpanMatch;
-    SpanMatch *matches=lp_zalloc((size_t)n*sizeof *matches);
-    #pragma omp parallel for schedule(static)
-    for (int r=0;r<n;r++){
-        if (!h[r].path || h[r].path_len<=0) continue;
-        lp_path path=lp_path_of(h[r].path,(size_t)h[r].path_len);
-        if (!path.n || path.n>(size_t)st->nocc) continue;
-        lp_id first=lp_path_id(path,0);
-        const Bits *starts=lp_idmap_lookup(st->occurrence_keys,&first);
-        if (!starts || !bit_any(starts)) continue;
-        lp_id last=lp_path_id(path,path.n-1);
-        if (lp_idmap_find(st->occurrence_keys,&last)<0) continue;
-        size_t len=lp_path_len(path);
-        if (len<2 || len>(size_t)st->nocc) continue;
-        for (int w=0;w<position_words(st) && !matches[r].end;w++){
-            for (uint64_t live=bit_word(starts,w);live;live&=live-1){
-                int a=64*w+__builtin_ctzll(live);
-                if (a>st->nocc-(int)len) break;
-                int b=a+((int)len-1);
-                if (!st->composed[b] || st->sentence[a]!=st->sentence[b] ||
-                    !lp_id_eq(&first,&st->occ[a]) || !lp_id_eq(&last,&st->occ[b])) continue;
-                lp_id id;
-                lp_id_compose(st->occ+a,len,&id);
-                if (lp_id_eq(&id,&h[r].entity)) {
-                    matches[r]=(SpanMatch){a,b};
-                    break;
-                }
-            }
-        }
-    }
-    /* One posting lookup per new identity in the next batch. */
-    int start=st->nspans;
-    for (int r=0;r<n;r++) if (matches[r].end){
-        if (st->nspans==start) {
-            if (lp_idmap_find(keys,&h[r].entity)>=0) continue;
-            if (!require_probes(st,1)) break;
-        }
-        bool fresh;
-        lp_idmap_put(keys,&h[r].entity,&fresh);
-        if (!fresh) continue;
-        if (lp_idmap_count(keys)>INT_MAX/2 || st->nspans>=INT_MAX-3-st->nocc) {
-            lp_free(matches); return -1;
-        }
-        add_span(st,h[r].entity,matches[r].begin,matches[r].end);
-        lp_index_span_readings(st,st->witness_positions,st->nspans-1);
-    }
-    lp_free(matches);
-    return st->nspans-start;
-}
-
 /* A distinct lookup key only. Neither the occurrence nor its frequency,
  * offsets or identity is rewritten. Use the same ICU scalar mapping for
  * salience and for nominations of attested labels. */
@@ -619,74 +397,23 @@ int resolve_salience(State *st){
         if (exact[i] >= 0) frequencies[exact[i]] = rows[i].df;
     }
 
-    uint64_t *masks = lp_zalloc(unique * sizeof *masks);
-    uint8_t *masked = lp_zalloc(unique * sizeof *masked);
-    lp_idmap_free(st->span_present);
-    st->span_present = NULL;
-    /* A shared lexical union includes evidence outside a restricted view.
-     * In that view only the scoped standing probes can resolve a role.
-     * Batch prompt-local 2..4-word sliding-window presence into this exact
-     * same posting_stats_of probe so verified spans cost zero extra DB trips. */
-    if (!st->witness_scoped) {
-        lp_idmap *win_map = lp_idmap_new();
-        if (st->fw && st->fw->multi_tier) {
-            int max_win = (st->fw->window >= 2 && st->fw->window <= 8) ? st->fw->window : 5;
-            int *widx = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *widx);
-            lp_id *tmp_ids = lp_alloc((size_t)(st->nocc ? st->nocc : 1) * sizeof *tmp_ids);
-            for (int i = 0; i < st->nocc; ) {
-                unsigned sent = st->sentence[i];
-                int nw = 0;
-                while (i < st->nocc && st->sentence[i] == sent) {
-                    if (st->composed[i]) widx[nw++] = i;
-                    i++;
-                }
-                int lim = nw > 64 ? 64 : nw;
-                for (int w = 2; w <= max_win && w <= lim; w++) {
-                    for (int a = 0; a + w <= lim; a++) {
-                        int s = widx[a], e = widx[a + w - 1];
-                        size_t len = (size_t)(e - s + 1);
-                        lp_id wid;
-                        lp_id_compose(st->occ + s, len, &wid);
-                        if (!lp_id_eq(&wid, &st->prompt)) lp_idmap_put(win_map, &wid, NULL);
-                        if (lower[s] >= 0) {
-                            memcpy(tmp_ids, st->occ + s, len * sizeof *tmp_ids);
-                            tmp_ids[0] = keys[lower[s]];
-                            lp_id lwid;
-                            lp_id_compose(tmp_ids, len, &lwid);
-                            if (!lp_id_eq(&lwid, &st->prompt)) lp_idmap_put(win_map, &lwid, NULL);
-                        }
-                    }
-                }
-            }
-            lp_free(tmp_ids);
-            lp_free(widx);
-        }
-        size_t nwin = lp_idmap_count(win_map);
-        if (nwin > 0 && nwin <= (size_t)(INT_MAX - nkeys)) {
-            int total_k = nkeys + (int)nwin;
-            lp_id *all_k = lp_alloc((size_t)total_k * sizeof *all_k);
-            uint64_t *all_m = lp_zalloc((size_t)total_k * sizeof *all_m);
-            uint8_t *all_h = lp_zalloc((size_t)total_k);
-            memcpy(all_k, keys, (size_t)nkeys * sizeof *all_k);
-            memcpy(all_k + nkeys, lp_idmap_keys(win_map), nwin * sizeof *all_k);
-            lp_program_entity_masks(st,all_k,(size_t)total_k,all_m,all_h);
-            memcpy(masks, all_m, (size_t)nkeys * sizeof *masks);
-            memcpy(masked, all_h, (size_t)nkeys);
-            st->span_present = lp_idmap_new();
-            for (size_t w = 0; w < nwin; w++) {
-                if (all_h[nkeys + (int)w]) lp_idmap_put(st->span_present, &all_k[nkeys + (int)w], NULL);
-            }
-            lp_free(all_h); lp_free(all_m); lp_free(all_k);
-        } else {
-            lp_program_entity_masks(st,keys,(size_t)nkeys,masks,masked);
-        }
-        lp_idmap_free(win_map);
-    }
+    /* Only a permitted occurrence variant may nominate an alternate
+     * window. Exact source bytes and the whole prompt remain unchanged. */
     int previous=-1;
+    for (int i=0;i<st->nocc;i++) if (st->composed[i]) {
+        int alt=lower[i];
+        bool initial=previous<0 || st->sentence[previous]!=st->sentence[i];
+        previous=i;
+        if (alt>=0 && frequencies[alt]>0 && (rows[i].df==0 || initial)) {
+            st->occ_lower[i]=keys[alt];
+            st->has_occ_lower[i]=1;
+        }
+    }
+    uint64_t *masks=lp_zalloc(unique*sizeof *masks);
+    uint8_t *masked=lp_zalloc(unique);
+    lp_program_window_masks(st,keys,unique,masks,masked);
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i]) continue;
-        int initial=previous<0 || st->sentence[previous]!=st->sentence[i];
-        previous=i;
         int k = exact[i], alt = lower[i];
         if ((!masked[k] || !masks[k]) && alt >= 0 && masked[alt]) k = alt;
         if (masked[k]) {
@@ -701,11 +428,7 @@ int resolve_salience(State *st){
          * sentence-initial "Hello" -> lowercase "hello" in lexical resources,
          * even when conversational corpora capitalize it more often).
          * Its frequency never shrinks the exact position's count or score. */
-        if (alt >= 0 && frequencies[alt] > 0 && (row->df == 0 || initial)) {
-            st->occ_lower[i] = keys[alt];
-            st->has_occ_lower[i] = 1;
-            if (frequencies[alt] > st->df[i]) st->df[i] = frequencies[alt];
-        }
+        if (st->has_occ_lower[i] && frequencies[alt]>st->df[i]) st->df[i]=frequencies[alt];
         if (st->df[i] <= 0) {
             if (!st->witness_scoped || !st->has_occ_mask[i]) {
                 st->oov_occ[i] = 1;
@@ -1502,6 +1225,8 @@ void state_free(State *st){
     lp_free(st->source_lang);
     lp_free(st->target_lang);
     lp_free(st->spans);
+    lp_vec_free(&st->windows);
+    lp_vec_free(&st->span_addresses);
     lp_idmap_free(st->span_present);
     lp_idmap_free(st->entity_masks);
     lp_vec_free(&st->span_readings);

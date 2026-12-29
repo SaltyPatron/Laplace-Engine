@@ -39,6 +39,7 @@ set(ENGINE_QUERY_SOURCES
     src/forward/occurrences.h
     src/forward/occurrences.c
     src/forward/program_resolve.c
+    src/forward/program_spans.c
     src/forward/program_resolve_lang.c
     src/forward/program_frames.c
     src/forward/program_frames_bind.c

@@ -666,35 +666,53 @@ void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub
     /* Packed-span additions can occupy newly allocated memory. The
      * output flags for this batch never inherit an earlier projection. */
     memset(hub,0,(size_t)n*2*sizeof *hub);
-    if (!initial || !st->df_ready || st->witness_scoped || !st->occurrence_keys) return;
-    Bits context={0};
-    bool anchor=false;
-    for (int j=0;j<st->nocc;j++) {
-        if (!st->composed[j] || !bit_test(&st->open,j)) continue;
-        if (lp_is_anchor_occ(st,j,0.0)) {
-            if (st->polarity[j]>=0 && !st->oov_occ[j]) anchor=true;
-        } else if (st->polarity[j]>=0 && !st->oov_occ[j] && st->role[j]>0.0 &&
-                   st->role_confidence[j]>0.0 && !lp_id_eq(&st->role_claim[j],&(lp_id){{0}}))
-            bit_set(st->pool,&context,j);
+    if (!initial || !st->df_ready || !st->occurrence_keys || !st->witness_positions) return;
+    Bits context={0},content={0};
+    for (int begin=0;begin<st->nocc;) {
+        int end=begin;
+        bool anchor=false;
+        while (end<st->nocc && st->sentence[end]==st->sentence[begin]) {
+            int j=end++;
+            if (!st->composed[j]) continue;
+            bit_set(st->pool,&content,j);
+            if (bit_test(&st->open,j) && st->polarity[j]>=0 &&
+                (st->oov_occ[j] || lp_is_anchor_occ(st,j,0.0))) anchor=true;
+        }
+        if (anchor) for (int j=begin;j<end;j++) {
+            if (!st->composed[j] || !bit_test(&st->open,j) || st->polarity[j]<0 ||
+                st->oov_occ[j] || lp_is_anchor_occ(st,j,0.0) || !(st->role[j]>0.0)) continue;
+            /* A confidence tie deliberately clears the unique proof. It
+             * retains the common role weight, never a proof of either tag. */
+            if (st->roles_resolved || (st->role_confidence[j]>0.0 &&
+                (st->role_tied[j]>0.0 || !lp_id_eq(&st->role_claim[j],&(lp_id){{0}}))))
+                bit_set(st->pool,&context,j);
+        }
+        begin=end;
     }
-    if (!anchor || !bit_any(&context)) return;
+    if (!bit_any(&context)) return;
     lp_idmap *history=st->disc.n ? lp_idmap_new() : NULL;
     for (size_t j=0;j<st->disc.n;j++) lp_idmap_put(history,&st->disc.v[j],NULL);
     for (int i=0;i<n;i++) {
-        const Bits *p=lp_idmap_lookup(st->occurrence_keys,keys+i);
-        if (!p || !bit_any(p) || bit_count_and(p,p)!=bit_count_and(p,&context)) continue;
         if (lp_id_eq(keys+i,&st->prompt) || (history && lp_idmap_find(history,keys+i)>=0)) continue;
         const WitnessPositions *w=lp_idmap_lookup(st->witness_positions,keys+i);
-        if (w && bit_any(&w->span)) continue;
+        const Bits *direct=lp_idmap_lookup(st->occurrence_keys,keys+i);
+        Bits covered=direct ? *direct : (Bits){0};
+        if (w) {
+            bit_union(st->pool,&covered,&w->positions);
+            bit_union(st->pool,&covered,&w->span);
+        }
+        /* Structural positions belong to identity. Only composed
+         * occurrences decide whether this whole key is contextual. */
+        bit_intersect(st->pool,&covered,&content);
+        if (!bit_any(&covered) || bit_count_and(&covered,&covered)!=bit_count_and(&covered,&context)) continue;
         hub[2*i]=hub[2*i+1]=LP_INPUT_CONTEXT;
     }
     lp_idmap_free(history);
 }
 
-/* Every independent key gets the same bounded packed prefetch. On claim overflow
- * the holder operator discards the entire posting prefix. Elect from
- * the complete eligible set, then hydrate those claims alone so BIND,
- * JOIN, context, role and evidence readers retain the real occurrences. */
+/* Never expand a saturated component into an independent claim star.
+ * Joint paths and predicate intersections carry its obligations. Only
+ * the intact prompt itself can require standalone strand election. */
 ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int kinds,bool initial){
     lp_program_prepare_sources(st,keys,n,hub,initial);
     if (n<=0 || !require_probes(st,1)) return (ForwardHolders){0};
@@ -706,6 +724,9 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
         lp_push(&origins,keys[i]);
         lp_push(&ordinal,i);
     }
+    if (lp_program_cli_times && st->trace_out)
+        fprintf(st->trace_out,"[TIME] holder inputs=%d contextual=%zu scope=%d\n",
+            n,(size_t)n-origins.n,st->witness_scoped?st->nwitness_scope:-1);
     if (!origins.n) return (ForwardHolders){0};
     int *flags=lp_zalloc(2*origins.n*sizeof *flags);
     ForwardHolders out=forward_holders(st->pg,origins.v,(int)origins.n,fw->fan,
@@ -717,26 +738,23 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
     if (!out.owner) return out;
     st->trips++; st->work.db_probes++;
     st->work.rows_scanned+=(uint64_t)PQntuples(out.owner);
-    if (!(kinds&1)) return out;
-    Ids saturated={0},tuple={0},elected={0};
-    lp_vec(int) index={0},source={0};
-    for (int i=0;i<n;i++) if (hub[2*i]==LP_INPUT_SATURATED) {
-        lp_push(&saturated,keys[i]);
-        lp_push(&index,i);
+    if (!(kinds&1) || !initial) return out;
+    int origin=-1;
+    for (int i=0;i<n;i++) if (hub[2*i]==LP_INPUT_SATURATED && lp_id_eq(keys+i,&st->prompt)) {
+        origin=i;
+        break;
     }
-    if (!saturated.n) return out;
-    PGresult *rows=lp_program_couple_query(st,saturated.v,(int)saturated.n,0,COUPLE_STRANDS);
+    if (origin<0) return out;
+    Ids tuple={0},elected={0};
+    PGresult *rows=lp_program_couple_query(st,keys+origin,1,0,COUPLE_STRANDS);
     if (rows) {
         for (int r=0;r<PQntuples(rows);r++) {
-            int ordinal=col_i32(rows,r,1);
             lp_id claim;
-            if (ordinal<1 || (size_t)ordinal>saturated.n ||
-                !strand_tuple(rows,r,saturated.v+ordinal-1,&tuple,&claim)) {
+            if (col_i32(rows,r,1)!=1 || !strand_tuple(rows,r,keys+origin,&tuple,&claim)) {
                 st->path_error=1;
                 break;
             }
             lp_push(&elected,claim);
-            lp_push(&source,index.v[ordinal-1]);
         }
         PQclear(rows);
     }
@@ -758,7 +776,7 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
             if (!h.stood || !h.has_mask || !(h.mask&(UINT64_C(1)<<LP_KIND_CLAIM)) ||
                 !hold_passes_fw_filters(fw,&h)) continue;
             found[h.src]=1;
-            h.src=source.v[from+(size_t)h.src];
+            h.src=origin;
             out.rows[out.n++]=h;
         }
         if (memchr(found,0,len)) st->path_error=1;
@@ -768,8 +786,7 @@ ForwardHolders lp_program_inputs(State *st,const lp_id *keys,int n,int *hub,int 
         from+=len;
     }
     if (out.n>1) lp_sort(out.rows,(size_t)out.n,sizeof *out.rows,hold_order);
-    lp_vec_free(&source); lp_vec_free(&index); lp_vec_free(&elected);
-    lp_vec_free(&saturated); lp_vec_free(&tuple);
+    lp_vec_free(&elected); lp_vec_free(&tuple);
     return out;
 }
 

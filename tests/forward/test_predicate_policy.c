@@ -1,6 +1,101 @@
 #include "test_common.h"
 #include "program_evidence.h"
 
+/* These are structural contract checks. No holder result or role vote is
+ * inferred from a plain occurrence or from a simulated database. */
+static void test_ordered_windows(Firmware *fw){
+    State *s=calloc(1,sizeof *s);
+    int old_window=fw->window;
+    fw->window=9;
+    s->fw=fw;
+    lp_program_positions(s,160);
+    s->nocc=160;
+    s->df_ready=1; s->witness_scoped=1;
+    /* Two sentences, 70 and 10 words. Repeated initial spelling, two
+     * alternative readings and an exact reading of the same key. */
+    for (int j=0;j<160;j++) {
+        s->sentence[j]=j>=140;
+        s->occ[j]=(lp_id){{(uint8_t)(j%2 ? 250 : j+1)}};
+        if (j%2) continue;
+        s->composed[j]=1;
+        s->polarity[j]=1;
+        s->role[j]=0.25;
+        bit_set(s->pool,&s->open,j);
+    }
+    s->occ[140]=s->occ[0];
+    s->occ[142]=s->occ[122]=s->occ[2];
+    s->occ_lower[0]=s->occ_lower[140]=s->occ[120];
+    s->has_occ_lower[0]=s->has_occ_lower[140]=1;
+    lp_id_compose(s->occ,160,&s->prompt); s->prompt_tier=3;
+    lp_program_window_masks(s,NULL,0,NULL,NULL);
+    assert(!s->span_present && !s->entity_masks && !s->work.db_probes);
+    lp_program_collect_spans(s);
+    lp_program_index_occurrences(s);
+    int nwindow=0,nalt=0,late=0,wide=0;
+    lp_id target;
+    lp_id_compose(s->occ+120,3,&target);
+    for (size_t j=0;j<s->span_addresses.n;j++){
+        const SpanAddress *a=s->span_addresses.v+j;
+        assert(a->begin>=0 && a->begin<a->end && a->end<=s->nocc);
+        assert(s->sentence[a->begin]==s->sentence[a->end-1]);
+        if (a->source==LP_SPAN_ALTERNATIVE) { nalt++; continue; }
+        assert(a->source==LP_SPAN_WINDOW);
+        nwindow++;
+        lp_id exact;
+        lp_id_compose(s->occ+a->begin,(size_t)(a->end-a->begin),&exact);
+        assert(eq(exact,s->spans[a->slot].id));
+        if (a->begin==128 && a->end==139) late++;
+        if (a->begin==122 && a->end==139) wide++;
+    }
+    int expected=0;
+    for (int width=2;width<=9;width++) expected+=70-width+1+10-width+1;
+    assert(nwindow==expected && nalt==16 && late==1 && wide==1);
+    const WitnessPositions *entry=lp_idmap_lookup(s->witness_positions,&target);
+    assert(entry && entry->count==3);
+    assert(bit_test(&entry->span,0) && bit_test(&entry->span,120) && bit_test(&entry->span,140));
+    assert(!bit_test(&entry->span,1));
+    assert(!s->path_error && !s->work.db_probes);
+    state_free(s);
+    fw->window=old_window;
+}
+
+static void test_contextual_windows(Firmware *fw){
+    State *s=calloc(1,sizeof *s);
+    lp_program_positions(s,7);
+    s->nocc=7; s->fw=fw; s->df_ready=1;
+    for (int j=0;j<7;j++) {
+        s->occ[j]=(lp_id){{(uint8_t)(j+1)}};
+        s->sentence[j]=j>=6;
+        if (j%2) continue;
+        s->composed[j]=1; s->polarity[j]=1;
+        s->role[j]=0.0625; s->role_confidence[j]=1;
+        s->role_tied[j]=0.0625;
+        bit_set(s->pool,&s->open,j);
+    }
+    s->oov_occ[4]=1; s->role[4]=1.0;
+    lp_id_compose(s->occ,7,&s->prompt); s->prompt_tier=3;
+    lp_program_collect_spans(s);
+    lp_program_index_occurrences(s);
+    lp_id keys[5]={s->occ[0],s->occ[4],s->occ[6]};
+    lp_id_compose(s->occ,3,keys+3);
+    lp_id_compose(s->occ+2,3,keys+4);
+    WitnessPositions *entry=lp_idmap_lookup(s->witness_positions,keys+3);
+    assert(entry);
+    bit_set(s->pool,&entry->span,1);
+    int flags[10];
+    lp_program_prepare_sources(s,keys,5,flags,true);
+    assert(flags[0]==LP_INPUT_CONTEXT && flags[1]==LP_INPUT_CONTEXT);
+    assert(!flags[2] && !flags[4] && flags[6]==LP_INPUT_CONTEXT && !flags[8]);
+    s->polarity[2]=-1;
+    lp_program_prepare_sources(s,keys,5,flags,true);
+    assert(!flags[6] && !flags[7]);
+    s->polarity[2]=1;
+    lp_push(&s->disc,keys[3]);
+    lp_program_prepare_sources(s,keys,5,flags,true);
+    assert(!flags[6] && !flags[7]);
+    state_free(s);
+}
+
 void test_predicate_policy(void){
     const lp_highway *hw = lp_highway_map(NULL);
     lp_text *text = lp_text_new(T0);
@@ -73,6 +168,8 @@ void test_predicate_policy(void){
      * Explicit firmware eligibility and caller work limits stay distinct. */
     double original_floor = fw->salience_floor;
     fw->salience_floor = 0.125;
+    test_ordered_windows(fw);
+    test_contextual_windows(fw);
     {
         State *s=calloc(1,sizeof *s);
         lp_program_positions(s,3);
