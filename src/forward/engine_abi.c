@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static pthread_mutex_t abi_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
 static char abi_recipes[4096], abi_grammars[4096], abi_ucd[4096], abi_firmware[4096];
