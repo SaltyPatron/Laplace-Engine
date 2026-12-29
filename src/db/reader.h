@@ -95,6 +95,29 @@ typedef struct { int64_t df, total; double info_bits; } LpPostingStats;
 void posting_stats_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has,LpPostingStats *counts);
 void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has);
 typedef struct {
+    const lp_id *root, *variants, *members;
+    size_t nvariants, nmembers;
+    const int16_t *tiers;
+    size_t ntiers;
+    const int32_t *entity_bits;
+    size_t nbits;
+    const lp_mask256 *required;
+    const int64_t *hilbert; /* optional inclusive [lo,hi] */
+    bool discover;
+    int limit, offset, cap;
+} LpNameQuery;
+typedef struct {
+    lp_id id, matched;
+    lp_mask entity_mask;
+    lp_mask256 path_mask;
+    lp_rating rating;
+    double confidence;
+    int64_t matches, total;
+    int16_t tier, kind;
+    bool has_entity_mask, has_path, has_standing, truncated;
+} LpNameRow;
+int lp_read_names(PGconn *,const LpNameQuery *,LpNameRow *out,char *err,size_t errsz);
+typedef struct {
     lp_id claim, predicate, subject, object;
     lp_rating rating;
     int64_t matches;
