@@ -132,7 +132,7 @@ typedef struct {
     int32_t                       max_depth;
     int32_t                       quiesce_depth;
     uint64_t                      max_nodes;
-    uint64_t                      max_wall_us;
+    uint64_t                      max_wall_us; /* 0 firmware, UINT64_MAX untimed, otherwise caller deadline */
 } LpEngineChessRequest;
 
 typedef struct {

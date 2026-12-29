@@ -701,7 +701,7 @@ int32_t lp_engine_chess_play_v2(LpEngineHandle *h,const LpEngineChessRequestV2 *
     if (req->max_depth > 0) pol.max_depth = req->max_depth;
     if (req->quiesce_depth > 0) pol.quiesce_depth = req->quiesce_depth;
     if (req->max_nodes > 0) pol.max_nodes = req->max_nodes;
-    if (req->max_wall_us > 0) pol.max_wall_us = req->max_wall_us;
+    if (req->max_wall_us > 0) pol.max_wall_us = req->max_wall_us==UINT64_MAX ? 0:req->max_wall_us;
 
     if(req->max_depth<0 || req->max_depth>LP_CHESS_SEARCH_LINE || req->quiesce_depth<0 ||
        req->quiesce_depth>LP_CHESS_SEARCH_LINE || !isfinite(input->temperature) || input->temperature<0 ||

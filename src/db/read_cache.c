@@ -79,6 +79,12 @@ static bool salience(int id){
 }
 static bool admitted(int id){
     switch(id){
+    /* Only binary reads under the same authority, database and MVCC
+     * snapshot. Parameter bytes include filters, order, page and bounds. */
+    case LP_SQL_NAME_HANDLES: case LP_SQL_LEADER_HANDLES:
+    case LP_SQL_CHESS_PLAYER_HANDLES: case LP_SQL_CHESS_CONTINUATION_CURVES:
+    case LP_SQL_WALK_TRACE_HANDLES: case LP_SQL_ENTITY_WEB_HANDLES:
+    case LP_SQL_CLAIM_SUBJECTS: case LP_SQL_ATTESTED: case LP_SQL_WITNESS_LINEAGES:
     case LP_SQL_CLAIMS_EACH_FULL:
     case LP_SQL_PHYSICALITIES: case LP_SQL_STORED_PATH_MASKS:
     case LP_SQL_WITNESS_TRUST_ID_ORDERED: case LP_SQL_WITNESS_TRUST_ORDERED:
