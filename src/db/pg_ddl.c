@@ -296,7 +296,7 @@ int db_ddl_install_restore_bindings(PGconn *pg, const char *module_path) {
     lp_buf sql = { 0 };
     lp_buf_fmt(&sql,
         "CREATE OR REPLACE FUNCTION %s.laplace_restore_function_bindings() RETURNS void"
-        " AS %s, 'laplace_restore_function_bindings' LANGUAGE c STRICT",
+        " AS %s, 'laplace_restore_function_bindings' LANGUAGE c VOLATILE PARALLEL UNSAFE",
         b->native_schema, lit);
     lp_buf_byte(&sql, 0);
     PQfreemem(lit);
