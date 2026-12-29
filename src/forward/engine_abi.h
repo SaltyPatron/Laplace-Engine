@@ -293,6 +293,33 @@ LP_ENGINE_API int32_t lp_engine_names(LpEngineHandle *h, const LpEngineNameQuery
     const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
     LpEngineName **page, int32_t *count, int64_t *total, char *error, size_t capacity);
 LP_ENGINE_API void lp_engine_names_free(LpEngineName *page, int32_t count);
+typedef struct {
+    lp_id kind, name, source;
+    char *kind_text, *name_text, *source_text;
+    size_t kind_bytes, name_bytes, source_bytes;
+} LpEngineDeclaration;
+typedef struct {
+    lp_id file;
+    char *path, *source;
+    size_t source_bytes;
+    LpEngineDeclaration *declarations;
+    int32_t ordinal, count;
+} LpEngineCodeFile;
+typedef struct {
+    lp_id file, unit, excerpt;
+    int64_t matched_keys, total_hits;
+    char *path, *snippet;
+    size_t snippet_bytes;
+    int16_t tier;
+} LpEngineCodeHit;
+LP_ENGINE_API int32_t lp_engine_code_symbols(LpEngineHandle *,const lp_id *files,int32_t n,
+    int32_t include_text,const lp_id *declaration,const char *snapshot,const LpEngineAuthorityScope *,
+    LpEngineCancelled,void *,LpEngineCodeFile **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_code_symbols_free(LpEngineCodeFile *,int32_t);
+LP_ENGINE_API int32_t lp_engine_code_search(LpEngineHandle *,const lp_id *terms,int32_t n,
+    const char *filter,int32_t limit,int32_t offset,int32_t preview_bytes,const char *snapshot,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineCodeHit **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_code_search_free(LpEngineCodeHit *,int32_t);
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus
