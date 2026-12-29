@@ -59,6 +59,16 @@ int  lp_ooda_decompose_ast(const char *src, size_t len, const char *lang,
 int  lp_ooda_splice(const char *src, size_t len, uint32_t start_byte, uint32_t end_byte,
                     const char *delta, size_t delta_len, char **out_buf, size_t *out_len);
 
+/* Ordered source branch followed by one branch per admissible edit. */
+typedef struct {
+    size_t start, count;
+    double loss_change, frechet;
+    size_t edits;
+} LpOodaCurve;
+
+int lp_ooda_rank_curves(PGconn *pg, const LpOodaRequest *req, const Ref *nodes, size_t n,
+                        LpOodaCurve *curves, size_t count, size_t *pick);
+
 #define LP_OODA_VEC_DIM 32
 int  lp_ooda_qr_residuals(const double *basis_vecs, size_t n_basis,
                           const double *cand_vecs, size_t n_cand,

@@ -100,23 +100,68 @@ int lp_ooda_qr_residuals(const double *basis_vecs, size_t n_basis,
     return 0;
 }
 
-void lp_ooda_embed_ast_feature(const char *src, size_t len, const char *lang, double out[LP_OODA_VEC_DIM]){
-    memset(out, 0, sizeof(double) * LP_OODA_VEC_DIM);
-    if (!src || len == 0) return;
-    Ref root = { 0 }; Ref *nodes = NULL; uint32_t *sb = NULL, *eb = NULL; size_t nn = 0;
-    if (lp_ooda_decompose_ast(src, len, lang, &root, &nodes, &sb, &eb, &nn) == 0) {
-        lp_coord rc;
-        memcpy(rc.m, root.c.m, sizeof rc.m);
-        double rpt[4];
-        lp_coord_xyzm(&rc, rpt);
-        for (int d = 0; d < 4; d++) out[d] = rpt[d];
-        for (size_t i = 0; i < nn; i++) {
-            uint32_t bucket = 4u + ((uint32_t)nodes[i].id.b[0] % (LP_OODA_VEC_DIM - 4u));
-            double sgn = (nodes[i].id.b[1] & 1u) ? -1.0 : 1.0;
-            out[bucket] += sgn;
-        }
+/* A proposal is a form comparison, never an inferred win. Prefer a
+ * lower observed loss first. Only equal testimony lets the two ordered
+ * distances break a tie. Equal distances preserve declaration order. */
+int lp_ooda_rank_curves(PGconn *pg, const LpOodaRequest *req, const Ref *nodes, size_t n,
+                        LpOodaCurve *curves, size_t count, size_t *pick){
+    if (!req || !nodes || !n || n > INT_MAX || count < 2 || !curves || !pick) return -1;
+    size_t offset = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (curves[i].start != offset || !curves[i].count || curves[i].count > n - offset) return -1;
+        offset += curves[i].count;
     }
-    free(nodes); free(sb); free(eb);
+    if (offset != n) return -1;
+    lp_id *ids = xrealloc(NULL, n * sizeof *ids);
+    double *points = xrealloc(NULL, 4 * n * sizeof *points);
+    uint8_t *stored = xrealloc(NULL, n);
+    memset(stored, 0, n);
+    for (size_t i = 0; i < n; i++) ids[i] = nodes[i].id;
+    LpSalienceRow *sal = NULL;
+    int rc = -1;
+    if (pg) {
+        int rows = 0;
+        if (coords_bounded(pg, ids, (int)n, points, stored, UINT64_MAX, NULL) < 0) goto done;
+        sal = salience_with_variants_of(pg, ids, (int)n, req->witness_scope, req->nwitness_scope,
+                                       req->witness_scoped, NULL, 0, NULL, NULL, false, &rows);
+        if (!sal || rows != (int)n) goto done;
+    }
+    /* Newly composed edits can have no stored parent yet. text_ref has
+     * the exact fixed-point centroid from the canonical decomposer. */
+    size_t composed = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!stored[i]) { lp_coord_xyzm(&nodes[i].c, points + 4*i); composed++; }
+        if (sal && !isfinite(sal[i].loss_contrast)) goto done;
+    }
+    double original_loss = 0;
+    size_t best = 1;
+    for (size_t i = 0; i < count; i++) {
+        LpOodaCurve *c = &curves[i];
+        double loss = 0;
+        if (sal) for (size_t j = 0; j < c->count; j++)
+            loss += sal[c->start + j].loss_contrast;
+        loss /= (double)c->count;
+        if (!i) { original_loss = loss; continue; }
+        c->loss_change = loss - original_loss;
+        const double *branch = points + 4*c->start;
+        c->frechet = lp_frechet4(points, curves[0].count, branch, c->count);
+        c->edits = lp_edr4(points, curves[0].count, branch, c->count, 0.0);
+        if (!isfinite(c->frechet)) goto done;
+        const LpOodaCurve *b = &curves[best];
+        if (c->loss_change < b->loss_change ||
+            (c->loss_change == b->loss_change && (c->frechet < b->frechet ||
+              (c->frechet == b->frechet && c->edits < b->edits)))) best = i;
+    }
+    *pick = best;
+    if (req->receipt_out)
+        fprintf(req->receipt_out, "{\"event\":\"ooda_curve\",\"candidates\":%zu,\"vertices\":%zu,"
+                "\"composed\":%zu,\"scoped\":%d,\"testimony_read\":%d,\"loss_change\":%.17g,"
+                "\"frechet\":%.17g,\"edr\":%zu}\n", count-1, n, composed, req->witness_scoped,
+                sal != NULL, curves[best].loss_change, curves[best].frechet, curves[best].edits);
+    rc = 0;
+done:
+    free(sal); free(stored); free(points); free(ids);
+    return rc;
 }
 
 /* Tree-sitter addresses source spans in uint32_t bytes. The cursor carries

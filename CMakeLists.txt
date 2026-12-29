@@ -25,6 +25,7 @@ laplace_define_engine_reader("${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 set(ENGINE_QUERY_SOURCES
     src/db/claim_read.c
+    src/db/handle_path.c
     src/core/fills.c
     src/forward/pull.c
     src/forward/pull_degrees.c
@@ -200,6 +201,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${internal_image
 file(READ "${internal_image}" internal_bytes HEX)
 string(REGEX REPLACE "(..)" "0x\\1," internal_bytes "${internal_bytes}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/internal_image.inc" CONTENT "@internal_bytes@" @ONLY)
+# Keep the default recipe available to CLI and embedded ABI users alike.
+set(mold_defaults "${CMAKE_CURRENT_SOURCE_DIR}/firmware/default.mold")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mold_defaults}")
+file(READ "${mold_defaults}" mold_bytes HEX)
+string(REGEX REPLACE "(..)" "0x\\1," mold_bytes "${mold_bytes}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mold_defaults.inc" CONTENT "@mold_bytes@0" @ONLY)
 set(mold_profile "${CMAKE_CURRENT_SOURCE_DIR}/firmware/mold.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mold_profile}")
 file(READ "${mold_profile}" mold_json)

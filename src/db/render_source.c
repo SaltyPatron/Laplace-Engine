@@ -13,6 +13,8 @@ typedef struct {
     int packaged;
 } SourceFile;
 
+typedef struct { lp_id pathname,filename,packaging,pdf; } SourceKeys;
+
 static void die(const lp_id *id,const char *why){
     char hex[33];id_text(id,hex);fprintf(stderr,"render-source: %s: %s\n",hex,why);exit(1);
 }
@@ -24,11 +26,10 @@ static char *full(Reader *r,const lp_id *id){
     if(!s || strlen(s)!=n)die(id,"missing source bytes or NUL in text");
     return s;
 }
-static lp_id label(Reader *r,const lp_id *id,const char *expected){
+static lp_id label(Reader *r,const lp_id *id,const lp_id *expected){
     lp_id fields[2];pair(r,id,fields);
-    char *tag=full(r,fields);
-    if(strcmp(tag,expected))die(id,expected);
-    free(tag);return fields[1];
+    if(!lp_id_eq(fields,expected))die(id,"unexpected file metadata label");
+    return fields[1];
 }
 static int render_pdf(Reader *r,const lp_id *id,const lp_id *mime){
     lp_id parts[3];
@@ -48,7 +49,7 @@ static int render_pdf(Reader *r,const lp_id *id,const lp_id *mime){
     }
     puts("\"}");free(bytes);return 1;
 }
-static void render(PGconn *pg,const lp_id *files,size_t n,size_t offset,const lp_id *pdf_type){
+static void render(PGconn *pg,const lp_id *files,size_t n,size_t offset,const SourceKeys *keys){
     Reader *r=reader_new(pg);
     SourceFile *items=calloc(n,sizeof *items);if(!items){perror("render-source");exit(1);}
     Ids ids={0};
@@ -69,10 +70,8 @@ static void render(PGconn *pg,const lp_id *files,size_t n,size_t offset,const lp
     reader_prefetch_direct(r,ids.v,ids.n);ids.n=0;
     for(size_t i=0;i<n;i++){
         SourceFile *x=items+i;lp_id fields[2];pair(r,x->meta+1,fields);
-        char *key=full(r,fields);
-        x->packaged=!strcmp(key,"packaging");
-        if(!x->packaged && strcmp(key,"filename"))die(&x->metadata,"unsupported file metadata");
-        free(key);
+        x->packaged=lp_id_eq(fields,&keys->packaging);
+        if(!x->packaged && !lp_id_eq(fields,&keys->filename))die(&x->metadata,"unsupported file metadata");
         if(x->packaged){x->syntax=fields[1];x->os=x->meta[0];}
         else x->os=x->metadata;
         pair(r,&x->os,x->fields);
@@ -81,8 +80,8 @@ static void render(PGconn *pg,const lp_id *files,size_t n,size_t offset,const lp
     reader_prefetch_direct(r,ids.v,ids.n);ids.n=0;
     for(size_t i=0;i<n;i++){
         SourceFile *x=items+i;
-        x->path=label(r,x->fields,"pathname");
-        x->name=label(r,x->fields+1,"filename");
+        x->path=label(r,x->fields,&keys->pathname);
+        x->name=label(r,x->fields+1,&keys->filename);
         lp_push(&ids,x->path);lp_push(&ids,x->syntax);
     }
     reader_prefetch(r,ids.v,ids.n,0);
@@ -102,7 +101,7 @@ static void render(PGconn *pg,const lp_id *files,size_t n,size_t offset,const lp
         for(size_t j=0;j<count;j++){
             char *s=full(r,segments+j);if(j)putchar(',');lp_fput_json(stdout,s);free(s);
         }
-        if(x->packaged && render_pdf(r,&x->syntax,pdf_type))continue;
+        if(x->packaged && render_pdf(r,&x->syntax,&keys->pdf))continue;
         char *s=full(r,&x->syntax);
         fputs("],\"text\":",stdout);lp_fput_json(stdout,s);puts("}");free(s);
     }
@@ -129,11 +128,15 @@ int cmd_render_source(int argc,char **argv){
     lp_id *files=malloc(count*sizeof *files);
     if(!files || reader_parts(r,fields+1,files,count)!=count)die(&root,"missing file collection");
     reader_free(r);
-    lp_text *ctx=lp_text_new(T0);lp_id pdf_type;
-    if(!ctx || !lp_text_id(ctx,PDF_MEDIA_TYPE,sizeof PDF_MEDIA_TYPE-1,&pdf_type))die(&root,"cannot identify PDF packaging");
+    lp_text *ctx=lp_text_new(T0);SourceKeys keys;
+    if(!ctx || !lp_text_id(ctx,PDF_MEDIA_TYPE,sizeof PDF_MEDIA_TYPE-1,&keys.pdf) ||
+       !lp_text_id(ctx,"pathname",sizeof "pathname"-1,&keys.pathname) ||
+       !lp_text_id(ctx,"filename",sizeof "filename"-1,&keys.filename) ||
+       !lp_text_id(ctx,"packaging",sizeof "packaging"-1,&keys.packaging))
+        die(&root,"cannot identify file metadata keys");
     lp_text_free(ctx);
     for(size_t i=start-1;i<end;){
-        size_t n=step<end-i?step:end-i;render(pg,files+i,n,i,&pdf_type);i+=n;
+        size_t n=step<end-i?step:end-i;render(pg,files+i,n,i,&keys);i+=n;
     }
     free(files);PQfinish(pg);return 0;
 }

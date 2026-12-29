@@ -1,8 +1,101 @@
 #include "test_common.h"
+#include "db/handle_path.h"
 #include "chess/syzygy_position.h"
 #include "chess/chess_cache.h"
 #include "chess/chess_ooda.h"
 #include "math/math_cache.h"
+
+static void path_fixture(Reader *rd, const lp_id *id, const lp_id *ids, const uint64_t *m, size_t n){
+    size_t len = lp_ewkb_runs(ids, m, n, NULL, 0);
+    uint8_t *packed = malloc(len);
+    assert(packed && lp_ewkb_runs(ids, m, n, packed, len) == len);
+    reader_store_path(rd, id, lp_path_of(packed, len), 0);
+    free(packed);
+}
+
+static void test_handle_arithmetic(void){
+    Reader *rd = reader_new(NULL);
+    Ids path = {0};
+    lp_id pair[2], sub;
+    lp_id_codepoint(0x0661, pair);
+    lp_id_codepoint(0x0662, pair+1);
+    lp_id_compose(pair, 2, &sub);
+    uint64_t run[] = {1,1};
+    path_fixture(rd, &sub, pair, run, 2);
+    lp_id fields[] = {sub,sub,sub,sub}, root;
+    lp_id_compose(fields, 4, &root);
+    /* Two occurrences of a composition followed by non-text annotations. */
+    uint64_t m[] = {2,lp_m_full(1,LP_SAID_CLAIM,0,0),lp_m_full(1,LP_SAID_VOICE,0,0)};
+    path_fixture(rd, &root, fields, m, 3);
+    assert(!lp_handle_scalars(rd, &root, 3, &path) && !path.n);
+    assert(lp_handle_scalars(rd, &root, 4, &path) && path.n == 4);
+    for (size_t i = 0; i < path.n; i++) assert(lp_id_eq(&path.v[i], &pair[i%2]));
+    char syntax[32];
+    lp_id unit;
+    assert(lp_apply_number(&path, syntax, sizeof syntax, &unit));
+    assert(!strcmp(syntax,"1212") && lp_id_eq(&unit,&(lp_id){{0}}));
+    assert(!lp_apply_number(&path, syntax, 4, &unit));
+    const char *examples[] = {" -1,203.5 mW", "+4 MW", "12 m per second", "no", "3\tkg\n"};
+    lp_id units[2];
+    for (size_t i = 0; i < sizeof examples/sizeof *examples; i++) {
+        path.n = 0;
+        for (const char *p = examples[i]; *p; p++) {
+            lp_id atom;
+            lp_id_codepoint((unsigned char)*p, &atom);
+            lp_push(&path, atom);
+        }
+        assert(lp_apply_number(&path, syntax, sizeof syntax, &unit) == (i < 2));
+        if (i < 2) {
+            assert(!strcmp(syntax, i ? "+4" : "-1203.5"));
+            units[i] = unit;
+        }
+    }
+    assert(!lp_id_eq(units,units+1));
+    lp_id unknown;
+    lp_id_compose(fields,3,&unknown);
+    assert(!lp_handle_scalars(rd, &unknown, SIZE_MAX, &path) && !path.n);
+    assert(!reader_trips(rd) && !reader_render_trips(rd));
+    lp_vec_free(&path);
+    reader_free(rd);
+}
+
+static void collect_segment(void *ctx, size_t off, size_t len, const lp_ref *v){
+    (void)off; (void)len;
+    Ids *segments = ctx;
+    lp_push(segments, v->id);
+}
+
+static void test_handle_segments(void){
+    Reader *rd = reader_new(NULL);
+    lp_text *ctx = lp_text_new(T0);
+    Ids expected = {0}, actual = {0};
+    const char *cases[] = {
+        "alpha alpha beta; alpha alpha beta.", "a,b:7 1,234.56 don't", "ababcde",
+        "e\u0301lan, \U0001F680 \u4E2D\u6587\u5206\u8BCD", "\u65E5\u672C\u8A9E\u306E\u6587\u7AE0",
+        "\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22", "\u0915\u094D\u0937\u092E\u093E",
+        "a  b  c \n\n x. y.", "ab_ab:foo/bar!", "ab\u200Ccd \u0915\u094D\u200D\u0937\u092E\u093E",
+        "\U0001F469\u200D\U0001F4BB works", "l\u2019arbre 12:01 \u0623\u064E\u0647\u0652\u0644\u064B\u0627"
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        const uint8_t *s = (const uint8_t *)cases[i];
+        size_t len = strlen(cases[i]);
+        expected.n = 0;
+        lp_ref root = lp_text_segments(ctx,s,len,collect_segment,&expected);
+        lp_ref cached = reader_cache_input(rd,ctx,s,len);
+        assert(lp_id_eq(&root.id,&cached.id));
+        assert(lp_handle_segments(rd,&root.id,&actual));
+        if (actual.n != expected.n || memcmp(actual.v,expected.v,actual.n*sizeof(lp_id))) {
+            fprintf(stderr,"path segment mismatch on input %zu: actual %zu expected %zu\n",i,actual.n,expected.n);
+            assert(0);
+        }
+    }
+    assert(!reader_trips(rd) && !reader_render_trips(rd));
+    puts("[PASS] Cached UAX segment identities, Unicode digits, repeated and hidden occurrences without I/O");
+    lp_vec_free(&expected);
+    lp_vec_free(&actual);
+    lp_text_free(ctx);
+    reader_free(rd);
+}
 
 static void test_local_refs(void){
     lp_id square;
@@ -65,6 +158,8 @@ static void test_highway_codes(Firmware *fw){
 
 void test_firmware_suite(void){
     test_local_refs();
+    test_handle_arithmetic();
+    test_handle_segments();
     InternalFirmware image;
     char error[192];
     assert(!lp_internal_load(CTX[0],&image,error,sizeof error));
@@ -375,6 +470,25 @@ void test_ooda_ast_offline(void){
     assert(lp_ooda_splice(src0, strlen(src0), s41, s41 + 2u, "42", 2u, &patched, &plen) == 0);
     assert(strcmp(patched, "int f(void) { return 42; }\n") == 0);
     free(patched); free(nodes); free(sb); free(eb);
+
+    /* Same multiset and centroid, different branch order. The exact
+     * repeated sequence must beat a permutation with no testimony. */
+    Ref a = lp_ref_atom(T0, 'a'), b = lp_ref_atom(T0, 'b');
+    Ref branches[] = {a,b,a, a,a,b, a,b,a};
+    LpOodaCurve curves[] = {{.count=3}, {.start=3,.count=3}, {.start=6,.count=3}};
+    size_t pick = 0;
+    LpOodaRequest local = {.read_only=1};
+    assert(lp_ooda_rank_curves(NULL,&local,branches,9,curves,3,&pick) == 0);
+    assert(pick == 2 && curves[1].frechet > 0 && curves[1].edits > 0);
+    assert(curves[pick].frechet == 0 && curves[pick].edits == 0 && curves[pick].loss_change == 0);
+    assert(lp_ooda_rank_curves(NULL,&local,branches,8,curves,3,&pick) < 0);
+    const char *typo = "int alpha; int alphi;\nint f(void) { return alphx; }\n";
+    uint32_t use = (uint32_t)(strstr(typo, "alphx") - typo);
+    patched = NULL;
+    assert(lp_ooda_synthesize_delta(NULL,&local,"c",typo,strlen(typo),NULL,use,use+5,
+                                    NULL,0,&patched,&plen) == 0);
+    assert(plen == strlen(typo) && (!memcmp(patched+use,"alpha",5) || !memcmp(patched+use,"alphi",5)));
+    free(patched);
 
     /* Exercise the parser at the end of a real translation unit, after
      * enough declarations and nesting to force the storage to grow. */

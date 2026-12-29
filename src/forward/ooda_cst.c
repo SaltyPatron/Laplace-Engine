@@ -25,7 +25,6 @@ static inline int is_ident_node_type(const char *tp){
            !strcmp(tp, "shorthand_property_identifier_pattern") ||
            !strcmp(tp, "type_identifier");
 }
-void lp_ooda_embed_ast_feature(const char *src, size_t len, const char *lang, double out[LP_OODA_VEC_DIM]);
 int lp_ooda_extract_error_loc(const char *log, int *col_out);
 void lp_ooda_line_byte_range(const char *src, size_t len, int target_line, uint32_t *sb_out, uint32_t *eb_out);
 
@@ -87,20 +86,49 @@ static void find_unclosed_delimiter_cst(TSNode node, const char *src, size_t len
     }
 }
 
+typedef lp_vec(Ref) AstRefs;
+
+/* A declaration edit changes one identifier and its enclosing syntax.
+ * Keep every distinct enclosing span, in leaf-to-root order. Do not
+ * include an unrelated sibling just because its spelling is repeated. */
+static int edit_branch(TSTree *tree, const char *src, size_t len, uint32_t lo, uint32_t hi,
+                       AstRefs *refs, LpOodaCurve *curve){
+    if (!tree || hi <= lo || hi > len) return 0;
+    curve->start = refs->n;
+    TSNode node = ts_node_named_descendant_for_byte_range(ts_tree_root_node(tree), lo, hi);
+    uint32_t prev_start = 0, prev_end = 0;
+    for (; !ts_node_is_null(node); node = ts_node_parent(node)) {
+        uint32_t start = ts_node_start_byte(node), end = ts_node_end_byte(node);
+        if (start == prev_start && end == prev_end) continue;
+        if (end <= start || end > len) return 0;
+        lp_push(refs, text_ref(CTX[0], (const uint8_t *)src + start, end - start));
+        prev_start = start;
+        prev_end = end;
+    }
+    curve->count = refs->n - curve->start;
+    return curve->count != 0;
+}
+
+static int check_candidate(const char *cand, size_t cand_len, const char *lang,
+                           int max_allowed_errors, const lp_id *tried, size_t ntried,
+                           TSTree **keep){
+    if (!cand || cand_len > UINT32_MAX) return 0;
+    Ref cref = text_ref(CTX[0], (const uint8_t *)cand, cand_len);
+    for (size_t i = 0; i < ntried; i++)
+        if (lp_id_eq(&cref.id, &tried[i])) return 0;
+    TSTree *tree = parse_cst(cand, cand_len, lang);
+    if (tree && count_cst_errors(ts_tree_root_node(tree)) > max_allowed_errors) {
+        ts_tree_delete(tree);
+        return 0;
+    }
+    if (keep) *keep = tree;
+    else if (tree) ts_tree_delete(tree);
+    return 1;
+}
+
 static int candidate_is_new_and_valid(const char *cand, size_t cand_len, const char *lang,
                                       int max_allowed_errors, const lp_id *tried, size_t ntried){
-    if (!cand) return 0;
-    Ref cref = text_ref(CTX[0], (const uint8_t *)cand, cand_len);
-    for (size_t i = 0; i < ntried; i++) {
-        if (lp_id_eq(&cref.id, &tried[i])) return 0;
-    }
-    TSTree *tree = parse_cst(cand, cand_len, lang);
-    if (tree) {
-        int errs = count_cst_errors(ts_tree_root_node(tree));
-        ts_tree_delete(tree);
-        if (errs > max_allowed_errors) return 0;
-    }
-    return 1;
+    return check_candidate(cand, cand_len, lang, max_allowed_errors, tried, ntried, NULL);
 }
 
 /* Parsers usually report a missing terminal where recovery stopped. The
@@ -492,7 +520,7 @@ int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const cha
         }
     }
 
-    /* Stage B: rank eligible declarations by edit distance, then residual.
+    /* Stage B: break spelling ties by scoped outcomes and ordered form.
      * Neither spelling length nor declaration order is a reason to drop
      * the only possible repair. The verifier still decides acceptance. */
     if (tree) {
@@ -529,40 +557,45 @@ int lp_ooda_synthesize_delta(PGconn *pg, const LpOodaRequest *request, const cha
                 resolved = result == 0;
             }
             if (!resolved && closest.n) {
-                double src_vec[LP_OODA_VEC_DIM];
-                if (closest.n > 1) lp_ooda_embed_ast_feature(src, len, lang, src_vec);
-                char *best_cand = NULL; size_t best_cand_len = 0; double best_res = -1.0;
-                for (size_t j = 0; j < closest.n; j++) {
+                AstRefs refs = {0};
+                LpOodaCurve *curves = lp_zalloc((closest.n + 1) * sizeof *curves);
+                size_t valid = 0;
+                if (closest.n > 1 && !edit_branch(tree, src, len, use.start, use.end, &refs, curves))
+                    read_error = 1;
+                for (size_t j = 0; j < closest.n && !read_error; j++) {
                     size_t size;
                     const char *replacement = lp_strmap_key(decls, closest.v[j], &size);
                     char *cand = NULL; size_t cand_len = 0;
-                    if (lp_ooda_splice(src, len, use.start, use.end, replacement, size, &cand, &cand_len) != 0)
-                        continue;
-                    if (!candidate_is_new_and_valid(cand, cand_len, lang, orig_errors, tried, ntried)) {
-                        free(cand);
-                        continue;
+                    TSTree *parsed = NULL;
+                    if (lp_ooda_splice(src, len, use.start, use.end, replacement, size, &cand, &cand_len)) {
+                        read_error = 1;
+                        break;
                     }
-                    double qres = 0.0;
-                    if (closest.n > 1) {
-                        double cvec[LP_OODA_VEC_DIM];
-                        lp_ooda_embed_ast_feature(cand, cand_len, lang, cvec);
-                        lp_ooda_qr_residuals(src_vec, 1u, cvec, 1u, LP_OODA_VEC_DIM, &qres);
+                    if (check_candidate(cand, cand_len, lang, orig_errors, tried, ntried, &parsed)) {
+                        closest.v[valid++] = closest.v[j];
+                        if (closest.n > 1 && !edit_branch(parsed, cand, cand_len, use.start,
+                                                           use.start + (uint32_t)size, &refs, curves + valid))
+                            read_error = 1;
                     }
-                    if (!best_cand || qres > best_res) {
-                        free(best_cand);
-                        best_cand = cand;
-                        best_cand_len = cand_len;
-                        best_res = qres;
-                    } else {
-                        free(cand);
-                    }
+                    if (parsed) ts_tree_delete(parsed);
+                    free(cand);
                 }
-                if (best_cand) {
-                    *patched_out = best_cand; *patched_len_out = best_cand_len;
-                    resolved = 1;
+                size_t pick = 1;
+                if (!read_error && valid > 1 &&
+                    lp_ooda_rank_curves(pg, request, refs.v, refs.n, curves, valid + 1, &pick) < 0)
+                    read_error = 1;
+                lp_vec_free(&refs);
+                lp_free(curves);
+                if (read_error) break;
+                if (valid) {
+                    size_t size;
+                    const char *replacement = lp_strmap_key(decls, closest.v[pick - 1], &size);
+                    if (lp_ooda_splice(src, len, use.start, use.end, replacement, size,
+                                       patched_out, patched_len_out)) read_error = 1;
+                    else resolved = 1;
                 }
             }
-            if (!resolved && close_local_typo && pg) {
+            if (!read_error && !resolved && close_local_typo && pg) {
                 int result = substrate_ast_resolve_symbol(pg, request, lang, src, len, use.name, orig_errors,
                     tried, ntried, patched_out, patched_len_out);
                 read_error = result < 0;

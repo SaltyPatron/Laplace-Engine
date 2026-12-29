@@ -1,0 +1,11 @@
+{
+  "vocab": {
+    "seeds": [
+      "king", "queen", "monarch", "water", "light", "earth", "time", "science",
+      "music", "city", "language", "number", "animal", "plant", "person", "energy",
+      "history", "France", "Paris", "photosynthesis", "dog", "cat", "tree", "sun",
+      "book", "work", "life", "world", "system", "state", "force", "mind",
+      "Hamlet", "gold", "Mars", "capital", "author", "symbol", "domesticated", "canine"
+    ]
+  }
+}
