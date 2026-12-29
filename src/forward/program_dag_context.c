@@ -203,7 +203,6 @@ static void score_segment(const State *st, const lp_id *container_id,
         const lp_id *vid = &wbuf->v[j];
         if (lp_id_eq(vid,&pivot->id) || lp_id_eq(vid, &st->prompt) || lp_id_eq(vid, &st->handle)) continue;
         if (lp_idmap_find(st->occurrence_keys, vid) >= 0) continue;
-        if (bit_any(&trig[j].mask)) continue;
 
         /* Inside a same-sentence window (`sent_dist == 0`), skip words fused immediately
          * adjacent to the pivot (e.g. "Sherlock Holmes", "Napoleon Bonaparte") or directly
@@ -232,7 +231,10 @@ static void score_segment(const State *st, const lp_id *container_id,
             size_t strongest=0;
             for (size_t t = lo; t < hi; t++) {
                 if (t - lo >= window && hi - t > window) t = hi - window;
-                if (!bit_any(&trig[t].mask)) continue;
+                /* A name can also have a relational reading. Require a
+                 * distinct lexical witness in this interval, even when
+                 * the proposed name occurs again on the same path. */
+                if (!bit_any(&trig[t].mask) || lp_id_eq(vid,wbuf->v+t)) continue;
                 size_t gap = t < j ? j - t : t - j;
                 if (!sent_dist) {
                     size_t to_pivot = direction ? last - t : t - first;
