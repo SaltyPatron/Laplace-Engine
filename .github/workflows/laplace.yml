@@ -60,6 +60,11 @@ jobs:
           esac
           deploys=$(printf '%s\n' "$files" | bash Laplace-Engine/tools/ci/deploy-needed.sh)
           echo "deploys=$deploys" >> "$GITHUB_OUTPUT"
+          # The cache contract deliberately regenerates and corrupts a private
+          # grammar. Exercise it when its implementation or inputs change.
+          if grep -Eq '^([*]$|tools/|recipes/formats/grammars/|tests/grammar-build-cache.py$|[.]github/workflows/laplace.yml$)' <<<"$files"; then
+            echo "grammar_contract=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "deploys: $deploys ($EVENT)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
         with: { repository: "${{ github.repository_owner }}/Laplace-Native", ref: "${{ steps.lock.outputs.native }}", path: Laplace-Native, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
@@ -91,21 +96,21 @@ jobs:
         with:
           toolchain: 1.90.0
 
-      - name: Compile the recipe grammars from this revision
+      - name: Resolve recipe grammars by content and snapshot the runtime
         run: |
           . Laplace-Operations/laplace.env
           . /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true
           export LAPLACE_OPERATIONS="$GITHUB_WORKSPACE/Laplace-Operations"
-          derived_sources=$(python3 -c 'import glob,json; print("\n".join(sorted({json.load(open(p))["source"] for p in glob.glob("Laplace-Engine/recipes/formats/grammars/*/derivation.json")})))')
-          if [ -n "$derived_sources" ]; then
-            mapfile -t derived_list <<<"$derived_sources"
-            bash Laplace-Operations/grammars.sh fetch "$LAPLACE_GRAMMAR_SRC" "${derived_list[@]}"
-          fi
           compiled_grammars="$LAPLACE_BUILD/Laplace-Engine/grammars"
           bash Laplace-Engine/tools/build_grammars.sh Laplace-Engine/recipes/formats/grammars "$compiled_grammars"
           python3 Laplace-Operations/installation/artifact_store.py --prepared "$LAPLACE_PREPARED_GRAMMARS" --compiled "$compiled_grammars" --output "$LAPLACE_GRAMMARS"
-          python3 Laplace-Engine/tests/grammar-build-cache.py
           python3 Laplace-Engine/tests/runtime-resources.py
+      - name: Check grammar regeneration, ownership and corrupt artifact recovery
+        if: steps.changes.outputs.grammar_contract == 'true'
+        run: |
+          . Laplace-Operations/laplace.env
+          . /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true
+          python3 Laplace-Engine/tests/grammar-build-cache.py
       - name: Stage the qualified Native closure with this run's candidate
         run: |
           mkdir -p "$RUNNER_TEMP/engine/inputs"
