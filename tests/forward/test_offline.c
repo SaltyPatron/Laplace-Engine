@@ -424,6 +424,32 @@ void test_chess_search_offline(void){
         assert(lp_chess_history_board(CTX[0],&h,&recovered)==1);
         lp_chess_id_position(&recovered,&got);
         assert(lp_id_eq(&got,&id));
+        /* The stored projection has no pointers into the emitted text.
+         * Reuse exactly the UAX scalar index populated by admission. */
+        struct LpHistoryIndex *cache=NULL;
+        State *st=calloc(1,sizeof *st);
+        Firmware *policy=calloc(1,sizeof *policy);
+        st->c=CTX[0];
+        st->rd=reader_new(NULL);
+        st->fw=policy;
+        LpForwardRequest request={.history_index=&cache,.prompt_text=(const uint8_t *)"e4",.prompt_len=2};
+        assert(lp_text_id(st->c,"e4",2,&st->prompt));
+        lp_program_history_admit(st,&request,root,msg,strlen(msg));
+        lp_push(&st->disc,st->prompt);
+        lp_push(&st->disc,root);
+        st->stored_count=2;
+        FrameInput indexed={0};
+        assert(lp_program_history_input(st,&request,&indexed)==1);
+        assert(indexed.reused==2 && !indexed.rebuilt && !st->work.db_probes);
+        for (size_t i=0;i<indexed.words.n;i++) assert(!indexed.words.v[i].bytes);
+        assert(lp_chess_history_board(st->c,&indexed,&recovered)==1);
+        lp_chess_id_position(&recovered,&got);
+        assert(lp_id_eq(&got,&id));
+        lp_program_frame_input_free(&indexed);
+        lp_program_history_free(cache);
+        lp_vec_free(&st->disc);
+        reader_free(st->rd);
+        free(policy); free(st);
         char *p=strstr(msg,hex);
         assert(p);
         *p=*p=='0'?'1':'0';
