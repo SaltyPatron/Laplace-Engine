@@ -488,8 +488,12 @@ static void sort_root_moves(const Bd *b, RootMove *rm, int n){
 }
 
 static int quiesce(SearchCtx *ctx, const Bd *b, int alpha, int beta, int ply, int qply){
-    ctx->nodes++;
-    if (time_or_node_limit(ctx)) return 0;
+    /* PVS already charged this position at the quiescence boundary.
+     * Only a recursive tactical successor consumes a new node. */
+    if(qply){
+        if(time_or_node_limit(ctx))return 0;
+        ctx->nodes++;
+    }
 
     int term = lp_chess_result(b);
     if (term != LP_CHESS_ON) {
@@ -535,8 +539,8 @@ static void record_line(SearchCtx *ctx,int ply,Mv m){
 
 static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int ply){
     if(ply<=MAX_SEARCH_LINE)ctx->lengths[ply]=0;
+    if(time_or_node_limit(ctx))return 0;
     ctx->nodes++;
-    if (time_or_node_limit(ctx)) return 0;
 
     int term = lp_chess_result(b);
     if (term != LP_CHESS_ON) {

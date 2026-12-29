@@ -485,6 +485,8 @@ void test_chess_search_offline(void){
     memset(&res, 0, sizeof res);
     assert(lp_chess_search(NULL, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "Standard", NULL, 0, 0, &tiny, &res) == 0);
     assert(res.best_uci[0] != 0 && res.nodes_searched <= 128);
+    assert(res.nodes_searched <= tiny.max_nodes && res.depth_reached>0);
+    assert(res.npv && !strcmp(res.pv[0],res.best_uci));
     printf("[PASS] Coarse C chess search offline (Standard mate-in-1, KotH, Three-check, Crazyhouse, budget cap)\n");
 }
 
