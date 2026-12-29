@@ -282,6 +282,10 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: %s requires for pull\n",file_path,line,tok);
             else rc=parse_toggle(file_path,line,tok,&fw.standalone_readings,err,err_cap);
         }
+        else if (!strcmp(tok,"loss_inline_windows")) {
+            if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: %s requires for pull\n",file_path,line,tok);
+            else rc=parse_toggle(file_path,line,tok,&fw.loss_inline_windows,err,err_cap);
+        }
         else if (!strcmp(tok, "loss_claim_endpoints") || !strcmp(tok,"loss_windows")) {
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: %s requires for pull\n",file_path,line,tok);
             else rc=parse_toggle(file_path,line,tok,!strcmp(tok,"loss_windows") ?
@@ -815,6 +819,8 @@ static int firmware_parse(const char *path, int op, Firmware *out, char *err, si
         snprintf(fw_heap->path, sizeof fw_heap->path, "%.*s%s%s", (int)prefix, base, path, ext);
     }
     int rc = firmware_parse_file(fw_heap->path,op,fw_heap,NULL,&fw_heap->source_signature,NULL,err,err_cap);
+    if (!rc && fw_heap->loss_inline_windows && !fw_heap->loss_windows)
+        rc=fw_fail(err,err_cap,2,"%s: loss_inline_windows requires loss_windows\n",fw_heap->path);
     if (rc) {
         free(fw_heap);
         return rc;

@@ -157,9 +157,11 @@ for pull
   # Score testimony on a claim's subject and object. Predicates still
   # bind the query, and all positions still contribute to df and lift.
   loss_claim_endpoints on
-  # Assign local testimony to exact adjacent spans inside each UAX
-  # sentence. Keep independent testimony wherever no span is witnessed.
+  # Prefer stored interval identities within each UAX sentence. For an
+  # uncovered occurrence require the exact inline trajectory. Only a
+  # one-operand sentence has independent testimony in this projection.
   loss_windows on
+  loss_inline_windows on
   # A single vertex alone establishes no prompt order to continue.
   # Use declared readings and responses until there is ordered context.
   standalone_readings on
