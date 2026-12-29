@@ -9,7 +9,11 @@ static void path_fixture(Reader *rd, const lp_id *id, const lp_id *ids, const ui
     size_t len = lp_ewkb_runs(ids, m, n, NULL, 0);
     uint8_t *packed = malloc(len);
     assert(packed && lp_ewkb_runs(ids, m, n, packed, len) == len);
-    reader_store_path(rd, id, lp_path_of(packed, len), 0);
+    lp_mask256 sent={{0,UINT64_C(1)<<63,UINT64_C(1),UINT64_C(1)<<47}}, got={0};
+    reader_store_path(rd, id, lp_path_of(packed, len), sent);
+    size_t count=0;
+    reader_children(rd,id,&count,&got);
+    assert(!memcmp(&got,&sent,sizeof sent));
     free(packed);
 }
 
