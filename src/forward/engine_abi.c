@@ -671,7 +671,7 @@ done:
 void lp_engine_contrast_free(char *json){lp_free(json);}
 
 int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *authority,
-    LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
+    const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
     char *error,size_t capacity){
     char disposition[160]={0};
     if(authority_preflight(authority,LP_CAP_READ,0,disposition,sizeof disposition,error,capacity))return 2;
@@ -686,7 +686,7 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
         snprintf(error,capacity,"Page selection cancelled");
     }else{
         PGconn *pg=ensure_pg_locked(h);
-        if(!pg || !db_read_begin(pg,NULL)){
+        if(!pg || !db_read_begin(pg,snapshot)){
             snprintf(error,capacity,"Read snapshot unavailable");
         }else{
             db_contract_cancel_hook(pg,cancelled,context);

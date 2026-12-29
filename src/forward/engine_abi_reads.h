@@ -7,6 +7,6 @@
 /* Hold one snapshot through selection, prefetch and final rendering. */
 typedef int (*LpPageRead)(PGconn *,void *,char *,size_t);
 int32_t lp_engine_read_page(LpEngineHandle *,const LpEngineAuthorityScope *,
-    LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
+    const char *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
 
 #endif

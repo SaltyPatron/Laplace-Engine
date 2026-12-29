@@ -130,7 +130,7 @@ static int read_field(PGconn *pg,void *data,char *error,size_t capacity){
 }
 
 int32_t lp_engine_response_field(LpEngineHandle *h,const lp_id *seeds,int32_t n,int32_t keep,
-    int32_t rounds,int32_t nearest,const char *language,const LpEngineAuthorityScope *authority,
+    int32_t rounds,int32_t nearest,const char *language,const char *snapshot,const LpEngineAuthorityScope *authority,
     LpEngineCancelled cancelled,void *context,LpEngineField **page,int32_t *count,char *error,size_t capacity){
     if(!page || !count || !error || capacity<2)return 2;
     *page=NULL;*count=0;*error=0;
@@ -138,7 +138,7 @@ int32_t lp_engine_response_field(LpEngineHandle *h,const lp_id *seeds,int32_t n,
         snprintf(error,capacity,"Invalid response field arguments");return 2;
     }
     FieldRequest p={seeds,n,keep,rounds,nearest,language};
-    int32_t rc=lp_engine_read_page(h,authority,cancelled,context,read_field,&p,error,capacity);
+    int32_t rc=lp_engine_read_page(h,authority,snapshot,cancelled,context,read_field,&p,error,capacity);
     if(rc)lp_engine_response_field_free(p.page,p.rows);
     else{*page=p.page;*count=p.rows;}
     return rc;

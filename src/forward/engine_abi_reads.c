@@ -81,7 +81,7 @@ int32_t lp_engine_claim_subjects(LpEngineHandle *h,
         return 2;
     }
     SubjectPage request={members,relations,excluded,n,nr,nx,limit,offset};
-    int32_t rc=lp_engine_read_page(h,authority,cancelled,context,read_subjects,&request,error,capacity);
+    int32_t rc=lp_engine_read_page(h,authority,NULL,cancelled,context,read_subjects,&request,error,capacity);
     if(rc)lp_engine_claim_subjects_free(request.page,request.rows);
     else{*page=request.page; *count=request.rows;}
     return rc;
@@ -150,7 +150,7 @@ int32_t lp_engine_names(LpEngineHandle *h,const LpEngineNameQuery *q,
         .hilbert=q->hilbert,.limit=q->limit,.offset=q->offset,.cap=q->capacity},
         .root=q->root,.variants=q->variants,.members=q->members,
         .nvariants=(size_t)q->nvariants,.nmembers=(size_t)q->nmembers,.discover=q->discover!=0}};
-    int32_t rc=lp_engine_read_page(h,authority,cancelled,context,read_names,&request,error,capacity);
+    int32_t rc=lp_engine_read_page(h,authority,NULL,cancelled,context,read_names,&request,error,capacity);
     if(rc)lp_engine_names_free(request.page,request.rows);
     else{*page=request.page; *count=request.rows; *total=request.total;}
     return rc;
