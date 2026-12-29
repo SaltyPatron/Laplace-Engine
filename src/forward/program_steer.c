@@ -361,8 +361,9 @@ static int prop_lexical_tier(const Cell *x){
         /* An alternate name of a direct sense is a lexical reading on
          * the same footing as its gloss. Its standing and the remaining
          * firmware keys decide. Only a separately bound reading, activity
-         * or convergent proof warrants the distinct naming priority. */
-        if (!x->activity_evidence && !x->taxon_evidence &&
+         * convergent proof or independently witnessed ordered continuation
+         * warrants the distinct naming priority. */
+        if (!x->activity_evidence && !x->taxon_evidence && !lp_ordered_evidence(x,x->trajectory[0]) &&
             !lp_id_eq(&x->lexical_from,&(lp_id){{0}}) &&
             lp_id_eq(&x->reading_claim,&(lp_id){{0}})) return 1;
         return 2;
