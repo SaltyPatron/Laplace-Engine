@@ -11,6 +11,7 @@
 #include "chess/chess_search.h"
 #include "chess/chess_tablebase.h"
 #include "laplace_config.h"
+#include "laplace/os.h"
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -449,8 +450,8 @@ static int32_t turn_cancelled(void *context){
     return g->cancelled || g->expired;
 }
 
-int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *req,
-    LpEngineTurnResponse *out,LpEngineCancelled cancelled,void *context){
+static int32_t run_turn(LpEngineHandle *h,const LpEngineTurnRequest *req,
+    LpEngineTurnResponse *out,LpEngineCancelled cancelled,void *context,FILE *receipt,FILE *trace){
     double started=now();
     if (!h || !req || !out) return 2;
     memset(out, 0, sizeof *out);
@@ -600,7 +601,8 @@ int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *r
         .history_index = &lane->history_index,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
-        .trace_out = (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
+        .receipt_out = receipt,
+        .trace_out = trace ? trace : (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
         .code_path = req->code_path,
         .code_text = req->code_text,
         .code_len = req->code_len,
@@ -683,6 +685,57 @@ int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *r
         snprintf(out->disposition,sizeof out->disposition,"error: turn interrupted");
         return 1;
     }
+    return rc;
+}
+
+int32_t lp_engine_turn_cancelable(LpEngineHandle *h,const LpEngineTurnRequest *req,
+    LpEngineTurnResponse *out,LpEngineCancelled cancelled,void *context){
+    return run_turn(h,req,out,cancelled,context,NULL,NULL);
+}
+
+_Static_assert(sizeof(LpEngineDiagnostics)==32 && offsetof(LpEngineDiagnostics,trace)==16,"diagnostic ABI");
+
+void lp_engine_diagnostics_free(LpEngineDiagnostics *d){
+    if(!d)return;
+    free(d->receipt);free(d->trace);
+    *d=(LpEngineDiagnostics){0};
+}
+
+static bool read_channel(FILE *stream,char **out,size_t *bytes){
+    if(ferror(stream) || fflush(stream))return false;
+    int64_t n=os_ftell64(stream);
+    if(n<0 || (uint64_t)n>=SIZE_MAX || os_fseek64(stream,0,SEEK_SET))return false;
+    *out=malloc((size_t)n+1);
+    if(!*out || fread(*out,1,(size_t)n,stream)!=(size_t)n)return false;
+    (*out)[n]=0;*bytes=(size_t)n;
+    return true;
+}
+
+int32_t lp_engine_turn_diagnostics(LpEngineHandle *h,const LpEngineTurnRequest *req,
+    LpEngineTurnResponse *out,LpEngineCancelled cancelled,void *context,LpEngineDiagnostics *d){
+    if(!d || !out)return 2;
+    *d=(LpEngineDiagnostics){0};
+    memset(out,0,sizeof *out);
+    if(!h || !req)return out->status_code=2;
+    /* The CLI writers target FILE*. Use private delete-on-close channels
+     * and never redirect process-wide stdout/stderr across concurrent turns. */
+    FILE *receipt=os_tmpfile(),*trace=os_tmpfile();
+    int rc=1;
+    if(receipt && trace){
+        rc=run_turn(h,req,out,cancelled,context,receipt,trace);
+        if(!rc && (!read_channel(receipt,&d->receipt,&d->receipt_bytes) ||
+                   !read_channel(trace,&d->trace,&d->trace_bytes))){
+            lp_engine_diagnostics_free(d);
+            lp_engine_turn_response_free(out);
+            snprintf(out->error,sizeof out->error,"Cannot read turn diagnostics");
+            rc=out->status_code=1;
+        }
+    }else{
+        snprintf(out->error,sizeof out->error,"Cannot open private turn diagnostics");
+        out->status_code=1;
+    }
+    if(trace)fclose(trace);
+    if(receipt)fclose(receipt);
     return rc;
 }
 

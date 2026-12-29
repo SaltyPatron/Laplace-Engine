@@ -223,11 +223,20 @@ typedef struct {
 LP_ENGINE_API LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap);
 LP_ENGINE_API LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap);
 typedef int32_t (*LpEngineCancelled)(void *context);
+typedef struct {
+    char *receipt;
+    size_t receipt_bytes;
+    char *trace;
+    size_t trace_bytes;
+} LpEngineDiagnostics;
+/* Invoke once. Both channels belong to this invocation and have explicit lengths. */
+LP_ENGINE_API int32_t lp_engine_turn_diagnostics(LpEngineHandle *,const LpEngineTurnRequest *,
+    LpEngineTurnResponse *,LpEngineCancelled,void *,LpEngineDiagnostics *);
+LP_ENGINE_API void lp_engine_diagnostics_free(LpEngineDiagnostics *);
 LP_ENGINE_API int32_t lp_engine_turn_cancelable(LpEngineHandle *, const LpEngineTurnRequest *,
     LpEngineTurnResponse *, LpEngineCancelled, void *);
 LP_ENGINE_API int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out);
 LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
-/* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
 typedef struct {
     const char *fen, *variant;
     const char *const *uci_moves;
@@ -251,6 +260,7 @@ LP_ENGINE_API int32_t lp_engine_chess_explore(LpEngineHandle *,const LpEnginePos
 LP_ENGINE_API int32_t lp_engine_chess_position_audit(LpEngineHandle *,const LpEnginePositionQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePosition **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_positions_free(LpEnginePosition *,int32_t);
+/* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
 LP_ENGINE_API int32_t lp_engine_chess_trajectory_cap(void);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
 LP_ENGINE_API int32_t lp_engine_chess_play_v2(LpEngineHandle *, const LpEngineChessRequestV2 *, LpEngineChessResponseV2 *);
