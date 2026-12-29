@@ -43,7 +43,7 @@ static int uint_of(Db *d, const lp_id *id, unsigned *out){
 static int extra_decode(Db *d, const lp_id *id, Bd *b){
     Str t = { 0 }; if (!raw_text_of(d, id, &t) || !t.n) { free(t.b); return 0; }
     int ok = 1;
-    if (t.b[0] == '+') { unsigned w, k; ok = sscanf(t.b, "+%u+%u", &w, &k) == 2 && w < 256 && k < 256; if (ok) { b->checreader_occurrence(&k,0)->said = (uint8_t)w; b->checreader_occurrence(&k,1)->said = (uint8_t)k; } }
+    if (t.b[0] == '+') { unsigned w, k; ok = sscanf(t.b, "+%u+%u", &w, &k) == 2 && w < 256 && k < 256; if (ok) { b->checks[0] = (uint8_t)w; b->checks[1] = (uint8_t)k; } }
     else if (strspn(t.b, "QRBNPqrbnp") == t.n) { for (size_t i = 0; i < t.n; i++) { int kind = (int)(strchr(PIECES, toupper((unsigned char)t.b[i])) - PIECES); b->hand[islower((unsigned char)t.b[i]) ? 1 : 0][kind]++; } }
     else { if (t.n % 2) ok = 0; for (size_t i = 0; ok && i < t.n; i += 2) { if (t.b[i] < 'a' || t.b[i] > 'h' || t.b[i + 1] < '1' || t.b[i + 1] > '8') ok = 0; else b->promoted |= (uint64_t)1 << ((t.b[i] - 'a') + 8 * (t.b[i + 1] - '1')); } }
     free(t.b); return ok;
@@ -153,7 +153,7 @@ static void unpack_notes(Db *d, const lp_id *notesid, Children *entries, size_t 
     Children k; size_t n = kids(d, notesid, &k);
     if (!n) return;
     if (reader_occurrence(&k,0)->said == LP_SAID_TUPLE) { *entries = k; *nentries = n; }
-    else { *single = (lp_realize_child){*notesid,1,0}; *entries = (Children){single,1,1}; *nentries = 1; }
+    else { *single = (lp_realize_child){*notesid,1,0}; *entries = (Children){single,1,1,0,0}; *nentries = 1; }
 }
 
 static void movetext(Db *d, const lp_id *lineid, const lp_id *clocksid, const lp_id *notesid, Bd b, int fullmove, Str *o, Stat *st, Seen *sn){
@@ -162,7 +162,7 @@ static void movetext(Db *d, const lp_id *lineid, const lp_id *clocksid, const lp
 
     Children clk_arr = {0}; lp_realize_child single_clk;
     if (clocksid && !cp_is(clocksid, '-') && nply > 0) {
-        if (nply == 1) { single_clk = (lp_realize_child){*clocksid,1,0}; clk_arr = (Children){&single_clk,1,1}; }
+        if (nply == 1) { single_clk = (lp_realize_child){*clocksid,1,0}; clk_arr = (Children){&single_clk,1,1,0,0}; }
         else { size_t nc = kids(d, clocksid, &clk_arr); if (nc != nply) { st->replay_bad++; clk_arr = (Children){0}; } }
     }
 
