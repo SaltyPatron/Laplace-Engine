@@ -103,7 +103,9 @@ static KinForm *kinship_forms(Evidence *e,int total){
             if (!missing(fw->kinship_gender_id[0])) t[MASC]=pair_id(w->id,fw->kinship_gender_id[0]);
             if (!missing(fw->kinship_gender_id[1])) t[FEM]=pair_id(w->id,fw->kinship_gender_id[1]);
         }
-        if (!missing(fw->article_feature_id)) t[ARTICLE]=pair_id(f->variant,fw->article_feature_id);
+        /* Competing annotations must refer to the same exact form.
+         * An article on a case variant cannot defeat a possessive here. */
+        if (!missing(fw->article_feature_id)) t[ARTICLE]=pair_id(w->id,fw->article_feature_id);
         if (aux && possible(e,i,LP_UPOS_SLOT_AUX)) t[AUX]=pair_id(f->variant,aux->id);
         if (!missing(fw->genitive_feature_id)) t[GEN]=pair_id(w->id,fw->genitive_feature_id);
         if (!missing(fw->possessive_feature_id)) t[POSS]=pair_id(w->id,fw->possessive_feature_id);
