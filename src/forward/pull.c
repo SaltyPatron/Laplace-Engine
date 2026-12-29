@@ -28,26 +28,30 @@ lp_ref entity_named(Ctx *c, const char *text, lp_ref *parts, size_t cap, size_t 
     lp_ref p[1]; size_t n;
     return lp_text_parts(c, (const uint8_t *)text, strlen(text), parts ? parts : p, parts ? cap : 1, np ? np : &n);
 }
-void show_ref(const char *label, const lp_ref *r){
+void show_ref(FILE *report,const char *label, const lp_ref *r){
     char id[33]; id_text(&r->id, id);
-    printf("%-10s %s   tier %d   (%.6f, %.6f, %.6f, %.6f)   hilbert %016llx   depth %.6f\n", label, id, r->tier,
+    fprintf(report,"%-10s %s   tier %d   (%.6f, %.6f, %.6f, %.6f)   hilbert %016llx   depth %.6f\n", label, id, r->tier,
            (double)r->c.m[0] / LP_FIXED_ONE, (double)r->c.m[1] / LP_FIXED_ONE, (double)r->c.m[2] / LP_FIXED_ONE, (double)r->c.m[3] / LP_FIXED_ONE,
            (unsigned long long)lp_hilbert4(&r->c),
            1.0 - sqrt(((double)r->c.m[0] * r->c.m[0] + (double)r->c.m[1] * r->c.m[1] + (double)r->c.m[2] * r->c.m[2] + (double)r->c.m[3] * r->c.m[3])) / LP_FIXED_ONE);
 }
 
-int cmd_text(int argc, char **argv){
+int cmd_text(int argc,char **argv){
+    return lp_query_text(NULL,stdout,argc,argv);
+}
+
+int lp_query_text(PGconn *leased,FILE *report,int argc,char **argv){
     int segments = 0;
     int a = opts(argc, argv, (const Opt[]){ { .flag="--segments", .kind='b', .at=&segments }, {0} });
     if (a >= argc) { fprintf(stderr, "usage: laplace text [--segments] text\n"); return 2; }
-    double t = now(); tier0_open(NULL); Ctx *c = lp_text_new(T0);
+    double t = now(); if(!leased)tier0_open(NULL); Ctx *c = lp_text_new(T0);
     if (segments) {
         const uint8_t *bytes = (const uint8_t *)argv[a]; size_t length = strlen(argv[a]), count;
         lp_id *ids = malloc(sizeof(lp_id) * (length ? length : 1)); table_init();
         Ref root = text_occurrences(c, bytes, length, ids, length, &count); char id[33]; id_text(&root.id,id);
-        printf("{\"entity\":\"%s\",\"segments\":[",id);
-        for (size_t i=0; i<count; i++) { id_text(ids+i,id); printf("%s\"%s\"",i ? "," : "",id); }
-        puts("]}"); free(ids); lp_text_free(c); return 0;
+        fprintf(report,"{\"entity\":\"%s\",\"segments\":[",id);
+        for (size_t i=0; i<count; i++) { id_text(ids+i,id); fprintf(report,"%s\"%s\"",i ? "," : "",id); }
+        fprintf(report,"%s\n","]}"); free(ids); lp_text_free(c); return 0;
     }
     /* Each nonempty part consumes at least one input byte, even for ASCII. */
     size_t length = strlen(argv[a]), np;
@@ -56,14 +60,14 @@ int cmd_text(int argc, char **argv){
     if (np > length) { fprintf(stderr, "text: more parts than input bytes\n"); free(parts); lp_text_free(c); return 1; }
     double ms = (now() - t) * 1000;
     uint8_t fp[32]; lp_tier0_fingerprint(T0, fp);
-    show_ref("entity", &r);
-    printf("%-10s %s\n", "wall", lp_coord_inside(&r.c) ? "inside" : "OUTSIDE");
-    printf("%-10s %zu\n", "parts", np);
+    show_ref(report,"entity", &r);
+    fprintf(report,"%-10s %s\n", "wall", lp_coord_inside(&r.c) ? "inside" : "OUTSIDE");
+    fprintf(report,"%-10s %zu\n", "parts", np);
     for (size_t i = 0; i < np; i++) {
-        char label[32]; snprintf(label, sizeof label, "  [%zu]", i); show_ref(label, &parts[i]);
+        char label[32]; snprintf(label, sizeof label, "  [%zu]", i); show_ref(report,label, &parts[i]);
     }
-    printf("%-10s ", "tier 0"); for (int i = 0; i < 32; i++) printf("%02x", fp[i]); printf("\n");
-    printf("computed in %.2f ms, mapping tier 0 included; no database\n", ms);
+    fprintf(report,"%-10s ", "tier 0"); for (int i = 0; i < 32; i++) fprintf(report,"%02x", fp[i]); fprintf(report,"\n");
+    fprintf(report,"computed in %.2f ms, mapping tier 0 included; no database\n", ms);
     free(parts); lp_text_free(c);
     return 0;
 }
@@ -289,7 +293,11 @@ static int read_count(const char *flag, const char *arg, int *value){
     }
     *value = (int)n; return 1;
 }
-int cmd_hop(int argc, char **argv){
+int cmd_hop(int argc,char **argv){
+    return lp_query_hop(NULL,stdout,argc,argv);
+}
+
+int lp_query_hop(PGconn *leased,FILE *report,int argc,char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL; int limit = INT_MAX, fan = -1, a = 1; double k = -1;
     for (; a < argc && argv[a][0] == '-' && argv[a][1]; a++) {
         if (!strcmp(argv[a], "--")) { a++; break; }
@@ -303,18 +311,23 @@ int cmd_hop(int argc, char **argv){
         }
         else { fprintf(stderr, "hop: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
-    Firmware fw = firmware_for(fwp, FW_HOP); if (fan < 0) fan = fw.fan; if (k < 0) k = fw.k;
+    Firmware fw; char error[512]={0};
+    if(firmware_load_checked(fwp,FW_HOP,&fw,error,sizeof error)){
+        fprintf(stderr,"%s\n",error);
+        return 2;
+    }
+    if (fan < 0) fan = fw.fan; if (k < 0) k = fw.k;
     fw.fan = fan; fw.k = k;  /* Report effective command-line overrides. */
     if (a >= argc || (argc - a != 1 && argc - a != 3)) {
         fprintf(stderr, "usage: laplace hop [-d conninfo] [-n N] [--firmware FILE] text\n"
                         "       laplace hop [...] first middle last             with ? for a part left open: laplace hop was UPOS ?\n"); return 2; }
-    double T = now(); tier0_open(NULL); Ctx *c = lp_text_new(T0); PGconn *pg = db_read(conninfo);
+    double T = now(); if(!leased)tier0_open(NULL); Ctx *c = lp_text_new(T0); PGconn *pg = leased ? leased : db_read(conninfo);
     int n, capped, whole = argc - a == 1; Claim *cl; lp_ref e; double t;
-    if (whole) { e = entity_named(c, argv[a], NULL, 0, NULL); show_ref("entity", &e); t = now(); cl = claims_of(pg, &e.id, -1, k, &n, NULL); }
+    if (whole) { e = entity_named(c, argv[a], NULL, 0, NULL); show_ref(report,"entity", &e); t = now(); cl = claims_of(pg, &e.id, -1, k, &n, NULL); }
     else {
         lp_id part[3]; int have[3];
-        for (int i = 0; i < 3; i++) { have[i] = strcmp(argv[a + i], "?") ? 2 : 0; if (have[i]) { lp_ref r = entity_named(c, argv[a + i], NULL, 0, NULL); part[i] = r.id; show_ref(i == 0 ? "subject" : i == 1 ? "predicate" : "object", &r); } }
-        if (!have[0] && !have[1] && !have[2]) { fprintf(stderr, "every part is open\n"); return 2; }
+        for (int i = 0; i < 3; i++) { have[i] = strcmp(argv[a + i], "?") ? 2 : 0; if (have[i]) { lp_ref r = entity_named(c, argv[a + i], NULL, 0, NULL); part[i] = r.id; show_ref(report,i == 0 ? "subject" : i == 1 ? "predicate" : "object", &r); } }
+        if (!have[0] && !have[1] && !have[2]) { fprintf(stderr, "every part is open\n"); if(!leased)PQfinish(pg); lp_text_free(c); return 2; }
         t = now(); cl = claims_like(pg, part, have, -1, k, &n, NULL);
     }
     double t_claims = (now() - t) * 1000;
@@ -329,18 +342,18 @@ int cmd_hop(int argc, char **argv){
     for (int i = 0; i < n && i < limit; i++) for (int p = 0; p < cl[i].np; p++) lp_push(&display,cl[i].part[p]);
     reader_prefetch(rd,display.v,display.n,0);lp_vec_free(&display);
     firmware_say(&fw, FW_HOP);
-    printf("\nattested: %d claim%s", n, n == 1 ? "" : "s");
-    if (n > limit) printf(" (showing %d%s)", limit, capped && limit == fan ? " by fan" : " by -n");
-    printf("\n");
-    if (n) printf("%10s %8s %6s %8s %6s   %s\n", "confidence", "rating", "dev", "matches", "given", "claim");
+    fprintf(report,"\nattested: %d claim%s", n, n == 1 ? "" : "s");
+    if (n > limit) fprintf(report," (showing %d%s)", limit, capped && limit == fan ? " by fan" : " by -n");
+    fprintf(report,"\n");
+    if (n) fprintf(report,"%10s %8s %6s %8s %6s   %s\n", "confidence", "rating", "dev", "matches", "given", "claim");
     for (int i = 0; i < n && i < limit; i++) {
         char pos[16] = ""; if (cl[i].position) snprintf(pos, sizeof pos, "%d", cl[i].position);
-        printf("%10.3f %8.0f %6.0f %8" PRId64 " %6s   [", cl[i].conf, cl[i].r.rating, cl[i].r.deviation, cl[i].matches, pos);
-        for (int p = 0; p < cl[i].np; p++) { char *tx = reader_text(rd, &cl[i].part[p], 0); printf("%s%s", p ? ", " : "", tx); free(tx); }
-        printf("]\n");
+        fprintf(report,"%10.3f %8.0f %6.0f %8" PRId64 " %6s   [", cl[i].conf, cl[i].r.rating, cl[i].r.deviation, cl[i].matches, pos);
+        for (int p = 0; p < cl[i].np; p++) { char *tx = reader_text(rd, &cl[i].part[p], 0); fprintf(report,"%s%s", p ? ", " : "", tx); free(tx); }
+        fprintf(report,"]\n");
     }
-    if (!whole) { printf("\nclaims %.1f ms   %llu round trips for text   total %.1f ms\n", t_claims, (unsigned long long)reader_trips(rd), (now() - T) * 1000);
-                  free(cl); reader_free(rd); PQfinish(pg); lp_text_free(c); return 0; }
+    if (!whole) { fprintf(report,"\nclaims %.1f ms   %llu round trips for text   total %.1f ms\n", t_claims, (unsigned long long)reader_trips(rd), (now() - T) * 1000);
+                  free(cl); reader_free(rd); if(!leased)PQfinish(pg); lp_text_free(c); return 0; }
 
     /* observed: the content that holds it, which is not claims */
     t = now(); Args ca = { 0 }; arg_ids(&ca, &e.id, 1);
@@ -352,15 +365,15 @@ int cmd_hop(int argc, char **argv){
     if (!by_tier) { fprintf(stderr, "cannot allocate tier counts\n"); PQclear(q); return 1; }
     for (int j = 0; j < PQntuples(q); j++) { by_tier[col_i16(q, j, 0) - INT16_MIN]++; any = 1; }
     PQclear(q);
-    printf("\nobserved: held by"); if (!any) printf(" nothing recorded");
+    fprintf(report,"\nobserved: held by"); if (!any) fprintf(report," nothing recorded");
     for (int tr = INT16_MIN, first = 1; tr <= INT16_MAX; tr++) {
         uint64_t count = by_tier[tr - INT16_MIN]; if (!count) continue;
-        printf("%s %llu path%s of tier %d", first ? "" : ",", (unsigned long long)count, count == 1 ? "" : "s", tr); first = 0;
+        fprintf(report,"%s %llu path%s of tier %d", first ? "" : ",", (unsigned long long)count, count == 1 ? "" : "s", tr); first = 0;
     }
     free(by_tier);
-    printf("\n\nclaims %.1f ms   containers %.1f ms   %llu round trips for text   total %.1f ms\n", t_claims, (now() - t) * 1000,
+    fprintf(report,"\n\nclaims %.1f ms   containers %.1f ms   %llu round trips for text   total %.1f ms\n", t_claims, (now() - t) * 1000,
            (unsigned long long)reader_trips(rd), (now() - T) * 1000);
-    free(cl); reader_free(rd); PQfinish(pg); lp_text_free(c);
+    free(cl); reader_free(rd); if(!leased)PQfinish(pg); lp_text_free(c);
     return 0;
 }
 
@@ -585,7 +598,11 @@ static void found_put(Found *f, const lp_id *id, int of){
     if (f->n == INT_MAX) { fprintf(stderr, "translate: too many lexicalizations for the reader\n"); exit(1); }
     if (f->n == f->cap) { f->cap = f->cap > INT_MAX/2 ? INT_MAX : f->cap ? f->cap * 2 : 64; f->id = xrealloc(f->id, sizeof(lp_id) * (size_t)f->cap); f->of = xrealloc(f->of, sizeof(int) * (size_t)f->cap); }
     f->id[f->n] = *id; f->of[f->n++] = of; }
-int cmd_translate(int argc, char **argv){
+int cmd_translate(int argc,char **argv){
+    return lp_query_translate(NULL,stdout,argc,argv);
+}
+
+int lp_query_translate(PGconn *leased,FILE *report,int argc,char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL; int limit = INT_MAX, a = 1;
     for (; a < argc && argv[a][0] == '-' && argv[a][1]; a++) {
         if (!strcmp(argv[a], "--")) { a++; break; }
@@ -594,11 +611,16 @@ int cmd_translate(int argc, char **argv){
         else if (!strcmp(argv[a], "--firmware") && a + 1 < argc) fwp = argv[++a];
         else { fprintf(stderr, "translate: unknown or incomplete option: %s\n", argv[a]); return 2; }
     }
-    Firmware fw = firmware_for(fwp, FW_TRANSLATE); int fan = fw.fan;
+    Firmware fw; char error[512]={0};
+    if(firmware_load_checked(fwp,FW_TRANSLATE,&fw,error,sizeof error)){
+        fprintf(stderr,"%s\n",error);
+        return 2;
+    }
+    int fan = fw.fan;
     if (argc - a < 3) { fprintf(stderr, "usage: laplace translate [-d conninfo] [-n concepts] word from to...\n       languages as the resources write them: en de fr ja\n"); return 2; }
-    double T = now(); tier0_open(NULL); Ctx *c = lp_text_new(T0);
+    double T = now(); if(!leased)tier0_open(NULL); Ctx *c = lp_text_new(T0);
     Lexicalization lx; if (!lexicalization_of(c, &fw, &lx)) { lp_text_free(c); return 2; }
-    PGconn *pg = db_read(conninfo); Reader *rd = reader_new(pg);
+    PGconn *pg = leased ? leased : db_read(conninfo); Reader *rd = reader_new(pg);
     const lp_id word = entity_named(c, argv[a], NULL, 0, NULL).id, from = entity_named(c, argv[a + 1], NULL, 0, NULL).id;
     int nto = argc - a - 2, steps = 0;
     Codes *toc = xrealloc(NULL, (size_t)nto * sizeof *toc);
@@ -637,7 +659,7 @@ int cmd_translate(int argc, char **argv){
     if (requested < nc) fprintf(stderr, "translate: -n selected %d of %d concepts\n", requested, nc);
     nc = fan > 0 && fan < requested ? fan : requested;
     if (nc < requested) fprintf(stderr, "translate: firmware fan selected %d of %d requested concepts\n", nc, requested);
-    if (!nc) printf("%s: no lexicalization of it is attested in a language written %s\n", argv[a], argv[a + 1]);
+    if (!nc) fprintf(report,"%s: no lexicalization of it is attested in a language written %s\n", argv[a], argv[a + 1]);
 
     /* down: what holds each concept, one set: its lexicalizations in the languages asked, and what has it as its value
      * (a synset, whose definition is shown); then each lexicalization back to its word, along the same relation */
@@ -659,8 +681,8 @@ int cmd_translate(int argc, char **argv){
     for (int j = 0; j < nd; j++) reader_want(rd, &dn[j].to); for (int z = 0; z < nc; z++) reader_want(rd, &cs[z]); for (int j = 0; j < ng; j++) reader_want(rd, &gl[j].to);
     for (int z = 0; z < nc; z++) {
         char *it = reader_text(rd, &cs[z], 0);
-        printf("\n  %4.0f \xC2\xB1 %-3.0f  %s", cr[z].rating, cr[z].deviation, it); if (cu[z] > 0) printf("   observed %lld times", cu[z]);
-        free(it); printf("\n"); lp_idmap *glosses = lp_idmap_new();
+        fprintf(report,"\n  %4.0f \xC2\xB1 %-3.0f  %s", cr[z].rating, cr[z].deviation, it); if (cu[z] > 0) fprintf(report,"   observed %lld times", cu[z]);
+        free(it); fprintf(report,"\n"); lp_idmap *glosses = lp_idmap_new();
         /* a synset is the words it lists (recipes/wn-lmf.recipe), so one synset can hold several of the concepts shown
          * (game's contest, single play and pastime are each [game]); its definitions then single none of them out, and
          * none is shown as that concept's */
@@ -668,28 +690,28 @@ int cmd_translate(int argc, char **argv){
             for (int m = 0; m < val.n && !shared; m++) shared = val.of[m] != z && !memcmp(&val.id[m], &val.id[k], 16);
             if (!shared) {
                 bool fresh; lp_idmap_put(glosses, &gl[j].to, &fresh); if (!fresh) continue;
-                char *dt = reader_text(rd, &gl[j].to, 0); printf("            %s\n", dt); free(dt);
+                char *dt = reader_text(rd, &gl[j].to, 0); fprintf(report,"            %s\n", dt); free(dt);
             }
         }
         lp_idmap_free(glosses);
         for (int g = 0; g < nto; g++) {
-            printf("    %-6s", argv[a + 2 + g]); int any = 0; lp_idmap *shown = lp_idmap_new();
+            fprintf(report,"    %-6s", argv[a + 2 + g]); int any = 0; lp_idmap *shown = lp_idmap_new();
             for (int j = 0; j < nd; j++) {
                 int i = dn[j].from;
                 if (lex.of[i] != z || !codes_has(toc[g], &language[i])) continue;
                 bool fresh; lp_idmap_put(shown, &dn[j].to, &fresh); if (!fresh) continue;
                 if (fan > 0 && any >= fan) continue;
-                char *tx = reader_text(rd, &dn[j].to, 0); printf("%s%s", any ? ", " : " ", tx); free(tx); any++; }
+                char *tx = reader_text(rd, &dn[j].to, 0); fprintf(report,"%s%s", any ? ", " : " ", tx); free(tx); any++; }
             if (fan > 0 && lp_idmap_count(shown) > (size_t)fan) fprintf(stderr, "translate: firmware fan selected %d of %zu words for %s (concept %d)\n", fan, lp_idmap_count(shown), argv[a + 2 + g], z + 1);
-            lp_idmap_free(shown); if (!any) printf(" (nothing attested)"); printf("\n"); }
+            lp_idmap_free(shown); if (!any) fprintf(report," (nothing attested)"); fprintf(report,"\n"); }
     }
-    printf("\n%d steps, each one set   total %.1f ms\n", steps, (now() - T) * 1000);
+    fprintf(report,"\n%d steps, each one set   total %.1f ms\n", steps, (now() - T) * 1000);
     for (int g = nto - 1; g >= 0; g--) {
         int owned = toc[g] != fromc;
         for (int i = 0; owned && i < g; i++) if (toc[g] == toc[i]) owned = 0;
         if (owned) lp_idmap_free(toc[g]);
     }
     lp_idmap_free(fromc); lp_text_free(c); free(language);
-    free(toc); free(uses); free(cu); free(first); free(cs); free(cr); free(lex.id); free(lex.of); free(val.id); free(val.of); free(dn); free(gl); reader_free(rd); PQfinish(pg);
+    free(toc); free(uses); free(cu); free(first); free(cs); free(cr); free(lex.id); free(lex.of); free(val.id); free(val.of); free(dn); free(gl); reader_free(rd); if(!leased)PQfinish(pg);
     return 0;
 }

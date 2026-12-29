@@ -223,6 +223,19 @@ typedef struct {
 LP_ENGINE_API LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap);
 LP_ENGINE_API LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap);
 typedef int32_t (*LpEngineCancelled)(void *context);
+/* Each operation uses the same installed reader as the CLI. No executable,
+ * connection, or firmware path can be selected through the operands. */
+typedef struct {
+    int32_t count;
+    const char *const *tokens;
+    char *text;
+    size_t bytes;
+} LpEngineQuery;
+LP_ENGINE_API int32_t lp_engine_query_batch(LpEngineHandle *,LpEngineQuery *,int32_t,
+    LpEngineCancelled,void *,char *,size_t);
+LP_ENGINE_API void lp_engine_queries_free(LpEngineQuery *,int32_t);
+LP_ENGINE_API int32_t lp_engine_describe(char **,size_t *);
+LP_ENGINE_API void lp_engine_description_free(char *);
 typedef struct {
     char *receipt;
     size_t receipt_bytes;

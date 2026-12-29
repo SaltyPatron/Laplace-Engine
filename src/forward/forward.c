@@ -9,7 +9,11 @@
 
 extern int lp_program_cli_times;
 
-int cmd_pull(int argc, char **argv){
+int cmd_pull(int argc,char **argv){
+    return lp_query_pull(NULL,stdout,argc,argv);
+}
+
+int lp_query_pull(PGconn *leased,FILE *report,int argc,char **argv){
     const char *conninfo = laplace_db(), *fwp = NULL;
     int a = 1, show_times = 0, receipt_stdout = 0;
     int64_t seed = 0;
@@ -26,6 +30,7 @@ int cmd_pull(int argc, char **argv){
         fprintf(stderr, "usage: laplace pull [-d conninfo] [--firmware FILE] [--seed N] [--times] [--receipt-stdout] prompt\n");
         return 2;
     }
+    if (show_times && leased) return 2;
     if (show_times) lp_program_cli_times = 1;
 
     Firmware *fw = calloc(1, sizeof *fw);
@@ -40,14 +45,15 @@ int cmd_pull(int argc, char **argv){
 
     const char *prompt = argv[a];
     LpForwardRequest req = {
-        .conninfo    = conninfo,
+        .pg          = leased,
+        .conninfo    = leased ? NULL : conninfo,
         .fw          = fw,
         .prompt_text = (const uint8_t *)prompt,
         .prompt_len  = strlen(prompt),
         .seed_value  = seed,
         .read_only   = 1,
-        .trace_out   = receipt_stdout ? NULL : stdout,
-        .receipt_out = receipt_stdout ? stdout : NULL,
+        .trace_out   = receipt_stdout ? NULL : report,
+        .receipt_out = receipt_stdout ? report : NULL,
     };
     LpForwardResult res = { 0 };
     rc = lp_forward_execute(&req, &res);

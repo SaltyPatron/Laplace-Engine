@@ -4,6 +4,9 @@
 #include "engine_abi.h"
 #include "engine_pool.h"
 #include <libpq-fe.h>
+#include <stdio.h>
+
+bool lp_engine_read_channel(FILE *,char **,size_t *);
 
 /* Hold one snapshot through selection, prefetch and final rendering. */
 typedef int (*LpPageRead)(PGconn *,void *,char *,size_t);

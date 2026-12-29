@@ -142,7 +142,7 @@ static void degree_expand(State *st,const DegreePath *wave,int n,lp_idmap *next,
     lp_vec_free(&edges);
 }
 
-static void degree_show(Reader *rd,const DegreePaths *paths,const DegreePath *result,double tax){
+static void degree_show(FILE *report,Reader *rd,const DegreePaths *paths,const DegreePath *result,double tax){
     size_t n=(size_t)result->hops+1;
     const DegreePath **chain=lp_alloc(n*sizeof *chain);
     size_t at=result->index;
@@ -153,19 +153,19 @@ static void degree_show(Reader *rd,const DegreePaths *paths,const DegreePath *re
         if (i>1) reader_want(rd,p->triple?&p->predicate:&p->claim);
         at=p->prior;
     }
-    printf("%10.3g %5d   ",exp(-(result->cost-tax*result->hops)),result->hops);
+    fprintf(report,"%10.3g %5d   ",exp(-(result->cost-tax*result->hops)),result->hops);
     for (size_t i=0;i<n;i++){
         const DegreePath *p=chain[i];
         if (i) {
             char *label=reader_text(rd,p->triple?&p->predicate:&p->claim,0);
-            printf(p->reverse?" <-[%s]- ":" -[%s]-> ",label);
+            fprintf(report,p->reverse?" <-[%s]- ":" -[%s]-> ",label);
             free(label);
         }
         char *text=reader_text(rd,&p->id,0);
-        printf("%s",text);
+        fprintf(report,"%s",text);
         free(text);
     }
-    printf("\n");
+    fprintf(report,"\n");
     lp_free(chain);
 }
 
@@ -191,6 +191,10 @@ static double degree_number(const char *s){
 }
 
 int cmd_degrees(int argc,char **argv){
+    return lp_query_degrees(NULL,stdout,argc,argv);
+}
+
+int lp_query_degrees(PGconn *leased,FILE *report,int argc,char **argv){
     /* The page size and transfer width are the published A_DEGREES CLI
      * defaults. Only the page size affects how many final results print. */
     const char *conninfo=laplace_db(),*fwp=NULL;
@@ -212,7 +216,12 @@ int cmd_degrees(int argc,char **argv){
         fprintf(stderr,"usage: laplace degrees [-d conninfo] [--firmware file] [-n N] [--hops H] [--fan K] [--batch B] [--k K] [--per-hop C] from [to]\n");
         return 2;
     }
-    Firmware fw=firmware_for(fwp,FW_SEARCH);
+    Firmware fw; char error[512]={0};
+    if(firmware_load_checked(fwp,FW_SEARCH,&fw,error,sizeof error)){
+        fprintf(stderr,"%s\n",error);
+        return 2;
+    }
+
     if (fan==0) { fprintf(stderr,"degrees --fan requires a positive rank. Omit it for the firmware policy.\n"); return 2; }
     if (fan>0) fw.fan=fan;
     if (hops>=0) fw.hops=hops;
@@ -221,7 +230,7 @@ int cmd_degrees(int argc,char **argv){
     if (fw.hops<0 || fw.fan<0 || !isfinite(fw.lambda) || fw.lambda<0 || !isfinite(fw.k)) {
         fprintf(stderr,"invalid degrees firmware controls\n"); return 2;
     }
-    tier0_open(NULL);
+    if(!leased)tier0_open(NULL);
     firmware_ids(&fw);
     firmware_say(&fw,FW_SEARCH);
     double start=now();
@@ -230,9 +239,9 @@ int cmd_degrees(int argc,char **argv){
     st->c=lp_text_new(T0);
     lp_ref from=entity_named(st->c,argv[a],NULL,0,NULL),to={0};
     bool goal=a+1<argc;
-    show_ref("from",&from);
-    if (goal) { to=entity_named(st->c,argv[a+1],NULL,0,NULL); show_ref("to",&to); }
-    st->pg=db_read(conninfo);
+    show_ref(report,"from",&from);
+    if (goal) { to=entity_named(st->c,argv[a+1],NULL,0,NULL); show_ref(report,"to",&to); }
+    st->pg=leased ? leased : db_read(conninfo);
     Reader *rd=reader_new(st->pg);
     DegreePaths paths={0},results={0};
     lp_idmap *best=lp_idmap_sized(sizeof(size_t));
@@ -289,24 +298,24 @@ int cmd_degrees(int argc,char **argv){
         const size_t *hit=lp_idmap_lookup(best,&to.id);
         if (hit) lp_push(&results,paths.v[*hit]);
         else {
-            puts(fw.fan ? "\nno chain within the admitted fan and hop scope" : "\nno chain within the requested hop scope");
+            fprintf(report,"%s\n",fw.fan ? "\nno chain within the admitted fan and hop scope" : "\nno chain within the requested hop scope");
             if (excluded_rank)
-                printf("best rejected final-hop rank %zu among examined origins, fan %d\n",excluded_rank,fw.fan);
+                fprintf(report,"best rejected final-hop rank %zu among examined origins, fan %d\n",excluded_rank,fw.fan);
         }
     } else {
         for (size_t i=1;i<lp_idmap_count(best);i++)
             lp_push(&results,paths.v[*(size_t *)lp_idmap_at(best,i)]);
         if (results.n>1) lp_sort(results.v,results.n,sizeof *results.v,degree_path_order);
     }
-    if (results.n) printf("\n%10s %5s   %s\n","confidence","hops",goal?"chain":"reached");
-    for (size_t i=0;i<results.n && i<(size_t)limit;i++) degree_show(rd,&paths,results.v+i,fw.lambda);
-    printf("\n%llu entities expanded in %llu round trips, %llu claims admitted, %zu entities reached, %llu expansions exceeded fan; search %.1f ms, total %.1f ms\n",
+    if (results.n) fprintf(report,"\n%10s %5s   %s\n","confidence","hops",goal?"chain":"reached");
+    for (size_t i=0;i<results.n && i<(size_t)limit;i++) degree_show(report,rd,&paths,results.v+i,fw.lambda);
+    fprintf(report,"\n%llu entities expanded in %llu round trips, %llu claims admitted, %zu entities reached, %llu expansions exceeded fan; search %.1f ms, total %.1f ms\n",
            (unsigned long long)expanded,(unsigned long long)st->trips,(unsigned long long)crossed,
            lp_idmap_count(best),(unsigned long long)overflow,search*1000,(now()-start)*1000);
-    printf("scope     depth %d, %s, endpoint rows read %llu\n",fw.hops,
+    fprintf(report,"scope     depth %d, %s, endpoint rows read %llu\n",fw.hops,
            fw.fan ? "ranked fan" : "all eligible strands", (unsigned long long)st->work.rows_scanned);
     int rc=goal && !results.n;
     lp_vec_free(&paths); lp_vec_free(&results); lp_idmap_free(best);
-    reader_free(rd); PQfinish(st->pg); lp_text_free(st->c); lp_free(st);
+    reader_free(rd); if(!leased)PQfinish(st->pg); lp_text_free(st->c); lp_free(st);
     return rc;
 }

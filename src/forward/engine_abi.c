@@ -718,7 +718,7 @@ void lp_engine_diagnostics_free(LpEngineDiagnostics *d){
     *d=(LpEngineDiagnostics){0};
 }
 
-static bool read_channel(FILE *stream,char **out,size_t *bytes){
+bool lp_engine_read_channel(FILE *stream,char **out,size_t *bytes){
     if(ferror(stream) || fflush(stream))return false;
     int64_t n=os_ftell64(stream);
     if(n<0 || (uint64_t)n>=SIZE_MAX || os_fseek64(stream,0,SEEK_SET))return false;
@@ -740,8 +740,8 @@ int32_t lp_engine_turn_diagnostics(LpEngineHandle *h,const LpEngineTurnRequest *
     int rc=1;
     if(receipt && trace){
         rc=run_turn(h,req,out,cancelled,context,receipt,trace);
-        if(!rc && (!read_channel(receipt,&d->receipt,&d->receipt_bytes) ||
-                   !read_channel(trace,&d->trace,&d->trace_bytes))){
+        if(!rc && (!lp_engine_read_channel(receipt,&d->receipt,&d->receipt_bytes) ||
+                   !lp_engine_read_channel(trace,&d->trace,&d->trace_bytes))){
             lp_engine_diagnostics_free(d);
             lp_engine_turn_response_free(out);
             snprintf(out->error,sizeof out->error,"Cannot read turn diagnostics");

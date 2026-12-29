@@ -190,7 +190,7 @@ void lp_language_codes(PGconn *,const Lexicalization *,lp_idmap *,double,int *,c
 const char *firmware_internal_bank(const Firmware *fw, const lp_highway *hw, const lp_id *id);
 void firmware_say(const Firmware *, int op);
 lp_ref entity_named(lp_text *, const char *text, lp_ref *parts, size_t cap, size_t *np);      /* a text's trunk, computed here */
-void   show_ref(const char *label, const lp_ref *r);
+void   show_ref(FILE *report, const char *label, const lp_ref *r);
 int    middle_refused(const lp_id *part, int np);
 /* Returned claims and all operands share one allocation; release with free(). */
 Claim *claim_block(size_t count,size_t operands);
@@ -218,6 +218,11 @@ void   take_top(Claim *, int n, int want, const Firmware *, unsigned *seed);    
 typedef int (*ChainFork)(void *ctx, const Claim *cl, int n);           /* at a fork of a chain: the branch to take, or -1 for the chain's own order */
 int    chain_follow(PGconn *, Reader *, Firmware *, const lp_id *word, const lp_id *reading, unsigned *seed, ChainFork fork, void *fork_ctx, lp_id *answer, ClaimStanding *last, int *alt);                             /* each claim's confidence by its weight, and the set in that order */                  /* what the firmware refuses, taken out */
 
+int lp_query_text(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_hop(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_degrees(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_translate(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_pull(PGconn *leased,FILE *report,int argc,char **argv);
 int cmd_hop(int argc, char **argv);
 int cmd_translate(int argc, char **argv);
 int cmd_degrees(int argc, char **argv);
