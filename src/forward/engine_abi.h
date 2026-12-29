@@ -410,6 +410,20 @@ typedef struct {
 } LpEngineLabel;
 
 typedef struct {
+    lp_id term;
+    int32_t limit, edition;
+} LpEngineSenseQuery;
+typedef struct {
+    lp_id sense;
+    LpEngineLabel lemma, language, synset, gloss;
+    double confidence;
+    int64_t witnesses, arity;
+} LpEngineSense;
+LP_ENGINE_API int32_t lp_engine_lexical_senses(LpEngineHandle *,const LpEngineSenseQuery *,const char *snapshot,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineSense **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_senses_free(LpEngineSense *,int32_t);
+
+typedef struct {
     LpEngineLabel source, relation, target, claim;
     lp_mask256 mask;
     lp_rating rating;

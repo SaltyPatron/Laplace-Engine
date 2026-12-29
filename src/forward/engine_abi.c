@@ -232,6 +232,31 @@ static int resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, size
     return 0;
 }
 
+int lp_engine_read_selectors(LpEngineHandle *h,const char *single,lp_id *predicate,
+    const char *group,lp_idmap *ids,char *error,size_t capacity){
+    char path[4200];
+    LpEngineTurnRequest req={0};
+    if(resolve_firmware_path(&req,path,sizeof path,error,capacity))return -1;
+    Firmware *fw=calloc(1,sizeof *fw);
+    if(!fw){snprintf(error,capacity,"Cannot allocate reader firmware");return -1;}
+    pthread_mutex_lock(&h->firmware_mu);
+    int rc=load_cached_firmware_locked(h,path,fw,error,capacity);
+    pthread_mutex_unlock(&h->firmware_mu);
+    if(!rc){
+        int matches=0;
+        for(int i=0;i<fw->nread;i++){
+            if(!strcmp(fw->read_key[i],single)){*predicate=fw->read_id[i];matches++;}
+            if(!strcmp(fw->read_key[i],group))lp_idmap_put(ids,&fw->read_id[i],NULL);
+        }
+        if(matches!=1 || !lp_idmap_count(ids)){
+            snprintf(error,capacity,"Missing or invalid reader selectors %s and %s",single,group);
+            rc=-1;
+        }
+    }
+    free(fw);
+    return rc;
+}
+
 static EngineLane *borrow_lane(LpEngineHandle *h,LpLaneClass kind,LpEngineCancelled cancel,void *context){
     if(lane_context || file_table)return NULL;
     int slot=lp_pool_take(h->pool,kind,cancel,context);

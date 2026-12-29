@@ -7,6 +7,8 @@
 #include <stdio.h>
 
 bool lp_engine_read_channel(FILE *,char **,size_t *);
+/* Copy both selectors from the same checked transitive firmware image. */
+int lp_engine_read_selectors(LpEngineHandle *,const char *,lp_id *,const char *,lp_idmap *,char *,size_t);
 
 /* Hold one snapshot through selection, prefetch and final rendering. */
 typedef int (*LpPageRead)(PGconn *,void *,char *,size_t);

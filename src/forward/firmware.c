@@ -384,6 +384,7 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             else {
                 if (!band && strcmp(name,"label") && strcmp(name,"gloss") && strcmp(name,"locale") &&
                     strcmp(name,"descriptions") && strcmp(name,"lexical") &&
+                    strcmp(name,"sense_link") && strcmp(name,"sense_gloss") && strcmp(name,"edition_gloss") &&
                     strcmp(name,"locale_seed") && strcmp(name,"locale_expand"))
                     rc=fw_fail(err,err_cap,2,"%s:%d: unknown read_selector %s\n",file_path,line,name);
                 for (int i=0;!rc && i<start;i++) {
@@ -392,8 +393,8 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
                         rc=fw_fail(err,err_cap,2,"%s:%d: repeated reader section %s\n",file_path,line,name);
                 }
                 if (!rc) rc=names_chk(fw.read_name,&fw.nread,FW_NAMES,file_path,line,err,err_cap);
-                if (!rc && !band && !strcmp(name,"locale") && fw.nread-start!=1)
-                    rc=fw_fail(err,err_cap,2,"%s:%d: locale requires one predicate\n",file_path,line);
+                if (!rc && !band && (!strcmp(name,"locale") || !strcmp(name,"sense_link")) && fw.nread-start!=1)
+                    rc=fw_fail(err,err_cap,2,"%s:%d: %s requires one predicate\n",file_path,line,name);
                 if (!rc) {
                     for (int i=start;i<fw.nread;i++) strcpy(fw.read_key[i],key);
                     if (band) fw.nbands++;

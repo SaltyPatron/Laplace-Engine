@@ -49,6 +49,81 @@ static void display(Reader *r,Display *d,char *error,size_t capacity){
     }
     lp_vec_free(&d->ids);lp_vec_free(&d->fields);
 }
+_Static_assert(sizeof(LpEngineSenseQuery)==24 && sizeof(LpEngineSense)==168 &&
+    offsetof(LpEngineSense,confidence)==144,"Sense ABI");
+typedef struct {
+    LpEngineHandle *handle;
+    const LpEngineSenseQuery *query;
+    LpEngineSense *page;
+    int n;
+} SensePage;
+
+void lp_engine_senses_free(LpEngineSense *page,int32_t n){
+    for(int i=0;page && i<n;i++){
+        free(page[i].lemma.text);free(page[i].language.text);
+        free(page[i].synset.text);free(page[i].gloss.text);
+    }
+    free(page);
+}
+
+static int senses(PGconn *pg,void *data,char *error,size_t capacity){
+    SensePage *p=data;
+    const LpEngineSenseQuery *req=p->query;
+    lp_id link;
+    lp_idmap *defs=lp_idmap_new();
+    if(lp_engine_read_selectors(p->handle,"s/sense_link",&link,
+        req->edition?"s/edition_gloss":"s/sense_gloss",defs,error,capacity)){
+        lp_idmap_free(defs);return -1;
+    }
+    Args args={0};
+    arg_id(&args,&req->term);arg_id(&args,&link);
+    arg_ids(&args,lp_idmap_keys(defs),lp_idmap_count(defs));arg_i32(&args,req->limit);
+    PGresult *q=db_call_try(pg,LP_SQL_SENSE_HANDLES,&args,error,capacity);
+    args_free(&args);lp_idmap_free(defs);
+    if(!q)return -1;
+    p->n=PQntuples(q);
+    if(PQnfields(q)!=8 || p->n>req->limit || (p->n && !(p->page=calloc((size_t)p->n,sizeof *p->page))))
+        snprintf(error,capacity,"Invalid sense page or insufficient memory");
+    Display d={0};
+    for(int i=0;i<p->n && !*error;i++){
+        for(int j=0;j<8;j++){
+            if(j==4 && PQgetisnull(q,i,j))continue;
+            if(PQgetlength(q,i,j)!=(j<5?16:8)){snprintf(error,capacity,"Invalid sense row %d field %d",i,j);break;}
+        }
+        if(*error)break;
+        LpEngineSense *s=p->page+i;
+        s->sense=*col_id(q,i,0);
+        select_label(&d,&s->lemma,*col_id(q,i,1));select_label(&d,&s->language,*col_id(q,i,2));
+        select_label(&d,&s->synset,*col_id(q,i,3));
+        if(!PQgetisnull(q,i,4))select_label(&d,&s->gloss,*col_id(q,i,4));
+        s->confidence=col_f64(q,i,5);s->witnesses=col_i64(q,i,6);s->arity=col_i64(q,i,7);
+    }
+    PQclear(q);
+    if(*error){lp_vec_free(&d.ids);lp_vec_free(&d.fields);return -1;}
+    if(p->n){
+        tier0_open(NULL);
+        Reader *r=reader_new(pg);reader_error_buffer(r,error,capacity);
+        display(r,&d,error,capacity);
+        reader_free(r);
+    }
+    return *error?-1:p->n;
+}
+
+int32_t lp_engine_lexical_senses(LpEngineHandle *h,const LpEngineSenseQuery *query,const char *snapshot,
+    const LpEngineAuthorityScope *authority,LpEngineCancelled cancel,void *context,
+    LpEngineSense **page,int32_t *count,char *error,size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL;*count=0;*error=0;
+    if(!query || query->limit<=0 || (unsigned)query->edition>1){
+        snprintf(error,capacity,"Invalid sense request");return 2;
+    }
+    SensePage p={.handle=h,.query=query};
+    int rc=lp_engine_read_page(h,authority,snapshot,cancel,context,senses,&p,error,capacity);
+    if(rc)lp_engine_senses_free(p.page,p.n);
+    else{*page=p.page;*count=p.n;}
+    return rc;
+}
+
 static bool allocate_edges(Selection *s,int n,char *error,size_t capacity){
     if(n<=0)return false;
     s->edges=calloc((size_t)n,sizeof *s->edges);

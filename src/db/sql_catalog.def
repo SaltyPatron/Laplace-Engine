@@ -898,3 +898,7 @@ LP_SQL(READ_SCOPE, 1,
     " pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true),"
     " pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true),"
     " e.oid,e.extversion,e.xmin)::text FROM pg_catalog.pg_extension e WHERE e.extname='laplace'")
+LP_SQL(SENSE_HANDLES, 4,
+    "SELECT sense, lemma, language_id, synset, gloss, confidence, witnesses, arity"
+    " FROM @extschema@.laplace_lexical_senses($1::@extschema@.blake3, $2::@extschema@.blake3,"
+    " $3::@extschema@.blake3[], $4::int)")
