@@ -1111,6 +1111,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     lp_id *cev_claim = calloc((size_t)(m ? m : 1), sizeof(lp_id));
     size_t *catalog_basis=lp_zalloc((size_t)(m ? m : 1)*sizeof *catalog_basis);
     uint8_t *chas_ev = calloc((size_t)(m ? m : 1), 1);
+    uint8_t *clabel_projected = calloc((size_t)(m ? m : 1), 1);
     uint8_t *clabel_orig = calloc((size_t)(m ? m : 1), 1);
     Bits *clabel_sup = calloc((size_t)(m ? m : 1), sizeof(Bits));
     double *clabel_conf = calloc((size_t)(m ? m : 1), sizeof(double));
@@ -1160,6 +1161,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         gen_sup[i] = c[i]->gen_support; gen_c[i] = c[i]->gen_conf;
         spec_only[i] = c[i]->lateral_hop ? 1 : 0;
         clabel_orig[i] = c[i]->label_origin;
+        clabel_projected[i] = c[i]->label_projected;
         clabel_sup[i] = c[i]->label_support;
         clabel_conf[i] = c[i]->label_conf;
         clabel_claim[i] = c[i]->label_claim;
@@ -1706,7 +1708,11 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         bit_union(st->pool, &x->support, &comb);
                         if (x->layer < round) { x->layer = round; fresh_n++; }
                     }
-                } else if (clabel_orig[s] == 1 && other == 0 && !lp_id_eq(&x->id, &rel)) {
+                } else if (clabel_orig[s] == 1 && !clabel_projected[s] &&
+                           other == 0 && !lp_id_eq(&x->id, &rel)) {
+                    /* A projected label can nominate or bind an explicit
+                     * predicate above. An unbound reverse intersection needs
+                     * an operand from the prompt, including its exact spans. */
                     /* Reverse entity constraint [X, P, label_origin]: converge two
                      * independent attested constraints landing on X. */
                     double step_cc = sqrt(lp_clamp01(src_cat_conf) * lp_clamp01(edge_c));
@@ -2595,7 +2601,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         lp_free(lids);
     }
 
-    free(clabel_orig); free(clabel_sup); free(clabel_conf); free(clabel_claim);
+    free(clabel_projected); free(clabel_orig); free(clabel_sup); free(clabel_conf); free(clabel_claim);
     free(cmask); free(clf_bits); free(cwf_bits); free(chas_mask);
     free(clex_sup); free(clex_conf); free(clex_claim);
     free(cev_sup); free(cev_conf); free(cev_claim); free(chas_ev);

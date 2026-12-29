@@ -1142,8 +1142,9 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
  * tuples (local BLAKE3), pre-filters via entity PK, and ingests resolved catalog
  * entities directly into the shared Field `fd` as first-class layer-0 cells.
  * Zero hardcoded entity/property IDs, relation names, or English words. */
-typedef struct { lp_id surf; Bits sup; double qual; uint8_t indirect; } LabelSurfCand;
-typedef struct { lp_id id, claim; Bits sup; lp_rating r; double conf, score; uint8_t indirect; size_t previous; } LabelEntCand;
+enum { LABEL_DIRECT, LABEL_LEXICAL, LABEL_ROLE };
+typedef struct { lp_id surf; Bits sup; double qual; uint8_t derivation; } LabelSurfCand;
+typedef struct { lp_id id, claim; Bits sup; lp_rating r; double conf, score; uint8_t derivation; size_t previous; } LabelEntCand;
 
 static int cmp_label_ent(const void *a, const void *b){
     const LabelEntCand *x = a, *y = b;
@@ -1153,7 +1154,7 @@ static int cmp_label_ent(const void *a, const void *b){
 }
 
 static void push_label_surf(LabelSurfCand **arr, size_t *n, size_t *cap,
-                            lp_idmap *seen, const lp_id *surf, Bits sup, double qual, uint8_t indirect){
+                            lp_idmap *seen, const lp_id *surf, Bits sup, double qual, uint8_t derivation){
     if (!surf || !bit_any(&sup)) return;
     bool fresh = false;
     size_t idx = lp_idmap_put(seen, surf, &fresh);
@@ -1161,8 +1162,9 @@ static void push_label_surf(LabelSurfCand **arr, size_t *n, size_t *cap,
         size_t at = *(size_t *)lp_idmap_at(seen, idx);
         if (at < *n) {
             int nc = bit_count_and(&sup, &sup), oc = bit_count_and(&(*arr)[at].sup, &(*arr)[at].sup);
-            if (!indirect) (*arr)[at].indirect = 0;
-            if (nc > oc || (nc == oc && qual > (*arr)[at].qual)) {
+            if (nc > oc || (nc == oc && (derivation < (*arr)[at].derivation ||
+                (derivation == (*arr)[at].derivation && qual > (*arr)[at].qual)))) {
+                (*arr)[at].derivation=derivation;
                 (*arr)[at].sup = sup;
                 (*arr)[at].qual = qual;
             }
@@ -1171,29 +1173,29 @@ static void push_label_surf(LabelSurfCand **arr, size_t *n, size_t *cap,
     }
     lp_reserve((void **)arr, cap, *n + 1, sizeof **arr);
     *(size_t *)lp_idmap_at(seen, idx) = *n;
-    (*arr)[(*n)++] = (LabelSurfCand){ .surf = *surf, .sup = sup, .qual = qual, .indirect = indirect };
+    (*arr)[(*n)++] = (LabelSurfCand){ .surf = *surf, .sup = sup, .qual = qual, .derivation = derivation };
 }
 
 static void push_label_ent(lp_idmap *heads, LabelEntCand **arr, size_t *n, size_t *cap,
-                           const lp_id *id, Bits sup, lp_rating r, double conf, double score, lp_id claim, uint8_t indirect){
+                           const lp_id *id, Bits sup, lp_rating r, double conf, double score, lp_id claim, uint8_t derivation){
     bool fresh;
     size_t *head = lp_idmap_get(heads, id, &fresh);
     if (fresh) *head = 0;
     for (size_t k = *head; k; k = (*arr)[k - 1].previous) {
         size_t i = k - 1;
         if (bit_equal(&(*arr)[i].sup, &sup)) {
-            if (indirect > (*arr)[i].indirect) return;
-            if (indirect < (*arr)[i].indirect || score > (*arr)[i].score || (score == (*arr)[i].score &&
+            if (derivation > (*arr)[i].derivation) return;
+            if (derivation < (*arr)[i].derivation || score > (*arr)[i].score || (score == (*arr)[i].score &&
                 (conf > (*arr)[i].conf || (conf == (*arr)[i].conf &&
                  memcmp(claim.b, (*arr)[i].claim.b, sizeof claim.b) < 0)))) {
-                (*arr)[i].indirect=indirect;
+                (*arr)[i].derivation=derivation;
                 (*arr)[i].r = r; (*arr)[i].conf = conf; (*arr)[i].score = score; (*arr)[i].claim = claim;
             }
             return;
         }
     }
     lp_reserve((void **)arr, cap, *n + 1, sizeof **arr);
-    (*arr)[(*n)++] = (LabelEntCand){ .previous = *head, .id = *id, .claim = claim, .sup = sup, .r = r, .conf = conf, .score = score, .indirect = indirect };
+    (*arr)[(*n)++] = (LabelEntCand){ .previous = *head, .id = *id, .claim = claim, .sup = sup, .r = r, .conf = conf, .score = score, .derivation = derivation };
     *head = *n;
 }
 
@@ -1294,7 +1296,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
                         if (np >= 2 && parts[np - 1] && *parts[np - 1]) {
                             lp_id rid = lower_text_id(st->c, parts[np - 1], strlen(parts[np - 1]));
                             if (!lp_id_eq(&rid, &(lp_id){{0}}))
-                                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &rid, xs, 0.72 * x->lexical_conf, 1);
+                                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &rid, xs, 0.72 * x->lexical_conf, LABEL_ROLE);
                         }
                     }
                 }
@@ -1313,14 +1315,14 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
         if (is_propn_anc) {
             if (x->has_mask) {
                 if (!((x->mask >> (8u + LP_UPOS_SLOT_PROPN)) & 1ull)) continue;
-                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c, 0);
+                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c, LABEL_LEXICAL);
             } else {
                 lp_reserve((void **)&propn_lat, &propn_lat_cap, npropn_lat + 1, sizeof *propn_lat);
                 propn_lat[npropn_lat++] = (PropnLatCand){ .cell_idx = z, .id = x->id, .sup = xs, .qual = 0.80 * c };
             }
             continue;
         }
-        push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c, 0);
+        push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &x->id, xs, 0.80 * c, LABEL_LEXICAL);
         int is_verb_anc = 0;
         for (int i = 0; i < st->nocc && !is_verb_anc; i++)
             if (bit_test(&xs, i) && verb_rec && lp_id_eq(&st->role_read[i], &verb_rec->id)) is_verb_anc = 1;
@@ -1345,7 +1347,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             fd->c[propn_lat[i].cell_idx].mask = pmasks[i];
             fd->c[propn_lat[i].cell_idx].has_mask = 1;
             if ((pmasks[i] >> (8u + LP_UPOS_SLOT_PROPN)) & 1ull)
-                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &propn_lat[i].id, propn_lat[i].sup, propn_lat[i].qual, 0);
+                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &propn_lat[i].id, propn_lat[i].sup, propn_lat[i].qual, LABEL_LEXICAL);
         }
         lp_free(pmasks); lp_free(pids);
     }
@@ -1369,7 +1371,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             double ec = lp_confidence(&rel_rows.rows[r].r, fw->k);
             if (ec > 0.0)
                 push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &pts.v[0], bases[s].sup,
-                                0.70 * lp_cond_series(bases[s].conf, ec), 1);
+                                0.70 * lp_cond_series(bases[s].conf, ec), LABEL_ROLE);
         }
         lp_vec_free(&pts);
         release_endpoint_rows(&rel_rows);
@@ -1433,9 +1435,9 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             /* Indirect verbal role names (fnfe / activity projections, e.g. Purpose)
              * require an exact primary label match (e.g. Author -> P50 "author"),
              * never noisy aliases ("purpose"/"role"/"for" -> P366 "has use"). */
-            if (surfs[si].indirect && !is_primary) continue;
+            if (surfs[si].derivation==LABEL_ROLE && !is_primary) continue;
             double sc = ec * (is_primary ? 1.0 : 0.90) * surfs[si].qual;
-            push_label_ent(heads, &ents, &nent, &ent_cap, &pts.v[0], surfs[si].sup, lrows.rows[r].r, ec, sc, lrows.rows[r].entity, surfs[si].indirect);
+            push_label_ent(heads, &ents, &nent, &ent_cap, &pts.v[0], surfs[si].sup, lrows.rows[r].r, ec, sc, lrows.rows[r].entity, surfs[si].derivation);
         }
         lp_vec_free(&pts);
         release_endpoint_rows(&lrows);
@@ -1478,15 +1480,17 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             x->label_df = stats[ui].df;
         }
         int new_cov = bit_count_and(&ents[i].sup, &anc);
+        uint8_t prior=x->label_indirect ? LABEL_ROLE : x->label_projected ? LABEL_LEXICAL : LABEL_DIRECT;
         int old_cov = x->label_origin ? bit_count_and(&x->label_support, &anc) : 0;
         /* One label proof covers only its own positions. Route support
          * below still contains the union of all competing nominations. */
         if (!x->label_origin || new_cov > old_cov ||
-            (new_cov == old_cov && (ents[i].indirect < x->label_indirect ||
-             (ents[i].indirect == x->label_indirect && (ents[i].conf > x->label_conf ||
+            (new_cov == old_cov && (ents[i].derivation < prior ||
+             (ents[i].derivation == prior && (ents[i].conf > x->label_conf ||
               (ents[i].conf == x->label_conf && memcmp(ents[i].claim.b,x->label_claim.b,sizeof x->label_claim.b)<0)))))) {
             x->label_origin = 1;
-            x->label_indirect = ents[i].indirect;
+            x->label_indirect = ents[i].derivation==LABEL_ROLE;
+            x->label_projected = ents[i].derivation!=LABEL_DIRECT;
             x->label_support = ents[i].sup;
             x->label_conf = ents[i].conf;
             x->label_claim = ents[i].claim;

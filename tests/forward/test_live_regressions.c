@@ -369,6 +369,7 @@ int test_live_regressions(const AbiVtable *abi){
                 { "What was Nixon referring to when he said, \"I am not a crook\"?", NULL, 1 },
                 { "Jill gets paid $20 per hour to teach and $30 to be a cheerleading coach. If she works 50 weeks a year, 35 hours a week as a teacher and 15 hours a week as a coach, what's her annual salary?", NULL, 1 },
                 { "Why shouldn't you sit close to the television?", NULL, 1 },
+                { "Why should you sit close to the television?", NULL, 1 },
                 { "Tony specified an instruction to Gemini. Who received the instruction?", "Gemini", 0 },
                 { "Tony specified an instruction to Gemini. Who gave the instruction?", "Tony", 0 },
                 { "Tony specified an instruction to Gemini. Who sent the instruction?", "Tony", 0 },
