@@ -227,9 +227,9 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
         if (hw) {
             for (int e = 0; e < m; e++) {
                 const lp_reached *at = &batch[who[e]]; int list; uint32_t slot;
-                if (!lp_reading_of(hw, &at->id, &list, &slot)) continue;
+                if (!lp_concept_reading(hw, &at->id, &list, &slot)) continue;
                 /* Expand semantic highway strata in strict authority order
-                 * (INTERLINGUAL ili/language -> FRAME -> SYNSET) and never
+                 * (INTERLINGUAL concepts -> FRAME -> SYNSET) and never
                  * traverse crosswalk-only legacy tagsets or sentence templates. */
                 static const int32_t STRATA_ORDER[3] = {
                     LP_STRATUM_INTERLINGUAL, LP_STRATUM_FRAME, LP_STRATUM_SYNSET
@@ -238,8 +238,7 @@ void lp_program_scan(State *st, Field *fd, const lp_id *centre, int nc, const Bi
                     int32_t want_stratum = STRATA_ORDER[si];
                     double stratum_tax = fw->lambda * (1.0 + 0.10 * (double)si);
                     for (size_t b = 0; b < hw->nlists; b++) {
-                        if ((int)b == list) continue;
-                        if (lp_highway_list_stratum(hw->list[b].name) != want_stratum) continue;
+                        if ((int)b == list || lp_concept_stratum(&hw->list[b]) != want_stratum) continue;
                         const lp_edge *edges; size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
                         for (size_t k = 0; k < ne; k++) {
                             const lp_tier0_record *rec = lp_highway_at(hw, &hw->list[b], edges[k].to);
@@ -681,7 +680,7 @@ void lp_program_readings_build(State *st, Field *fd, Bind *bind, Readings *R){
         const Cell *x=&fd->c[z];
         int list;uint32_t slot;
         if((!x->routes[R_CLAIM] && !x->routes[R_LAYER]) ||
-           !bit_count_and(&x->support,&active) || !lp_reading_of(R->h,&x->id,&list,&slot))continue;
+           !bit_count_and(&x->support,&active) || !lp_concept_reading(R->h,&x->id,&list,&slot))continue;
         for(int w=0;w<position_words(st);w++){
             uint64_t live=bit_word(&active,w) & bit_word(&x->support,w);
             for(;live;live&=live-1){

@@ -534,6 +534,36 @@ static inline int lp_reading_of(const lp_highway *h, const lp_id *id, int *list,
     return 0;
 }
 
+/* The same bytes can identify a surface, a grammatical tag and a concept.
+ * Structural recognition uses lp_reading_of. Only concept namespaces can
+ * bind an occurrence or supply a semantic crosswalk in the forward pass. */
+static inline int32_t lp_concept_stratum(const lp_list *l){
+    int32_t s = lp_highway_list_stratum(l->name);
+    if (s == LP_STRATUM_FRAME || s == LP_STRATUM_SYNSET ||
+        (s == LP_STRATUM_INTERLINGUAL && strcmp(l->name, "language") != 0)) return s;
+    return LP_STRATUM_UNCLASSIFIED;
+}
+
+static inline int lp_concept_reading(const lp_highway *h, const lp_id *id, int *list, uint32_t *slot){
+    if (!lp_highway_contains(h, id)) return 0;
+    int best = -1;
+    int32_t authority = LP_STRATUM_UNCLASSIFIED;
+    for (size_t i = 0; i < h->nlists; i++) {
+        const lp_list *l = &h->list[i];
+        int32_t s = lp_concept_stratum(l);
+        if (!s || (best >= 0 && s >= authority)) continue;
+        int64_t at = lp_highway_slot(h, l, id);
+        if (at < 0) continue;
+        best = (int)i;
+        *slot = (uint32_t)at;
+        authority = s;
+        if (s == LP_STRATUM_INTERLINGUAL) break;
+    }
+    if (best < 0) return 0;
+    *list = best;
+    return 1;
+}
+
 static inline double draw(const State *st, uint32_t a, uint32_t b, uint32_t c){
     blake3_hasher h; blake3_hasher_init(&h); blake3_hasher_update(&h, st->seed, 32);
     uint32_t v[3] = { a, b, c }; blake3_hasher_update(&h, v, sizeof v);

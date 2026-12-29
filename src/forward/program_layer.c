@@ -446,8 +446,7 @@ static int layer_highway_crosswalk(State *st, Field *fd, const lp_highway *hw, i
         if (x->layer != round - 1 || x->hub || x->onward == ROUTE_PROPERTY ||
             (x->lateral_hop && !is_spec_op) || !(x->force > 0.0)) continue;
         int list = -1; uint32_t slot = 0;
-        if (!lp_reading_of(hw, &x->id, &list, &slot)) continue;
-        if (!strcmp(hw->list[list].name, "language")) continue;
+        if (!lp_concept_reading(hw, &x->id, &list, &slot)) continue;
 
         /* Snapshot source fields before cell() can reallocate fd->c. */
         lp_id src_id = x->id, src_cid = x->claim_id, src_oc = x->origin_claim, src_os = x->origin_sense;

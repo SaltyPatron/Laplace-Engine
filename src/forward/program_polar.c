@@ -288,7 +288,7 @@ typedef struct {
 static void add_ili_synset_equivalents(const lp_highway *hw, lp_idmap *set, const lp_id *cid){
     if (!hw || !set || !cid) return;
     int list = -1; uint32_t slot = 0;
-    if (!lp_reading_of(hw, cid, &list, &slot)) return;
+    if (!lp_concept_reading(hw, cid, &list, &slot)) return;
     const char *lname = hw->list[list].name;
     const char *other = !strcmp(lname, "ili") ? "Synset" : (!strcmp(lname, "Synset") ? "ili" : NULL);
     if (!other) return;

@@ -201,12 +201,9 @@ void lp_spectral_field_build(State *st, const Field *fd){
             }
         }
         int list; uint32_t slot;
-        if (lp_reading_of(hw,&raw_nodes[r],&list,&slot)) {
+        if (lp_concept_reading(hw,&raw_nodes[r],&list,&slot)) {
             for (size_t b = 0; b < hw->nlists; b++) {
-                if (b == (size_t)list) continue;
-                int b_bank = 0;
-                for (size_t bk = 0; bk < hw->nbanks; bk++) b_bank |= (hw->bank[bk].list == &hw->list[b]);
-                if (b_bank) continue;
+                if (b == (size_t)list || !lp_concept_stratum(&hw->list[b])) continue;
                 const lp_edge *edges = NULL;
                 size_t ne = lp_highway_edges(hw, hw->list[list].name, slot, hw->list[b].name, &edges);
                 for (size_t e = 0; e < ne; e++) {

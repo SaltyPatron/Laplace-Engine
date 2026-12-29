@@ -462,6 +462,12 @@ void lp_program_receipt_frontier(FILE *R, const State *st, const Field *fd, cons
         fprintf(R,",\"readings\":%d",bind[i].ncand);
         if (bind[i].choice >= 0 && bind[i].choice < fd->n && fd->c) {
             receipt_id(R,"reading",&fd->c[bind[i].choice].id);
+            int list; uint32_t slot;
+            if (hw && lp_concept_reading(hw, &fd->c[bind[i].choice].id, &list, &slot)) {
+                fputs(",\"reading_list\":", R);
+                lp_fput_json(R, hw->list[list].name);
+                fprintf(R, ",\"reading_slot\":%u", slot);
+            }
             fprintf(R,",\"ambiguous\":%s",bind[i].level?"true":"false");
         }
         if (st->ctx_hub && st->ctx_hub[i]==LP_INPUT_SATURATED && !st->oov_occ[i]) fputs(",\"observation_saturated\":true",R);
