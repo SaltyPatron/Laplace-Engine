@@ -361,7 +361,7 @@ if(PROJECT_IS_TOP_LEVEL)
   include(CMakePackageConfigHelpers)
   add_library(laplace_engine_abi SHARED src/forward/engine_abi.c src/forward/engine_abi_reads.c src/forward/engine_abi_field.c
     src/forward/engine_abi_code.c src/forward/engine_abi_symbols.c src/forward/engine_abi_explore.c
-    src/forward/engine_abi_ast.c src/forward/engine_abi_rank.c src/forward/engine_abi_edition.c src/forward/engine_abi_entity.c
+    src/forward/engine_abi_ast.c src/forward/engine_abi_rank.c src/forward/engine_abi_edition.c src/forward/engine_abi_records.c src/forward/engine_abi_entity.c
     src/forward/engine_abi_position.c src/forward/engine_abi_chess_document.c
     src/chess/chess_documents.c src/chess/chess_documents_games.c src/chess/chess_documents_fide.c
     src/chess/chess_documents_replay.c src/chess/chess_documents_audit.c

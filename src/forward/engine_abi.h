@@ -528,6 +528,18 @@ typedef struct {
     double trust;
     char project[33];
 } LpEngineEdition;
+/* One placement per returned tier, or one realized UTF-8 value per
+ * requested handle. Ordinals are zero-based offsets in the input. */
+typedef struct { const lp_id *ids; int32_t count, text; } LpEngineRecordQuery;
+typedef struct {
+    lp_id id;
+    uint8_t *data;
+    size_t bytes;
+    int32_t ordinal, tier;
+} LpEngineRecord;
+LP_ENGINE_API int32_t lp_engine_records(LpEngineHandle *,const LpEngineRecordQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineRecord **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_records_free(LpEngineRecord *,int32_t);
 LP_ENGINE_API int32_t lp_engine_writer_edition_read(LpEngineHandle *,const LpEngineEditionQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdition **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_editions_free(LpEngineEdition *,int32_t);
