@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 
 static const Recipe *stock_file;
-void file_record_stock(const Recipe *recipe){ stock_file = recipe; }
+void file_record_stock(const Recipe *recipe){ __atomic_store_n(&stock_file,recipe,__ATOMIC_RELEASE); }
 
 static uint64_t record_open;                                                  /* the parts no recipe disposed of, said once */
 /* Whether a part of the OS's record is kept in the metadata tree. Asked before its value is made: a value is composed
@@ -17,7 +17,8 @@ static uint64_t record_open;                                                  /*
  * leave nodes of its own there, different on every read. */
 static int record_kept(const Recipe *r, int k, const char *name){
     FileMetadataPolicy policy = recipe_file_metadata_policy(r, name);
-    if (policy == FILE_METADATA_UNSET && stock_file) policy = recipe_file_metadata_policy(stock_file, name);
+    const Recipe *stock=__atomic_load_n(&stock_file,__ATOMIC_ACQUIRE);
+    if (policy == FILE_METADATA_UNSET && stock) policy = recipe_file_metadata_policy(stock, name);
     if (policy == FILE_METADATA_UNSET) { if (!(__atomic_fetch_or(&record_open, 1ull << k, __ATOMIC_RELAXED) & (1ull << k))) fprintf(stderr, "  the OS's record of a file: %s is disposed of by no recipe (metadata or omit, in the file recipe)\n", name); return 0; }
     return policy == FILE_METADATA_KEEP;
 }

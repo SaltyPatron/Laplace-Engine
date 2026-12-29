@@ -12,6 +12,7 @@ int lp_engine_read_selectors(LpEngineHandle *,const char *,lp_id *,const char *,
 
 /* Hold one snapshot through selection, prefetch and final rendering. */
 typedef int (*LpPageRead)(PGconn *,void *,char *,size_t);
+int32_t lp_engine_write_page(LpEngineHandle *,LpEngineCancelled,void *,LpPageRead,void *,bool,char *,size_t);
 int32_t lp_engine_local_page(LpEngineHandle *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
 int32_t lp_engine_lane_page(LpLaneClass,LpEngineHandle *,const LpEngineAuthorityScope *,
     const char *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);

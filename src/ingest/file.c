@@ -266,7 +266,7 @@ void source_named_for(const char *tpl, const char *path, char *out, size_t cap){
     while (s && s > path && s[-1] != '/' && s[-1] != '\\') s--;
     snprintf(out, cap, "%.*s%.*s%s", (int)(at - tpl), tpl, e ? (int)(e - s) : 0, e ? s : "", at + 5);
 }
-static const File *by_path_of;
+static __thread const File *by_path_of;
 static int by_path(const void *a, const void *b){ return strcmp(by_path_of[*(const int *)a].path, by_path_of[*(const int *)b].path); }
 int source_trunk(const Source *s, const File *files, int nfiles, Ref *out){
     const char *what = source_called(s); if (!what) return 0;

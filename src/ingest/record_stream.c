@@ -596,7 +596,9 @@ static void read_laid(const Recipe *r, File *f, const uint8_t *src, size_t n, Hw
      * its own parallel loops, while read_records opens a parallel region only
      * for non-trivial windows (>= 64 KiB) so thousands of tiny files avoid
      * spawning/barriering a 32-thread team per 4 KiB file. */
-    uint32_t workers = (omp_in_parallel() || (!input && n < (64u << 10))) ? 1u : (uint32_t)omp_get_max_threads();
+    /* A borrowed reader has a thread-local DAG. Concurrent interactive
+     * requests parallelize across lanes, never into the ingest table. */
+    uint32_t workers = (file_table || omp_in_parallel() || (!input && n < (64u << 10))) ? 1u : (uint32_t)omp_get_max_threads();
     if (!workers) workers = 1;
     if (workers > MAX_RECORD_LANES) workers = MAX_RECORD_LANES;
     PairBinding pair = {0};

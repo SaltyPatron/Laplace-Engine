@@ -383,127 +383,131 @@ int lp_query_firmware(PGconn *leased,FILE *report,int argc,char **argv){
     if (a != argc || op == FW_OPS || (routes && op != FW_PULL)) { fprintf(stderr, "usage: laplace firmware [--firmware FILE] [--operation hop|search|translate|follows|pull] [--routes FILE (pull only)] [--json]\n"); return 2; }
     Firmware fw = firmware_for(path, op); if(!T0)tier0_open(NULL); firmware_ids(&fw);
     if (routes && firmware_routes(&fw,routes)) return 1;
+    return firmware_report(report,&fw,op,operation,want_json);
+}
+
+int firmware_report(FILE *report,const Firmware *fw,int op,const char *operation,int want_json){
     static const char *const SHAPES[] = { "frechet", "outliers", "dtw", "edr", "sub", "hausdorff" };
     static const char *const TIES[] = { "first", "draw", "ask" };
-    char fid[33]; lp_id_hex(&fw.id.image_id, fid);
+    char fid[33]; lp_id_hex(&fw->id.image_id, fid);
     fprintf(report,"{\"firmware_id\":\"%s\"", fid);
     if (want_json && op==FW_PULL) {
         lp_idmap *selectors=lp_idmap_new();
-        if (!firmware_loss_exclusions(&fw,selectors)) {
+        if (!firmware_loss_exclusions(fw,selectors)) {
             lp_idmap_free(selectors);
             fputs("Cannot resolve salience predicate exclusions\n",stderr);
             return 1;
         }
         json_handles(report,"loss_excluded_ids",selectors);
         lp_idmap_clear(selectors);
-        firmware_standalone_predicates(&fw,selectors);
+        firmware_standalone_predicates(fw,selectors);
         json_handles(report,"standalone_predicate_ids",selectors);
         lp_idmap_free(selectors);
     }
-    if(fw.discovery_rounds) fprintf(report,",\"discovery_rounds\":%d",fw.discovery_rounds);
-    if(fw.discover) fprintf(report,",\"discover\":\"%s\"",fw.discover_paths?"children":"text");
-    if(fw.contrast_relation[0]){
-        fputs(",\"contrast_relation\":",report);lp_fput_json(report,fw.contrast_relation);
-        fputs(",\"contrast_object\":",report);lp_fput_json(report,fw.contrast_object);
-        fprintf(report,",\"contrast_controls\":%s",fw.contrast_controls?"true":"false");
+    if(fw->discovery_rounds) fprintf(report,",\"discovery_rounds\":%d",fw->discovery_rounds);
+    if(fw->discover) fprintf(report,",\"discover\":\"%s\"",fw->discover_paths?"children":"text");
+    if(fw->contrast_relation[0]){
+        fputs(",\"contrast_relation\":",report);lp_fput_json(report,fw->contrast_relation);
+        fputs(",\"contrast_object\":",report);lp_fput_json(report,fw->contrast_object);
+        fprintf(report,",\"contrast_controls\":%s",fw->contrast_controls?"true":"false");
     }
-    if (want_json) { fputs(",\"path\":", report); lp_fput_json(report, fw.path); }
+    if (want_json) { fputs(",\"path\":", report); lp_fput_json(report, fw->path); }
     fputs(",\"operation\":", report); lp_fput_json(report, operation);
     fprintf(report,",\"k\":%.17g,\"lambda\":%.17g,\"domain_penalty\":%.17g,\"witness_decay\":%.17g,\"confidence_floor\":%.17g,\"fan\":",
-           fw.k,fw.lambda,fw.domain_penalty,fw.witness_decay,fw.confidence_floor);
-    if (!fw.fan) fputs("null",report);
-    else fprintf(report,"%d",fw.fan);
-    fprintf(report,",\"hops\":%d,\"fact\":%.17g,\"emit\":%d,\"enough\":%.17g",fw.hops,fw.fact,fw.emit,fw.enough);
+           fw->k,fw->lambda,fw->domain_penalty,fw->witness_decay,fw->confidence_floor);
+    if (!fw->fan) fputs("null",report);
+    else fprintf(report,"%d",fw->fan);
+    fprintf(report,",\"hops\":%d,\"fact\":%.17g,\"emit\":%d,\"enough\":%.17g",fw->hops,fw->fact,fw->emit,fw->enough);
     fprintf(report,",\"top_within\":%.17g,\"order\":\"%s\",\"shape\":\"%s\",\"shape_n\":%.17g",
-           fw.top_within, fw.order_witness ? "witness" : "standing",
-           (fw.shape >= 0 && fw.shape < 6) ? SHAPES[fw.shape] : "frechet", fw.shape_n);
-    fprintf(report,",\"walks\":%d,\"steps\":%d,\"walk_fan\":",fw.walks,fw.steps);
-    if (fw.walk_fan) fprintf(report,"%d",fw.walk_fan); else fputs("null",report);
+           fw->top_within, fw->order_witness ? "witness" : "standing",
+           (fw->shape >= 0 && fw->shape < 6) ? SHAPES[fw->shape] : "frechet", fw->shape_n);
+    fprintf(report,",\"walks\":%d,\"steps\":%d,\"walk_fan\":",fw->walks,fw->steps);
+    if (fw->walk_fan) fprintf(report,"%d",fw->walk_fan); else fputs("null",report);
     fputs(",\"nearest\":",report);
-    if (fw.nearest>=0) fprintf(report,"%d",fw.nearest); else fputs("null",report);
-    fprintf(report,",\"rounds\":%d,\"breadth\":%d",fw.rounds,fw.breadth);
-    fprintf(report,",\"evidence_layers\":%s",fw.evidence_layers?"true":"false");
+    if (fw->nearest>=0) fprintf(report,"%d",fw->nearest); else fputs("null",report);
+    fprintf(report,",\"rounds\":%d,\"breadth\":%d",fw->rounds,fw->breadth);
+    fprintf(report,",\"evidence_layers\":%s",fw->evidence_layers?"true":"false");
     fprintf(report,",\"restart\":%.17g,\"sure\":%.17g,\"lift\":%.17g,\"tie\":\"%s\",\"seed\":\"%s\"",
-           fw.restart, fw.sure, fw.lift,
-           (fw.tie >= 0 && fw.tie < 3) ? TIES[fw.tie] : "first",
-           fw.seed_session ? "session" : "observation");
+           fw->restart, fw->sure, fw->lift,
+           (fw->tie >= 0 && fw->tie < 3) ? TIES[fw->tie] : "first",
+           fw->seed_session ? "session" : "observation");
     fprintf(report,",\"ooda_rounds\":%d,\"salience_floor\":%.17g,\"multi_tier\":%s,\"combine_clauses\":%s",
-           fw.ooda_rounds, fw.salience_floor,
-           fw.multi_tier ? "true" : "false", fw.combine_clauses ? "true" : "false");
-    fputs(",\"prevalence\":", report); lp_fput_json(report, fw.prevalence);
-    fputs(",\"role_by\":", report); lp_fput_json(report, fw.role_by);
+           fw->ooda_rounds, fw->salience_floor,
+           fw->multi_tier ? "true" : "false", fw->combine_clauses ? "true" : "false");
+    fputs(",\"prevalence\":", report); lp_fput_json(report, fw->prevalence);
+    fputs(",\"role_by\":", report); lp_fput_json(report, fw->role_by);
     fputs(",\"up\":[", report);
-    for (int i=0; i<fw.nup; i++) { if (i) fputc(',',report); binding_json(report,fw.up[i], &fw.id.up[i]); }
+    for (int i=0; i<fw->nup; i++) { if (i) fputc(',',report); binding_json(report,fw->up[i], &fw->id.up[i]); }
     fputs("],\"chains\":[", report);
-    for (int a_=0; a_<fw.nalt; a_++) { if (a_) fputc(',',report); fputc('[',report);
-        for (int i=0; i<fw.nchain[a_]; i++) { if (i) fputc(',',report); binding_json(report,fw.chain[a_][i], &fw.id.chain[a_][i]); }
+    for (int a_=0; a_<fw->nalt; a_++) { if (a_) fputc(',',report); fputc('[',report);
+        for (int i=0; i<fw->nchain[a_]; i++) { if (i) fputc(',',report); binding_json(report,fw->chain[a_][i], &fw->id.chain[a_][i]); }
         fputc(']',report); }
     fputs("],\"frames\":[", report);
-    for (int i = 0; i < fw.nframe; i++) { if (i) fputc(',',report); lp_fput_json(report, fw.frame[i]); }
+    for (int i = 0; i < fw->nframe; i++) { if (i) fputc(',',report); lp_fput_json(report, fw->frame[i]); }
     fputs("],\"agreement\":[", report);
-    for (int i = 0; i < fw.nagreement; i++) { if (i) fputc(',',report); lp_fput_json(report, fw.agreement[i]); }
+    for (int i = 0; i < fw->nagreement; i++) { if (i) fputc(',',report); lp_fput_json(report, fw->agreement[i]); }
     fputs("],\"elect\":[", report);
-    for (int i = 0; i < fw.nelect; i++) { if (i) fputc(',',report); lp_fput_json(report, lp_election_key[fw.elect[i]]); }
+    for (int i = 0; i < fw->nelect; i++) { if (i) fputc(',',report); lp_fput_json(report, lp_election_key[fw->elect[i]]); }
     fputs("],\"internal_banks\":[", report);
-    for (int i = 0; i < fw.ninternal_bank; i++) { if (i) fputc(',',report); lp_fput_json(report, fw.internal_bank[i]); }
+    for (int i = 0; i < fw->ninternal_bank; i++) { if (i) fputc(',',report); lp_fput_json(report, fw->internal_bank[i]); }
     fputc(']',report);
     fprintf(report,",\"loss_exclude_refused\":%s,\"loss_exclude_internal\":%s",
-           fw.loss_exclude_refused?"true":"false",fw.loss_exclude_internal?"true":"false");
-    json_str_list(report,"refuse_predicate", fw.refuse_predicate, fw.nrefuse_predicate);
-    json_str_list(report,"only_predicate", fw.only_predicate, fw.nonly_predicate);
-    json_str_list(report,"refuse_witness", fw.refuse_witness, fw.nrefuse_witness);
-    json_str_list(report,"property", fw.property, fw.nproperty);
-    json_str_list(report,"lateral_relation", fw.lateral_relation, fw.nlateral_relation);
-    json_str_list(report,"negate", fw.negate, fw.nnegate);
-    json_str_list(report,"negate_relation", fw.negate_relation, fw.nnegate_relation);
-    json_str_list(report,"scope_stop", fw.scope_stop, fw.nscope_stop);
-    json_str_list(report,"gloss_predicate", fw.gloss_predicate, fw.ngloss_predicate);
-    json_str_list(report,"gloss_reading", fw.gloss_reading, fw.ngloss_reading);
-    json_str_list(report,"subclass_reading", fw.subclass_reading, fw.nsubclass_reading);
-    json_str_list(report,"subclass_link", fw.subclass_link, fw.nsubclass_link);
-    json_str_list(report,"copula_arc", fw.copula_arc, fw.ncopula_arc);
-    json_str_list(report,"catalog_type", fw.catalog_type, fw.ncatalog_type);
-    json_str_list(report,"catalog_start", fw.catalog_start, fw.ncatalog_start);
-    json_str_list(report,"observation_witness", fw.observation_witness, fw.nobservation_witness);
-    json_str_list(report,"catalog_end", fw.catalog_end, fw.ncatalog_end);
-    fprintf(report,",\"loss_claim_endpoints\":%s",fw.loss_claim_endpoints?"true":"false");
-    fprintf(report,",\"loss_windows\":%s",fw.loss_windows?"true":"false");
-    fprintf(report,",\"loss_inline_windows\":%s",fw.loss_inline_windows?"true":"false");
-    fprintf(report,",\"standalone_readings\":%s",fw.standalone_readings?"true":"false");
-    json_str_list(report,"translate_reading", fw.translate_reading, fw.ntranslate_reading);
-    json_str_list(report,"provenance_reading", fw.provenance_reading, fw.nprovenance_reading);
-    json_str_list(report,"label_reading", fw.label_reading, fw.nlabel_reading);
-    json_str_list(report,"provenance_predicate", fw.provenance_predicate, fw.nprovenance_predicate);
-    fprintf(report,",\"window\":%d,\"self\":", fw.window);
-    lp_fput_json(report, fw.self_name);
-    json_str_list(report,"sense_predicate", fw.sense_predicate, fw.nsense_predicate);
-    json_str_list(report,"activity", fw.activity, fw.nactivity);
+           fw->loss_exclude_refused?"true":"false",fw->loss_exclude_internal?"true":"false");
+    json_str_list(report,"refuse_predicate", fw->refuse_predicate, fw->nrefuse_predicate);
+    json_str_list(report,"only_predicate", fw->only_predicate, fw->nonly_predicate);
+    json_str_list(report,"refuse_witness", fw->refuse_witness, fw->nrefuse_witness);
+    json_str_list(report,"property", fw->property, fw->nproperty);
+    json_str_list(report,"lateral_relation", fw->lateral_relation, fw->nlateral_relation);
+    json_str_list(report,"negate", fw->negate, fw->nnegate);
+    json_str_list(report,"negate_relation", fw->negate_relation, fw->nnegate_relation);
+    json_str_list(report,"scope_stop", fw->scope_stop, fw->nscope_stop);
+    json_str_list(report,"gloss_predicate", fw->gloss_predicate, fw->ngloss_predicate);
+    json_str_list(report,"gloss_reading", fw->gloss_reading, fw->ngloss_reading);
+    json_str_list(report,"subclass_reading", fw->subclass_reading, fw->nsubclass_reading);
+    json_str_list(report,"subclass_link", fw->subclass_link, fw->nsubclass_link);
+    json_str_list(report,"copula_arc", fw->copula_arc, fw->ncopula_arc);
+    json_str_list(report,"catalog_type", fw->catalog_type, fw->ncatalog_type);
+    json_str_list(report,"catalog_start", fw->catalog_start, fw->ncatalog_start);
+    json_str_list(report,"observation_witness", fw->observation_witness, fw->nobservation_witness);
+    json_str_list(report,"catalog_end", fw->catalog_end, fw->ncatalog_end);
+    fprintf(report,",\"loss_claim_endpoints\":%s",fw->loss_claim_endpoints?"true":"false");
+    fprintf(report,",\"loss_windows\":%s",fw->loss_windows?"true":"false");
+    fprintf(report,",\"loss_inline_windows\":%s",fw->loss_inline_windows?"true":"false");
+    fprintf(report,",\"standalone_readings\":%s",fw->standalone_readings?"true":"false");
+    json_str_list(report,"translate_reading", fw->translate_reading, fw->ntranslate_reading);
+    json_str_list(report,"provenance_reading", fw->provenance_reading, fw->nprovenance_reading);
+    json_str_list(report,"label_reading", fw->label_reading, fw->nlabel_reading);
+    json_str_list(report,"provenance_predicate", fw->provenance_predicate, fw->nprovenance_predicate);
+    fprintf(report,",\"window\":%d,\"self\":", fw->window);
+    lp_fput_json(report, fw->self_name);
+    json_str_list(report,"sense_predicate", fw->sense_predicate, fw->nsense_predicate);
+    json_str_list(report,"activity", fw->activity, fw->nactivity);
     fputs(",\"weigh\":[", report);
-    for (int i = 0; i < fw.nweigh; i++) {
+    for (int i = 0; i < fw->nweigh; i++) {
         if (i) fputc(',',report);
-        fputs("{\"name\":", report); lp_fput_json(report, fw.weigh_name[i]);
-        fprintf(report,",\"weight\":%.17g}", fw.weigh[i]);
+        fputs("{\"name\":", report); lp_fput_json(report, fw->weigh_name[i]);
+        fprintf(report,",\"weight\":%.17g}", fw->weigh[i]);
     }
     fputs("],\"roles\":[", report);
-    for (int i = 0; i < fw.nrole; i++) {
+    for (int i = 0; i < fw->nrole; i++) {
         if (i) fputc(',',report);
-        fputs("{\"name\":", report); lp_fput_json(report, fw.role_name[i]);
-        fprintf(report,",\"weight\":%.17g}", fw.role[i]);
+        fputs("{\"name\":", report); lp_fput_json(report, fw->role_name[i]);
+        fprintf(report,",\"weight\":%.17g}", fw->role[i]);
     }
     fputs("],\"require_mask\":[", report);
-    for (int i = 0; i < fw.nrequire_mask; i++) {
+    for (int i = 0; i < fw->nrequire_mask; i++) {
         if (i) fputc(',',report);
-        fputs("{\"bank\":", report); lp_fput_json(report, fw.require_mask_bank[i]);
-        fputs(",\"value\":", report); lp_fput_json(report, fw.require_mask_val[i]); fputc('}',report);
+        fputs("{\"bank\":", report); lp_fput_json(report, fw->require_mask_bank[i]);
+        fputs(",\"value\":", report); lp_fput_json(report, fw->require_mask_val[i]); fputc('}',report);
     }
     fputs("],\"forbid_mask\":[", report);
-    for (int i = 0; i < fw.nforbid_mask; i++) {
+    for (int i = 0; i < fw->nforbid_mask; i++) {
         if (i) fputc(',',report);
-        fputs("{\"bank\":", report); lp_fput_json(report, fw.forbid_mask_bank[i]);
-        fputs(",\"value\":", report); lp_fput_json(report, fw.forbid_mask_val[i]); fputc('}',report);
+        fputs("{\"bank\":", report); lp_fput_json(report, fw->forbid_mask_bank[i]);
+        fputs(",\"value\":", report); lp_fput_json(report, fw->forbid_mask_val[i]); fputc('}',report);
     }
-    fprintf(report,"],\"min_tier\":%d,\"max_tier\":%d,\"verifier\":", fw.min_tier, fw.max_tier);
-    lp_fput_json(report, fw.verifier[0] ? fw.verifier : "none");
+    fprintf(report,"],\"min_tier\":%d,\"max_tier\":%d,\"verifier\":", fw->min_tier, fw->max_tier);
+    lp_fput_json(report, fw->verifier[0] ? fw->verifier : "none");
     fputs("}\n",report); return 0;
 }
 int cmd_firmware(int argc,char **argv){return lp_query_firmware(NULL,stdout,argc,argv);}

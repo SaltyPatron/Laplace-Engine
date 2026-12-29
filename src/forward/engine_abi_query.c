@@ -16,6 +16,35 @@ typedef struct {
 } Batch;
 
 void lp_engine_description_free(char *text){free(text);}
+
+typedef struct {const char *path;char **json;size_t *bytes;} Inspection;
+static int inspect_profile(PGconn *unused,void *request,char *error,size_t cap){
+    (void)unused;
+    Inspection *q=request;
+    Firmware *fw=calloc(1,sizeof *fw);
+    if(!fw){snprintf(error,cap,"Cannot allocate firmware image");return -1;}
+    int rc=firmware_load_checked(q->path,FW_PULL,fw,error,cap);
+    if(!rc){
+        FILE *out=os_tmpfile();
+        if(!out || firmware_report(out,fw,FW_PULL,"pull",1) || ferror(out) ||
+           !lp_engine_read_channel(out,q->json,q->bytes)){
+            snprintf(error,cap,"Cannot serialize resolved firmware");rc=1;
+        }
+        if(out)fclose(out);
+    }
+    free(fw);
+    return rc?-1:0;
+}
+int32_t lp_engine_firmware_info(LpEngineHandle *h,const char *path,char **json,size_t *bytes,
+    LpEngineCancelled cancel,void *context,char *error,size_t cap){
+    if(!json || !bytes || !error || cap<2)return 2;
+    *json=NULL;*bytes=0;*error=0;
+    if(!path || !*path){snprintf(error,cap,"Missing firmware path");return 2;}
+    Inspection q={path,json,bytes};
+    int rc=lp_engine_local_page(h,cancel,context,inspect_profile,&q,error,cap);
+    if(rc){free(*json);*json=NULL;*bytes=0;}
+    return rc;
+}
 int32_t lp_engine_describe(char **text,size_t *bytes){
     if(!text || !bytes)return 2;
     *text=NULL;*bytes=0;

@@ -215,6 +215,7 @@ Source *sources_loaded(int *n);                                       /* in the 
  * files read as the formats read them. It is in no order and has no directory. The sources are one array: what
  * sources_loaded gave before this is not kept. */
 const Source *source_runtime(const char *witness, const char *class_label, const char *lineage, const char *root);
+int source_runtime_init(Source *,const char *,const char *,const char *,const char *);
 typedef enum { RECIPE_UNCOVERED, RECIPE_OMITTED, RECIPE_COVERED } RecipeCoverage;
 Recipe *recipe_select(Recipe *r, int n, const char *path, const Source *of, RecipeCoverage *coverage);
 Recipe *recipe_for(Recipe *r, int n, const char *path, const Source *of);   /* of: among that source's recipes only */

@@ -367,7 +367,7 @@ if(PROJECT_IS_TOP_LEVEL)
     src/forward/engine_abi_position.c src/forward/engine_abi_chess_document.c
     src/chess/chess_documents.c src/chess/chess_documents_games.c src/chess/chess_documents_fide.c
     src/chess/chess_documents_replay.c src/chess/chess_documents_audit.c
-    src/forward/engine_abi_query.c src/forward/engine_abi_name_keys.c src/forward/engine_pool.cpp $<TARGET_OBJECTS:laplace_engine_core>)
+    src/forward/engine_abi_query.c src/forward/engine_abi_publish.c src/forward/engine_abi_name_keys.c src/forward/engine_pool.cpp $<TARGET_OBJECTS:laplace_engine_core>)
   set_target_properties(laplace_engine_abi PROPERTIES EXPORT_NAME engine_abi POSITION_INDEPENDENT_CODE ON)
   target_compile_definitions(laplace_engine_abi PRIVATE LP_ENGINE_ABI_EXPORTS)
   target_compile_options(laplace_engine_abi PRIVATE ${LP_C_FLAGS} -Wno-missing-field-initializers)

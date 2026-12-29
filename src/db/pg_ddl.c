@@ -165,7 +165,7 @@ int db_hold_ingest_closure(PGconn *pg) {
     return exec_direct(pg, "SELECT pg_catalog.pg_advisory_lock_shared(1279348803, -2)");
 }
 
-int db_ddl_begin_maintenance(PGconn *pg) {
+static int begin_maintenance(PGconn *pg,bool wait) {
     const DbBinding *b = db_contract_binding(pg, NULL, 0);
     if (!b) return -1;
     /* A multi-statement simple query shares an implicit transaction. Finish
@@ -174,18 +174,27 @@ int db_ddl_begin_maintenance(PGconn *pg) {
         fputs("maintenance requires an idle database connection\n", stderr);
         return -1;
     }
-    if (exec_direct(pg, "SELECT pg_catalog.pg_advisory_lock(1279348803, -2)") != 0)
+    if (!wait) {
+        PGresult *r=PQexec(pg,"SELECT pg_catalog.pg_try_advisory_lock(1279348803, -2)");
+        db_traffic_count_command();
+        bool ok=r && PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1 && *PQgetvalue(r,0,0)=='t';
+        PQclear(r);
+        if(!ok)return -1;
+    } else if (exec_direct(pg, "SELECT pg_catalog.pg_advisory_lock(1279348803, -2)") != 0)
         return -1;
     lp_buf sql = { 0 };
     lp_buf_fmt(&sql,
         "BEGIN ISOLATION LEVEL REPEATABLE READ;"
-        " LOCK TABLE %s.attestation IN SHARE ROW EXCLUSIVE MODE",
-        b->native_schema);
+        " LOCK TABLE %s.attestation IN SHARE ROW EXCLUSIVE MODE%s",
+        b->native_schema,wait?"":" NOWAIT");
     lp_buf_byte(&sql, 0);
     int rc = exec_direct(pg, (const char *)sql.b);
     lp_buf_free(&sql);
     return rc;
 }
+
+int db_ddl_begin_maintenance(PGconn *pg){return begin_maintenance(pg,true);}
+int db_ddl_try_maintenance(PGconn *pg){return begin_maintenance(pg,false);}
 
 int db_ddl_end_maintenance(PGconn *pg) {
     return exec_direct(pg, "SELECT pg_catalog.pg_advisory_unlock(1279348803, -2)");

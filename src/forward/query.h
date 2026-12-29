@@ -220,6 +220,7 @@ int    chain_follow(PGconn *, Reader *, Firmware *, const lp_id *word, const lp_
 
 int lp_query_held(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_firmware(PGconn *leased,FILE *report,int argc,char **argv);
+int firmware_report(FILE *,const Firmware *,int,const char *,int);
 int lp_query_fills(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_status(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_joins(PGconn *leased,FILE *report,int argc,char **argv);

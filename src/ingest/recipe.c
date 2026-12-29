@@ -976,13 +976,24 @@ int recipes_categories(const char *dir, FILE *out){
     return ferror(out) ? 1 : 0;
 }
 Source *sources_loaded(int *n){ *n = nsources; return sources; }
-const Source *source_runtime(const char *witness, const char *class_label, const char *lineage, const char *root){
-    sources = xrealloc(sources, sizeof(Source) * (size_t)(nsources + 1)); Source *s = &sources[nsources++]; memset(s, 0, sizeof *s);
+int source_runtime_init(Source *s,const char *witness,const char *class_label,const char *lineage,const char *root){
+    const lp_trust_class *trust=class_label ? lp_trust_class_named(class_label) : NULL;
+    if(!trust || !witness || !*witness || strlen(witness)>=sizeof s->witness || strpbrk(witness,"{\r\n") ||
+       (lineage && (strlen(lineage)>=sizeof s->lineage || strpbrk(lineage,"\r\n"))) ||
+       !root || strlen(root)>=sizeof s->found)return 0;
+    memset(s,0,sizeof *s);
     snprintf(s->name, sizeof s->name, "witness"); s->runtime = 1;
     snprintf(s->witness, sizeof s->witness, "%s", witness);
     if (lineage) snprintf(s->lineage, sizeof s->lineage, "%s", lineage);
-    s->trust = class_trust("laplace witness", class_label);
+    s->trust = trust->prior;
     snprintf(s->found, sizeof s->found, "%s", root);
+    return 1;
+}
+const Source *source_runtime(const char *witness, const char *class_label, const char *lineage, const char *root){
+    sources = xrealloc(sources, sizeof(Source) * (size_t)(nsources + 1)); Source *s = &sources[nsources++];
+    if(!source_runtime_init(s,witness,class_label,lineage,root)){
+        fputs("witness: invalid name, lineage, root or undeclared trust class\n",stderr);exit(2);
+    }
     return s;
 }
 static int reads(const Source *s, const Recipe *r){ if (s->runtime) return 1; for (int i = 0; i < s->nreads; i++) if (!strcmp(s->reads[i], r->name)) return 1; return 0; }

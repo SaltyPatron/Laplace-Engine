@@ -1188,6 +1188,33 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
     return lp_engine_lane_page(LP_INTERACTIVE,h,authority,snapshot,cancelled,context,read,request,error,capacity);
 }
 
+/* Do not lease a read snapshot for an atomic publication. Maintenance owns
+ * a session lock, so discard its connection on every exit, including cancel. */
+int32_t lp_engine_write_page(LpEngineHandle *h,LpEngineCancelled cancel,void *context,
+    LpPageRead write,void *request,bool maintenance,char *error,size_t capacity){
+    if(!h || !write || !error || capacity<2)return 2;
+    *error=0;
+    EngineLane *lane=borrow_lane(h,LP_BACKGROUND,cancel,context);
+    if(!lane){snprintf(error,capacity,"Write cancelled or lane unavailable");return 1;}
+    PGconn *pg=lane_pg(h,lane);
+    int rc=1;
+    if(!pg)snprintf(error,capacity,"Writer connection unavailable");
+    else if(cancel && cancel(context))snprintf(error,capacity,"Write cancelled");
+    else{
+        db_contract_turn_guard(pg,error,capacity);
+        db_contract_cancel_hook(pg,cancel,context);
+        rc=write(pg,request,error,capacity);
+        if(maintenance){
+            db_contract_cancel_hook(pg,NULL,NULL);
+            db_contract_turn_guard(pg,NULL,0);
+            PQfinish(pg);lane->pg=NULL;
+        }
+    }
+    release_lane(h,lane);
+    if(rc && !*error)snprintf(error,capacity,"Native publication failed");
+    return rc || *error ? 1 : 0;
+}
+
 /* A local report still needs a private decomposer table and a reader slot.
  * It never needs a connection, snapshot or generation query. */
 int32_t lp_engine_local_page(LpEngineHandle *h,LpEngineCancelled cancel,void *context,

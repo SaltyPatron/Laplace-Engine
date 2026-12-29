@@ -240,6 +240,19 @@ LP_ENGINE_API int32_t lp_engine_query_batch(LpEngineHandle *,LpEngineQuery *,int
 LP_ENGINE_API void lp_engine_queries_free(LpEngineQuery *,int32_t);
 LP_ENGINE_API int32_t lp_engine_describe(char **,size_t *);
 LP_ENGINE_API void lp_engine_description_free(char *);
+/* Trusted host paths only. Free the inspection result with lp_engine_description_free.
+ * A file admission publishes one complete DAG, registration and series atomically. */
+LP_ENGINE_API int32_t lp_engine_firmware_info(LpEngineHandle *,const char *path,char **,size_t *,
+    LpEngineCancelled,void *,char *,size_t);
+typedef struct {
+    lp_id file, witness;
+    uint64_t bytes, entities, paths, attestations;
+} LpEnginePublication;
+LP_ENGINE_API int32_t lp_engine_witness_file(LpEngineHandle *,const char *root,const char *path,
+    const char *name,const char *trust_class,const char *lineage,const char *declared_source,
+    LpEnginePublication *,LpEngineCancelled,void *,char *,size_t);
+LP_ENGINE_API int32_t lp_engine_forget_trunk(LpEngineHandle *,const lp_id *,
+    LpEngineCancelled,void *,char *,size_t);
 typedef struct {
     char *receipt;
     size_t receipt_bytes;

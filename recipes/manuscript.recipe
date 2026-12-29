@@ -1,0 +1,19 @@
+name manuscript
+# Each XML key is local to this manuscript. Keys disappear when references resolve.
+# Only the edition and explicitly attributed accounts are assertions. Details
+# of the speaker, audience, text, language, timing and lore remain constituents.
+match *.floor
+format xml
+omit filename pathname
+key Node id
+thing Node of Leaf Link
+thing Leaf text
+thing Link ref
+refer ref Node
+content text
+thing Edition of Leaf Link
+thing Account of Leaf Link
+itself Edition
+itself Account
+thing Language of Leaf Link
+itself Language
