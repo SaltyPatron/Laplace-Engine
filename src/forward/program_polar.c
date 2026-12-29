@@ -1179,8 +1179,7 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
                     size_t nnc = lp_idmap_count(neg_cands);
                     uint8_t *nhas = lp_zalloc(nnc);
                     LpPostingStats *nstats = lp_zalloc(nnc * sizeof *nstats);
-                    posting_stats_of(st->pg, lp_idmap_keys(neg_cands), (int)nnc, NULL, nhas, nstats);
-                    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nnc;
+                    lp_program_posting_stats(st, lp_idmap_keys(neg_cands), (int)nnc, NULL, nhas, nstats);
                     for (size_t i = 0; i < nnc; i++) {
                         if (nhas[i] && nstats[i].df > 0) {
                             int *pol = lp_idmap_get(allowed_rels, lp_idmap_key(neg_cands, i), NULL);

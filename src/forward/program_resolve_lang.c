@@ -724,8 +724,7 @@ void resolve_prompt_langs(State *st, Field *fd){
         if (ncm > 0) {
             lp_mask *cm = lp_zalloc(ncm * sizeof *cm);
             uint8_t *ch = lp_zalloc(ncm);
-            posting_stats_of(st->pg, lp_idmap_keys(c_mask_map), (int)ncm, cm, ch, NULL);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ncm;
+            lp_program_posting_stats(st, lp_idmap_keys(c_mask_map), (int)ncm, cm, ch, NULL);
             for (size_t k = 0; k < ncm; k++)
                 *(uint64_t *)lp_idmap_at(c_mask_map, k) = ch[k] ? cm[k] : 0u;
             lp_free(ch); lp_free(cm);

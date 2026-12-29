@@ -662,8 +662,7 @@ int lp_program_resolve_predicate_rels(State *st, const Field *fd, lp_idmap *out_
     /* Single 1 ms PK existence + df check: keep ONLY relations that actually exist in PG18. */
     uint8_t *chas = lp_zalloc(ncands);
     LpPostingStats *cstats = lp_zalloc(ncands * sizeof *cstats);
-    posting_stats_of(st->pg, lp_idmap_keys(cands), (int)ncands, NULL, chas, cstats);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ncands;
+    lp_program_posting_stats(st, lp_idmap_keys(cands), (int)ncands, NULL, chas, cstats);
 
     int found = 0;
     for (size_t i = 0; i < ncands; i++) {

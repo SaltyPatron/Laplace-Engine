@@ -1065,6 +1065,7 @@ void contextual_salience_lift(State *st, const Field *fd);
 void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *keys, const int *key_to_occ, int nk);
 typedef struct { bool known, matches; } WordLanguage;
 void word_languages(State *st, const lp_id *w, int n, WordLanguage *out);
+void lp_program_posting_stats(State *,const lp_id *,size_t,lp_mask *,uint8_t *,LpPostingStats *);
 void lp_program_entity_masks(State *,const lp_id *,size_t,lp_mask *,uint8_t *);
 void expand_lang_equivalences(State *st, lp_id **langs, size_t *cap, int *nlang);
 void lp_program_resolve_lang_witnesses(State *st, bool need_lexical);
@@ -1112,6 +1113,7 @@ int lp_program_codepoint_frechet_eq(const uint8_t *a, size_t na, const uint8_t *
 FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out);
 void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
+void lp_program_relation_words(State *,const Field *,const lp_highway *,int,int,const lp_idmap *,lp_idmap *);
 int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const int *hub,
                                   const Hold *rows, int nrows, const LpForwardRequest *req);
 void lp_program_context_fill(State *st, int from, int to, const int *at, int nk, const Hold *h, int nh, const int *hub, const lp_id *keys);

@@ -246,7 +246,7 @@ static void index_paths(JointPaths *out, lp_idmap *anchors, lp_idmap *seen,
         if (n<2){out->ranks.n=begin;continue;}
         lp_sort(out->ranks.v+begin,n,sizeof(int),rank_order);
         for (size_t j=begin;j+1<out->ranks.n;j++)
-            lp_push(&out->slices,((JointSlice){row,out->ranks.v[j],j+1,out->ranks.n}));
+            lp_push(&out->slices,((JointSlice){row,out->ranks.v[j],j+1,out->ranks.n,0}));
     }
 }
 
@@ -282,6 +282,35 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
         index_paths(out,anchors,seen,out->extra[kind],out->counts[kind]);
     }
     lp_free(missing);
+    /* All heads, including the two intersection transfers, are now known.
+     * A slice references a single packed trajectory. Decide its admissibility
+     * once while its ranks are contiguous, before asking PostgreSQL to prove
+     * inherited testimony. Neither prompt echoes nor metadata can cast votes. */
+    Ids parts={0};
+    size_t eligible=0;
+    for (size_t i=0;i<out->slices.n;) {
+        const Hold *path=out->slices.v[i].path;
+        size_t start=i++;
+        while (i<out->slices.n && out->slices.v[i].path==path) i++;
+        if (lp_id_eq(&path->entity,&st->prompt) ||
+            lp_is_internal_metadata_path(st->c,path->path,(size_t)path->path_len)) continue;
+        int predicate=0;
+        if (path->claim) {
+            if (!path->stood) continue;
+            path_into(&parts,lp_path_of(path->path,(size_t)path->path_len));
+            if (parts.n<3 || !head_read(st->fw,parts.v,parts.n)) continue;
+            predicate=lp_match_prompt_predicate_occ(st,parts.v,parts.n,NULL,NULL,NULL);
+            if (!predicate && is_lateral_hop_rel(st,parts.v+1)) continue;
+        }
+        for (size_t j=start;j<i;j++) {
+            JointSlice slice=out->slices.v[j];
+            slice.predicate=predicate;
+            out->slices.v[eligible++]=slice;
+        }
+    }
+    lp_vec_free(&parts);
+    size_t indexed=out->slices.n;
+    out->slices.n=eligible;
     if (st->pg && st->fw->nobservation_witness && out->slices.n) {
         lp_idmap_clear(seen);
         for (size_t i=0;i<out->slices.n;i++)
@@ -297,8 +326,8 @@ void lp_joint_paths(State *st, JointPaths *out, lp_idmap *anchors, lp_idmap *pro
     /* Preserve the original fold order by pivot, entity ID, then partner. */
     if (out->slices.n>1) lp_sort(out->slices.v,out->slices.n,sizeof(JointSlice),slice_order);
     if (lp_program_cli_times && st->trace_out)
-        fprintf(st->trace_out,"[TIME] joint anchors=%zu initial=%d additional=%d/%d slices=%zu\n",
-                na,nrows,out->counts[0],out->counts[1],out->slices.n);
+        fprintf(st->trace_out,"[TIME] joint anchors=%zu initial=%d additional=%d/%d indexed=%zu eligible=%zu slices=%zu\n",
+                na,nrows,out->counts[0],out->counts[1],indexed,eligible,out->slices.n);
 }
 void lp_joint_free(JointPaths *out){
     for (int kind=0;kind<2;kind++){

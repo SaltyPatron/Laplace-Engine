@@ -312,9 +312,60 @@ int lp_program_case_key(State *st, int i, int title, lp_id *key){
     return !lp_id_eq(key,&st->occ[i]);
 }
 
-/* Exact masks are immutable for this turn. Keep them separate from the
- * occurrence mask, which can select a variant or a language-specific vote. */
-typedef struct { lp_mask mask; uint8_t present; } EntityMask;
+/* The occurrence mask can select a variant or a language-specific vote.
+ * Exact entity masks (including absence) and counts stay independent of
+ * that election and of each other. Only share them inside one turn. */
+typedef struct {
+    lp_mask mask;
+    LpPostingStats stats;
+    uint8_t measured_mask, present, measured_counts;
+} EntityFacts;
+
+void lp_program_posting_stats(State *st,const lp_id *ids,size_t count,
+                              lp_mask *masks,uint8_t *has,LpPostingStats *stats){
+    if (!count) return;
+    bool metadata=masks || has;
+    if (!st->entity_masks) st->entity_masks=lp_idmap_sized(sizeof(EntityFacts));
+    lp_idmap *missing=lp_idmap_new();
+    for (size_t i=0;i<count;i++) {
+        const EntityFacts *v=lp_idmap_lookup(st->entity_masks,ids+i);
+        if (!v || (metadata && !v->measured_mask) || (stats && !v->measured_counts))
+            lp_idmap_put(missing,ids+i,NULL);
+    }
+    size_t total=lp_idmap_count(missing);
+    size_t width=total>DB_ID_WINDOW?DB_ID_WINDOW:total;
+    lp_mask *values=metadata && width?lp_alloc(width*sizeof *values):NULL;
+    uint8_t *present=metadata && width?lp_alloc(width):NULL;
+    LpPostingStats *measured=stats && width?lp_alloc(width*sizeof *measured):NULL;
+    for (size_t start=0;start<total && require_probes(st,1);) {
+        size_t n=total-start;
+        if (n>width) n=width;
+        const lp_id *batch=lp_idmap_keys(missing)+start;
+        posting_stats_of(st->pg,batch,(int)n,values,present,measured);
+        st->trips++; st->work.db_probes++; st->work.rows_scanned+=n;
+        for (size_t j=0;j<n;j++) {
+            EntityFacts *v=lp_idmap_get(st->entity_masks,batch+j,NULL);
+            if (metadata) {
+                v->mask=values[j];
+                v->present=present[j];
+                v->measured_mask=1;
+            }
+            if (stats) {
+                v->stats=measured[j];
+                v->measured_counts=1;
+            }
+        }
+        start+=n;
+    }
+    lp_free(measured); lp_free(values); lp_free(present);
+    lp_idmap_free(missing);
+    for (size_t i=0;i<count;i++) {
+        const EntityFacts *v=lp_idmap_lookup(st->entity_masks,ids+i);
+        if (masks) masks[i]=v?v->mask:0;
+        if (has) has[i]=v?v->present:0;
+        if (stats) stats[i]=v?v->stats:(LpPostingStats){0};
+    }
+}
 void lp_program_entity_masks(State *st,const lp_id *ids,size_t count,lp_mask *masks,uint8_t *has){
     if (!count) return;
     memset(masks,0,count*sizeof *masks);
@@ -326,26 +377,7 @@ void lp_program_entity_masks(State *st,const lp_id *ids,size_t count,lp_mask *ma
             for (size_t i=0;i<count;i++) has[i]=masks[i]!=0;
         return;
     }
-    if (!st->entity_masks) st->entity_masks=lp_idmap_sized(sizeof(EntityMask));
-    lp_idmap *missing=lp_idmap_new();
-    for (size_t i=0;i<count;i++)
-        if (lp_idmap_find(st->entity_masks,ids+i)<0) lp_idmap_put(missing,ids+i,NULL);
-    for (size_t start=0;start<lp_idmap_count(missing) && require_probes(st,1);) {
-        size_t n=lp_idmap_count(missing)-start;
-        if (n>DB_ID_WINDOW) n=DB_ID_WINDOW;
-        const lp_id *batch=lp_idmap_keys(missing)+start;
-        posting_stats_of(st->pg,batch,(int)n,masks,has,NULL);
-        st->trips++; st->work.db_probes++; st->work.rows_scanned+=n;
-        for (size_t j=0;j<n;j++)
-            *(EntityMask *)lp_idmap_get(st->entity_masks,batch+j,NULL)=(EntityMask){masks[j],has[j]};
-        start+=n;
-    }
-    lp_idmap_free(missing);
-    for (size_t i=0;i<count;i++) {
-        const EntityMask *v=lp_idmap_lookup(st->entity_masks,ids+i);
-        masks[i]=v?v->mask:0;
-        has[i]=v?v->present:0;
-    }
+    lp_program_posting_stats(st,ids,count,masks,has,NULL);
 }
 
 /* Each lookup set shares exact keys. The salience input retains every
