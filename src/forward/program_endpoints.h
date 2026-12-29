@@ -39,6 +39,7 @@ typedef struct {
 typedef lp_vec(AttestedReading) AttestedReadings;
 AttestedReadings read_attested_readings(State *,const lp_id *,int);
 int lexicalize_concept(State *,lp_id,AttestedReading *);
+void lp_program_language_matches(State *,const lp_id *,size_t,uint8_t *);
 
 /* Store only fields shared by the consumers. The source key is already
  * known. Relation is the second logical operand, including a leading run.

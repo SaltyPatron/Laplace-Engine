@@ -1,5 +1,6 @@
 #include "program_stages.h"
 #include "program_evidence.h"
+#include "program_endpoints.h"
 
 int lp_stage_steer(StepState *ss){
     State *st = ss->st;
@@ -61,36 +62,20 @@ int lp_stage_steer(StepState *ss){
              * lp_program_is_lexical_tuple_id and REALIZE inspect their children. */
             reader_prefetch_direct(st->rd, top_ids, npre);
             if (st->nlang > 0 && st->pg && npre > 0 && fw->language[0][0]) {
-                const lp_id lp_lang_rel = fw->id.language[0];
-                Ids lq_ids = {0};
-                lp_vec(size_t) candidate = {0};
-                for (size_t z = 0; z < npre; z++) {
-                    if (pp[z].grounds <= 0 || pp[z].inlang) continue;
-                    for (int y = 0; y < st->nlang; y++) {
-                        lp_id t1[3] = { lp_lang_rel, st->lang[y], top_ids[z] };
-                        lp_id t2[3] = { top_ids[z], lp_lang_rel, st->lang[y] };
-                        lp_id_compose(t1, 3, lp_vec_add(&lq_ids));
-                        lp_id_compose(t2, 3, lp_vec_add(&lq_ids));
-                        lp_push(&candidate, z); lp_push(&candidate, z);
-                    }
+                Ids candidates={0};
+                lp_vec(size_t) ord={0};
+                for (size_t z=0;z<npre;z++){
+                    if (pp[z].grounds<=0 || pp[z].inlang) continue;
+                    lp_push(&candidates,top_ids[z]);
+                    lp_push(&ord,z);
                 }
-                for (size_t at = 0; at < lq_ids.n;) {
-                    size_t len = lq_ids.n - at;
-                    if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
-                    if (!require_probes(st, 1)) break;
-                    uint8_t *present = lp_alloc(len);
-                    lp_rating *rs = lp_alloc(len * sizeof *rs);
-                    standings_of_ids(st->pg, lq_ids.v + at, (int)len, st->witness_scope, st->nwitness_scope,
-                                     st->witness_scoped, rs, NULL, present);
-                    st->trips++; st->work.db_probes++;
-                    for (size_t k = 0; k < len; k++) if (present[k]) {
-                        st->work.rows_scanned++;
-                        if (rs[k].rating > LP_GLICKO_RATING) pp[candidate.v[at + k]].inlang = 1;
-                    }
-                    lp_free(rs); lp_free(present);
-                    at += len;
+                if (candidates.n){
+                    uint8_t *matched=lp_alloc(candidates.n);
+                    lp_program_language_matches(st,candidates.v,candidates.n,matched);
+                    for (size_t z=0;z<candidates.n;z++) if (matched[z]) pp[ord.v[z]].inlang=1;
+                    lp_free(matched);
                 }
-                lp_vec_free(&lq_ids); lp_vec_free(&candidate);
+                lp_vec_free(&candidates); lp_vec_free(&ord);
             }
             /* Also check firmware-declared lexicalization senses (wn-lmf/Sense)
              * for remaining non-inlang proposals so attested lexicon words that
