@@ -692,13 +692,15 @@ void lp_program_prepare_sources(const State *st,const lp_id *keys,int n,int *hub
             if (!st->composed[j]) continue;
             bit_set(st->pool,&content,j);
             if (bit_test(&st->open,j) && st->polarity[j]>=0 &&
-                (st->oov_occ[j] || lp_is_anchor_occ(st,j,0.0))) anchor=true;
+                (st->oov_occ[j] || lp_independent_anchor_occ(st,j))) anchor=true;
         }
         if (anchor) for (int j=begin;j<end;j++) {
             if (!st->composed[j] || !bit_test(&st->open,j) || st->polarity[j]<0 ||
-                st->oov_occ[j] || lp_is_anchor_occ(st,j,0.0) || !(st->role[j]>0.0)) continue;
+                st->oov_occ[j] || lp_independent_anchor_occ(st,j) || !(st->role[j]>0.0)) continue;
             /* A confidence tie deliberately clears the unique proof. It
-             * retains the common role weight, never a proof of either tag. */
+             * can require an intersection with an independent anchor
+             * without asking for every container of the uncertain word.
+             * With no independent anchor every reading stays active. */
             if (st->roles_resolved || (st->role_confidence[j]>0.0 &&
                 (st->role_tied[j]>0.0 || !lp_id_eq(&st->role_claim[j],&(lp_id){{0}}))))
                 bit_set(st->pool,&context,j);
