@@ -211,6 +211,23 @@ LP_ENGINE_API int32_t lp_engine_contrast(LpEngineHandle *h, const char *witness_
     const char *relation, const char *object, const char *subject_ids, int32_t paths,
     const LpEngineAuthorityScope *authority, char **json, char *error, size_t error_cap);
 LP_ENGINE_API void lp_engine_contrast_free(char *json);
+typedef struct {
+    lp_id subject, claim, relation, object;
+    double confidence;
+    int64_t matches;
+    char *text;
+    size_t length;
+    int16_t tier;
+} LpEngineSubject;
+typedef int32_t (*LpEngineCancelled)(void *context);
+/* Only selected subjects are rendered. A failure never returns a partial
+ * page. The caller owns the returned page and must free it with its count. */
+LP_ENGINE_API int32_t lp_engine_claim_subjects(LpEngineHandle *h,
+    const lp_id *members, int32_t n, const lp_id *relations, int32_t nr,
+    const lp_id *excluded, int32_t nx, int32_t limit, int32_t offset,
+    const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
+    LpEngineSubject **page, int32_t *count, char *error, size_t capacity);
+LP_ENGINE_API void lp_engine_claim_subjects_free(LpEngineSubject *page, int32_t count);
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus

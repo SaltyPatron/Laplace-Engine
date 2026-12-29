@@ -669,6 +669,79 @@ done:
 
 void lp_engine_contrast_free(char *json){lp_free(json);}
 
+void lp_engine_claim_subjects_free(LpEngineSubject *page, int32_t count){
+    if(page) for(int32_t i=0;i<count;i++) free(page[i].text);
+    free(page);
+}
+
+int32_t lp_engine_claim_subjects(LpEngineHandle *h,
+    const lp_id *members, int32_t n, const lp_id *relations, int32_t nr,
+    const lp_id *excluded, int32_t nx, int32_t limit, int32_t offset,
+    const LpEngineAuthorityScope *authority, LpEngineCancelled cancelled, void *context,
+    LpEngineSubject **page, int32_t *count, char *error, size_t capacity){
+    if(!page || !count || !error || capacity<2)return 2;
+    *page=NULL; *count=0; *error=0;
+    char disposition[160]={0};
+    if(authority_preflight(authority,LP_CAP_READ,0,disposition,sizeof disposition,error,capacity))return 2;
+    if(authority && (authority->scoped || authority->nwitnesses || authority->min_trust!=0)){
+        snprintf(error,capacity,"Subject selection requires an unrestricted evidence scope");
+        return 2;
+    }
+    if(!h || n<0 || nr<0 || nx<0 || limit<0 || offset<0 ||
+       (n && !members) || (nr && !relations) || (nx && !excluded)){
+        snprintf(error,capacity,"Invalid subject query");
+        return 2;
+    }
+    if(!n || !nr || !limit)return 0;
+    LpSubjectProof *proofs=calloc((size_t)limit,sizeof *proofs);
+    if(!proofs){snprintf(error,capacity,"Cannot allocate subject page");return 1;}
+    LpEngineSubject *result=NULL;
+    int rows=-1;
+    pthread_mutex_lock(&h->mu);
+    PGconn *pg=ensure_pg_locked(h);
+    if(!pg || !db_read_begin(pg,NULL)){
+        snprintf(error,capacity,"Subject snapshot unavailable");
+    }else{
+        db_contract_cancel_hook(pg,cancelled,context);
+        rows=lp_read_claim_subjects(pg,members,n,relations,nr,excluded,nx,limit,offset,proofs,error,capacity);
+        if(rows>0){
+            lp_id *ids=calloc((size_t)rows,sizeof *ids);
+            result=calloc((size_t)rows,sizeof *result);
+            if(!ids || !result)snprintf(error,capacity,"Cannot allocate subject results");
+            else{
+                tier0_open(NULL);
+                Reader *reader=reader_new(pg);
+                reader_error_buffer(reader,error,capacity);
+                for(int i=0;i<rows;i++)ids[i]=proofs[i].subject;
+                reader_prefetch(reader,ids,(size_t)rows,0);
+                for(int i=0;i<rows && !*error;i++){
+                    const LpSubjectProof *r=proofs+i;
+                    result[i]=(LpEngineSubject){.subject=r->subject,.claim=r->claim,.relation=r->relation,
+                        .object=r->object,.confidence=r->confidence,.matches=r->matches,.tier=r->tier};
+                    result[i].text=reader_full_text(reader,ids+i,&result[i].length);
+                    if(!result[i].text && !*error)snprintf(error,capacity,"Missing selected subject path");
+                }
+                reader_free(reader);
+            }
+            free(ids);
+        }
+        db_contract_cancel_hook(pg,NULL,NULL);
+        if(!db_read_end(pg)){
+            PQfinish(h->pg); h->pg=NULL;
+            if(!*error)snprintf(error,capacity,"Cannot release subject snapshot");
+        }
+    }
+    pthread_mutex_unlock(&h->mu);
+    free(proofs);
+    if(rows<0 || *error || (cancelled && cancelled(context))){
+        lp_engine_claim_subjects_free(result,rows);
+        if(!*error)snprintf(error,capacity,"Subject selection failed or cancelled");
+        return 1;
+    }
+    *page=result; *count=rows;
+    return 0;
+}
+
 void lp_engine_free(LpEngineHandle *h){
     if (!h) return;
     pthread_mutex_lock(&h->mu);
