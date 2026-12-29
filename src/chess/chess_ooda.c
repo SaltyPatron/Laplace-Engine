@@ -98,7 +98,7 @@ static void piece_readings(State *st,lp_idmap *forms){
     }
     EndpointRows claims=read_subject_predicates(st,lp_idmap_keys(forms),(int)lp_idmap_count(forms),
                                                 &st->lexical.sense,1);
-    Ids paths={0};
+    Ids paths={0},owners={0};
     for (int i=0;i<claims.n;i++){
         Hold *h=claims.rows+i;
         if (!h->claim || !h->stood || h->r.rating<=LP_GLICKO_RATING ||
@@ -106,13 +106,14 @@ static void piece_readings(State *st,lp_idmap *forms){
         lp_path p=endpoint_path(h);
         if (p.n!=3 || !eq(lp_path_id(p,1),st->lexical.sense)) continue;
         lp_push(&paths,lp_path_id(p,2));
+        lp_push(&owners,lp_path_id(p,0));
     }
     release_endpoint_rows(&claims);
     uint64_t before=reader_trips(st->rd);
     if (paths.n) reader_prefetch_direct(st->rd,paths.v,paths.n);
     for (size_t i=0;i<paths.n;i++){
         lp_id tuple[3];
-        if (reader_parts(st->rd,paths.v+i,tuple,3)!=3) continue;
+        if (reader_parts(st->rd,paths.v+i,tuple,3)!=3 || !eq(tuple[0],owners.v[i])) continue;
         unsigned *bits=lp_idmap_lookup(forms,tuple);
         if (!bits) continue;
         for (int k=0;k<fw->nchess_concepts;k++)
@@ -125,7 +126,7 @@ static void piece_readings(State *st,lp_idmap *forms){
         const unsigned *src=lp_idmap_lookup(forms,&lemmas.v[i].b);
         if (src && dst) *dst|=*src;
     }
-    lp_vec_free(&paths); lp_vec_free(&lemmas);
+    lp_vec_free(&owners); lp_vec_free(&paths); lp_vec_free(&lemmas);
 }
 
 /* Standalone SAN or UCI consumes the whole notation. A legal square
@@ -226,8 +227,11 @@ int lp_chess_ooda_try_turn(State *st,const LpForwardRequest *req,const FrameInpu
     if (!candidate){
         for (int i=0;i<st->nocc && !candidate;i++){
             if (!st->composed[i]) continue;
-            candidate=named(st->occ[i],fw->chess_queenside_id,fw->nchess_queenside) ||
-                      named(st->occ[i],fw->chess_kingside_id,fw->nchess_kingside);
+            lp_id keys[2]={st->occ[i]};
+            int nkeys=1+lp_program_case_key(st,i,0,keys+1);
+            for (int k=0;k<nkeys && !candidate;k++)
+                candidate=named(keys[k],fw->chess_queenside_id,fw->nchess_queenside) ||
+                          named(keys[k],fw->chess_kingside_id,fw->nchess_kingside);
         }
     }
     if (!candidate && !history->words.n) return 0;
@@ -239,7 +243,10 @@ int lp_chess_ooda_try_turn(State *st,const LpForwardRequest *req,const FrameInpu
             return fail_chess(out,"invalid chess position");
     } else {
         recovered=lp_chess_history_board(st->c,history,&b);
-        if (recovered<0) return fail_chess(out,"chess session position and identifier disagree");
+        if (recovered<0){
+            if (!candidate) return 0;
+            return fail_chess(out,"chess session position and identifier disagree");
+        }
         if (!recovered && !candidate) return 0;
         if (!recovered) lp_chess_board_start(&b);
     }
