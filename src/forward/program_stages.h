@@ -26,6 +26,9 @@ struct PlanState {
     lp_idmap *skipped, *distances;
     const Hold *form_rows;
     int nform_rows;
+    lp_idmap *input_keys;
+    const int *input_hubs;
+    int ordered_checked;
     Bind *bind;
     Readings R;
     lp_id *centre;

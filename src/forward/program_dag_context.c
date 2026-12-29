@@ -1,11 +1,6 @@
-/* Asymmetric Merkle DAG Tree-Climbing & Bounded CILI Window Coupling (program_dag_context.c):
- * Plane-2 narrative fallback invoked strictly when the Plane-4 attested forward pass yields
- * zero emissions (`nemit == 0`). Climbs UP the Merkle DAG strictly from the lowest-df selective
- * anchor's Tier-2 observation sentences via zero-SPI `laplace_above` to Tier 3..4 parent
- * narrative containers, unpacks bounded sibling sentences (`ordinal ± fw->window`), and scores
- * per-anchor CILI concept neighborhood concordance + conditional compound-name rejection +
- * Glicko-2 UPOS verification. Never climbs from high-df relational hubs; never overrides
- * Plane-4 attested answers; zero hardcoded words, relations, or script assumptions. */
+/* Ordered narrative intersection over initial observations, lexical
+ * neighborhoods and their testified ancestors. Curated predicate scopes
+ * and signed obligations require explicit claims. */
 #include "program_internal.h"
 #include "program_endpoints.h"
 #include <math.h>

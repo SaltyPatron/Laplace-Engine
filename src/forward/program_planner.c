@@ -117,6 +117,7 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
     Bits unexp_lex_occ = {0};
     double best_joint_mass = 0.0;
     double best_real_conf = 0.0;
+    int ordered_joint=0;
     double best_any_trust = 0.0;
 
     /* Track distinct competing concept/reading clusters (not parallel properties of
@@ -129,7 +130,7 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
         Ids need_pre = {0};
         for (int z = 0; z < fd->n; z++) {
             const Cell *x = &fd->c[z];
-            if (x->has_r && !x->lateral_hop && x->evidence_conf > 0.0 &&
+            if ((x->has_r || lp_ordered_evidence(x,x->evidence)) && !x->lateral_hop && x->evidence_conf > 0.0 &&
                 lp_program_is_realizable_answer_cell(st, hw, x) &&
                 bit_count_and(&x->direct_support, &anc) > 0)
                 lp_push(&need_pre, x->id);
@@ -176,7 +177,7 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
             bit_union(st->pool, &cov_any, &sup);
         }
 
-        if (x->has_r && !x->lateral_hop && x->evidence_conf > 0.0 &&
+        if ((x->has_r || lp_ordered_evidence(x,x->evidence)) && !x->lateral_hop && x->evidence_conf > 0.0 &&
             lp_program_is_realizable_answer_cell(st, hw, x) &&
             (!bit_any(&neg_anc) || !bit_count_and(&x->neg_support, &neg_anc))) {
             Bits rsup = x->direct_support;
@@ -194,6 +195,8 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
                                    lp_terminal_admitted(st, x, x->evidence);
                 if (eligible_cov) {
                     bit_union(st->pool, &cov_real, &rsup);
+                    if (multi_joint && lp_ordered_evidence(x,x->evidence) &&
+                        bit_count_and(&x->trajectory_support,&anc)==d.n_anchors) ordered_joint=1;
                     if (cell_trust > best_real_conf) best_real_conf = cell_trust;
                     double strength = x->evidence_conf * (0.5 + 0.5 * lp_clamp01(x->force));
                     if (strength > 0.0) {
@@ -285,11 +288,11 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
      *    carrying unexpanded layer-0 lexical concept origins awaiting definition projection. */
     d.dead_end_occ = cov_any;
     bit_clear(st->pool, &d.dead_end_occ, &cov_real);
-    if (d.has_unexpanded_lexical && !expanded_layers)
+    if (d.has_unexpanded_lexical && !expanded_layers && !ordered_joint)
         bit_union(st->pool, &d.dead_end_occ, &unexp_lex_occ);
     if (cov_mass > 0.0) {
         d.dead_end = lp_clamp01(1.0 - real_mass / cov_mass);
-        if (d.has_unexpanded_lexical && !expanded_layers)
+        if (d.has_unexpanded_lexical && !expanded_layers && !ordered_joint)
             d.dead_end = lp_cond_parallel(d.dead_end, 0.80);
     }
 
@@ -376,9 +379,23 @@ static Bits mw_intersect_slice(const PlanState *ps, const PlannerDeficits *d){
     (void)ps; return bit_any(&d->disconnected_occ) ? d->disconnected_occ : d->anchor_occ;
 }
 static void mw_intersect_invoke(MiddlewareRun *run, const PlannerDeficits *d, const LpStageSlice *slice){
-    (void)d;
     PlanState *ps = run->ps;
     int before_fd = ps->fd->n;
+    /* One intersection of the actual input postings can already connect
+     * the open islands. Let the ordinary deficits evaluate its evidence
+     * before expanding to new layers. Only an admitted reading with two
+     * distinct witnessed paths can contribute joint coverage. */
+    if (!ps->ordered_checked && !ps->reentry_count && d->disconnected>0.0 &&
+        !d->readings && !bit_any(&d->uncovered_occ) && !ps->st->witness_scoped &&
+        ps->input_keys && ps->nform_rows && bit_equal(&slice->target_occ,&d->anchor_occ)) {
+        ps->ordered_checked=1;
+        if (lp_program_couple_dag_context(ps->st,ps->fd,ps->input_keys,ps->input_hubs,
+                                          ps->form_rows,ps->nform_rows,ps->req)>0) {
+            run->dirty_orient=1;
+            return;
+        }
+        if (envelope_hit(ps->st)) return;
+    }
     if (ps->layer_round_next < ps->st->fw->rounds) {
         run->ran_expand = 1;
         int fresh = run_one_layer_round(run, &slice->target_occ);
@@ -550,7 +567,8 @@ static void run_middleware_loop(MiddlewareRun *run, int max_steps, int reentry){
         if (envelope_hit(st)) break;
         int cur_flags = (ps->walk_done ? 1 : 0) | (ps->ctx_done ? 2 : 0) |
                         (ps->spec_done ? 4 : 0) | (ps->scan_done ? 8 : 0) |
-                        (ps->relax_done ? 16 : 0) | (ps->disc_done ? 32 : 0);
+                        (ps->relax_done ? 16 : 0) | (ps->disc_done ? 32 : 0) |
+                        (ps->ordered_checked ? 64 : 0);
         if (prev_op > PLAN_OP_EMIT && prev_op < PLAN_OP_COUNT &&
             ps->fd->n == prev_fd_n && cur_flags == prev_flags &&
             bit_equal(&prev_slice, &d.anchor_occ) &&

@@ -557,6 +557,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     PlanState ps = {
         .st = st, .req = req, .fd = &fd, .hw = hw,
         .form_rows=initial.rows, .nform_rows=initial.n+phrases.n,
+        .input_keys=uniq, .input_hubs=hub,
         .projection = &projection, .plan = &plan, .skipped = skipped, .distances = distances,
         .bind = bind, .centre = lp_alloc((size_t)st->nocc * sizeof(lp_id)),
         .ungrounded_oov = ungrounded_oov, .scan_coverage = scan_coverage,
@@ -638,15 +639,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             if (!lp_internal_step(&internal, &ss, req->receipt_out)) break;
         }
     }
-    /* Plane-2 narrative fallback: ONLY when the Plane-4 attested forward pass emitted zero
-     * grounded content answers (including when FOLLOWS emitted only discarded punctuation),
-     * climb asymmetrically up the Merkle DAG (`laplace_above`) from the selective pivot anchor
-     * to resolve multi-sentence narrative concordance. */
-    if ((ss.nemit == 0 || (!ss.emitted_content && !ss.answer_ready)) && !projection.active && !ungrounded_oov && !envelope_hit(st) &&
+    /* A different middleware route may never have requested the ordered
+     * intersection. Reuse the same inputs once on an unresolved turn. */
+    if (!ps.ordered_checked && (ss.nemit == 0 || (!ss.emitted_content && !ss.answer_ready)) && !projection.active && !ungrounded_oov && !envelope_hit(st) &&
         !st->witness_scoped && uniq && initial.rows && initial.n > 0) {
         Bits open_after_emit = st->open;
         st->open = open_before_emit;
-        if (lp_program_couple_dag_context(st, &fd, uniq, hub, initial.rows, initial.n, req) > 0) {
+        if (lp_program_couple_dag_context(st, &fd, uniq, hub, ps.form_rows, ps.nform_rows, req) > 0) {
             ss.nemit = 0;
             ss.outn = 0;
             if (ss.out_buf) ss.out_buf[0] = 0;
