@@ -382,6 +382,8 @@ int test_live_regressions(const AbiVtable *abi){
                 { "Is a dog a mammal?", "Yes", 0 },
                 { "¿Es un perro un mamífero?", "Sí", 0 },
                 { "¿Es un perro un canino?", "Sí", 0 },
+                { "¿Es un perro un animal?", "Sí", 0 },
+                { "¿Es una ballena un pez?", "No", 0 },
                 { "¿Es un perro un xqvztpfl?", NULL, 1 },
                 { "Can a penguin fly?", "No", 0 },
                 { "Can an ostrich fly?", "No", 0 },
