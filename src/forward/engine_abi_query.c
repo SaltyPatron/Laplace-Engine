@@ -57,6 +57,8 @@ static Read operation(const LpEngineQuery *q){
     if(q->count<2)return NULL;
     if((!strcmp(name,"sources") || !strcmp(name,"ingest")) && q->count==2 &&
        !strcmp(q->tokens[1],"--catalog"))return lp_query_sources;
+    if(!strcmp(name,"ingest") && !strcmp(q->tokens[1],"--plan") &&
+       (q->count==2 || (q->count==3 && *q->tokens[2] && *q->tokens[2]!='-')))return lp_query_plan;
     if(!strcmp(name,"held"))return lp_query_held;
     if(!strcmp(name,"fills"))return lp_query_fills;
     if(!strcmp(name,"pgn"))return lp_query_pgn;
@@ -78,7 +80,11 @@ static int reports(PGconn *pg,void *data,char *error,size_t capacity){
         FILE *stream=os_tmpfile();
         if(!stream){snprintf(error,capacity,"Cannot open private report channel");return -1;}
         int rc=read(pg,stream,q->count,(char **)q->tokens);
-        bool ok=!rc && !*error && lp_engine_read_channel(stream,&q->text,&q->bytes);
+        bool ok=(!rc || read==lp_query_plan) && !*error && lp_engine_read_channel(stream,&q->text,&q->bytes);
+        if(rc && ok){
+            snprintf(error,capacity,"Plan failed (%d): %s",rc,q->text);
+            ok=false;
+        }
         fclose(stream);
         if(!ok){
             if(!*error)snprintf(error,capacity,"Read at ordinal %d failed (status %d)",i,rc);
@@ -99,7 +105,7 @@ int32_t lp_engine_query_batch(LpEngineHandle *h,LpEngineQuery *queries,int32_t n
     for(int i=0;i<n;i++){
         Read read=operation(queries+i);
         if(!read){snprintf(error,capacity,"Unsupported read at ordinal %d",i);return 2;}
-        if(read!=lp_query_text && read!=lp_query_firmware &&
+        if(read!=lp_query_text && read!=lp_query_firmware && read!=lp_query_plan &&
            !(read==lp_query_sources && queries[i].count==2))local=false;
     }
     int rc=local?lp_engine_local_page(h,cancel,context,reports,&batch,error,capacity):

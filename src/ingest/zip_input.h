@@ -12,14 +12,15 @@ typedef struct ZipMember {
     char name[];
 } ZipMember;
 typedef struct ZipStream ZipStream;
-typedef void (*ZipVisitor)(void *, ZipMember *);
-void zip_visit(const char *path, const char *pattern, ZipVisitor visit, void *context);
+typedef bool (*ZipVisitor)(void *, ZipMember *);
+bool zip_visit(const char *path, const char *pattern, ZipVisitor visit, void *context, char *error, size_t capacity);
 ZipStream *zip_stream_open(const ZipMember *member);
 size_t zip_stream_read(ZipStream *input, uint8_t *data, size_t count);
 int zip_stream_error(const ZipStream *input);
 int zip_stream_close(ZipStream *input);
 
 File *ingest_inputs(int first, Recipe *recipes, int nrecipes, int *count, int plan);
+File *try_ingest_inputs(int first, Recipe *recipes, int nrecipes, int *count, int plan, char *error, size_t capacity);
 void release_inputs(File *files, int count);
 uint64_t input_bytes(const File *file);
 int aligned_inputs(const File *files, int count);

@@ -198,10 +198,11 @@ static void show_tuple(const lp_id *id){ Buf o = { 0 }; tuple_text(id, &o); fwri
  * text (a tuple part bracketed as above); a tab, a line end or a backslash in a part is written \t, \n, \r, \\. Every
  * line of this kind begins with its kind and a tab. A record line includes its
  * native ID and display text, including records which state no claims. */
-void tsv_escaped(const uint8_t *b, size_t n){
-    for (size_t i = 0; i < n; i++) switch (b[i]) { case '\t': fputs("\\t", stdout); break; case '\n': fputs("\\n", stdout); break;
-        case '\r': fputs("\\r", stdout); break; case '\\': fputs("\\\\", stdout); break; default: putchar(b[i]); }
+void write_tsv_escaped(FILE *out, const uint8_t *b, size_t n){
+    for (size_t i = 0; i < n; i++) switch (b[i]) { case '\t': fputs("\\t", out); break; case '\n': fputs("\\n", out); break;
+        case '\r': fputs("\\r", out); break; case '\\': fputs("\\\\", out); break; default: fputc(b[i],out); }
 }
+void tsv_escaped(const uint8_t *b, size_t n){write_tsv_escaped(stdout,b,n);}
 static void tsv_tuple(const char *kind, const lp_id *id, unsigned position, double score){
     Node *c = table_find(id); if (!c) return;
     printf("%s\t%u\t%.6g", kind, position, score);

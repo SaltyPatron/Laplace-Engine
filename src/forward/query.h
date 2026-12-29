@@ -224,6 +224,7 @@ int lp_query_fills(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_status(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_joins(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_pgn(PGconn *leased,FILE *report,int argc,char **argv);
+int lp_query_plan(PGconn *,FILE *,int,char **);
 int lp_query_sources(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_text(PGconn *leased,FILE *report,int argc,char **argv);
 int lp_query_hop(PGconn *leased,FILE *report,int argc,char **argv);

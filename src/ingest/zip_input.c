@@ -30,11 +30,12 @@ static int valid_member(const char *name){
     return 1;
 }
 
-void zip_visit(const char *path, const char *pattern, ZipVisitor visit, void *context){
+bool zip_visit(const char *path, const char *pattern, ZipVisitor visit, void *context, char *error, size_t capacity){
+    const char *reason=NULL;
     unzFile file = unzOpen64(path);
     unz_global_info64 directory;
     if (!file || unzGetGlobalInfo64(file, &directory) != UNZ_OK)
-        invalid_zip(path, "unreadable ZIP directory");
+        { reason="unreadable ZIP directory"; goto done; }
     int selected = 0;
     int rc = unzGoToFirstFile(file);
     for (uint64_t i = 0; i < directory.number_entry; i++) {
@@ -43,16 +44,16 @@ void zip_visit(const char *path, const char *pattern, ZipVisitor visit, void *co
         if (rc != UNZ_OK || unzGetCurrentFileInfo64(file, &info, name, sizeof name, NULL, 0, NULL, 0) != UNZ_OK ||
             !info.size_filename || info.size_filename >= sizeof name ||
             strlen(name) != info.size_filename || !valid_member(name))
-            invalid_zip(path, "invalid ZIP entry or member name");
+            { reason="invalid ZIP entry or member name"; goto done; }
         if (name[info.size_filename-1] != '/' && !os_fnmatch(pattern, name)) {
             unsigned mode = (info.external_fa >> 16) & 0170000;
             if (info.disk_num_start || (info.flag & 1) || (mode && mode != 0100000) ||
                 (info.compression_method != 0 && info.compression_method != Z_DEFLATED))
-                invalid_zip(path, "expected a regular, unencrypted, stored or deflated ZIP member");
-            ZipMember *member = malloc(sizeof *member + info.size_filename + 1);
-            if (!member) invalid_zip(path, "out of memory reading ZIP directory");
+                { reason="expected a regular, unencrypted, stored or deflated ZIP member"; goto done; }
             unz64_file_pos position;
-            if (unzGetFilePos64(file, &position) != UNZ_OK) invalid_zip(path, "invalid ZIP member offset");
+            if (unzGetFilePos64(file, &position) != UNZ_OK) { reason="invalid ZIP member offset"; goto done; }
+            ZipMember *member = malloc(sizeof *member + info.size_filename + 1);
+            if (!member) { reason="out of memory reading ZIP directory"; goto done; }
             member->index = position.num_of_file;
             member->offset = position.pos_in_zip_directory;
             member->archive = path;
@@ -60,14 +61,17 @@ void zip_visit(const char *path, const char *pattern, ZipVisitor visit, void *co
             member->compressed = info.compressed_size;
             member->crc = (uint32_t)info.crc;
             memcpy(member->name, name, info.size_filename + 1);
-            visit(context, member);
+            if (!visit(context, member)) { unzClose(file); return false; }
             selected++;
         }
         rc = unzGoToNextFile(file);
     }
-    if (rc != UNZ_END_OF_LIST_OF_FILE || unzClose(file) != UNZ_OK)
-        invalid_zip(path, "inconsistent ZIP directory");
-    if (!selected) invalid_zip(path, "no members match declared ZIP pattern");
+    if (rc != UNZ_END_OF_LIST_OF_FILE) reason="inconsistent ZIP directory";
+    else if (!selected) reason="no members match declared ZIP pattern";
+done:
+    if (file && unzClose(file) != UNZ_OK && !reason) reason="cannot close ZIP directory";
+    if (reason) snprintf(error,capacity,"%s: %s",path,reason);
+    return reason==NULL;
 }
 
 ZipStream *zip_stream_open(const ZipMember *member){

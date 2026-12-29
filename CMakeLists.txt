@@ -113,6 +113,7 @@ set(ENGINE_SOURCES
     src/ingest/recipe_decompose.c
     src/ingest/source_errata.c
     src/ingest/input_plan.c
+    src/ingest/plan.c
     src/ingest/zip_input.c
     src/ingest/input_frame.c
     src/ingest/ingest_probe.c

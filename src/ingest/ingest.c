@@ -513,7 +513,7 @@ int cmd_ingest(int argc, char **argv){
     { int named = 0; for (int i = a; i < argc; i++) { int k = 0; while (k < nsrc && !source_named(&src[k], argv[i])) k++; named += k < nsrc; }
       if (named && named == argc - a && !of && !cli_one && !os_config()->ingest_one) {   /* sources by name: each its own run, in recipes/order, after everything it comes after */
           int *want = calloc((size_t)nsrc, sizeof(int)); for (int i = a; i < argc; i++) for (int k = 0; k < nsrc; k++) if (source_named(&src[k], argv[i])) want[k] = 1;
-          for (int k = nsrc - 1; k >= 0; k--) if (want[k]) for (int x = 0; x < src[k].nafter; x++) for (int j = 0; j < k; j++) if (!strcmp(src[j].name, src[k].after[x]) && !want[j]) want[j] = 2;   /* sources is in order: what one comes after is before it; 2: wanted only as what another comes after (ingest_every passes it over when it is recorded) */
+          plan_dependencies(src,nsrc,want);
           int rc = ingest_every(a, argv, src, nsrc, rec, nrec, want); free(want); return rc; } }
     for (int i = a; i < argc; i++) {                                         /* a source by its name, or files and directories */
         struct stat st; int k = 0; while (k < nsrc && !source_named(&src[k], argv[i])) k++;
@@ -546,6 +546,7 @@ int cmd_ingest(int argc, char **argv){
     }
     lp_strmap_free(checked);
     if (stop) return 2;
+    if (do_load < 0) return report_inputs(stdout,0,rec,nrec);
     if (threads <= 0) threads = omp_get_max_threads();
     omp_set_num_threads(threads); omp_set_max_active_levels(1);
     setlocale(LC_NUMERIC, "en_US.UTF-8");
@@ -555,18 +556,9 @@ int cmd_ingest(int argc, char **argv){
     table_init();
     printf("laplace ingest   %d threads   cpu: %s   dispatch: %s   %d recipes\n", threads, lp_cpu_describe(lp_cpu_features()), lp_cpu_describe(lp_cpu_active()), nrec);
 
-    File *files = ingest_inputs(0, rec, nrec, &nfiles, do_load < 0);
+    File *files = ingest_inputs(0, rec, nrec, &nfiles, 0);
     int uncovered = 0;
-    for (int i = 0; i < nfiles; i++) {
-        if (files[i].skipped) uncovered += files[i].coverage == RECIPE_UNCOVERED;
-        if (do_load < 0 && (files[i].skipped || files[i].zip)) {
-            const char *kind = files[i].skipped ?
-                (files[i].coverage == RECIPE_OMITTED ? "omitted" : "uncovered") : "member";
-            printf("%s\t", kind);
-            tsv_escaped((const uint8_t *)files[i].path, strlen(files[i].path));
-            putchar('\n');
-        }
-    }
+    for (int i=0;i<nfiles;i++) uncovered+=files[i].skipped && files[i].coverage==RECIPE_UNCOVERED;
     /* Providers first, then stated witness trust, then original declaration
      * order. One stable ordering replaces per-file recursive graph walks and
      * two quadratic insertion sorts. Cyclic recipe groups share a level. */
@@ -574,24 +566,7 @@ int cmd_ingest(int argc, char **argv){
     size_t *depth=calloc((size_t)nfiles,sizeof *depth);
     for(int i=0;i<nfiles;i++)depth[i]=file_dependency(files+i);
     for (int i = 0; i < nfiles; i++) files[i].order = (uint32_t)i;              /* the order a key defined in two files is kept by */
-    if (uncovered) {                                                                  /* what no recipe covers yet, by extension */
-        typedef struct { char ext[16]; int n; } Ext; Ext ex[512]; int ne = 0;
-        for (int i = 0; i < nfiles; i++) if (files[i].coverage == RECIPE_UNCOVERED) {
-            const char *d = strrchr(files[i].path, '.'), *sl = strrchr(files[i].path, '/'); char e[16] = "(none)";
-            if (d && (!sl || d > sl) && strlen(d) < sizeof e) snprintf(e, sizeof e, "%s", d);
-            int k = 0; while (k < ne && strcmp(ex[k].ext, e)) k++; if (k == ne && ne < 512) { snprintf(ex[ne].ext, 16, "%s", e); ex[ne++].n = 0; } if (k < ne) ex[k].n++;
-        }
-        for (int x = 0; x < ne; x++) for (int y = x + 1; y < ne; y++) if (ex[y].n > ex[x].n) { Ext tmp = ex[x]; ex[x] = ex[y]; ex[y] = tmp; }
-        printf("files no recipe covers yet: %d of %d:", uncovered, nfiles);
-        for (int k = 0; k < ne && k < 40; k++) printf(" %s %d", ex[k].ext, ex[k].n); printf("\n");
-        printf("recipe coverage is partial: %d unsupported files were not admitted\n",uncovered);
-    }
-    if (do_load < 0) {                                                                /* the plan: which recipe takes what */
-        for (int k = 0; k < nrec; k++) { int n = 0; for (int i = 0; i < nfiles; i++) n += files[i].recipe == &rec[k]; if (n) printf("  %-24s %d files\n", rec[k].name, n); }
-        release_inputs(files, nfiles);
-        return 0;
-    }
-
+    report_coverage(stdout,files,nfiles,uncovered);
     /* Every file is read: a file is known by its trunk, which is content alone, so an unchanged file is found only once it is
      * decomposed, and pruned there trunk to leaf with everything beneath it. */
     fflush(stdout); /* Keep catalog/coverage output before any worker's failure in redirected logs. */
