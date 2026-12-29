@@ -225,7 +225,7 @@ typedef struct {
     lp_idmap *catalog_dates;
     lp_vec(CatalogDate) boundaries;
     lp_vec(YearPosition) years;
-    lp_idmap *registered_sources, *testimony_scope;
+    lp_idmap *registered_sources, *testimony_scope, *path_testimony;
     lp_idmap *occurrence_keys; /* identity and form variants -> all matching prompt positions */
     lp_idmap *witness_positions; /* position masks for directed evidence, including spans */
     lp_idmap *terminal_confidence; /* scoped by this turn's witness selection */
@@ -239,7 +239,7 @@ typedef struct {
     lp_id *occ; int nocc; double *role; int *composed;
     int8_t *polarity;
     lp_id *role_read, *role_claim, *role_arc; double *role_confidence;
-    double *role_lower, *role_tied;
+    double *role_lower, *role_tied, *role_upper, *possible_weight;
     int roles_resolved;
     Ids disc;
     size_t stored_start, stored_count;
@@ -897,10 +897,15 @@ static inline double lp_mean_composed_role(const State *st){
 /* The occurrence weight already incorporates the firmware's role,
  * information and context evidence. A second threshold derived from its
  * neighbours can erase an operand when an unrelated word changes. */
+static inline int lp_independent_anchor_occ(const State *st,int i){
+    if (!st || i < 0 || i >= st->nocc || !st->composed[i] || !(st->role[i] > 0.0)) return 0;
+    return bit_test(&st->predicate_obligations, i) || !st->fw || st->role[i]>=st->fw->salience_floor;
+}
 static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     (void)mean_role;
-    if (!st || i < 0 || i >= st->nocc || !st->composed[i] || !(st->role[i] > 0.0)) return 0;
-    return bit_test(&st->predicate_obligations, i) || !st->fw || st->role[i] >= st->fw->salience_floor;
+    if (lp_independent_anchor_occ(st,i)) return 1;
+    return st && st->fw && i>=0 && i<st->nocc && st->composed[i] && st->role[i]>0.0 &&
+           st->possible_weight && st->possible_weight[i]>=st->fw->salience_floor;
 }
 static inline int visits(const State *st, const lp_id *id, int o){
     if (!st->walk_visits || (unsigned)o >= (unsigned)st->nocc) return 0;
@@ -1026,7 +1031,7 @@ FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
 FrameProjection lp_program_self_identity(State *, const LpForwardRequest *);
 FrameProjection lp_program_epistemic(State *, const LpForwardRequest *, const Field *);
 FrameProjection lp_program_reply(State *, const struct FrameInput *, Field *, const Hold *, int, const lp_idmap *, const int *, FILE *);
-void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *, double *);
+void lp_program_role_vote(const Firmware *, int, lp_id, const lp_rating *, lp_id *, lp_id *, double *, double *, double *, double *);
 
 typedef struct { int cell, occ, list; uint32_t slot; } Cand;
 typedef struct { int ncand, choice, level, capped; double score; } Bind;

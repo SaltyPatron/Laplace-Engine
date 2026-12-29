@@ -46,41 +46,57 @@ bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scop
  * each trajectory. Keep the order of the caller's keys across transfers. */
 void lp_program_testimony_paths(State *st,lp_idmap *paths){
     size_t n=lp_idmap_count(paths);
-    if (!n || !st->pg || !testimony_narrows(st)) return;
+    /* An ancestor returned by ABOVE has no inherited query scope. Even
+     * when every selected witness may testify, its parents must qualify
+     * independently. An empty explicit scope can never grant access. */
+    if (!n || !st->pg || (!st->witness_scoped && !testimony_narrows(st))) return;
     const lp_id *scope=NULL, *keys=lp_idmap_keys(paths);
     int ns=0,scoped=0;
     if (!lp_program_testimony_scope(st,&scope,&ns,&scoped) || !scoped) {
         lp_idmap_clear(paths);
         return;
     }
-    uint8_t *allowed=lp_zalloc(n);
+    /* Same read snapshot and factual witness set as terminal_confidence.
+     * A permission to use a trajectory says nothing about its standing.
+     * Keep both positive and negative decisions, never incomplete pages. */
+    if (!st->path_testimony) st->path_testimony=lp_idmap_sized(sizeof(uint8_t));
+    Ids needed={0};
+    for (size_t i=0;i<n;i++)
+        if (!lp_idmap_lookup(st->path_testimony,keys+i)) lp_push(&needed,keys[i]);
     size_t base=0;
-    while (base<n && require_probes(st,1)) {
-        size_t count=n-base;
+    while (base<needed.n && require_probes(st,1)) {
+        size_t count=needed.n-base;
         if (count>DB_ID_WINDOW) count=DB_ID_WINDOW;
         Args args={0};
-        arg_ids(&args,keys+base,count);
+        arg_ids(&args,needed.v+base,count);
         arg_ids(&args,scope,(size_t)ns);
         PGresult *q=call_st(st,LP_SQL_TESTIFIED_ENTITIES,&args);
         args_free(&args);
         if (!q) { st->path_error=1; break; }
+        uint8_t *allowed=lp_zalloc(count);
         for (int r=0;r<PQntuples(q);r++) {
             int64_t ordinal=col_i64(q,r,0);
             if (ordinal<1 || (size_t)ordinal>count || PQgetlength(q,r,1)!=sizeof(lp_id) ||
-                !lp_id_eq(col_id(q,r,1),keys+base+ordinal-1)) {
+                allowed[ordinal-1] || !lp_id_eq(col_id(q,r,1),needed.v+base+ordinal-1)) {
                 st->path_error=1;
                 break;
             }
-            allowed[base+ordinal-1]=1;
+            allowed[ordinal-1]=1;
         }
         PQclear(q);
+        if (!st->path_error) for (size_t i=0;i<count;i++)
+            *(uint8_t *)lp_idmap_get(st->path_testimony,needed.v+base+i,NULL)=allowed[i];
+        lp_free(allowed);
         if (st->path_error) break;
         base+=count;
     }
     Ids visible={0};
-    if (base==n)
-        for (size_t i=0;i<n;i++) if (allowed[i]) lp_push(&visible,keys[i]);
-    lp_free(allowed);
+    if (base==needed.n && !st->path_error)
+        for (size_t i=0;i<n;i++) {
+            const uint8_t *allowed=lp_idmap_lookup(st->path_testimony,keys+i);
+            if (allowed && *allowed) lp_push(&visible,keys[i]);
+        }
+    lp_vec_free(&needed);
     lp_idmap_clear(paths);
     for (size_t i=0;i<visible.n;i++) lp_idmap_put(paths,visible.v+i,NULL);
     lp_vec_free(&visible);

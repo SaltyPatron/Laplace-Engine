@@ -554,14 +554,11 @@ static double effective_max_salience(const State *st){
 static double role_salience_scored(const State *st, int i, double prior_role, double max_weighted){
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return 0.0;
     double f = occ_info_fraction(st, i);
-    /* Parameter-free substrate-intrinsic self-information floor f^(3/2):
-     * strictly monotone on [0, 1]. Applied once against prior_role by the caller
-     * (never squared), keeping low-prior function words (DET/PRON/AUX), high-df
-     * wh-words, and light verbs below salience_floor while protecting content
-     * nouns/numbers (e.g. years like 2010) and rare verbs/participles (e.g.
-     * domesticated) from erasure beside rarer neighbours. Active only on
-     * unscoped global statistics where df and substrate_total share one universe. */
-    double info_floor = (!st->witness_scoped && st->substrate_total > 1 && st->df[i] > 0)
+    /* Both salience contracts measure df and total over the same global
+     * posting population. Scope filters testimony, including the role
+     * prior and loss, without changing the input's information fraction.
+     * Apply the monotone floor once, before combining with the prior. */
+    double info_floor = (st->substrate_total > 1 && st->df[i] > 0)
         ? lp_clamp01(f * sqrt(f)) : 0.0;
     double rel = 0.0;
     if (max_weighted > 0.0) {
@@ -583,6 +580,7 @@ static double role_salience(const State *st, int i){
 }
 
 static void apply_salience_roles(State *st, const double *best_upos_score){
+    memset(st->possible_weight,0,(size_t)st->nocc*sizeof *st->possible_weight);
     if (st->nsalience <= 0 || st->max_salience <= 0.0) return;
     double max_w = 0.0;
     for (int i = 0; i < st->nocc; i++) {
@@ -605,6 +603,15 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
         }
         int has_upos = best_upos_score && best_upos_score[i] > 0.0;
         double sn = role_salience_scored(st, i, st->role[i], max_w);
+        /* Equally supported readings can have different firmware weights.
+         * Keep the upper bound for nomination so the lighter reading cannot
+         * hide a possible operand. Neither reading supplies proof, and the
+         * weight used for scoring remains their common lower bound. */
+        if (has_upos && st->role_upper[i]>st->role_tied[i] &&
+            lp_id_eq(st->role_read+i,&(lp_id){{0}})) {
+            double prior=st->role_upper[i];
+            st->possible_weight[i]=lp_cond_series(prior,role_salience_scored(st,i,prior,max_w));
+        }
         /* The server already combines posting frequency, neighbouring
          * spans and loss contrast in salience. Its information bits come
          * from the same postings, not an independent vote. Preserve the
@@ -685,7 +692,7 @@ const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,
  * COUPLE. A firmware weight applies after selection. It is not evidence.
  * Equal support for different tags leaves the occurrence unresolved. */
 void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_rating *rating,
-                          lp_id *winner, lp_id *proof, double *best, double *lower, double *tied_role){
+                          lp_id *winner, lp_id *proof, double *best, double *lower, double *tied_role, double *upper){
     /* Even a refuted role has a nonzero logistic probability. */
     if (!(rating->rating > LP_GLICKO_RATING)) return;
     double confidence = lp_confidence(rating, fw->k);
@@ -694,6 +701,7 @@ void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_ra
     double support=lp_cond_series(confidence,fw->role[role]);
     if ((*best)==0.0 || support<(*lower)) (*lower)=support;
     if (confidence < (*best)) return;
+    if (upper && (confidence>(*best) || fw->role[role]>*upper)) *upper=fw->role[role];
     if (confidence == (*best)) {
         if (!lp_id_eq(&tag, &(*winner))) {
             (*winner) = (lp_id){{0}};
@@ -710,7 +718,7 @@ void lp_program_role_vote(const Firmware *fw, int role, lp_id claim, const lp_ra
 }
 static void consider_role(State *st, int i, int role, lp_id claim, const lp_rating *rating){
     lp_program_role_vote(st->fw,role,claim,rating,&st->role_read[i],&st->role_claim[i],
-                         &st->role_confidence[i],&st->role_lower[i],&st->role_tied[i]);
+                         &st->role_confidence[i],&st->role_lower[i],&st->role_tied[i],&st->role_upper[i]);
 }
 
 static void weight_roles(State *st, double *resolved){
@@ -965,6 +973,7 @@ void resolve_roles(State *st){
         st->role_confidence[i] = 0.0;
         st->role_lower[i] = 0.0;
         st->role_tied[i] = 0.0;
+        st->role_upper[i] = 0.0;
         if (!st->composed[i]) continue;
         for (int j=0;j<neligible;j++) {
             int z=eligible[j];
@@ -1317,6 +1326,7 @@ void state_free(State *st){
     lp_vec_free(&st->years);
     lp_idmap_free(st->registered_sources);
     lp_idmap_free(st->testimony_scope);
+    lp_idmap_free(st->path_testimony);
     lp_idmap_free(st->pred_bridge);
     lp_vec_free(&st->ooda_rejected);
     for (size_t i = 0; i < st->ooda_rejected_text_n; i++) free(st->ooda_rejected_text[i]);

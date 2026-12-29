@@ -52,6 +52,8 @@ void lp_program_apply_refuse_witness_scope(State *st){
         st->terminal_confidence = NULL;
         lp_idmap_free(st->testimony_scope);
         st->testimony_scope = NULL;
+        lp_idmap_free(st->path_testimony);
+        st->path_testimony = NULL;
         free(st->owned_witness_scope);
         st->owned_witness_scope = kept;
         st->witness_scope = st->owned_witness_scope;

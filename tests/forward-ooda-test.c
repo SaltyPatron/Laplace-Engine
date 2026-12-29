@@ -53,7 +53,7 @@ int main(int argc, char **argv){
     int live_envelopes  = argc == 2 && !strcmp(argv[1], "--live-envelopes");
     int live_ooda       = argc == 2 && !strcmp(argv[1], "--live-ooda");
     int live_attribution = argc == 2 && !strcmp(argv[1], "--live-attribution");
-    int live_regress    = argc == 2 && !strcmp(argv[1], "--live-regressions");
+    int live_regress    = (argc == 2 || (argc == 3 && *argv[2])) && !strcmp(argv[1], "--live-regressions");
     int live_mold       = argc == 2 && !strcmp(argv[1], "--live-mold");
     int read_standard   = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read");
     int read_unlimited  = (argc == 5 || argc == 6) && !strcmp(argv[1], "--abi-read-unlimited");
@@ -67,7 +67,7 @@ int main(int argc, char **argv){
         !read_standard && !read_unlimited && !read_history && !dialogue) {
         fputs("Expected --read-ooda-curves db first second, --read-curves db first second, --read-languages db word present present absent, "
               "--offline, --export-scope, --predicate-policy, --chess-only, --live-envelopes, --live-ooda, "
-              "--live-attribution, --live-chess, --live-regressions, --live-mold, --abi-read[-unlimited] library session prompt [witness] "
+              "--live-attribution, --live-chess, --live-regressions [library], --live-mold, --abi-read[-unlimited] library session prompt [witness] "
               "or --abi-read-history[-unlimited] library session prompt history\n", stderr);
         return 2;
     }
@@ -113,7 +113,12 @@ done:
     if (live_attribution) return test_live_attribution();
     if (chess_only) return test_live_chess();
 
-    AbiVtable abi = test_load_abi_dll(LAPLACE_ENGINE_ABI_DLL);
+    const char *library = live_regress && argc == 3 ? argv[2] : LAPLACE_ENGINE_ABI_DLL;
+    if (live_regress) {
+        fprintf(stderr,"[INFO] Live regression library %s\n", library);
+        fprintf(stderr,"[INFO] Live regression firmware %s\n", firmware_path());
+    }
+    AbiVtable abi = test_load_abi_dll(library);
     if (export_scope) return test_abi_export_scope(&abi);
     if (offline) return run_offline_suite(&abi);
     if (live_envelopes) return test_live_envelopes(&abi);

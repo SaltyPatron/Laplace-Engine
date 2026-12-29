@@ -142,6 +142,18 @@ static bool pivot_token(const State *st,const DagPivot *pivot,const lp_id *id){
          lp_id_eq(id,&st->occ_lower[pivot->occ]));
 }
 
+/* Use the same containment edges as the database's witness proof. A
+ * registry field or lineage link is never an adjacent utterance. */
+static bool content_vertex(lp_path path,size_t k){
+    uint32_t said=lp_path_said(path,k);
+    return said!=LP_SAID_METADATA && said!=LP_SAID_DEPENDENCE;
+}
+
+static bool pivot_child(lp_path path,size_t k,const lp_idmap *pivots){
+    lp_id id=lp_path_id(path,k);
+    return content_vertex(path,k) && lp_idmap_find(pivots,&id)>=0;
+}
+
 /* The occurrence can end exactly at the carrier boundary. No neighbor
  * is required. Native checks the packed path without expanding runs. */
 static bool contains_pivot(const State *st, const DagPivot *pivot, lp_path path){
@@ -610,19 +622,21 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
             lp_idmap_put(par_ids, col_id(q_up, r, 0), NULL);
         }
         PQclear(q_up);
-        lp_program_testimony_paths(st,par_ids);
-        n_above_parents = lp_idmap_count(par_ids);
-
         /* Stage C: Batch-unpack parent paths, discarding claim/tuple wrappers,
          * and collect bounded sibling sentences (ordinal ± window). */
         lp_idmap *sib_map = lp_idmap_sized(sizeof(SibInfo));
-        if (n_above_parents > 0 && require_probes(st, 1)) {
+        if (lp_idmap_count(par_ids) && require_probes(st, 1)) {
             Args pa = {0};
-            arg_ids(&pa, lp_idmap_keys(par_ids), n_above_parents);
+            arg_ids(&pa, lp_idmap_keys(par_ids), lp_idmap_count(par_ids));
             PGresult *q_par = call_st(st, LP_SQL_PHYSICALITIES, &pa);
             args_free(&pa);
             int win = fw->window;
 
+            /* Climbing more than one level also returns ancestors with
+             * no pivot interval of their own. Prove only actual parent
+             * candidates. No sibling can vote before that proof. */
+            lp_idmap_clear(par_ids);
+            lp_vec(int) candidates={0};
             for (int r = 0; r < PQntuples(q_par); r++) {
                 if (PQgetisnull(q_par, r, 1) || PQgetisnull(q_par, r, 2)) continue;
                 uint64_t pmask = col_mask256(q_par, r, 2).w[0];
@@ -633,10 +647,21 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
                 lp_id par_ent = *col_id(q_par, r, 0);
                 lp_path pp = lp_path_of(raw, raw_len);
                 if (pp.n < 2) continue;
-
+                for (size_t k=0;k<pp.n;k++) if (pivot_child(pp,k,piv_t2_set)) {
+                    lp_idmap_put(par_ids,&par_ent,NULL);
+                    lp_push(&candidates,r);
+                    break;
+                }
+            }
+            lp_program_testimony_paths(st,par_ids);
+            n_above_parents=lp_idmap_count(par_ids);
+            for (size_t i=0;i<candidates.n;i++) {
+                int r=candidates.v[i];
+                lp_id par_ent=*col_id(q_par,r,0);
+                if (lp_idmap_find(par_ids,&par_ent)<0) continue;
+                lp_path pp=lp_path_of((const uint8_t *)PQgetvalue(q_par,r,1),(size_t)PQgetlength(q_par,r,1));
                 for (size_t k = 0; k < pp.n; k++) {
-                    lp_id cid = lp_path_id(pp, k);
-                    if (lp_idmap_find(piv_t2_set, &cid) < 0) continue;
+                    if (!pivot_child(pp,k,piv_t2_set)) continue;
                     /* Adjacent runs are one step apart. Count every
                      * intervening position without expanding a run. */
                     for (int dir=-1;dir<=1;dir+=2) {
@@ -644,6 +669,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
                         for (int sd=1;sd<=win;) {
                             if (dir<0 ? j==0 : j+1==pp.n) break;
                             j=dir<0?j-1:j+1;
+                            if (!content_vertex(pp,j)) break;
                             lp_id sid=lp_path_id(pp,j);
                             if (lp_tier0_codepoint(T0,&sid)<0 && lp_idmap_find(piv_t2_set,&sid)<0) {
                                 bool fresh;
@@ -661,6 +687,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
                     }
                 }
             }
+            lp_vec_free(&candidates);
             PQclear(q_par);
         }
         lp_idmap_free(par_ids);
