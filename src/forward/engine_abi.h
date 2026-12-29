@@ -401,6 +401,23 @@ LP_ENGINE_API void lp_engine_edges_free(LpEngineEdge *,int32_t);
 LP_ENGINE_API int32_t lp_engine_chess_players(LpEngineHandle *,const LpEngineRosterQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePlayer **,int32_t *,char *,size_t);
 LP_ENGINE_API void lp_engine_chess_players_free(LpEnginePlayer *,int32_t);
+/* Preorder syntax including anonymous terminals, extras and recovery nodes.
+ * Byte offsets address the caller's original buffer. The grammar registry
+ * owns type names. The caller releases the nodes with lp_engine_ast_free. */
+typedef struct {
+    const char *type;
+    uint32_t symbol, start, end, parent;
+    uint8_t error, missing, named, extra;
+} LpEngineAstNode;
+typedef struct {
+    LpEngineAstNode *nodes;
+    uint32_t count, named, errors, missing, root_error;
+} LpEngineAst;
+LP_ENGINE_API int32_t lp_engine_has_grammar(const char *grammar);
+LP_ENGINE_API int32_t lp_engine_parse_ast(const char *grammar,const uint8_t *source,size_t bytes,
+                                        LpEngineAst *out,char *error,size_t capacity);
+LP_ENGINE_API void lp_engine_ast_free(LpEngineAst *ast);
+
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus
