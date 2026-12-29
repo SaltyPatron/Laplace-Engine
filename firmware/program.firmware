@@ -160,9 +160,12 @@ for pull
   # Assign local testimony to exact adjacent spans inside each UAX
   # sentence. Keep independent testimony wherever no span is witnessed.
   loss_windows on
+  # A single vertex alone establishes no prompt order to continue.
+  # Use declared readings and responses until there is ordered context.
+  standalone_readings on
   planner relax 1.0 intersect 1.15 extend 0.95 discriminate 1.0 emit 0.18
   multitier on
-  observation_witness @id:d47bd28801935bc182d29b6bcd9802e3
+  observation_witness "Laplace Workspace"
   combine on
   # strands of a kind the pull does not navigate (Sequence: Web 15.x): a sentence's tag layers and an example's marked
   # arguments pull back their tags, not what the sentence is about. A default to be ruled on; the firmware is the inventor's.

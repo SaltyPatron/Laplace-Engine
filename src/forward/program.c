@@ -646,7 +646,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         !st->witness_scoped && uniq && initial.rows && initial.n > 0) {
         Bits open_after_emit = st->open;
         st->open = open_before_emit;
-        if (lp_program_couple_dag_context(st, &fd, uniq, hub, initial.rows, initial.n, req->receipt_out) > 0) {
+        if (lp_program_couple_dag_context(st, &fd, uniq, hub, initial.rows, initial.n, req) > 0) {
             ss.nemit = 0;
             ss.outn = 0;
             if (ss.out_buf) ss.out_buf[0] = 0;

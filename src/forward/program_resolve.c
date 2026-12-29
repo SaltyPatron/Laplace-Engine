@@ -24,9 +24,23 @@ const lp_idmap *lp_program_witnesses(State *st){
     PGresult *q=call_st(st,LP_SQL_WITNESS_TRUST_ID_ORDERED,&args);
     args_free(&args);
     if (!q) { st->path_error=1; return NULL; }
-    st->registered_sources=lp_idmap_new();
     int n=PQntuples(q);
-    for (int i=0;i<n;i++) lp_idmap_put(st->registered_sources,col_id(q,i,0),NULL);
+    /* Resolve the first record of each registered trunk in one batch.
+     * The source name is that record's identity. Several trunks can
+     * share it and firmware can outlive every one of them. */
+    bool names=st->fw && (st->fw->nrefuse_witness || st->fw->nobservation_witness);
+    if (names && !st->rd) { PQclear(q); st->path_error=1; return NULL; }
+    RegisteredWitness *records=names ? reader_witness_records(st->rd,q) : NULL;
+    if (st->work.truncated || st->path_error) {
+        PQclear(q); lp_free(records); return NULL;
+    }
+    st->registered_sources=lp_idmap_sized(sizeof(RegisteredWitness));
+    for (int i=0;i<n;i++) {
+        const lp_id *trunk=col_id(q,i,0);
+        RegisteredWitness *w=lp_idmap_get(st->registered_sources,trunk,NULL);
+        *w=records ? records[i] : (RegisteredWitness){.trunk=*trunk};
+    }
+    lp_free(records);
     PQclear(q);
     return st->registered_sources;
 }
@@ -338,6 +352,7 @@ void lp_program_entity_masks(State *st,const lp_id *ids,size_t count,lp_mask *ma
  * position and sentence boundary, including repeated IDs. */
 int resolve_salience(State *st){
     free(st->salience_rows); st->salience_rows = NULL; st->nsalience = 0;
+    st->unary_normalization=false;
     st->max_salience = 0.0; st->max_info_bits = 0.0; st->substrate_total = 0; st->nspans = 0;
     st->df_ready = 0; st->df_max = 0;
     memset(st->salience, 0, (size_t)st->nocc * sizeof *st->salience);
@@ -379,7 +394,12 @@ int resolve_salience(State *st){
      * occurrence, in order, to form neighboring pairs and normalize once. */
     lp_idmap *exclude = NULL;
     const Firmware *policy = st->fw;
-    if (policy && (policy->loss_exclude_refused || policy->loss_exclude_internal)) {
+    /* With one non-layout occurrence the raw weight is strictly positive
+     * and divides by itself. There is no adjacent span, and the signed
+     * multiplier cancels exactly. Scoped feedback still requests contrast. */
+    st->unary_normalization=policy && policy->standalone_readings && policy->loss_windows &&
+        st->nocc==1 && st->composed[0] && !st->witness_scoped && !nvariants;
+    if (!st->unary_normalization && policy && (policy->loss_exclude_refused || policy->loss_exclude_internal)) {
         exclude = lp_idmap_new();
         if (policy->loss_exclude_refused)
             for (int i=0; i<policy->nrefuse_predicate; i++)
@@ -391,7 +411,8 @@ int resolve_salience(State *st){
             return -1;
         }
     }
-    LpSalienceRow *rows = salience_with_variants_of(st->pg, st->occ, st->nocc,
+    LpSalienceRow *rows = st->unary_normalization ? salience_df_of(st->pg,st->occ,1,&nsal) :
+        salience_with_variants_of(st->pg, st->occ, st->nocc,
         st->witness_scope, st->nwitness_scope, st->witness_scoped,
         keys + nexact, nvariants, frequencies + nexact, exclude, policy && policy->loss_claim_endpoints,
         policy && policy->loss_windows ? st->sentence : NULL, &nsal);

@@ -55,6 +55,21 @@ static void test_ordered_windows(Firmware *fw){
     assert(entry && entry->count==3);
     assert(bit_test(&entry->span,0) && bit_test(&entry->span,120) && bit_test(&entry->span,140));
     assert(!bit_test(&entry->span,1));
+    /* Last word is the sole active anchor. Its window includes the
+     * preceding word and the exact intervening separator. */
+    Bits last={0};
+    int first=-1,old_policy=fw->standalone_readings;
+    fw->standalone_readings=1;
+    int original_length=s->ntraj;
+    s->ntraj=s->nocc=159;
+    bit_set(s->pool,&last,158);
+    s->open=last;
+    assert(lp_program_suffix_plan(s,last,&first) && first==156);
+    s->sentence[158]++;
+    assert(lp_program_suffix_plan(s,last,&first) && first==158);
+    s->nocc=160;
+    s->ntraj=original_length;
+    fw->standalone_readings=old_policy;
     assert(!s->path_error && !s->work.db_probes);
     state_free(s);
     fw->window=old_window;
@@ -233,7 +248,19 @@ void test_predicate_policy(void){
         s->boundaries.v[2].known=false;
         assert(!catalog_time(s,&claim,&source,NULL));
         assert(fw->nobservation_witness>0);
-        lp_id sources[]={fw->observation_witness_id[0],other};
+        lp_id record=fw->observation_witness_id[0];
+        lp_id trunk;
+        lp_id_compose((lp_id[]){record,claim},2,&trunk);
+        lp_id sources[]={trunk,other};
+        s->registered_sources=lp_idmap_sized(sizeof(RegisteredWitness));
+        RegisteredWitness *registered=lp_idmap_get(s->registered_sources,&trunk,NULL);
+        *registered=(RegisteredWitness){.trunk=trunk,.record=record,.has_record=1};
+        assert(lp_observation_source(s,&trunk));
+        lp_id revised;
+        lp_id_compose((lp_id[]){record,other},2,&revised);
+        registered=lp_idmap_get(s->registered_sources,&revised,NULL);
+        *registered=(RegisteredWitness){.trunk=revised,.record=record,.has_record=1};
+        assert(lp_observation_source(s,&revised) && !lp_observation_source(s,&other));
         s->witness_scoped=1;
         s->witness_scope=sources;
         s->nwitness_scope=2;
@@ -915,6 +942,20 @@ void test_predicate_policy(void){
     assert(lp_program_joint_first(state,single,NULL,NULL,NULL)==-1);
     assert(lp_program_suffix_plan(state,single,&suffix_start) && suffix_start==0);
     assert(lp_program_suffix_plan(state,anchors,&suffix_start) && suffix_start==0);
+    {
+        int length=state->ntraj,policy=fw->standalone_readings;
+        fw->standalone_readings=1;
+        state->ntraj=1;
+        Prop unary={.kind=P_FOLLOW,.cont=1,.grounds=1};
+        assert(!lp_program_suffix_plan(state,single,&suffix_start));
+        assert(!lp_program_joint_proposals(state,&field,&unary,1,single));
+        fw->standalone_readings=0;
+        assert(lp_program_suffix_plan(state,single,&suffix_start));
+        fw->standalone_readings=1;
+        state->ntraj=length;
+        assert(lp_program_suffix_plan(state,anchors,&suffix_start));
+        fw->standalone_readings=policy;
+    }
     {
         Bits part=lp_follow_positions(state,state->ntraj,4);
         assert(!bit_test(&part,0) && bit_test(&part,3));

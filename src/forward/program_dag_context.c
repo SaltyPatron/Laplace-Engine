@@ -14,12 +14,15 @@
 
 enum { DAG_MAX_OTHER = 6 };
 
+typedef struct { lp_id container; double strength; int distance; } DagVote;
+
 typedef struct {
     lp_id  id;
     int    hits;
     double score;
-    lp_id  last_container;
+    lp_vec(DagVote) votes;
     lp_id  ordered[2];
+    int    distance[2];
 } DagCand;
 
 typedef struct {
@@ -98,7 +101,6 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
         release_endpoint_rows(&sr);
         size_t nt = lp_idmap_count(tuples);
         if (nt > 0 && !envelope_hit(st)) {
-            if (nt > 128u) nt = 128u;
             uint64_t rt0 = reader_trips(st->rd);
             reader_prefetch_direct(st->rd, lp_idmap_keys(tuples), nt);
             uint64_t rdt = reader_trips(st->rd) - rt0;
@@ -121,7 +123,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
     size_t n_base = lp_idmap_count(syn_w);
     if (n_base == 0 || envelope_hit(st)) { lp_idmap_free(syn_w); return; }
 
-    /* 3. Filter base synsets by selectivity (df <= 512) so top-level hubs never fan out. */
+    /* Match every resolved sense by grammatical role before following taxonomy edges. */
     Ids gen_rels = {0}, spec_rels = {0}, both_rels = {0};
     for (int i = 0; i < fw->ngeneralize_relation; i++) {
         lp_push(&gen_rels, fw->id.generalize[i]);
@@ -135,7 +137,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
     Ids base_wave = {0};
     {
         const lp_id *bk = lp_idmap_keys(syn_w);
-        size_t chk_n = n_base < 32u ? n_base : 32u;
+        size_t chk_n = n_base;
         lp_mask *bmasks = lp_zalloc(chk_n * sizeof *bmasks);
         LpPostingStats *bs = lp_zalloc(chk_n * sizeof *bs);
         const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
@@ -147,7 +149,7 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
             /* Filter base synsets to match the prompt anchor's resolved UPOS (e.g. capital[NOUN]
              * excludes capital[ADJ]="principal/major" cross-POS sense drift). */
             for (size_t i = 0; i < chk_n; i++) {
-                if (!(bs[i].df > 0 && bs[i].df <= 512)) continue;
+                if (bs[i].df <= 0) continue;
                 if (upos_bk && occ_upos_slot >= 0 && occ_upos_slot < 17) {
                     int any_upos = 0;
                     for (int s = 0; s < 17 && !any_upos; s++)
@@ -202,34 +204,17 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
         release_endpoint_rows(&tr);
 
         double w_h1 = pow(hop_keep, 2.0);
-        size_t ncp = lp_idmap_count(cand_parent);
-        if (ncp > 0 && require_probes(st, 1)) {
-            if (ncp > 64u) ncp = 64u;
-            const lp_id *pk = lp_idmap_keys(cand_parent);
-            LpPostingStats *ps = lp_zalloc(ncp * sizeof *ps);
-            posting_stats_of(st->pg, pk, (int)ncp, NULL, NULL, ps);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ncp;
-            for (size_t i = 0; i < ncp && lp_idmap_count(syn_w) < 96u; i++) {
-                if (ps[i].df > 0 && ps[i].df <= 384) {
-                    nbr_put_max(syn_w, &pk[i], w_h1);
-                    if (parent_wave.n < 24u) lp_push(&parent_wave, pk[i]);
-                }
-            }
-            lp_free(ps);
+        /* Endpoint order and posting frequency do not qualify a concept.
+         * These are already witnessed, role-constrained taxonomy endpoints.
+         * Transfer their distinct concepts once and weight the actual
+         * in-language surface occurrences below. */
+        for (size_t i=0;i<lp_idmap_count(cand_parent);i++) {
+            const lp_id *id=lp_idmap_key(cand_parent,i);
+            nbr_put_max(syn_w,id,w_h1);
+            lp_push(&parent_wave,*id);
         }
-        size_t ncc = lp_idmap_count(cand_child);
-        if (ncc > 0 && require_probes(st, 1)) {
-            if (ncc > 96u) ncc = 96u;
-            const lp_id *ck = lp_idmap_keys(cand_child);
-            LpPostingStats *cs = lp_zalloc(ncc * sizeof *cs);
-            posting_stats_of(st->pg, ck, (int)ncc, NULL, NULL, cs);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ncc;
-            for (size_t i = 0; i < ncc && lp_idmap_count(syn_w) < 112u; i++) {
-                if (cs[i].df > 0 && cs[i].df <= 384)
-                    nbr_put_max(syn_w, &ck[i], w_h1);
-            }
-            lp_free(cs);
-        }
+        for (size_t i=0;i<lp_idmap_count(cand_child);i++)
+            nbr_put_max(syn_w,lp_idmap_key(cand_child,i),w_h1);
         lp_idmap_free(cand_parent);
         lp_idmap_free(cand_child);
     }
@@ -257,19 +242,8 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
         release_endpoint_rows(&tr2);
 
         double w_h2 = pow(hop_keep, 3.0);
-        size_t ncs = lp_idmap_count(cand_sib);
-        if (ncs > 0 && require_probes(st, 1)) {
-            if (ncs > 192u) ncs = 192u;
-            const lp_id *sk = lp_idmap_keys(cand_sib);
-            LpPostingStats *ss = lp_zalloc(ncs * sizeof *ss);
-            posting_stats_of(st->pg, sk, (int)ncs, NULL, NULL, ss);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)ncs;
-            for (size_t i = 0; i < ncs && lp_idmap_count(syn_w) < 128u; i++) {
-                if (ss[i].df > 0 && ss[i].df <= 384)
-                    nbr_put_max(syn_w, &sk[i], w_h2);
-            }
-            lp_free(ss);
-        }
+        for (size_t i=0;i<lp_idmap_count(cand_sib);i++)
+            nbr_put_max(syn_w,lp_idmap_key(cand_sib,i),w_h2);
         lp_idmap_free(cand_sib);
     }
     lp_vec_free(&parent_wave);
@@ -310,12 +284,8 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
                     if (ws[i].df <= 0) continue;
                     double ib = -log2(((double)ws[i].df + 1.0) / (total_n + 1.0));
                     double ifrac = max_bits > 0.0 ? lp_clamp01(ib / max_bits) : 0.5;
-                    /* Smooth self-information gate: excludes ultra-high-df function/generic words
-                     * (info_frac < 0.36) while weighting content concepts continuously by specificity. */
-                    if (ifrac < 0.36) continue;
                     double sw = *(const double *)lp_idmap_at(cand_words, i);
-                    double w_eff = sw * pow(ifrac, 1.25);
-                    if (w_eff > 0.05) nbr_put_max(rel_nbr, &wk[i], w_eff);
+                    nbr_put_max(rel_nbr, &wk[i], sw * ifrac);
                 }
                 lp_free(ws);
             }
@@ -325,6 +295,52 @@ static void build_single_anchor_neighborhood(State *st, const Field *fd, const l
         lp_vec_free(&active_syns);
     }
     lp_idmap_free(syn_w);
+}
+
+/* A direct interval carries its own attested path. For a sibling the
+ * parent is the verified ordered bridge between pivot and evidence.
+ * Prefer direct intervals, then nearer bridges and finally handle order.
+ * Multiple siblings under the same parent give one corroboration. */
+static void retain_ordered_container(DagCand *c,lp_id id,int distance){
+    const lp_id zero={{0}};
+    for (size_t i=0;i<2;i++) {
+        if (lp_id_eq(&id,&c->ordered[i])) {
+            if (distance>=c->distance[i]) return;
+            c->ordered[i]=zero;
+        }
+    }
+    for (size_t i=0;i<2;i++) {
+        if (lp_id_eq(&c->ordered[i],&zero)) {
+            c->ordered[i]=id; c->distance[i]=distance;
+            return;
+        }
+        if (c->distance[i]<distance || (c->distance[i]==distance && lp_id_cmp(&c->ordered[i],&id)<0)) continue;
+        lp_id displaced=c->ordered[i]; int prior=c->distance[i];
+        c->ordered[i]=id; c->distance[i]=distance;
+        id=displaced; distance=prior;
+    }
+}
+
+/* Sibling reads are keyed by the sentence, not the parent. One parent
+ * can recur nonconsecutively across transfers. Preserve its strongest
+ * eligible occurrence and reduce distinct proofs in content order. */
+static int dag_vote_order(const void *left,const void *right){
+    const DagVote *a=left,*b=right;
+    int key=lp_id_cmp(&a->container,&b->container);
+    if (key) return key;
+    if (a->strength!=b->strength) return a->strength>b->strength ? -1 : 1;
+    return (a->distance>b->distance)-(a->distance<b->distance);
+}
+static void reduce_dag_votes(DagCand *dc){
+    if (dc->votes.n>1) lp_sort(dc->votes.v,dc->votes.n,sizeof(DagVote),dag_vote_order);
+    for (size_t i=0;i<dc->votes.n;i++) {
+        const DagVote *v=dc->votes.v+i;
+        if (i && lp_id_eq(&v->container,&dc->votes.v[i-1].container)) continue;
+        retain_ordered_container(dc,v->container,v->distance);
+        dc->hits++;
+        dc->score=lp_cond_parallel(dc->score,v->strength);
+    }
+    lp_vec_free(&dc->votes);
 }
 
 /* Score non-prompt content words within a bounded content-word gap of ALL secondary anchors'
@@ -416,16 +432,7 @@ static void score_segment(const State *st, const lp_id *container_id,
             memset(dc, 0, sizeof *dc);
             dc->id = *vid;
         }
-        if (!sent_dist) {
-            if (lp_id_eq(&dc->ordered[0], &(lp_id){{0}})) dc->ordered[0] = *container_id;
-            else if (!lp_id_eq(&dc->ordered[0], container_id) &&
-                     lp_id_eq(&dc->ordered[1], &(lp_id){{0}})) dc->ordered[1] = *container_id;
-        }
-        if (dc->hits == 0 || !lp_id_eq(&dc->last_container, container_id)) {
-            dc->last_container = *container_id;
-            dc->hits++;
-            dc->score = lp_cond_parallel(dc->score, vote_w);
-        }
+        lp_push(&dc->votes,((DagVote){*container_id,vote_w,sent_dist}));
     }
     lp_free(trig);
 }
@@ -538,7 +545,8 @@ static void verify_propn_standings(State *st, const lp_highway *hw, const lp_id 
 }
 
 int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const int *hub,
-                                  const Hold *rows, int nrows, FILE *receipt_out){
+                                  const Hold *rows, int nrows, const LpForwardRequest *req){
+    FILE *receipt_out=req->receipt_out;
     (void)hub;
     if (!st || !st->pg || !st->rd || !st->fw || !fd || !probed || !rows || nrows <= 0 ||
         st->witness_scoped || envelope_hit(st))
@@ -805,7 +813,6 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     int constituent_depth = firmware_take_count(fw, FW_TAKE_CONSTITUENTS, 2);
     if (constituent_depth > 0 && require_probes(st, 1)) {
         size_t n_seed_t2 = lp_idmap_count(piv_t2_set);
-        if (n_seed_t2 > 512u) n_seed_t2 = 512u;
         int64_t above_cap = (int64_t)fw->fan;
 
         Args a = {0};
@@ -846,7 +853,7 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                 if (lp_is_internal_metadata_path(st->c, raw, raw_len)) continue;
                 lp_id par_ent = *col_id(q_par, r, 0);
                 lp_path pp = lp_path_of(raw, raw_len);
-                if (pp.n < 2 || pp.n > 256) continue;
+                if (pp.n < 2) continue;
 
                 for (size_t k = 0; k < pp.n; k++) {
                     lp_id cid = lp_path_id(pp, k);
@@ -860,9 +867,9 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
                         if (lp_idmap_find(piv_t2_set, &sid) >= 0) continue;
                         int sd = (int)(j > k ? (j - k) : (k - j));
                         bool sf = false;
-                        if (lp_idmap_count(sib_map) >= 512u && lp_idmap_find(sib_map, &sid) < 0) continue;
                         SibInfo *si = lp_idmap_at(sib_map, lp_idmap_put(sib_map, &sid, &sf));
-                        if (sf || sd < si->sent_dist) {
+                        if (sf || sd < si->sent_dist || (sd == si->sent_dist &&
+                            memcmp(par_ent.b, si->parent.b, sizeof par_ent.b) < 0)) {
                             si->parent = par_ent;
                             si->sent_dist = sd;
                         }
@@ -901,17 +908,33 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
     /* Stage E: Strict multi-container corroboration, conditional compound-name rejection,
      * self-information filter, and Glicko-2 UPOS verification. */
     size_t nc = lp_idmap_count(cands);
+    for (size_t i=0;i<nc;i++) reduce_dag_votes(lp_idmap_at(cands,i));
     int added = 0;
     lp_id top_id = {{0}};
     int top_hits = 0;
     double top_score = 0.0;
 
+    if (receipt_out && req->read_only) for (int i=0;i<req->nwatch;i++) {
+        const lp_id *id=req->watch_ids+i;
+        const DagCand *dc=lp_idmap_lookup(cands,id);
+        char key[33],a[33],b[33];
+        lp_id_hex(id,key);
+        lp_id_hex(dc ? &dc->ordered[0] : &(lp_id){{0}},a);
+        lp_id_hex(dc ? &dc->ordered[1] : &(lp_id){{0}},b);
+        fprintf(receipt_out,"{\"event\":\"dag_watch\",\"id\":\"%s\",\"ordered\":[\"%s\",\"%s\"],"
+                "\"hits\":%d,\"weights\":[",key,a,b,dc ? dc->hits : 0);
+        for (int k=0;k<n_other;k++) {
+            const double *weight=lp_idmap_lookup(rel_nbrs[k],id);
+            fprintf(receipt_out,"%s%.9g",k ? "," : "",weight ? *weight : 0.0);
+        }
+        fputs("]}\n",receipt_out);
+    }
     if (nc > 0 && require_probes(st, 1)) {
         DagCand *all = lp_alloc(nc * sizeof *all);
         size_t nkeep = 0;
         for (size_t i = 0; i < nc; i++) {
             const DagCand *dc = lp_idmap_at(cands, i);
-            /* Strict multi-container corroboration: never commit on a single stray sentence. */
+            /* Require two different testified intervals after ordered recheck. */
             if (lp_id_eq(&dc->ordered[1], &(lp_id){{0}})) continue;
             /* Conditional compound-name filter: reject surnames/halves fused right next to pivot
              * (e.g. "Sherlock Holmes", "Napoleon Bonaparte") by P(adjacent | co-occurs with pivot). */
@@ -922,14 +945,6 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
             all[nkeep++] = *dc;
         }
         if (nkeep > 0) {
-            for (size_t i = 0; i < nkeep && i < 64u; i++) {
-                size_t best = i;
-                for (size_t j = i + 1; j < nkeep; j++) {
-                    if (all[j].score > all[best].score) best = j;
-                }
-                if (best != i) { DagCand tmp = all[i]; all[i] = all[best]; all[best] = tmp; }
-            }
-            if (nkeep > 64u) nkeep = 64u;
             lp_id *cids = lp_alloc(nkeep * sizeof *cids);
             for (size_t i = 0; i < nkeep; i++) cids[i] = all[i].id;
             lp_mask *cmasks = lp_zalloc(nkeep * sizeof *cmasks);

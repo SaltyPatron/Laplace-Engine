@@ -28,6 +28,7 @@ typedef struct { lp_id subject; int ambiguous; } Binding;
  * join unrelated uses of a short handle across independent sources. */
 static void support_joins(State *st, Join *pairs, size_t n){
     if (!n || !require_depth(st,2) || !require_probes(st,1)) return;
+    if (st->fw->nobservation_witness && (!lp_program_witnesses(st) || !require_probes(st,1))) return;
     lp_idmap *claims=lp_idmap_sized(sizeof(Range)), *scope=lp_idmap_new();
     for (size_t i=0;i<n;i++) {
         lp_idmap_put(claims,&pairs[i].edge,NULL);
@@ -48,7 +49,7 @@ static void support_joins(State *st, Join *pairs, size_t n){
     int used=0;
     for (int r=0;r<count;r++) {
         const lp_id *id=col_id(q,r,1);
-        if (lp_observation_source(st->fw,id)) continue;
+        if (lp_observation_source(st,id)) continue;
         if (st->witness_scoped && lp_idmap_find(scope,id)<0) continue;
         double games=col_f64(q,r,2);
         if (!(games>0.0 && col_f64(q,r,4)*2>games && col_f64(q,r,6)>0.0)) continue;

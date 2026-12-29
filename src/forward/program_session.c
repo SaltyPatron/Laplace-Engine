@@ -331,7 +331,9 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
                     st->occ_tier[i], k>=0 && lp_input_probed(batch->hub[2*k]) ? "true" : "false", st->salience[i], st->info_bits[i]);
             if (i < st->nsalience && st->salience_rows) {
                 const LpSalienceRow *row = &st->salience_rows[i];
-                fprintf(R, ",\"span_lift\":%.17g,\"loss_contrast\":%.17g", row->span_lift, row->loss_contrast);
+                fprintf(R, ",\"span_lift\":%.17g", row->span_lift);
+                if (st->unary_normalization) fputs(",\"loss_contrast\":null,\"normalization\":\"unary\"",R);
+                else fprintf(R,",\"loss_contrast\":%.17g",row->loss_contrast);
             }
             if (k>=0) {
                 fprintf(R, ",\"claim_saturated\":%s", batch->hub[2*k]==LP_INPUT_SATURATED ? "true" : "false");

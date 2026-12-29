@@ -7,9 +7,9 @@
  * Reuse that standing only when no source is removed by factual policy. */
 static bool testimony_narrows(const State *st){
     if (!st->fw->nobservation_witness) return false;
-    if (!st->witness_scoped) return true;
+    if (!st->witness_scoped || (st->pg && !st->registered_sources)) return true;
     for (int i=0;i<st->nwitness_scope;i++)
-        if (lp_observation_source(st->fw,st->witness_scope+i)) return true;
+        if (lp_observation_source(st,st->witness_scope+i)) return true;
     return false;
 }
 
@@ -19,6 +19,7 @@ bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scop
     *ids=st->witness_scope;
     *count=st->nwitness_scope;
     *scoped=st->witness_scoped;
+    if (st->pg && st->fw->nobservation_witness && !lp_program_witnesses(st)) return false;
     if (!testimony_narrows(st)) return !*scoped || *count>0;
     if (!st->testimony_scope) {
         if (!*scoped) {
@@ -30,7 +31,7 @@ bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scop
         st->testimony_scope=lp_idmap_new();
         for (int j=0;j<*count;j++) {
             const lp_id *source=*ids+j;
-            if (!lp_observation_source(st->fw,source))
+            if (!lp_observation_source(st,source))
                 lp_idmap_put(st->testimony_scope,source,NULL);
         }
     }

@@ -48,6 +48,7 @@ typedef struct {
     char forbid_mask_bank[FW_NAMES][32], forbid_mask_val[FW_NAMES][64]; int nforbid_mask;
     double salience_floor;
     int loss_exclude_refused, loss_exclude_internal, loss_claim_endpoints, loss_windows;
+    int standalone_readings;
     double novelty_anchor, novelty_floor;             /* QR residual thresholds for multi-step anti-repetition */
     double planner_w_relax, planner_w_intersect, planner_w_extend, planner_w_discriminate, planner_emit_floor; /* closed-loop deficit planner weights */
     char ask_ambiguous[192], ask_tie[192];            /* voice strings for ambiguous/tie clarification (Sequence/Firmware.md 18.13) */
