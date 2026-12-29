@@ -5,7 +5,7 @@
 # chess_rules.h, chess_tablebase.h), installed under include/laplace-engine.
 
 set(LAPLACE_ENGINE_READER_HEADERS
-  db/reader.h db/pg_plan.h db/pg_contract.h db/sql_catalog.def db/walk.h
+  db/reader.h db/reader_input.h db/pg_plan.h db/pg_contract.h db/sql_catalog.def db/walk.h
   core/traj_field.h
   math/math_cache.h math/proof_search.h
   chess/chess_rules.h chess/chess_tablebase.h chess/chess_search.h)

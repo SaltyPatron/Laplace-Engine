@@ -275,6 +275,14 @@ LP_ENGINE_API int32_t lp_engine_chess_position_audit(LpEngineHandle *,const LpEn
 LP_ENGINE_API void lp_engine_positions_free(LpEnginePosition *,int32_t);
 /* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
 LP_ENGINE_API int32_t lp_engine_chess_trajectory_cap(void);
+
+/* One JSON document per chess read. The response owns its bytes until free.
+ * status is the transport-neutral operation status (200, 400, 404 or 5xx).
+ * The function return describes the read transaction itself. */
+typedef struct { char *json; size_t bytes; int32_t status; } LpEngineChessDocument;
+LP_ENGINE_API int32_t lp_engine_chess_document(LpEngineHandle *,const char *operation,const char *input,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineChessDocument *,char *,size_t);
+LP_ENGINE_API void lp_engine_chess_document_free(LpEngineChessDocument *);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
 /* Synchronous callback on the calling thread. The contiguous 8-byte UCI
  * slots are borrowed until the callback returns. Each reports a complete

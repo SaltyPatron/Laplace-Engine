@@ -9,6 +9,7 @@
 #include "db/read_cache.h"
 #include "codecs/codecs.h"
 #include "chess/chess_search.h"
+#include "chess/chess_documents.h"
 #include "core/traj_field.h"
 #include "chess/chess_tablebase.h"
 #include "laplace_config.h"
@@ -59,7 +60,10 @@ typedef struct {
     PGconn *pg;
     Ctx *text;
     struct LpHistoryIndex *history_index;
+    OpeningBookCache *book;
 } EngineLane;
+static __thread EngineLane *active_lane;
+OpeningBookCache **lp_engine_chess_book_slot(void){return &active_lane->book;}
 
 struct LpEngineHandle {
     pthread_mutex_t firmware_mu;
@@ -183,6 +187,7 @@ static EngineLane *borrow_lane(LpEngineHandle *h,LpLaneClass kind,LpEngineCancel
     int slot=lp_pool_take(h->pool,kind,cancel,context);
     if(slot<0)return NULL;
     EngineLane *lane=h->lanes+slot;
+    active_lane=lane;
     lane_context=lane->text;
     table_reader_begin((unsigned)slot,0);
     return lane;
@@ -199,6 +204,7 @@ static void release_lane(LpEngineHandle *h,EngineLane *lane){
     }
     table_reader_end();
     lane_context=NULL;
+    active_lane=NULL;
     lp_pool_return(h->pool,(int)(lane-h->lanes));
 }
 
@@ -1167,6 +1173,7 @@ void lp_engine_free(LpEngineHandle *h){
     for(unsigned i=0;i<h->capacity;i++){
         EngineLane *lane=h->lanes+i;
         if(lane->pg)PQfinish(lane->pg);
+        lp_chess_book_free(lane->book);
         lp_program_history_free(lane->history_index);
         lp_text_free(lane->text);
     }
