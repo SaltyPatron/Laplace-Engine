@@ -1,5 +1,5 @@
 /* Connection-local read-snapshot lifecycle and notice routing. */
-#include "pg_plan.h"
+#include "engine.h"
 #include "read_cache.h"
 #include "laplace/os.h"
 #include "libpq-events.h"
@@ -83,16 +83,26 @@ int db_read_end(PGconn *pg){
     }
     connection_clear(state);return 1;
 }
-/* Export and stamp the same read view in one round trip. Export identifiers
- * are unique even for equivalent views. Retain the actual MVCC horizon and
- * in-flight set, plus the authority and session context, in the cache key. */
-#define READ_STAMP "pg_catalog.json_build_array(pg_catalog.pg_current_snapshot()::text," \
-                   "pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true)," \
-                   "pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true))::text"
-static int stamp_read(ReadConnection *state,PGresult *r,int column){
-    state->stamped=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1 &&
-        !PQgetisnull(r,0,column) && lp_blake3_128((const uint8_t *)PQgetvalue(r,0,column),
-            (size_t)PQgetlength(r,0,column),&state->scope.generation);
+/* Import before reading the revision vector. Export and stamp a new view
+ * in the same query. Authentication writes in another database do not
+ * change the snapshot of the four substrate relations. */
+static int stamp_read(PGconn *pg,ReadConnection *state,bool exporting){
+    Args args={0};
+    arg_bool(&args,exporting);
+    char error[512]={0};
+    PGresult *r=db_call_try(pg,LP_SQL_READ_SCOPE,&args,error,sizeof error);
+    args_free(&args);
+    if(!r){
+        fprintf(stderr,"Laplace read generation: %s\n",error);
+        return 0;
+    }
+    int ok=PQntuples(r)==1 && PQnfields(r)==2 && !PQgetisnull(r,0,1) &&
+        (!exporting || !PQgetisnull(r,0,0)) &&
+        lp_blake3_128((const uint8_t *)PQgetvalue(r,0,1),(size_t)PQgetlength(r,0,1),
+                      &state->scope.generation);
+    if(ok && exporting)state->snapshot=strdup(PQgetvalue(r,0,0));
+    PQclear(r);
+    state->stamped=ok && state->snapshot;
     return state->stamped;
 }
 int db_read_begin(PGconn *pg,const char *snapshot){
@@ -110,17 +120,15 @@ int db_read_begin(PGconn *pg,const char *snapshot){
         r=PQexec(pg,sql);free(sql);
         ok=PQresultStatus(r)==PGRES_COMMAND_OK;PQclear(r);
         if(ok)state->snapshot=strdup(snapshot);
-        if(ok && state->snapshot && state->scope.cache){
-            r=PQexec(pg,"SELECT " READ_STAMP);
-            ok=stamp_read(state,r,0);
-            PQclear(r);
-        }
+        if(ok && state->snapshot && state->scope.cache)ok=stamp_read(pg,state,false);
+    }else if(state->scope.cache){
+        r=PQexec(pg,"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        ok=PQresultStatus(r)==PGRES_COMMAND_OK;
+        PQclear(r);
+        if(ok)ok=stamp_read(pg,state,true);
     }else{
-        r=PQexec(pg,state->scope.cache?
-            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SELECT pg_catalog.pg_export_snapshot()," READ_STAMP :
-            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SELECT pg_catalog.pg_export_snapshot()");
+        r=PQexec(pg,"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SELECT pg_catalog.pg_export_snapshot()");
         ok=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1;
-        if(ok && state->scope.cache)ok=stamp_read(state,r,1);
         if(ok)state->snapshot=strdup(PQgetvalue(r,0,0));
         PQclear(r);
     }
