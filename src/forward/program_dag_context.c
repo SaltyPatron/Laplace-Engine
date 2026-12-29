@@ -512,6 +512,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
         piv_row_idx[n_piv_rows++] = r;
     }
     lp_program_testimony_paths(st,piv_t2_set);
+    lp_idmap *last_path=lp_idmap_new();
     int kept_pivots=0;
     for (int i=0;i<n_piv_rows;i++) {
         int r=piv_row_idx[i];
@@ -529,10 +530,9 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
         }
         /* Per-sentence unique word co-occurrence + immediate pivot-adjacency counts. */
         for (size_t j = 0; j < wbuf.n; j++) {
-            int seen_before = 0;
-            for (size_t q = 0; q < j && !seen_before; q++)
-                seen_before = lp_id_eq(&wbuf.v[q], &wbuf.v[j]);
-            if (!seen_before) {
+            uint32_t *last=lp_idmap_get(last_path,&wbuf.v[j],NULL);
+            if (*last!=(uint32_t)kept_pivots) {
+                *last=(uint32_t)kept_pivots;
                 bool cf = false;
                 (*lp_idmap_value(co_counts, lp_idmap_put(co_counts, &wbuf.v[j], &cf)))++;
             }
@@ -549,6 +549,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
         }
     }
 
+    lp_idmap_free(last_path);
     n_piv_rows=kept_pivots;
     if (n_piv_rows == 0) {
         if (piv_extra) holds_free(piv_extra, n_piv_extra);
@@ -636,20 +637,26 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
                 for (size_t k = 0; k < pp.n; k++) {
                     lp_id cid = lp_path_id(pp, k);
                     if (lp_idmap_find(piv_t2_set, &cid) < 0) continue;
-                    size_t lo = k > (size_t)win ? k - (size_t)win : 0u;
-                    size_t hi = k + (size_t)win < pp.n ? k + (size_t)win : (pp.n - 1u);
-                    for (size_t j = lo; j <= hi; j++) {
-                        if (j == k) continue;
-                        lp_id sid = lp_path_id(pp, j);
-                        if (lp_tier0_codepoint(T0, &sid) >= 0) continue;
-                        if (lp_idmap_find(piv_t2_set, &sid) >= 0) continue;
-                        int sd = (int)(j > k ? (j - k) : (k - j));
-                        bool sf = false;
-                        SibInfo *si = lp_idmap_at(sib_map, lp_idmap_put(sib_map, &sid, &sf));
-                        if (sf || sd < si->sent_dist || (sd == si->sent_dist &&
-                            memcmp(par_ent.b, si->parent.b, sizeof par_ent.b) < 0)) {
-                            si->parent = par_ent;
-                            si->sent_dist = sd;
+                    /* Adjacent runs are one step apart. Count every
+                     * intervening position without expanding a run. */
+                    for (int dir=-1;dir<=1;dir+=2) {
+                        size_t j=k;
+                        for (int sd=1;sd<=win;) {
+                            if (dir<0 ? j==0 : j+1==pp.n) break;
+                            j=dir<0?j-1:j+1;
+                            lp_id sid=lp_path_id(pp,j);
+                            if (lp_tier0_codepoint(T0,&sid)<0 && lp_idmap_find(piv_t2_set,&sid)<0) {
+                                bool fresh;
+                                SibInfo *si=lp_idmap_get(sib_map,&sid,&fresh);
+                                if (fresh || sd<si->sent_dist ||
+                                    (sd==si->sent_dist && lp_id_cmp(&par_ent,&si->parent)<0)) {
+                                    si->parent=par_ent;
+                                    si->sent_dist=sd;
+                                }
+                            }
+                            uint32_t run=lp_path_run(pp,j);
+                            if (run>(uint32_t)(win-sd)) break;
+                            sd+=(int)run;
                         }
                     }
                 }
