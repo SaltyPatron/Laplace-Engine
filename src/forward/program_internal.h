@@ -192,6 +192,17 @@ static inline void field_free(Field *f){
     memset(f, 0, sizeof *f);
 }
 
+/* Occurrence ranges are half open, in original prompt coordinates. */
+typedef enum { LP_SPAN_WINDOW, LP_SPAN_ALTERNATIVE, LP_SPAN_ANCHOR, LP_SPAN_PARENT, LP_SPAN_PACKED } SpanSource;
+typedef struct { lp_id id; int begin,end; SpanSource source; } PromptWindow;
+typedef struct { int slot,begin,end; SpanSource source; } SpanAddress;
+typedef struct {
+    lp_id id;
+    Bits support, native_starts, window_starts, alternative_starts;
+    int start, length, flat;
+    SpanSource source;
+} PromptOperand;
+
 typedef struct {
     const Firmware *fw; PGconn *pg; Reader *rd; lp_text *c;
     const DbReadCounts *read_counts;
@@ -265,7 +276,9 @@ typedef struct {
     uint8_t *oov_occ;
     /* Canonical parents retain their own nesting and half-open segment ranges. */
     PromptParents parents;
-    struct { lp_id id; Bits support, native_starts; int start, length, flat; } *spans;
+    PromptOperand *spans;
+    lp_vec(PromptWindow) windows;
+    lp_vec(SpanAddress) span_addresses;
     lp_idmap *span_present, *entity_masks;
     lp_vec(Bits) span_readings;
     size_t span_cap; int nspans;
@@ -1010,6 +1023,7 @@ typedef struct { const lp_highway *h; Cand *cand; int nc, *first; } Readings;
 
 /* program_resolve.c */
 void resolve_roles(State *st);
+void lp_program_window_masks(State *,const lp_id *,size_t,lp_mask *,uint8_t *);
 void lp_program_collect_spans(State *st);
 int lp_program_packed_spans(State *st, lp_idmap *keys, const Hold *h, int n);
 const lp_bank *lp_program_candidate_roles(State *st, const lp_highway *hw,

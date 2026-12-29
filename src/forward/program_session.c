@@ -240,7 +240,7 @@ static void receipt_slots(FILE *R, uint64_t mask){
 /* Summarize the actual scoped holder batches before releasing their
  * borrowed paths. Repeated occurrences share one count by identity.
  * Never enumerate keys supplied only by earlier discourse. */
-static void receipt_postings(FILE *R,const Retrieval *batch){
+static void receipt_postings(FILE *R,const State *st,const Retrieval *batch){
     typedef struct { int claims,stood,observations; } Counts;
     Counts *counts=lp_zalloc((size_t)batch->nkeys*sizeof *counts);
     for (int i=0;i<batch->nrows;i++){
@@ -259,6 +259,28 @@ static void receipt_postings(FILE *R,const Retrieval *batch){
                 batch->hub[2*i]==LP_INPUT_SATURATED?"true":"false",batch->hub[2*i+1]==LP_INPUT_SATURATED?"true":"false");
         if (batch->hub[2*i]==LP_INPUT_CONTEXT) fputs(",\"contextual\":true",R);
         receipt_id(R,"id",lp_idmap_key(batch->keys,(size_t)i));
+        fputc('}',R);
+    }
+    fputs("],\"spans\":[",R);
+    static const char *const sources[]={
+        [LP_SPAN_WINDOW]="window",[LP_SPAN_ALTERNATIVE]="alternative",
+        [LP_SPAN_ANCHOR]="anchor",[LP_SPAN_PARENT]="parent",[LP_SPAN_PACKED]="packed"
+    };
+    for (size_t j=0;j<st->span_addresses.n;j++) {
+        const SpanAddress *a=st->span_addresses.v+j;
+        const lp_id *id=&st->spans[a->slot].id;
+        int64_t k=lp_idmap_find(batch->keys,id);
+        bool contextual=k>=0 && batch->hub[2*k]==LP_INPUT_CONTEXT;
+        bool probed=k>=0 && !contextual;
+        Counts c=probed ? counts[k] : (Counts){0};
+        fprintf(R,"%s{\"begin\":%d,\"end\":%d,\"sentence\":%u,\"source\":\"%s\","
+                "\"probed\":%s,\"contextual\":%s,\"claims\":%d,\"standing_claims\":%d,\"observations\":%d,"
+                "\"claim_saturated\":%s,\"observation_saturated\":%s",
+                j?",":"",a->begin,a->end,st->sentence[a->begin],sources[a->source],
+                probed?"true":"false",contextual?"true":"false",c.claims,c.stood,c.observations,
+                probed && batch->hub[2*k]==LP_INPUT_SATURATED?"true":"false",
+                probed && batch->hub[2*k+1]==LP_INPUT_SATURATED?"true":"false");
+        receipt_id(R,"id",id);
         fputc('}',R);
     }
     fputc(']',R);
@@ -321,13 +343,14 @@ void lp_program_receipt_resolve(FILE *R, const lp_id *firmware_id, const lp_id *
         fputs("],\"parents\":[",R);
         for (size_t j=0;j<st->parents.n;j++) {
             const PromptParent *p=st->parents.v+j;
+            int64_t k=batch ? lp_idmap_find(batch->keys,&p->id) : -1;
             fprintf(R,"%s{\"begin\":%d,\"end\":%d,\"tier\":%u,\"exact_probed\":%s",
-                    j?",":"",p->begin,p->end,p->tier,batch && lp_idmap_find(batch->keys,&p->id)>=0 ? "true" : "false");
+                    j?",":"",p->begin,p->end,p->tier,k>=0 && batch->hub[2*k]!=LP_INPUT_CONTEXT ? "true" : "false");
             receipt_id(R,"id",&p->id);
             fputc('}',R);
         }
         fputc(']',R);
-        if (batch) receipt_postings(R,batch);
+        if (batch) receipt_postings(R,st,batch);
     }
     receipt_end(R);
 }
