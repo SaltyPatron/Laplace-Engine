@@ -182,6 +182,30 @@ int cmd_deploy(int argc, char **argv){
         timed_ok(t,"Native namespace");
     }
     { double t=now(); if(db_ddl_create_postgis(pg)!=0){PQfinish(pg);return 1;} timed_ok(t,"extension postgis"); }
+    /* Reading a server-local file may be forbidden to a remote role. Make
+     * that distinction before opening the publication transaction. The host
+     * installer must always be able to identify its intended generation. */
+    char module[1024]="";
+    {
+        char cerr[512]="";
+        PGresult *m=db_call_try(pg,LP_SQL_EXT_MODULE_PATH,NULL,cerr,sizeof cerr);
+        if (m && PQntuples(m)==1 && !PQgetisnull(m,0,0)) {
+            if (PQgetlength(m,0,0)>=(int)sizeof module) {
+                fputs("extension module path exceeds deployment buffer\n",stderr);
+                PQclear(m);PQfinish(pg);return 1;
+            }
+            snprintf(module,sizeof module,"%s",col_str(m,0,0));
+        }
+        PQclear(m);
+        if (!*module) {
+            fprintf(stderr,"laplace deploy: unable to identify the server module (%s)\n",
+                    *cerr?cerr:"missing module_pathname");
+            if (configure_cache) { PQfinish(pg);return 1; }
+            fputs("Verifying catalog consistency only. Server module identity is unverified.\n",stderr);
+        }
+    }
+    /* An error closes the connection and rolls back the entire change. */
+    if (!run_sql(pg,LP_SQL_TX_BEGIN,NULL,"extension deployment")) {PQfinish(pg);return 1;}
     { double t=now(); if(db_ddl_create_laplace(pg,schema?schema:"public")!=0){PQfinish(pg);return 1;} timed_ok(t,"extension laplace"); }
     {   /* Reconcile replaceable API/operation objects in place when storage DDL matches; recreate only with --recreate. */
         char cerr[512];
@@ -233,36 +257,38 @@ int cmd_deploy(int argc, char **argv){
             }
         }
     }
-    {   /* The module generation the installed control names (its module_pathname), read where the server finds the
-         * control: a module rebuilt under the same version is another generation, and the bindings are restored by
-         * that generation's own restore, so every C function comes to it. A server whose control cannot be read here
-         * keeps the generation its functions name, and says so. */
-        char cerr[512];
-        PGresult *m = db_call_try(pg, LP_SQL_EXT_MODULE_PATH, NULL, cerr, sizeof cerr);
-        if (m && PQntuples(m) == 1 && !PQgetisnull(m, 0, 0)) {
-            double t = now();
-            if (db_ddl_install_restore_bindings(pg, col_str(m, 0, 0)) != 0) { PQclear(m); PQfinish(pg); return 1; }
-            timed_ok(t, "the installed module generation");
-        } else printf("  the installed control's module could not be read (%s): the functions keep the generation they name\n",
-                      m ? "no control on extension_control_path" : cerr);
-        PQclear(m);
+    if (*module) {
+        double t=now();
+        if (db_ddl_install_restore_bindings(pg,module)!=0) {PQfinish(pg);return 1;}
+        timed_ok(t,"the installed module generation");
     }
     if (!run_sql(pg, LP_SQL_RESTORE_FUNCTION_BINDINGS, NULL, "matching Native implementation bindings")) { PQfinish(pg); return 1; }
+    if (!run_sql(pg, LP_SQL_SCHEMA_INDEXES, NULL, "every index, made where one is missing")) { PQfinish(pg); return 1; }
+    {
+        Args a={0}; arg_text(&a,module);
+        char cerr[512]="";
+        PGresult *r=db_call_try(pg,LP_SQL_EXT_ACTIVE_BINDINGS,&a,cerr,sizeof cerr);
+        args_free(&a);
+        if (!r || PQntuples(r)!=1 || PQgetisnull(r,0,3) || !col_bool(r,0,3)) {
+            fprintf(stderr,"laplace deploy: extension version or C bindings disagree with the requested installation (%s)\n",
+                    r?"catalog mismatch":cerr);
+            PQclear(r);PQfinish(pg);return 1;
+        }
+        printf("  verified laplace %s, %s, %lld C functions\n",col_str(r,0,0),col_str(r,0,1),(long long)col_i64(r,0,2));
+        PQclear(r);
+    }
     /* Only a host installer may select server-local cache paths. A remote
      * extension install/upgrade preserves the server's existing configuration. */
     if(configure_cache){
         const char *names[]={"laplace.tier0","laplace.flags","laplace.highway","laplace.chess"};
         const char *paths[]={lp_tier0_path(),lp_flags_path(),lp_highway_path(),chess_cache_path()};
-        if(!run_sql(pg,LP_SQL_TX_BEGIN,NULL,"server cache configuration")){PQfinish(pg);return 1;}
         for(size_t i=0;i<sizeof names/sizeof *names;i++){
             double t=now();
             if(db_ddl_alter_db_setting(pg,PQdb(pg),names[i],paths[i],1)!=0){PQfinish(pg);return 1;}
             timed_ok(t,names[i]);
         }
-        if(!run_sql(pg,LP_SQL_TX_COMMIT,NULL,"server cache configuration")){PQfinish(pg);return 1;}
-        PQfinish(pg);pg=db_connect(conn_arg(argc,argv));
     }
-    if (!run_sql(pg, LP_SQL_SCHEMA_INDEXES, NULL, "every index, made where one is missing")) { PQfinish(pg); return 1; }
+    if(!run_sql(pg,LP_SQL_TX_COMMIT,NULL,"publish verified extension")){PQfinish(pg);return 1;}
     PQfinish(pg);
     if(prepare_only){
         puts("Database schema prepared; runtime activation and compatibility readback remain required.");

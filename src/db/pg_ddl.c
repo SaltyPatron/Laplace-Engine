@@ -244,11 +244,15 @@ int db_ddl_create_laplace(PGconn *pg, const char *schema) {
 }
 
 int db_ddl_update_laplace(PGconn *pg, const char *version) {
+    if (PQtransactionStatus(pg) != PQTRANS_INTRANS) {
+        fputs("extension update requires the deployment transaction\n", stderr);
+        return -1;
+    }
     char *lit = PQescapeLiteral(pg, version, strlen(version));
     if (!lit) return -1;
     lp_buf sql = { 0 };
-    /* Scope lock_timeout to the update transaction so it never leaks to subsequent DDL. */
-    lp_buf_fmt(&sql, "BEGIN; SET LOCAL lock_timeout = '20s'; ALTER EXTENSION laplace UPDATE TO %s; COMMIT", lit);
+    /* Publication follows the module, index and catalog checks in cmd_deploy. */
+    lp_buf_fmt(&sql, "SET LOCAL lock_timeout = '20s'; ALTER EXTENSION laplace UPDATE TO %s", lit);
     lp_buf_byte(&sql, 0);
     PQfreemem(lit);
     int rc = exec_direct(pg, (const char *)sql.b);

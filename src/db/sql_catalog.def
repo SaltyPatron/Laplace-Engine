@@ -300,6 +300,14 @@ LP_SQL(EXT_MODULE_PATH, 0,
     " FROM controls WHERE (pg_catalog.pg_stat_file(f, true)).size IS NOT NULL ORDER BY o LIMIT 1")
 LP_SQL(RESTORE_FUNCTION_BINDINGS, 0,
     "SELECT @extschema@.laplace_restore_function_bindings()")
+LP_SQL(EXT_ACTIVE_BINDINGS, 1,
+    "SELECT e.extversion, p.probin, count(*)::bigint, e.extversion=a.default_version"
+    " AND p.probin IS NOT NULL AND ($1::text='' OR p.probin=$1::text)"
+    " FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_available_extensions a ON a.name=e.extname"
+    " JOIN pg_catalog.pg_depend d ON d.refclassid='pg_catalog.pg_extension'::regclass"
+    " AND d.refobjid=e.oid AND d.classid='pg_catalog.pg_proc'::regclass AND d.deptype='e'"
+    " JOIN pg_catalog.pg_proc p ON p.oid=d.objid JOIN pg_catalog.pg_language l ON l.oid=p.prolang"
+    " WHERE e.extname='laplace' AND l.lanname='c' GROUP BY e.extversion,a.default_version,p.probin")
 LP_SQL(SCHEMA_INDEXES, 0,
     "SELECT @extschema@.laplace_schema_indexes()")
 LP_SQL(ANALYZE_SUBSTRATE, 0,
