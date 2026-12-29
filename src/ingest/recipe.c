@@ -992,7 +992,11 @@ int source_runtime_init(Source *s,const char *witness,const char *class_label,co
 const Source *source_runtime(const char *witness, const char *class_label, const char *lineage, const char *root){
     sources = xrealloc(sources, sizeof(Source) * (size_t)(nsources + 1)); Source *s = &sources[nsources++];
     if(!source_runtime_init(s,witness,class_label,lineage,root)){
-        fputs("witness: invalid name, lineage, root or undeclared trust class\n",stderr);exit(2);
+        /* Keep the shared initializer non-fatal for pooled callers. The CLI
+         * can diagnose a missing registry entry exactly as recipe loading does. */
+        if (!class_label) { fputs("witness: missing trust class\n",stderr);exit(2); }
+        (void)class_trust("witness",class_label);
+        fputs("witness: invalid name, lineage or root\n",stderr);exit(2);
     }
     return s;
 }

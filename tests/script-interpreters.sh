@@ -14,8 +14,8 @@ fail(){ echo "script-interpreters: $*" >&2; exit 1; }
 mkdir -p "$scratch/scripts"
 while IFS='|' read -r name line want; do
   printf '%s\nbody\n' "$line" >"$scratch/scripts/$name"
-  got=$("$L" ingest --plan "$scratch/scripts/$name" 2>&1 | tr -d '\r' | awk 'NR == 2 { print $1 }')
-  [ "$got" = "$want" ] || fail "$name ($line): read by ${got:-nothing}, not $want"
+  got=$("$L" ingest --plan "$scratch/scripts/$name" 2>&1 | tr -d '\r' | awk '{$1=$1; print}')
+  [ "$got" = "$want 1 files" ] || fail "$name ($line): expected one $want file, got ${got:-nothing}"
 done <<'CASES'
 env-bash|#!/usr/bin/env bash|bash
 sh|#!/bin/sh|bash
