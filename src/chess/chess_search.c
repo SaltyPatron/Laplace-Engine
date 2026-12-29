@@ -1033,7 +1033,9 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
                 value-=pol.temperature*log(-log(u));
             }
             if(value>selected){
-                selected=value;cur_best=sc;cur_idx=i;
+                /* A policy prior affects selection, never the position's
+                 * value, mate distance or the score reported for review. */
+                selected=value;cur_best=raw;cur_idx=i;
                 record_line(&ctx,0,rm[i].mv);
             }
             if (sc > alpha) alpha = sc;
