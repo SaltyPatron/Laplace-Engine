@@ -60,6 +60,11 @@ typedef struct {
     /* Alternating subject lists and property selectors. Pairs are checked
      * together before the firmware is activated. */
     char property[FW_PROP_NAMES][96]; int nproperty;
+    /* One resolved handle for every named reader predicate, grouped by
+     * section key. Band ordinals occupy bits 1..31 of the SQL band mask. */
+    char read_key[FW_NAMES][32], read_name[FW_NAMES][96];
+    lp_id read_id[FW_NAMES];
+    int nread, nbands;
     char lateral_relation[FW_NAMES][96]; int nlateral_relation;
     char specialize_relation[FW_NAMES][96]; int nspecialize_relation;
     char generalize_relation[FW_NAMES][96]; int ngeneralize_relation;

@@ -167,6 +167,7 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
     for (int i = 0; !rc && i < fw->nspecialize_relation; i++) rc = firmware_name_chk(c, fw, fw->specialize_relation[i], &fw->id.specialize[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ngeneralize_relation; i++) rc = firmware_name_chk(c, fw, fw->generalize_relation[i], &fw->id.generalize[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nattribute_predicate; i++) rc = firmware_name_chk(c, fw, fw->attribute_predicate[i], &fw->id.attribute[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nread; i++) rc = firmware_name_chk(c, fw, fw->read_name[i], &fw->read_id[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nrivalry_prominence; i++) rc = firmware_name_chk(c, fw, fw->rivalry_prominence[i], &fw->id.rivalry_prominence[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nrivalry_exclusive; i++) rc = firmware_name_chk(c, fw, fw->rivalry_exclusive[i], &fw->id.rivalry_exclusive[i], err, err_cap);
     for (int i = 0; !rc && i < fw->ntaxonomic_equiv; i++) rc = firmware_name_chk(c, fw, fw->taxonomic_equiv[i], &fw->id.taxonomic_equiv[i], err, err_cap);

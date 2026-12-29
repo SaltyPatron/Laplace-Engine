@@ -24,7 +24,7 @@ int firmware_routes(const Firmware *fw, const char *path)
 {
     const lp_highway *hw=lp_highway_map(NULL);
     if (!hw || !fw->id.ready) { fputs("routes require resolved firmware and highway\n",stderr); return 1; }
-    RouteSet sets[FW_PROP_NAMES/2+11]={0};
+    RouteSet sets[FW_PROP_NAMES/2+FW_NAMES+11]={0};
     size_t n=0;
     lp_idmap *local=section(sets,&n,"local");
     lp_idmap *only=section(sets,&n,"only");
@@ -45,6 +45,10 @@ int firmware_routes(const Firmware *fw, const char *path)
     for (int i=0;i<fw->nnegate_relation;i++) lp_idmap_put(tax_ant,&fw->id.negate_relation[i],NULL);
     for (int i=0;i<fw->ntaxonomic_isa;i++) lp_idmap_put(tax_isa,&fw->id.taxonomic_isa[i],NULL);
     for (int i=0;i<fw->ntaxonomic_sub;i++) lp_idmap_put(tax_sub,&fw->id.taxonomic_sub[i],NULL);
+    for (int i=0;i<fw->nread;i++) {
+        lp_idmap *group=section(sets,&n,fw->read_key[i]);
+        lp_idmap_put(group,&fw->read_id[i],NULL);
+    }
     if (!firmware_collect_internal(fw,hw,internal)) goto invalid;
     for (int i=0;i<fw->nproperty/2;i++) {
         const lp_list *axis=fw->slot[i].axis;
@@ -67,7 +71,7 @@ int firmware_routes(const Firmware *fw, const char *path)
         *(uint32_t *)lp_idmap_get(wmap,&fw->id.weigh[i],NULL) = bp;
     }
 
-    lp_section sections[FW_PROP_NAMES/2+13]={0};
+    lp_section sections[FW_PROP_NAMES/2+FW_NAMES+13]={0};
     size_t count=1+lp_idmap_count(wmap);
     for (size_t k=0;k<n;k++) count+=lp_idmap_count(sets[k].ids);
     lp_pair *pairs=lp_alloc(count*sizeof(*pairs));

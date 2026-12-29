@@ -66,6 +66,20 @@ for pull
   specialize hyponym "instance hyponym" instance_hyponym "part meronym" mero_part "member meronym" mero_member "substance meronym" mero_substance
   generalize hypernym "instance hypernym" instance_hypernym "part holonym" holo_part "member holonym" holo_member "substance holonym" holo_substance
   attribute_predicate HasProperty MadeUpOf MadeOf attribute
+  # Public band numbers identify the same predicate sets in browse, graph and ranking.
+  # Label, language and description selectors are resolved by the same compiler.
+  band 1 definition "definition" "definition of the synset" "standard definition of the synset in the ILI" "English definition" "example" "example usage"
+  band 2 taxonomy "hypernym" "instance_hypernym" "hyponym" "instance_hyponym" "subclass of" "instance of" "IS_A"
+  band 3 lexical "lexical sense" "reference" "other form" "synonym" "similar" "antonym" "also" "derivation" "pertainym"
+  band 4 part_whole "meronym" "holonym" "mero_part" "holo_part" "mero_member" "holo_member" "mero_substance" "holo_substance" "PART_OF" "HAS_A"
+  band 5 language_code "Part1" "Part2b" "Part2t" "variety of language" "pronunciation" "pronunciation of a form" "emoji name" "CLDR short name of sequence"
+  read_selector label "words in the synset" "synset containing lemma"
+  read_selector gloss "definition" "English definition" "standard definition of the synset in the ILI" "skos:definition" "definition of the synset"
+  read_selector locale "language"
+  read_selector descriptions "definition" "example" "example usage" "synset gloss" "skos:definition" "definition of the synset" "English definition" "standard definition of the synset in the ILI"
+  read_selector lexical "lexical sense" "words in the synset" "sense" "synset containing lemma" "antonym" "synonym" "similar" "derivation" "pertainym" "also"
+  read_selector locale_seed "iso 639-1" "iso 639-2" "iso 639-2b" "iso 639-2t" "iso 639-3" "Part1" "Part2b" "Part2t" "The code(s) to replace it" "name" "inverted name" "description"
+  read_selector locale_expand "iso 639-1" "iso 639-2" "iso 639-2b" "iso 639-2t" "iso 639-3" "Part1" "Part2b" "Part2t" "The code(s) to replace it"
   # Governed consensus slot-rivalry & 4-way pairwise taxonomic competition (compiled into laplace.routes):
   # rivalry_prominence separates dominant vs minor senses/readings while keeping all attested readings > 1500;
   # rivalry_exclusive enforces single-valued functional competition so corroborated truth refutes noisy rivals;

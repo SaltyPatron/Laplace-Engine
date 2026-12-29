@@ -368,6 +368,38 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
         else if (!strcmp(tok, "specialize")) rc = names_chk(fw.specialize_relation, &fw.nspecialize_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "generalize")) rc = names_chk(fw.generalize_relation, &fw.ngeneralize_relation, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "attribute_predicate")) rc = names_chk(fw.attribute_predicate, &fw.nattribute_predicate, FW_NAMES, file_path, line, err, err_cap);
+        else if (!strcmp(tok,"band") || !strcmp(tok,"read_selector")) {
+            bool band=!strcmp(tok,"band");
+            char key[sizeof fw.read_key[0]], ordinal[16];
+            char *number=band ? strtok(NULL," \t\r\n") : NULL;
+            char *name=strtok(NULL," \t\r\n");
+            snprintf(ordinal,sizeof ordinal,"%d",fw.nbands+1);
+            int start=fw.nread;
+            if (band && (!number || strcmp(number,ordinal) || fw.nbands>=31))
+                rc=fw_fail(err,err_cap,2,"%s:%d: expected successive band numbers 1..31\n",file_path,line);
+            else if (!name || strpbrk(name,"/#\"") ||
+                     (band ? snprintf(key,sizeof key,"g/%s/%s",ordinal,name)
+                           : snprintf(key,sizeof key,"s/%s",name)) >= (int)sizeof key)
+                rc=fw_fail(err,err_cap,2,"%s:%d: invalid reader section name\n",file_path,line);
+            else {
+                if (!band && strcmp(name,"label") && strcmp(name,"gloss") && strcmp(name,"locale") &&
+                    strcmp(name,"descriptions") && strcmp(name,"lexical") &&
+                    strcmp(name,"locale_seed") && strcmp(name,"locale_expand"))
+                    rc=fw_fail(err,err_cap,2,"%s:%d: unknown read_selector %s\n",file_path,line,name);
+                for (int i=0;!rc && i<start;i++) {
+                    const char *prior=fw.read_key[i];
+                    if (*prior==*key && !strcmp(strrchr(prior,'/')+1,name))
+                        rc=fw_fail(err,err_cap,2,"%s:%d: repeated reader section %s\n",file_path,line,name);
+                }
+                if (!rc) rc=names_chk(fw.read_name,&fw.nread,FW_NAMES,file_path,line,err,err_cap);
+                if (!rc && !band && !strcmp(name,"locale") && fw.nread-start!=1)
+                    rc=fw_fail(err,err_cap,2,"%s:%d: locale requires one predicate\n",file_path,line);
+                if (!rc) {
+                    for (int i=start;i<fw.nread;i++) strcpy(fw.read_key[i],key);
+                    if (band) fw.nbands++;
+                }
+            }
+        }
         else if (!strcmp(tok, "rivalry_prominence")) rc = names_chk(fw.rivalry_prominence, &fw.nrivalry_prominence, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "rivalry_exclusive")) rc = names_chk(fw.rivalry_exclusive, &fw.nrivalry_exclusive, FW_NAMES, file_path, line, err, err_cap);
         else if (!strcmp(tok, "taxonomic_equiv")) rc = names_chk(fw.taxonomic_equiv, &fw.ntaxonomic_equiv, FW_NAMES, file_path, line, err, err_cap);
