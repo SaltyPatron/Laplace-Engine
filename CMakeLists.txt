@@ -544,6 +544,8 @@ if(PROJECT_IS_TOP_LEVEL)
   target_include_directories(math_rational_test PRIVATE src/math)
   target_compile_options(math_rational_test PRIVATE ${LP_C_FLAGS})
   add_test(NAME math_rational COMMAND math_rational_test)
+  add_executable(live_pool EXCLUDE_FROM_ALL tests/forward/live_pool.cpp)
+  target_link_libraries(live_pool PRIVATE laplace_engine_abi Laplace::text)
   set(FORWARD_TEST_SOURCES
     tests/forward-ooda-test.c
     tests/forward/test_common.c
