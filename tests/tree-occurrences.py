@@ -105,10 +105,15 @@ with tempfile.TemporaryDirectory(prefix="laplace-tree-occurrences-") as scratch:
         [after_f4, 'opening name', 'Amar Opening: Paris Gambit'],
         [after_f4, 'Encyclopaedia of Chess Openings code', 'A00'],
     ]
-    for workers in (1, 4):
+    cache = root / 'openings.chess'
+    subprocess.run([str(engine), 'chess', '-o', str(cache)], check=True)
+    for workers, use_cache in ((1, False), (4, False), (1, True), (4, True)):
+        environment = dict(os.environ, LAPLACE_RECIPES=str(recipes))
+        if use_cache:
+            environment['LAPLACE_CHESS'] = str(cache)
         result = subprocess.run([str(engine), 'ingest', '--claims-tsv', '-j', str(workers),
                                  '-r', str(recipes), '-s', 'openings', str(opening)],
-                                env=dict(os.environ, LAPLACE_RECIPES=str(recipes)),
+                                env=environment,
                                 capture_output=True, text=True, encoding='utf-8', errors='replace')
         assert result.returncode == 0, result.stdout + result.stderr
         claims = [line.split('\t')[3:] for line in result.stdout.splitlines() if line.startswith('claim\t')]

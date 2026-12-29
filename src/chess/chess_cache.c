@@ -230,12 +230,12 @@ static int vocabulary(int s, int64_t slot, Ref *out){
     if (!pc) return 0;
     const lp_tier0_record *x = lp_perfcache_at(pc, SEC[s], (uint32_t)slot);
     if (!x) return 0;
-    /* Reading needs only canonical geometry. A first admission must still
-     * compose and stage missing descendants before the enclosing position. */
-    if (loading) {
-        const uint8_t *h = held_records();
-        if (!h || !h[x - pc->rec]) return 0;
-    }
+    /* These slots feed the decomposer. Only a load with a confirmed
+     * database closure can prune a subtree. A preview must retain the
+     * actual child paths for expansion, even with a populated ROM. */
+    if (!loading) return 0;
+    const uint8_t *h = held_records();
+    if (!h || !h[x - pc->rec]) return 0;
     *out = ref_of(x); return 1;
 }
 int chess_square(int s, Ref *out){ return s >= 0 && s < 64 && vocabulary(S_SQUARE, s, out); }

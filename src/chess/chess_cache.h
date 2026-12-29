@@ -21,8 +21,8 @@ void chess_cache_database(const char *conninfo);
 int chess_cache_admitted(const lp_id *id);
 /* Map on first use and return the record's identity, coordinate and tier. */
 int chess_cache_ref(const lp_id *id, Ref *out);
-/* Address the dense vocabulary directly. During ingest a missing database
- * record returns 0 so the decomposer stages it and its full closure. */
+/* Address the dense vocabulary for admission. Previews and unconfirmed
+ * database records return 0 so the decomposer retains the full closure. */
 int chess_square(int s, Ref *out);
 int chess_piece_square(int8_t piece, int s, Ref *out);
 int chess_castling(unsigned white, unsigned black, Ref *out);
