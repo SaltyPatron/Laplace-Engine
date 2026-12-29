@@ -133,7 +133,7 @@ double lp_mold_firmware_strand_weight(const Firmware *fw, int has_fw, const lp_i
 double lp_mold_firmware_plane_weight(const Firmware *fw, int has_fw, const PlaneDef *pd);
 int    lp_mold_is_refused_witness(const Firmware *fw, int has_fw, const lp_id *wit_id, const char *wit_name);
 double lp_mold_signed_claim_conductance(const lp_rating *r, double fw_k, int force_inhibitory);
-int    lp_mold_resolve_firmware_path(const char *arg, char *out, size_t cap);
+int    lp_mold_load_firmware(const RecipeSchedule *,const char *,Firmware *,char *,size_t);
 bool   lp_mold_build_metric_plane(EdgeBuf *eb, const char *subtype, Reader *rd,
                                   const lp_id *ids, const double *coords4d,
                                   size_t seeded_count, size_t nv, MoldCurves *cache);

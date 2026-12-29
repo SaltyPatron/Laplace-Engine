@@ -156,7 +156,14 @@ int lp_mold_parse_recipe(const char *json, RecipeSchedule *rs){
     }
 
     j_copy_str(j, LP_JSON_ROOT, "name", rs->name, sizeof rs->name);
-    j_copy_str(j, LP_JSON_ROOT, "firmware", rs->firmware_path, sizeof rs->firmware_path);
+    uint32_t profile = lp_json_get(j,LP_JSON_ROOT,"firmware");
+    if (profile != LP_JSON_NONE) {
+        size_t len = 0;
+        const char *value = lp_json_string(j,profile,&len);
+        if (!value || !len || len >= sizeof rs->firmware_path || memchr(value,0,len)) goto invalid;
+        memcpy(rs->firmware_path,value,len);
+        rs->firmware_path[len] = 0;
+    }
     char mode_str[32] = "";
     j_copy_str(j, LP_JSON_ROOT, "mode", mode_str, sizeof mode_str);
     if (!strcasecmp(mode_str, "causal")) rs->mode = LP_MOLD_MODE_CAUSAL;
@@ -476,30 +483,16 @@ int lp_mold_is_refused_witness(const Firmware *fw, int has_fw, const lp_id *wit_
     return 0;
 }
 
-int lp_mold_resolve_firmware_path(const char *arg, char *out, size_t cap){
-    if (!arg || !*arg || !out || !cap) return 0;
-    if (os_exists(arg)) {
-        snprintf(out, cap, "%s", arg);
-        return 1;
-    }
-    const char *def_fw = os_config()->firmware;
-    if (def_fw && *def_fw) {
-        const char *sl = strrchr(def_fw, '/'), *bs = strrchr(def_fw, '\\');
-        if (bs && (!sl || bs > sl)) sl = bs;
-        if (sl) {
-            int dlen = (int)(sl - def_fw);
-            snprintf(out, cap, "%.*s/%s", dlen, def_fw, arg);
-            if (os_exists(out)) return 1;
-            snprintf(out, cap, "%.*s/%s.firmware", dlen, def_fw, arg);
-            if (os_exists(out)) return 1;
-        }
-    }
-    snprintf(out, cap, "firmware/%s", arg);
-    if (os_exists(out)) return 1;
-    snprintf(out, cap, "firmware/%s.firmware", arg);
-    if (os_exists(out)) return 1;
-    out[0] = 0;
-    return 0;
+/* Resolve bare names, directories and explicit files with the same loader
+ * as a turn. A broken default must not silently disable firmware policy. */
+int lp_mold_load_firmware(const RecipeSchedule *recipe, const char *override, Firmware *fw,
+                          char *err, size_t cap){
+    const char *requested = (override && *override) ? override : recipe->firmware_path;
+    if (!fw) { snprintf(err,cap,"cannot allocate mold firmware"); return 1; }
+    char details[512] = "";
+    int rc = firmware_load_checked(requested,FW_PULL,fw,details,sizeof details);
+    if (rc) snprintf(err,cap,"mold firmware '%s': %s",*requested ? requested : firmware_path(),details);
+    return rc;
 }
 
 double lp_mold_signed_claim_conductance(const lp_rating *r, double fw_k, int force_inhibitory){

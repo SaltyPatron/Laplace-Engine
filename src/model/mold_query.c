@@ -106,7 +106,7 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     if (!lp_mold_parse_recipe(recipe_src, &rs)) {
         free(loaded_recipe); lp_text_free(tx);
         out->status_code = 2;
-        snprintf(out->error, sizeof out->error, "invalid mold recipe, vocabulary, dimensions or layer schedule");
+        snprintf(out->error, sizeof out->error, "invalid mold recipe, firmware, vocabulary, dimensions or layer schedule");
         return 2;
     }
 
@@ -191,40 +191,21 @@ int lp_engine_mold_execute_fw(PGconn *pg, const LpEngineMoldRequest *req, const 
     }
 
     Firmware *mold_fw = calloc(1, sizeof *mold_fw);
-    char fw_err[256] = "";
-    const char *fw_req = (firmware_override && *firmware_override) ? firmware_override
-                       : (rs.firmware_path[0] ? rs.firmware_path : NULL);
-    char fw_resolved[512] = "";
-    int has_fw = 0;
-    if (fw_req) {
-        if (!lp_mold_resolve_firmware_path(fw_req, fw_resolved, sizeof fw_resolved)) {
-            free(loaded_recipe); free(mold_fw); lp_text_free(tx);
-            out->status_code = 2;
-            snprintf(out->error, sizeof out->error, "requested firmware '%s' not found", fw_req);
-            return 2;
-        }
-        if (!mold_fw || firmware_load_checked(fw_resolved, FW_PULL, mold_fw, fw_err, sizeof fw_err) != 0) {
-            free(loaded_recipe); free(mold_fw); lp_text_free(tx);
-            out->status_code = 2;
-            snprintf(out->error, sizeof out->error, "failed to load firmware '%s': %s", fw_resolved, fw_err);
-            return 2;
-        }
-        has_fw = 1;
-    } else {
-        has_fw = (mold_fw && firmware_load_checked(NULL, FW_PULL, mold_fw, fw_err, sizeof fw_err) == 0);
+    if (lp_mold_load_firmware(&rs,firmware_override,mold_fw,out->error,sizeof out->error)) {
+        free(loaded_recipe); free(mold_fw); lp_text_free(tx);
+        out->status_code = 2;
+        return 2;
     }
-    if (has_fw) refuse_named(mold_fw);
-    double fw_k = (has_fw && mold_fw->k > 0.0) ? mold_fw->k : 2.0;
-    double fw_lambda = (has_fw && mold_fw->lambda > 0.0 && mold_fw->lambda < 1.0) ? mold_fw->lambda : 0.05;
-    char fw_id_hex[33] = "";
-    const char *fw_name_base = NULL;
-    if (has_fw) {
-        lp_id_hex(&mold_fw->id.image_id, fw_id_hex);
-        const char *p = mold_fw->path;
-        const char *sl = strrchr(p, '/'), *bs = strrchr(p, '\\');
-        if (bs && (!sl || bs > sl)) sl = bs;
-        fw_name_base = sl ? sl + 1 : p;
-    }
+    const int has_fw = mold_fw->id.ready;
+    refuse_named(mold_fw);
+    double fw_k = mold_fw->k;
+    double fw_lambda = mold_fw->lambda;
+    char fw_id_hex[33];
+    lp_id_hex(&mold_fw->id.image_id, fw_id_hex);
+    const char *p_fw = mold_fw->path;
+    const char *sl = strrchr(p_fw, '/'), *bs = strrchr(p_fw, '\\');
+    if (bs && (!sl || bs > sl)) sl = bs;
+    const char *fw_name_base = sl ? sl + 1 : p_fw;
 
     const lp_id *wscope = (req->authority && req->authority->scoped) ? req->authority->witnesses : NULL;
     int nwscope = (req->authority && req->authority->scoped) ? (int)req->authority->nwitnesses : 0;
@@ -1532,11 +1513,11 @@ invalid_vocabulary:
         .lm_head_plane = rs.lm_head_plane, .lm_head_set_mode = rs.lm_head_set_mode,
         .lm_head_max_outside_prob = rs.lm_head_max_outside_prob, .mode = mode_name,
         .token_salience = qa_sal, .facts = qa_facts, .n_facts = n_qa_facts,
-        .firmware_id = has_fw ? fw_id_hex : NULL,
-        .firmware_name = (has_fw && fw_name_base && *fw_name_base) ? fw_name_base : NULL,
-        .fw_lambda = has_fw ? mold_fw->lambda : 0.0,
-        .fw_salience_floor = has_fw ? mold_fw->salience_floor : 0.0,
-        .fw_enough = has_fw ? mold_fw->enough : 0.0,
+        .firmware_id = fw_id_hex,
+        .firmware_name = fw_name_base,
+        .fw_lambda = mold_fw->lambda,
+        .fw_salience_floor = mold_fw->salience_floor,
+        .fw_enough = mold_fw->enough,
         .fw_bin_plane_w = fw_bin_pw,
         .fw_def_plane_w = fw_def_pw
     };

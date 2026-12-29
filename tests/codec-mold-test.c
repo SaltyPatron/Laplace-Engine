@@ -1350,11 +1350,44 @@ static void test_mold_metric_handles(void){
     reader_free(rd);
 }
 
+static void test_mold_profiles(void){
+    const char *profiles[]={"deductive","adversarial","nonexistent_fw_xyz"};
+    lp_id ids[2];
+    Firmware *fw=calloc(1,sizeof *fw);
+    assert(fw);
+    for(size_t i=0;i<sizeof profiles/sizeof *profiles;i++){
+        char json[512], error[512]="";
+        snprintf(json,sizeof json,"{\"firmware\":\"%s\",\"hidden_size\":32,\"num_layers\":2,"
+                "\"intermediate_size\":64,\"vocab\":{\"size\":64,\"hops\":2,\"fanout\":16,"
+                "\"seeds\":[\"hound\",\"wolf\",\"dog\"]}}",profiles[i]);
+        RecipeSchedule recipe;
+        assert(lp_mold_parse_recipe(json,&recipe));
+        assert(recipe.n_seeds==3 && !strcmp(recipe.firmware_path,profiles[i]));
+        int rc=lp_mold_load_firmware(&recipe,NULL,fw,error,sizeof error);
+        if((i<2) != !rc)
+            fprintf(stderr,"[DIAG] mold profile=%s configured=%s rc=%d error=%s\n",profiles[i],firmware_path(),rc,error);
+        if(i<2){
+            assert(!rc && fw->id.ready);
+            ids[i]=fw->id.image_id;
+        }else assert(rc && strstr(error,profiles[i]));
+    }
+    RecipeSchedule recipe;
+    assert(!lp_mold_parse_recipe("{\"firmware\":null}",&recipe));
+    assert(!lp_mold_parse_recipe("{\"firmware\":\"deductive\\u0000-extra\"}",&recipe));
+    assert(lp_mold_parse_recipe("{\"firmware\":\"adversarial\"}",&recipe));
+    char error[512]="";
+    assert(!lp_mold_load_firmware(&recipe,"deductive.firmware",fw,error,sizeof error));
+    assert(lp_id_eq(ids,&fw->id.image_id));
+    assert(!lp_id_eq(ids,ids+1));
+    free(fw);
+}
+
 int main(void){
     test_mold_seed_recipe();
     tier0_open(NULL);
     table_init();
     ctx_open(1);
+    test_mold_profiles();
     test_qa_literal_handles();
     test_mold_metric_handles();
     test_image_codec();
