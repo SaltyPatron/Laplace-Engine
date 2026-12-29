@@ -1,5 +1,12 @@
 #include "test_common.h"
 
+_Static_assert(sizeof(LpEngineSubject)==104 && offsetof(LpEngineSubject,subject)==0 &&
+    offsetof(LpEngineSubject,claim)==16 && offsetof(LpEngineSubject,relation)==32 &&
+    offsetof(LpEngineSubject,object)==48 && offsetof(LpEngineSubject,confidence)==64 &&
+    offsetof(LpEngineSubject,matches)==72 && offsetof(LpEngineSubject,text)==80 &&
+    offsetof(LpEngineSubject,length)==88 && offsetof(LpEngineSubject,tier)==96,
+    "Keep the public subject result layout aligned with Laplace.Core");
+
 static const char *env_or(const char *name, const char *dflt){
     const char *v = getenv(name);
     return v && *v ? v : dflt;

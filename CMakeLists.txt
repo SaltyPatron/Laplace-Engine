@@ -546,6 +546,7 @@ if(PROJECT_IS_TOP_LEVEL)
   set(FORWARD_TEST_SOURCES
     tests/forward-ooda-test.c
     tests/forward/test_common.c
+    tests/forward/test_live_cancel.c
     tests/forward/test_contrast.c
     tests/forward/test_session_masks.c
     tests/forward/test_predicate_policy.c

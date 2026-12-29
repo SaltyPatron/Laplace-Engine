@@ -45,6 +45,7 @@ int main(int argc, char **argv){
     if(argc==2 && !strcmp(argv[1],"--contrast")){ test_contrast(); return 0; }
     int ooda_curves     = argc == 5 && !strcmp(argv[1], "--read-ooda-curves");
     int curves          = argc == 5 && !strcmp(argv[1], "--read-curves");
+    int cancel          = argc >= 4 && !strcmp(argv[1], "--read-cancel");
     int languages       = argc == 7 && !strcmp(argv[1], "--read-languages");
     int export_scope    = argc == 2 && !strcmp(argv[1], "--export-scope");
     int offline         = argc == 2 && !strcmp(argv[1], "--offline");
@@ -62,10 +63,10 @@ int main(int argc, char **argv){
     int dialogue        = argc >= 6 && !strcmp(argv[1], "--abi-dialogue");
 
     /* A malformed read command must never fall through into fixture writes. */
-    if (argc > 1 && !ooda_curves && !curves && !languages && !export_scope && !offline && !chess_only && !policy_only &&
+    if (argc > 1 && !cancel && !ooda_curves && !curves && !languages && !export_scope && !offline && !chess_only && !policy_only &&
         !live_envelopes && !live_ooda && !live_attribution && !live_regress && !live_mold &&
         !read_standard && !read_unlimited && !read_history && !dialogue) {
-        fputs("Expected --read-ooda-curves db first second, --read-curves db first second, --read-languages db word present present absent, "
+        fputs("Expected --read-cancel db word [word ...], --read-ooda-curves db first second, --read-curves db first second, --read-languages db word present present absent, "
               "--offline, --export-scope, --predicate-policy, --chess-only, --live-envelopes, --live-ooda, "
               "--live-attribution, --live-chess, --live-regressions [library], --live-mold, --abi-read[-unlimited] library session prompt [witness] "
               "or --abi-read-history[-unlimited] library session prompt history\n", stderr);
@@ -80,6 +81,7 @@ int main(int argc, char **argv){
 
     if (ooda_curves) return read_ooda_curves(argv[2], argv+3);
     if (curves) return test_live_curves(argv[2], argv + 3);
+    if (cancel) return test_live_cancel(argv[2], argv+3, argc-3);
     if (languages) return test_live_languages(argv[2], argv[3], argv + 4);
     if (dialogue) {
         lp_id *scope = lp_alloc((size_t)argc * sizeof *scope);

@@ -50,6 +50,7 @@ void test_build_witness_file(File *f, const char *witness_name, const Ref (*trip
 void test_cleanup_witnesses(PGconn *pg, const char *const *names, size_t nnames);
 int test_resolve_exe(const char *exe, char *out, size_t cap);
 int test_live_curves(const char *db, char **words);
+int test_live_cancel(const char *db, char **words, int n);
 int test_live_languages(const char *db, const char *word, char **langs);
 
 /* Session, mask, spectral & property policy checks (test_session_masks.c) */
