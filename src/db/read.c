@@ -101,13 +101,8 @@ static Hold *unpack_holders(PGconn *pg,PGresult *rows,int nkeys,int each,int sta
         }
         Hold hold={.src=each==1?ordinal-1:each==2?-1:0,.entity=*col_id(rows,row,col_base),
             .tier=col_i16(rows,row,col_base+2),.claim=(uint8_t)claim,.path_len=PQgetlength(rows,row,col_base+1)};
-        if(!PQgetisnull(rows,row,col_base+3) && PQgetlength(rows,row,col_base+3)==sizeof(lp_mask256)){
-            memcpy(&hold.form,PQgetvalue(rows,row,col_base+3),sizeof(hold.form));
-            hold.has_mask=1;
-        }else if(!PQgetisnull(rows,row,col_base+3) && PQgetlength(rows,row,col_base+3)==8){
-            hold.mask=(uint64_t)col_i64(rows,row,col_base+3);
-            hold.has_mask=1;
-        }
+        hold.form=col_mask256(rows,row,col_base+3);
+        hold.has_mask=1;
         if(owner) hold.path=(uint8_t *)PQgetvalue(rows,row,col_base+1);
         else{
             hold.path=malloc((size_t)(hold.path_len?hold.path_len:1));

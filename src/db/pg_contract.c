@@ -472,6 +472,24 @@ static PGresult *execute_prepared(PGconn *pg, const char *name, int n,
     return result;
 }
 
+static int path_mask_column(LpSqlId id)
+{
+    switch (id) {
+        case LP_SQL_PHYSICALITIES:
+        case LP_SQL_PHYSICALITIES_BY_ID:
+        case LP_SQL_STORED_PATH_MASKS: return 2;
+        case LP_SQL_CONTAINERS_ABOVE: return 3;
+        case LP_SQL_HOLDERS:
+        case LP_SQL_HOLDERS_WITH_STANDINGS:
+        case LP_SQL_HOLDERS_WITH_STANDINGS_SCOPED:
+        case LP_SQL_JOINT_HOLDERS:
+        case LP_SQL_ELECTED_HOLDERS:
+        case LP_SQL_FORWARD_HOLDERS: return 4;
+        case LP_SQL_BRIDGE_EVIDENCE: return 7;
+        default: return -1;
+    }
+}
+
 PGresult *db_call_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t errsz) {
     return db_call_wait_try(pg,id,a,err,errsz,NULL,-1);
 }
@@ -584,6 +602,20 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
         copy_err(err, errsz, r ? PQresultErrorMessage(r) : PQerrorMessage(pg));
         PQclear(r);
         return NULL;
+    }
+    int mask=path_mask_column(id);
+    if (mask>=0) {
+        bool ok=PQnfields(r)>mask && PQfformat(r,mask)==1 && PQfsize(r,mask)==sizeof(lp_mask256);
+        for (int i=0;ok && i<PQntuples(r);i++) {
+            if (PQgetisnull(r,i,mask)) {
+                ok=(mask==4 && col_bool(r,i,6)) || (id==LP_SQL_BRIDGE_EVIDENCE && PQgetisnull(r,i,5));
+            } else ok=PQgetlength(r,i,mask)==sizeof(lp_mask256);
+        }
+        if (!ok) {
+            copy_err(err,errsz,"invalid binary physicality mask, expected mask256. Verify the installed SQL extension");
+            PQclear(r);
+            return NULL;
+        }
     }
     count_data_result(st,r);
     if (timed)

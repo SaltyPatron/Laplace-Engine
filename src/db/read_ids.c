@@ -47,11 +47,12 @@ Hold *paths_into_reader(PGconn *pg,Reader *reader,const lp_id *ids,int n,int *no
         args_reset(&args);arg_ids(&args,ids+at,(size_t)amount);
         PGresult *rows=db_call(pg,LP_SQL_PHYSICALITIES,&args);
         for(int row=0;row<PQntuples(rows);row++){
-            Hold x={0};x.src=at+(int)col_i64(rows,row,0)-1;x.entity=*col_id(rows,row,1);
-            x.tier=(int)col_i16(rows,row,2);x.path_len=PQgetlength(rows,row,3);
-            if(reader)reader_store_path(reader,&x.entity,col_path(rows,row,3),(uint64_t)col_i64(rows,row,4));
-            x.path=malloc((size_t)(x.path_len?x.path_len:1));memcpy(x.path,PQgetvalue(rows,row,3),(size_t)x.path_len);
-            x.claim=(uint8_t)col_is_claim(rows,row,4);lp_push(&bag,x);
+            Hold x={0};x.src=at+(int)col_i64(rows,row,3)-1;x.entity=*col_id(rows,row,0);
+            x.tier=(int)col_i16(rows,row,4);x.path_len=PQgetlength(rows,row,1);
+            x.form=col_mask256(rows,row,2);x.has_mask=1;
+            if(reader)reader_store_path(reader,&x.entity,col_path(rows,row,1),x.form);
+            x.path=malloc((size_t)(x.path_len?x.path_len:1));memcpy(x.path,PQgetvalue(rows,row,1),(size_t)x.path_len);
+            x.claim=(uint8_t)((x.form.w[0]>>LP_KIND_CLAIM)&1);lp_push(&bag,x);
         }
         PQclear(rows);at+=amount;
     }
@@ -167,7 +168,7 @@ void standings_into_reader(PGconn *pg,Reader *reader,const lp_id *ids,int n,
         PGresult *rows=db_call(pg,sql,&args);
         for(int row=0;row<PQntuples(rows);row++){
             if(sql==LP_SQL_BRIDGE_EVIDENCE && PQgetisnull(rows,row,0)){
-                reader_store_path(reader,col_id(rows,row,5),col_path(rows,row,6),(uint64_t)col_i64(rows,row,7));
+                reader_store_path(reader,col_id(rows,row,5),col_path(rows,row,6),col_mask256(rows,row,7));
                 continue;
             }
             size_t at=begin+(size_t)col_i64(rows,row,0)-1;

@@ -230,24 +230,28 @@ static size_t prune_stored_masks(Loader *pool,Row *rows,size_t count,const Publi
     for(size_t i=0;i<count;i++){
         const Row *r=rows+i;
         if(r->node->keep!=STORED || r->lexical || r->annotations)return count;
-        for(unsigned w=1;w<LP_MASK256_WORDS;w++)if(r->pmask.w[w])return count;
     }
     lp_id *ids=xrealloc(NULL,count*sizeof *ids);
     uint8_t *covered=calloc(count,1);
     if(!covered){perror("stored path masks");exit(1);}
-    for(size_t i=0;i<count;i++)ids[i]=rows[i].node->id;
-    Args args={0};arg_ids(&args,ids,count);
+    int16_t *tiers=xrealloc(NULL,count*sizeof *tiers);
+    for(size_t i=0;i<count;i++) {
+        ids[i]=rows[i].node->id;
+        tiers[i]=(int16_t)rows[i].node->tier;
+    }
+    Args args={0};arg_ids(&args,ids,count);arg_i16_array(&args,tiers,count);
+    free(tiers);
     PGresult *q=db_call(lp_db_lane(pool,0),LP_SQL_STORED_PATH_MASKS,&args);
     args_free(&args);free(ids);
     for(int k=0;k<PQntuples(q);k++){
-        if(PQnfields(q)!=3 || PQgetlength(q,k,0)!=8 || PQgetlength(q,k,1)!=2 || PQgetlength(q,k,2)!=8){
+        if(PQnfields(q)!=3 || PQgetlength(q,k,0)!=8 || PQgetlength(q,k,1)!=2 || PQgetlength(q,k,2)!=sizeof(lp_mask256)){
             fputs("invalid stored path mask result\n",stderr);exit(1);
         }
         int64_t ordinal=col_i64(q,k,0);
         if(ordinal<1 || (uint64_t)ordinal>count){fputs("invalid stored path ordinal\n",stderr);exit(1);}
         size_t i=(size_t)ordinal-1;
         if(col_i16(q,k,1)!=rows[i].node->tier)continue;
-        lp_mask256 have={{(uint64_t)col_i64(q,k,2)}};
+        lp_mask256 have=col_mask256(q,k,2);
         if(publication_covers(masks,0,&have,0,&rows[i].pmask))covered[i]=1;
     }
     PQclear(q);

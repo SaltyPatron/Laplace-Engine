@@ -105,7 +105,7 @@ int coords_bounded(PGconn *pg,const lp_id *ids,int n,double *out,uint8_t *has,ui
 void tiers_of(PGconn *pg,const lp_id *ids,int n,int *tiers); /* -1 for absent IDs */
 Hold *paths_of(PGconn *pg,const lp_id *ids,int n,int *nout);
 Hold *paths_into_reader(PGconn *,Reader *,const lp_id *,int,int *);
-void reader_store_path(Reader *,const lp_id *,lp_path,uint64_t);
+void reader_store_path(Reader *,const lp_id *,lp_path,lp_mask256);
 /* Each recorded ID's first and last constituents and its length (runs written out), without its path: src its place in
  * ids. The caller frees the rows. */
 typedef struct { lp_id entity, first, last; int64_t length; size_t src; } Ends;
@@ -206,7 +206,7 @@ char   *reader_text_masked(Reader *, const lp_id *id, size_t limit, uint32_t sai
 uint64_t reader_trips(const Reader *);                                /* round trips made */
 uint64_t reader_render_trips(const Reader *);
 int     reader_is_tuple(Reader *, const lp_id *id);
-const lp_realize_child *reader_children(Reader *, const lp_id *id, size_t *out_n, uint64_t *out_mask); /* full raw (id, run, said) children & w0 mask */
+const lp_realize_child *reader_children(Reader *, const lp_id *id, size_t *out_n, lp_mask256 *out_mask); /* full raw (id, run, said) children & full path mask */
 /* The direct reader stores physical runs. Field indices refer to logical
  * children in the same projection as reader_parts, without expanding runs. */
 static inline int reader_part_visible(const lp_realize_child *c){

@@ -24,7 +24,7 @@ static void db_fetch(PGconn *pg, Db *d, const lp_id *roots, size_t nr){
         lp_vec(lp_id) next = { 0 };
         for (size_t o = 0; o < want.n; o += 20000) {
             size_t k = want.n - o < 20000 ? want.n - o : 20000; Args a = { 0 }; arg_ids(&a, want.v + o, k);
-            PGresult *q = db_call(pg, LP_SQL_PHYSICALITY_BATCH, &a);
+            PGresult *q = db_call(pg, LP_SQL_PHYSICALITIES, &a);
             for (size_t j = 0; j < k; j++) d->v[db_find(d, &want.v[o + j])].got = 2;
             for (int r = 0; r < PQntuples(q); r++) {
                 int64_t at = db_find(d, col_id(q, r, 0)); if (at < 0) continue;
@@ -39,7 +39,7 @@ static void db_fetch(PGconn *pg, Db *d, const lp_id *roots, size_t nr){
                     d->ck = next_ck;
                 }
                 d->v[at].first = (uint32_t)d->nk; d->v[at].n = (uint32_t)tot; d->v[at].got = 1;
-                d->v[at].mask = (uint64_t)col_i64(q, r, 2);
+                d->v[at].mask = col_mask256(q, r, 2).w[0];
                 for (size_t v = 0; v < nv; v++) for (uint32_t z = 0; z < vx[v].run; z++) {
                     d->ksaid[d->nk] = (uint8_t)vx[v].said;
                     d->kid[d->nk++] = vx[v].id;

@@ -833,13 +833,13 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         if (n_above_parents > 0 && require_probes(st, 1)) {
             Args pa = {0};
             arg_ids(&pa, lp_idmap_keys(par_ids), n_above_parents);
-            PGresult *q_par = call_st(st, LP_SQL_PHYSICALITY_BATCH, &pa);
+            PGresult *q_par = call_st(st, LP_SQL_PHYSICALITIES, &pa);
             args_free(&pa);
             int win = fw->window;
 
             for (int r = 0; r < PQntuples(q_par); r++) {
                 if (PQgetisnull(q_par, r, 1) || PQgetisnull(q_par, r, 2)) continue;
-                uint64_t pmask = (uint64_t)col_i64(q_par, r, 2);
+                uint64_t pmask = col_mask256(q_par, r, 2).w[0];
                 if (pmask & ((UINT64_C(1) << LP_KIND_CLAIM) | (UINT64_C(1) << LP_KIND_TUPLE))) continue;
                 const uint8_t *raw = (const uint8_t *)PQgetvalue(q_par, r, 1);
                 size_t raw_len = (size_t)PQgetlength(q_par, r, 1);
@@ -878,11 +878,11 @@ int lp_program_couple_dag_context(State *st, Field *fd, lp_idmap *probed, const 
         if (n_sibs > 0 && require_probes(st, 1)) {
             Args sa = {0};
             arg_ids(&sa, lp_idmap_keys(sib_map), n_sibs);
-            PGresult *q_sib = call_st(st, LP_SQL_PHYSICALITY_BATCH, &sa);
+            PGresult *q_sib = call_st(st, LP_SQL_PHYSICALITIES, &sa);
             args_free(&sa);
             for (int r = 0; r < PQntuples(q_sib); r++) {
                 if (PQgetisnull(q_sib, r, 1) || PQgetisnull(q_sib, r, 2)) continue;
-                uint64_t smask = (uint64_t)col_i64(q_sib, r, 2);
+                uint64_t smask = col_mask256(q_sib, r, 2).w[0];
                 if (smask & ((UINT64_C(1) << LP_KIND_CLAIM) | (UINT64_C(1) << LP_KIND_TUPLE))) continue;
                 lp_id sib_ent = *col_id(q_sib, r, 0);
                 const SibInfo *si = lp_idmap_lookup(sib_map, &sib_ent);

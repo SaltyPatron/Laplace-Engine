@@ -108,8 +108,12 @@ static inline int64_t col_i64(const PGresult *r, int row, int col) {
     for (int i = 0; i < 8; i++) u = (u << 8) | (uint64_t)p[i];
     return (int64_t)u;
 }
-static inline bool col_is_claim(const PGresult *r, int row, int col) {
-    return ((uint64_t)col_i64(r, row, col) & UINT64_C(1)) != 0;
+/* mask256_send uses the Native four-word layout, not four network
+ * bigint scalars. The contract checks its binary width before delivery. */
+static inline lp_mask256 col_mask256(const PGresult *r, int row, int col) {
+    lp_mask256 mask;
+    memcpy(&mask,PQgetvalue(r,row,col),sizeof mask);
+    return mask;
 }
 static inline const char *col_str(const PGresult *r, int row, int col) {
     return PQgetisnull(r, row, col) ? "" : PQgetvalue(r, row, col);

@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {lp_id id;size_t first,nv;uint64_t mask;uint8_t state,is_tuple;} Ent;
+typedef struct {lp_id id;size_t first,nv;lp_mask256 mask;uint8_t state,is_tuple;} Ent;
 struct Reader {PGconn *pg;Ent *e;size_t n,cap,fetched;lp_idmap *m;lp_vec(lp_realize_child) children;uint64_t trips;const lp_highway *highway;lp_text *text;lp_realizer *walk;
     int (*allow)(void *); void *guard_context; int blocked;
     uint64_t render_trips;
@@ -62,9 +62,9 @@ void reader_want(Reader *r,const lp_id *id){
 }
 /* A shape projection already has the exact path and mask. Use the same
  * child arena as fetch(), preserving canonical Highway decompositions. */
-static void store_path(Reader *r,Ent *node,lp_path path,uint64_t mask){
+static void store_path(Reader *r,Ent *node,lp_path path,lp_mask256 mask){
     node->mask=mask;
-    node->is_tuple=(mask & (UINT64_C(1)<<LP_KIND_TUPLE))!=0;
+    node->is_tuple=(mask.w[0] & (UINT64_C(1)<<LP_KIND_TUPLE))!=0;
     node->first=r->children.n;node->nv=path.n;node->state=1;
     if(path.n>SIZE_MAX-r->children.n){fputs("reader: child arena overflow\n",stderr);exit(1);}
     lp_vec_reserve(&r->children,r->children.n+path.n);
@@ -76,7 +76,7 @@ int reader_needs_path(Reader *r,const lp_id *id){
     Ent *node=ent(r,id,0);
     return !node || !node->state;
 }
-void reader_store_path(Reader *r,const lp_id *id,lp_path path,uint64_t mask){
+void reader_store_path(Reader *r,const lp_id *id,lp_path path,lp_mask256 mask){
     if(reader_needs_path(r,id))store_path(r,ent(r,id,1),path,mask);
 }
 static size_t fetch(Reader *r){
@@ -97,10 +97,10 @@ static size_t fetch(Reader *r){
          * window after the owner marks the request incomplete. */
         if (r->allow && !r->allow(r->guard_context)) { r->blocked=1; break; }
         args_reset(&args);arg_ids(&args,ids.v,ids.n);
-        PGresult *rows=db_call(r->pg,LP_SQL_PHYSICALITY_BATCH,&args);r->trips++;
+        PGresult *rows=db_call(r->pg,LP_SQL_PHYSICALITIES,&args);r->trips++;
         for(int row=0;row<PQntuples(rows);row++){
             Ent *node=ent(r,col_id(rows,row,0),0);if(!node || node->state==1)continue;
-            store_path(r,node,col_path(rows,row,1),(uint64_t)col_i64(rows,row,2));
+            store_path(r,node,col_path(rows,row,1),col_mask256(rows,row,2));
         }
         PQclear(rows);at+=amount;
     }
@@ -243,12 +243,12 @@ int reader_is_tuple(Reader *r,const lp_id *id){
     return x && x->is_tuple;
 }
 
-static const lp_realize_child *child_span(const Reader *r,const Ent *x,size_t *out_n,uint64_t *out_mask){
+static const lp_realize_child *child_span(const Reader *r,const Ent *x,size_t *out_n,lp_mask256 *out_mask){
     if(out_n)*out_n=x?x->nv:0;
-    if(out_mask)*out_mask=x?x->mask:0;
+    if(out_mask)*out_mask=x?x->mask:(lp_mask256){0};
     return x && x->nv?r->children.v+x->first:NULL;
 }
-const lp_realize_child *reader_children(Reader *r,const lp_id *id,size_t *out_n,uint64_t *out_mask){
+const lp_realize_child *reader_children(Reader *r,const lp_id *id,size_t *out_n,lp_mask256 *out_mask){
     return child_span(r,reader_node(r,id),out_n,out_mask);
 }
 int reader_cached_children(Reader *r,const lp_id *id,const lp_realize_child **v,size_t *n){

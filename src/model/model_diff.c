@@ -168,13 +168,13 @@ static size_t collect_witness_claims(PGconn *pg, const lp_id *trunk, lp_id **out
             size_t chunk = frontier.n - o < DB_ID_WINDOW ? frontier.n - o : DB_ID_WINDOW;
             Args a = { 0 };
             arg_ids(&a, frontier.v + o, chunk);
-            PGresult *q = db_call_try(pg, LP_SQL_PHYSICALITY_BATCH, &a, NULL, 0);
+            PGresult *q = db_call_try(pg, LP_SQL_PHYSICALITIES, &a, NULL, 0);
             args_free(&a);
             if (!q) continue;
             int nr = PQntuples(q);
             for (int r = 0; r < nr; r++) {
                 const lp_id *eid = col_id(q, r, 0);
-                uint64_t mask = (uint64_t)col_i64(q, r, 2);
+                uint64_t mask = col_mask256(q, r, 2).w[0];
                 if (mask & (UINT64_C(1) << LP_KIND_CLAIM)) {
                     lp_idmap_put(claims, eid, NULL);
                     continue;

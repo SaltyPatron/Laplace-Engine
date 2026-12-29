@@ -31,9 +31,7 @@ LP_SQL(ENTITIES_TIER, 1,
 LP_SQL(ENTITY_POINTS, 1,
     "SELECT ordinal, id, x, y, z, m FROM @extschema@.laplace_entity_points($1::@extschema@.blake3[])")
 LP_SQL(PHYSICALITIES, 1,
-    "SELECT ordinal, entity, tier, path, mask FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
-LP_SQL(PHYSICALITY_BATCH, 1,
-    "SELECT entity, path, mask FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
+    "SELECT entity, path, mask, ordinal, tier FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
 LP_SQL(PATH_ENDPOINTS, 1,
     "SELECT i, entity, start_id, end_id, length FROM @extschema@.laplace_path_endpoints($1::@extschema@.blake3[])")
 LP_SQL(PATHS, 1,
@@ -96,8 +94,6 @@ LP_SQL(ATTESTED_ALL, 1,
     " ORDER BY claim, trunk")
 
 /* Query, coupling, traversal, forward program */
-LP_SQL(FILLS_CLOSURE, 3,
-    "SELECT entity, times, tier, level FROM @extschema@.laplace_fills_closure($1::@extschema@.blake3[], $2::bigint[], $3::integer)")
 LP_SQL(FORWARD, 2,
     "SELECT i, j, paths, runs, next, times FROM @extschema@.laplace_forward($1::@extschema@.blake3[], $2::bigint)"
     " ORDER BY (i > 1), CASE WHEN i = 1 THEN j END, paths DESC, (j - i) DESC, i, times DESC NULLS LAST")
@@ -803,7 +799,7 @@ LP_SQL(LAYER_ENDPOINTS, 16,
  * independent, in one snapshot, without multiplying the paths by joins. */
 LP_SQL(BRIDGE_EVIDENCE, 3,
     "SELECT ordinal, rating, deviation, volatility, matches, NULL::@extschema@.blake3 AS entity,"
-    " NULL::@postgis@.geometry AS path, NULL::bigint AS mask"
+    " NULL::@postgis@.geometry AS path, NULL::@extschema@.mask256 AS mask"
     " FROM @extschema@.laplace_standings($1::@extschema@.blake3[]) WHERE $2::@extschema@.blake3[] IS NULL"
     " UNION ALL SELECT ordinal, rating, deviation, volatility, matches, NULL, NULL, NULL"
     " FROM @extschema@.laplace_standings_scoped($1,$2) WHERE $2 IS NOT NULL"
@@ -831,8 +827,8 @@ LP_SQL(ABOVE, 3,
     "SELECT entity, tier, hops FROM @extschema@.laplace_above($1::@extschema@.blake3[], $2::integer, $3::bigint)")
 LP_SQL(BELOW, 2,
     "SELECT parent, ordinal, child, run_length, flags, depth FROM @extschema@.laplace_below($1::@extschema@.blake3[], $2::integer)")
-LP_SQL(STORED_PATH_MASKS, 1,
-    "SELECT ordinal, tier, mask FROM @extschema@.laplace_physicalities($1::@extschema@.blake3[])")
+LP_SQL(STORED_PATH_MASKS, 2,
+    "SELECT ordinal, tier, mask FROM @extschema@.laplace_path_masks($1::@extschema@.blake3[],$2::smallint[])")
 LP_SQL(HAS_SCAN_COUNTERS, 0,
     "SELECT pg_catalog.to_regprocedure('@extschema@.laplace_scan_counters(boolean)') IS NOT NULL")
 LP_SQL(SCAN_COUNTERS, 0,
