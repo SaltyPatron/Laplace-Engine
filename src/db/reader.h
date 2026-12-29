@@ -323,7 +323,7 @@ typedef struct {
 } ReaderSpan;
 size_t reader_span(Reader *,const lp_id *,ReaderSpan *,lp_mask256 *);
 const lp_realize_child *reader_occurrence(ReaderSpan *,size_t ordinal);
-size_t reader_count(const Reader *);
+size_t reader_entry_count(const Reader *);
 int reader_entry(const Reader *,size_t index,lp_id *,ReaderSpan *);
 const lp_realize_child *reader_children(Reader *, const lp_id *id, size_t *out_n, lp_mask256 *out_mask); /* full raw (id, run, said) children & full path mask */
 /* The direct reader stores physical runs. Field indices refer to logical

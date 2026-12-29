@@ -287,7 +287,7 @@ const lp_realize_child *reader_occurrence(ReaderSpan *span,size_t i){
     while(i-span->start>=span->v[span->at].run)span->start+=span->v[span->at++].run;
     return span->v+span->at;
 }
-size_t reader_count(const Reader *r){return r->n;}
+size_t reader_entry_count(const Reader *r){return r->n;}
 int reader_entry(const Reader *r,size_t i,lp_id *id,ReaderSpan *span){
     if(i>=r->n)return 0;
     const Ent *x=r->e+i;

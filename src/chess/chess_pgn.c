@@ -400,7 +400,7 @@ static void records_in(Db *d, const lp_id *id, IdVec *out, int depth){
 }
 
 static void verify_ids(Db *d, Stat *st){
-    for (size_t i=0;i<reader_count(d);i++){
+    for (size_t i=0;i<reader_entry_count(d);i++){
         lp_id id,h;Children span;
         if(!reader_entry(d,i,&id,&span)){st->dangling++;continue;}
         st->ids++;
@@ -434,7 +434,7 @@ int cmd_pgn(int argc, char **argv){
     PGconn *pg = db_read(conninfo); double t = now(); Db *d = reader_new(pg);
     fprintf(stderr, "laplace pgn: database %s\n", PQdb(pg));
     reader_prefetch_closure(d,roots.v,roots.n,INT_MAX,0);
-    fprintf(stderr, "  %zu nodes fetched in %.2f s\n", reader_count(d), now() - t);
+    fprintf(stderr, "  %zu nodes fetched in %.2f s\n", reader_entry_count(d), now() - t);
     Stat st = { 0 }; Seen sn = { lp_idmap_sized(sizeof(lp_id)), lp_idmap_new(), lp_strmap_sized(sizeof(lp_id)) };
     FILE *out = outp ? fopen(outp, "wb") : stdout; if (!out) { perror(outp); return 1; }
     for (size_t i = 0; i < roots.n; i++) {
