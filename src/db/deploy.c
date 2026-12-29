@@ -6,6 +6,7 @@
  *   laplace status [-d conninfo]     what it holds */
 #include "engine.h"
 #include "chess_cache.h"
+#include <errno.h>
 #include <locale.h>
 #include <omp.h>
 #include <stdio.h>
@@ -138,6 +139,43 @@ static int prepare_laplace_transition(PGconn *pg, const char *installed, const c
     if(wrote!=got){ remove(transition_path); transition_path[0]='\0'; return 0; }
     return 1;
 }
+/* A modular release owns its route image beside T0. A source-tree tool
+ * without a packaged image must leave the extension's default in place. */
+static int route_file(char path[4096]){
+    const char *file=lp_perfcache_beside_tier0(NULL,".routes",path,4096);
+    if(!file || file!=path || !*path || strlen(path)>=4095)return -1;
+    FILE *in=fopen(path,"rb");
+    if(in){fclose(in);return 1;}
+    if(errno!=ENOENT || *os_config()->release){
+        fprintf(stderr,"laplace: missing or unreadable release route image %s\n",path);
+        return -1;
+    }
+    fprintf(stderr,"laplace: no client route image at %s, server binding retained\n",path);
+    return 0;
+}
+
+static int routes_match(PGconn *pg,const char *file,int local){
+    const lp_perfcache *image=lp_perfcache_map(file);
+    if(!image || strcmp(image->module,"pull-routes-v2") ||
+       !lp_perfcache_bound(image,lp_tier0_map(NULL))){
+        fprintf(stderr,"laplace: invalid or stale route image %s\n",file);
+        return 0;
+    }
+    uint8_t fp[32];
+    char hex[65],err[512]={0};
+    lp_perfcache_fingerprint(image,fp);
+    lp_hex(fp,sizeof fp,hex);
+    PGresult *r=db_call_try(pg,LP_SQL_ROUTE_IMAGE,NULL,err,sizeof err);
+    int valid=r && PQntuples(r)==1 && !PQgetisnull(r,0,0) && !PQgetisnull(r,0,1);
+    int ok=valid && (!local || !strcmp(file,col_str(r,0,0))) && !strcmp(hex,col_str(r,0,1));
+    if(valid)printf("routes     %s\n           %s\n           %s\n",col_str(r,0,0),
+                    col_str(r,0,1),ok?"the same as this engine's":"DIFFERS from the Engine release");
+    if(!ok)fprintf(stderr,"laplace: server routes mismatch for %s, expected %s (%s)\n",
+                   file,hex,*err?err:"check cache paths and firmware");
+    PQclear(r);
+    return ok;
+}
+
 int cmd_deploy(int argc, char **argv){
     int configure_cache=0,prepare_only=0,recreate=0;const char *schema=NULL;
     for(int i=1;i<argc;i++){
@@ -280,13 +318,29 @@ int cmd_deploy(int argc, char **argv){
     /* Only a host installer may select server-local cache paths. A remote
      * extension install/upgrade preserves the server's existing configuration. */
     if(configure_cache){
-        const char *names[]={"laplace.tier0","laplace.flags","laplace.highway","laplace.chess"};
-        const char *paths[]={lp_tier0_path(),lp_flags_path(),lp_highway_path(),chess_cache_path()};
-        for(size_t i=0;i<sizeof names/sizeof *names;i++){
+        char routes[4096];
+        int have_routes=route_file(routes);
+        if(have_routes<0){PQfinish(pg);return 1;}
+        const char *names[]={"laplace.tier0","laplace.flags","laplace.highway","laplace.chess","laplace.routes"};
+        const char *paths[]={lp_tier0_path(),lp_flags_path(),lp_highway_path(),chess_cache_path(),routes};
+        size_t count=sizeof names/sizeof *names;
+        if(!have_routes)count--;
+        for(size_t i=0;i<count;i++){
             double t=now();
             if(db_ddl_alter_db_setting(pg,PQdb(pg),names[i],paths[i],1)!=0){PQfinish(pg);return 1;}
+            if(have_routes){
+                /* Use the new paths now as well. A bad image or a denied
+                 * server file read must roll back the whole deployment. */
+                Args a={0};arg_text(&a,names[i]);arg_text(&a,paths[i]);
+                char err[512]={0};
+                PGresult *set=db_call_try(pg,LP_SQL_SET_CONFIG_LOCAL,&a,err,sizeof err);
+                args_free(&a);
+                if(!set){fprintf(stderr,"%s: %s\n",names[i],err);PQfinish(pg);return 1;}
+                PQclear(set);
+            }
             timed_ok(t,names[i]);
         }
+        if(have_routes && !routes_match(pg,routes,1)){PQfinish(pg);return 1;}
     }
     if(!run_sql(pg,LP_SQL_TX_COMMIT,NULL,"publish verified extension")){PQfinish(pg);return 1;}
     PQfinish(pg);
@@ -336,6 +390,11 @@ int cmd_status(int argc, char **argv){
                       printf("           %s\n", differs ? "DIFFERS from this engine's chess perf-cache: the two hold other positions or another vocabulary" : "the same as this engine's"); }
       free(ch); free(cfp); }
 
+    {
+        char routes[4096];
+        int have_routes=route_file(routes);
+        if(have_routes<0 || (have_routes && !routes_match(pg,routes,0)))compatible=0;
+    }
     /* the tier is a column, not a partition: counted from a 1% sample of the rows, the size from the partitions */
     PGresult *r = status_query(pg, LP_SQL_STATUS_TIER_SAMPLE);
     printf("\nentities, by tier (from a 1%% sample)\n");

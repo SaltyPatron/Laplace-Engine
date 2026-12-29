@@ -349,6 +349,8 @@ LP_SQL(STATUS_META, 0,
     " @extschema@.laplace_highway_fingerprint(),"
     " pg_catalog.current_setting('laplace.chess', true),"
     " @extschema@.laplace_chess_fingerprint()")
+LP_SQL(ROUTE_IMAGE, 0,
+    "SELECT pg_catalog.current_setting('laplace.routes',true), @extschema@.laplace_routes_fingerprint()")
 LP_SQL(STATUS_TIER_SAMPLE, 0,
     "SELECT tier, estimated FROM @extschema@.laplace_entity_tier_sample() ORDER BY 1")
 LP_SQL(STATUS_ENTITY_PHYSICALITY, 0,
