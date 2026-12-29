@@ -187,11 +187,14 @@ void reader_prefetch(Reader *r,const lp_id *ids,size_t count,size_t limit){
     free(out.b);
 }
 char *reader_full_text(Reader *r,const lp_id *id,size_t *length){
+    return reader_full_text_masked(r,id,length,LP_SAID_SKIP_DEFAULT);
+}
+char *reader_full_text_masked(Reader *r,const lp_id *id,size_t *length,uint32_t skip){
     uint64_t before=r->trips;
     Out out={.limit=SIZE_MAX};
     reader_want(r,id);
     do{
-        fetch(r);out.n=out.wants=0;out.missing=0;expand(r,id,&out);
+        fetch(r);out.n=out.wants=0;out.missing=0;expand_masked(r,id,skip,&out);
     }while(out.wants);
     r->render_trips+=r->trips-before;
     if(out.missing){free(out.b);*length=0;return NULL;}
@@ -267,6 +270,30 @@ static const lp_realize_child *child_span(const Reader *r,const Ent *x,size_t *o
 }
 const lp_realize_child *reader_children(Reader *r,const lp_id *id,size_t *out_n,lp_mask256 *out_mask){
     return child_span(r,reader_node(r,id),out_n,out_mask);
+}
+static size_t span_init(const Reader *r,const Ent *x,ReaderSpan *span,lp_mask256 *mask){
+    *span=(ReaderSpan){0};
+    span->v=child_span(r,x,&span->nv,mask);
+    for(size_t i=0;i<span->nv;i++)span->count+=span->v[i].run;
+    return span->count;
+}
+size_t reader_span(Reader *r,const lp_id *id,ReaderSpan *span,lp_mask256 *mask){
+    return span_init(r,reader_node(r,id),span,mask);
+}
+const lp_realize_child *reader_occurrence(ReaderSpan *span,size_t i){
+    if(i>=span->count)return NULL;
+    if(span->nv==span->count)return span->v+i;
+    if(i<span->start)span->start=span->at=0;
+    while(i-span->start>=span->v[span->at].run)span->start+=span->v[span->at++].run;
+    return span->v+span->at;
+}
+size_t reader_count(const Reader *r){return r->n;}
+int reader_entry(const Reader *r,size_t i,lp_id *id,ReaderSpan *span){
+    if(i>=r->n)return 0;
+    const Ent *x=r->e+i;
+    *id=x->id;
+    span_init(r,x->state==1?x:NULL,span,NULL);
+    return x->state==1;
 }
 int reader_cached_children(Reader *r,const lp_id *id,const lp_realize_child **v,size_t *n){
     const Ent *x=ent(r,id,0);
