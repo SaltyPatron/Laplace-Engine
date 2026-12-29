@@ -746,18 +746,10 @@ LP_SQL(PROGRAM_ENDPOINTS, 12,
  * cannot finish. Use native endpoint=3 in one pass to qualify surviving
  * origins before ranking their competing strands. */
 LP_SQL(CLAIMS_EACH_TO_GOAL, 12,
-    "WITH hits AS ("
-    " SELECT DISTINCT i FROM @extschema@.laplace_claims_each("
+    "SELECT i, entity, path, rating, deviation, volatility, matches, tier, mask"
+    " FROM @extschema@.laplace_claims_each_to_goal("
     " $1::@extschema@.blake3[], $2::bigint, $3::smallint[], $4::@extschema@.blake3[],"
-    " 3::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[])"
-    "), origins AS ("
-    " SELECT array_agg(i ORDER BY i) AS ord,"
-    " array_agg(($1::@extschema@.blake3[])[i::int] ORDER BY i) AS ids FROM hits"
-    " HAVING count(*) > 0"
-    ") SELECT o.ord[c.i::int] AS i, c.entity, c.path, c.rating, c.deviation, c.volatility, c.matches, c.tier, c.mask"
-    " FROM origins o CROSS JOIN LATERAL @extschema@.laplace_claims_each("
-    " o.ids, $2::bigint, $3::smallint[], $4::@extschema@.blake3[], $5::smallint,"
-    " $6::@extschema@.blake3[], $7::bigint, NULL::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[]) c")
+    " $5::smallint, $6::@extschema@.blake3[], $7::bigint, $8::@extschema@.blake3[], $9::@extschema@.blake3[], $10::smallint, $11::smallint, $12::smallint[])")
 /* The fact decision consumes witness standing only. Attribution resolves
  * lineages separately if it needs them. Never fetch a discarded lineage. */
 LP_SQL(FACT_TESTIMONY, 2,
@@ -768,21 +760,9 @@ LP_SQL(FILE_METADATA, 1,
 /* Keep each language ordinal. The client derives the other two standing
  * keys only after checking the logical positions in the packed path.
  * With a scope, authorization precedes returning even a structural path. */
-LP_SQL(LEXICAL_HOLDERS, 5,
-    "SELECT l.i, h.ordinal, h.entity, h.path, h.kind"
-    " FROM unnest($2::@extschema@.blake3[]) WITH ORDINALITY l(id,i)"
-    " CROSS JOIN LATERAL ("
-    " SELECT ordinal, entity, path, kind FROM @extschema@.laplace_holders("
-    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[],"
-    " CASE WHEN $5::bigint=$4 THEN 2::smallint ELSE 0::smallint END)"
-    " WHERE $3::@extschema@.blake3[] IS NULL AND NOT hub"
-    " UNION ALL"
-    " SELECT ordinal, entity, path, kind FROM @extschema@.laplace_holders_with_standings("
-    " $1::@extschema@.blake3[], ARRAY[l.id], true, (-1)::smallint, -1::bigint, 3::smallint, NULL::smallint[],"
-    " CASE WHEN $5::bigint=$4 THEN 2::smallint ELSE 0::smallint END, $3::@extschema@.blake3[])"
-    " WHERE $3 IS NOT NULL AND NOT hub) h"
-    " WHERE @extschema@.laplace_path_length(h.path)=$4::bigint"
-    " AND ($5::bigint<>$4 OR @extschema@.laplace_path_ends(h.path, ($1::@extschema@.blake3[])[h.ordinal::int]))")
+LP_SQL(LEXICAL_HOLDERS, 6,
+    "SELECT language_ordinal, ordinal, entity, path, kind FROM @extschema@.laplace_lexical_holders("
+    " $1::@extschema@.blake3[], $2::@extschema@.blake3[], $3::@extschema@.blake3[], $4::bigint, $5::bigint, $6::bigint)")
 /* The two operand sets share the layer snapshot and scope. Offset the
  * second set's ordinals so unpacking never depends on execution order. */
 LP_SQL(LAYER_ENDPOINTS, 16,

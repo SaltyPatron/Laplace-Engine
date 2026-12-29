@@ -23,6 +23,7 @@ LexicalRows read_lexical_rows_langs(State *st,const lp_id *concepts,int count,co
     else arg_null(&args);
     arg_i64(&args,st->lexical.np);
     arg_i64(&args,(int64_t)st->lexical.concept+1);
+    arg_i64(&args,(int64_t)st->lexical.lang+1);
     PGresult *q=db_call(st->pg,LP_SQL_LEXICAL_HOLDERS,&args);
     args_free(&args);
     int n=PQntuples(q),invalid=0;
