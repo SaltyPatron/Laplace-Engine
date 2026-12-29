@@ -155,6 +155,22 @@ typedef struct {
     char     error[256];
 } LpEngineChessResponse;
 
+/* Preserve the original chess entry point for callers deployed during
+ * an upgrade. Moves start at the supplied FEN and must be legal in order. */
+typedef struct {
+    LpEngineChessRequest base;
+    double temperature;
+    int64_t seed;
+    const char *const *uci_moves;
+    uint32_t nuci_moves;
+    volatile int32_t *cancel_flag;
+} LpEngineChessRequestV2;
+typedef struct {
+    LpEngineChessResponse base;
+    uint32_t npv;
+    char pv[32][8];
+} LpEngineChessResponseV2;
+
 typedef struct {
     const char                   *out_path;
     const char                   *model_name;
@@ -214,6 +230,7 @@ LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
 /* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
 LP_ENGINE_API int32_t lp_engine_chess_trajectory_cap(void);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
+LP_ENGINE_API int32_t lp_engine_chess_play_v2(LpEngineHandle *, const LpEngineChessRequestV2 *, LpEngineChessResponseV2 *);
 LP_ENGINE_API int32_t lp_engine_mold_checkpoint(LpEngineHandle *h, const LpEngineMoldRequest *req, LpEngineMoldResponse *out);
 /* Read-only comparison. The caller owns the returned JSON until released.
  * Exactly one of a scoped selection or an unrestricted read with explicit

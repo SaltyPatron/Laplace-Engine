@@ -120,6 +120,10 @@ typedef struct LpChessSearchPolicy {
     int32_t  law_goal_cp;
     int32_t  law_race_cp;
     int32_t  form_w[24];
+    double temperature; /* centipawns, zero selects the maximum */
+    int64_t seed;
+    int32_t (*cancelled)(void *);
+    void *cancel_context;
 } LpChessSearchPolicy;
 LpChessSearchPolicy lp_chess_search_policy(void);
 int lp_chess_trajectory_limits(int32_t *cap,int32_t *fan);

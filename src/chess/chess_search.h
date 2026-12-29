@@ -4,6 +4,7 @@
 #include "chess_rules.h"
 #include "reader.h"
 
+enum { LP_CHESS_SEARCH_LINE=32 };
 typedef struct LpChessSearchResult {
     char     best_uci[8];
     char     best_san[16];
@@ -22,8 +23,11 @@ typedef struct LpChessSearchResult {
     int32_t  knn_hits;
     int32_t  traj_curves;
     char     source[24];
+    uint32_t npv;
+    char pv[LP_CHESS_SEARCH_LINE][8];
 } LpChessSearchResult;
 
+int lp_chess_apply_uci(Bd *,const char *);
 int lp_chess_move_uci(const Mv *m, const Bd *b, char out[8]);
 uint64_t lp_chess_board_hash(const Bd *b);
 /* Status 3 means the trajectory probe failed. No search decision is valid. */

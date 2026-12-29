@@ -666,7 +666,29 @@ int32_t lp_engine_chess_trajectory_cap(void){
     return lp_chess_trajectory_limits(&cap,&fan) ? cap : 0;
 }
 
-int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out){
+_Static_assert(sizeof(LpEngineChessRequestV2)==88 && offsetof(LpEngineChessRequestV2,cancel_flag)==80 &&
+    sizeof(LpEngineChessResponseV2)==680 && offsetof(LpEngineChessResponseV2,pv)==420 &&
+    sizeof(((LpEngineChessResponseV2 *)0)->pv)==sizeof(((LpChessSearchResult *)0)->pv),"Chess ABI layout");
+
+static int32_t stop_requested(void *p){
+    const LpEngineChessRequestV2 *req=p;
+    return req->cancel_flag && __atomic_load_n(req->cancel_flag,__ATOMIC_ACQUIRE);
+}
+
+int32_t lp_engine_chess_play(LpEngineHandle *h,const LpEngineChessRequest *req,LpEngineChessResponse *out){
+    if(!req || !out)return 2;
+    LpEngineChessRequestV2 extended={.base=*req};
+    LpEngineChessResponseV2 result={0};
+    int rc=lp_engine_chess_play_v2(h,&extended,&result);
+    *out=result.base;
+    return rc;
+}
+
+int32_t lp_engine_chess_play_v2(LpEngineHandle *h,const LpEngineChessRequestV2 *input,LpEngineChessResponseV2 *result){
+    if(!input || !result)return 2;
+    memset(result,0,sizeof *result);
+    const LpEngineChessRequest *req=&input->base;
+    LpEngineChessResponse *out=&result->base;
     if (!req || !out || !req->fen || !*req->fen) return 2;
     memset(out, 0, sizeof *out);
 
@@ -681,17 +703,71 @@ int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req,
     if (req->max_nodes > 0) pol.max_nodes = req->max_nodes;
     if (req->max_wall_us > 0) pol.max_wall_us = req->max_wall_us;
 
+    if(req->max_depth<0 || req->max_depth>LP_CHESS_SEARCH_LINE || req->quiesce_depth<0 ||
+       req->quiesce_depth>LP_CHESS_SEARCH_LINE || !isfinite(input->temperature) || input->temperature<0 ||
+       input->nuci_moves>INT32_MAX || (input->nuci_moves && !input->uci_moves)){
+        snprintf(out->error,sizeof out->error,"Invalid chess search limits or moves");return out->status_code=2;
+    }
+    pol.temperature=input->temperature;
+    pol.seed=input->seed;
+    TurnGuard guard={.caller=stop_requested,.context=(void *)input,.start=now(),.deadline_us=pol.max_wall_us};
+    LpEngineCancelled check=input->cancel_flag || pol.max_wall_us?turn_cancelled:NULL;
+    pol.cancelled=check;
+    pol.cancel_context=&guard;
     PGconn *pg = NULL;
-    EngineLane *lane=h ? borrow_lane(h,LP_CHESS,NULL,NULL) : NULL;
+    EngineLane *lane=h ? borrow_lane(h,LP_CHESS,check,&guard) : NULL;
     if(h && !lane){out->status_code=1;snprintf(out->error,sizeof out->error,"Chess lane unavailable");return 1;}
-    if(lane)pg=lane_pg(h,lane);
-    LpChessSearchResult sr = { 0 };
-    int rc = lp_chess_search(pg, req->fen, req->variant,
+    const char *fen=req->fen;
+    char current[LP_CHESS_FEN];
+    LpChessSearchResult sr={0};
+    int rc=2;
+    uint64_t *history=NULL;
+    if(input->nuci_moves){
+        const LpChessLaw *law=lp_chess_law_named(req->variant,req->variant?strlen(req->variant):0);
+        Bd b;
+        if(!law || !lp_chess_board_law_fen(&b,fen,strlen(fen),law))goto finish_chess;
+        history=calloc(input->nuci_moves,sizeof *history);
+        if(!history){rc=3;goto finish_chess;}
+        for(uint32_t i=0;i<input->nuci_moves;i++){
+            if(check && check(&guard)){rc=4;goto finish_chess;}
+            history[i]=lp_chess_board_hash(&b);
+            if(!lp_chess_apply_uci(&b,input->uci_moves[i])){
+                snprintf(out->error,sizeof out->error,"Illegal UCI move at ply %u",i+1);
+                goto finish_chess;
+            }
+        }
+        if(!lp_chess_fen_of(&b,current))goto finish_chess;
+        fen=current;
+    }
+    if(lane){
+        pg=lane_pg(h,lane);
+        if(h->conninfo && *h->conninfo && !pg){rc=3;goto finish_chess;}
+    }
+    char failure[256]={0};
+    if(pg){
+        if(!db_read_begin(pg,NULL)){rc=3;goto finish_chess;}
+        db_contract_turn_guard(pg,failure,sizeof failure);
+        db_contract_cancel_hook(pg,check,&guard);
+    }
+    rc = lp_chess_search_with_history(pg, fen, req->variant,
         req->authority ? req->authority->witnesses : NULL,
         req->authority ? (int)req->authority->nwitnesses : 0,
         req->authority ? req->authority->scoped : 0,
-        &pol, &sr);
+        history,(int)input->nuci_moves,&pol,&sr);
+    if(pg){
+        if(!db_read_end(pg) || failure[0])rc=3;
+        if(failure[0])snprintf(out->error,sizeof out->error,"%s",failure);
+    }
+finish_chess:
+    free(history);
     if (h) release_lane(h,lane);
+    if(rc){
+        out->status_code=rc;
+        if(!out->error[0])snprintf(out->error,sizeof out->error,"Chess search incomplete (rc=%d)",rc);
+        return rc;
+    }
+    result->npv=sr.npv;
+    memcpy(result->pv,sr.pv,sizeof sr.pv);
 
     out->status_code = rc;
     out->score_cp = sr.score_cp;
@@ -708,7 +784,6 @@ int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req,
     snprintf(out->best_uci, sizeof out->best_uci, "%s", sr.best_uci);
     snprintf(out->best_san, sizeof out->best_san, "%s", sr.best_san);
     snprintf(out->source, sizeof out->source, "%s", sr.source);
-    if (rc) snprintf(out->error, sizeof out->error, "chess search failed (rc=%d)", rc);
     return rc;
 }
 

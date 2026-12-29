@@ -11,19 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int apply_uci_move(Bd *b, const char *uci){
-    Mv all[LP_CHESS_MOVES];
-    int na = lp_chess_gen(b, all);
-    for (int i = 0; i < na; i++) {
-        char cand[8];
-        if (lp_chess_move_uci(&all[i], b, cand) == 0 && !strcmp(cand, uci)) {
-            lp_chess_make(b, &all[i]);
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static PGconn *uci_connect(const char *conn_arg){
     PGconn *pg = PQconnectdb((conn_arg && conn_arg[0]) ? conn_arg : laplace_db());
     if (pg && PQstatus(pg) != CONNECTION_OK) { PQfinish(pg); return NULL; }
@@ -118,7 +105,7 @@ int cmd_uci(int argc, char **argv){
                 mv += 6;
                 char *save = NULL;
                 for (char *t = strtok_r(mv, " \t", &save); t; t = strtok_r(NULL, " \t", &save)) {
-                    if (apply_uci_move(&board, t) && nhist < 512)
+                    if (lp_chess_apply_uci(&board, t) && nhist < 512)
                         hist[nhist++] = lp_chess_board_hash(&board);
                 }
             }

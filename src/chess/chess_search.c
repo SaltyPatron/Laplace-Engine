@@ -14,7 +14,7 @@
 enum {
     SCORE_INF = 300000,
     SCORE_MATE = 200000,
-    MAX_SEARCH_LINE = 32
+    MAX_SEARCH_LINE = LP_CHESS_SEARCH_LINE
 };
 
 static uint64_t splitmix64(uint64_t x){
@@ -64,6 +64,20 @@ int lp_chess_move_uci(const Mv *m, const Bd *b, char out[8]){
     *o++ = (char)('1' + (to >> 3));
     if (m->promo) *o++ = ".pnbrqk"[m->promo <= KING ? m->promo : QUEEN];
     *o = 0;
+    return 0;
+}
+
+int lp_chess_apply_uci(Bd *b, const char *uci){
+    if(!uci || !b || lp_chess_result(b)!=LP_CHESS_ON)return 0;
+    Mv all[LP_CHESS_MOVES];
+    int na = lp_chess_gen(b, all);
+    for (int i = 0; i < na; i++) {
+        char cand[8];
+        if (lp_chess_move_uci(&all[i], b, cand) == 0 && !strcmp(cand, uci)) {
+            lp_chess_make(b, &all[i]);
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -139,6 +153,8 @@ typedef struct {
     double              start_s;
     int                 aborted;
     TTEntry            *tt;
+    Mv                  pv[MAX_SEARCH_LINE][MAX_SEARCH_LINE];
+    int                 lengths[MAX_SEARCH_LINE+1];
 } SearchCtx;
 
 static void chess_traj_add_curve(LpTrajField *tf, const lp_vertex *vx, size_t total_v, size_t match_k,
@@ -419,6 +435,10 @@ static int leaf_eval(const SearchCtx *ctx, const Bd *b, int ply){
 
 static int time_or_node_limit(SearchCtx *ctx){
     if (ctx->aborted) return 1;
+    if (ctx->pol.cancelled && ctx->pol.cancelled(ctx->pol.cancel_context)) {
+        ctx->aborted=1;
+        return 1;
+    }
     if (ctx->pol.max_nodes && ctx->nodes >= ctx->pol.max_nodes) { ctx->aborted = 1; return 1; }
     if (ctx->pol.max_wall_us && (ctx->nodes & 255ULL) == 0) {
         if ((uint64_t)((now() - ctx->start_s) * 1e6) >= ctx->pol.max_wall_us) { ctx->aborted = 1; return 1; }
@@ -505,7 +525,16 @@ static int quiesce(SearchCtx *ctx, const Bd *b, int alpha, int beta, int ply, in
     return alpha;
 }
 
+static void record_line(SearchCtx *ctx,int ply,Mv m){
+    if(ply>=MAX_SEARCH_LINE)return;
+    int n=ctx->lengths[ply+1];
+    ctx->pv[ply][0]=m;
+    if(n)memcpy(ctx->pv[ply]+1,ctx->pv[ply+1],(size_t)n*sizeof m);
+    ctx->lengths[ply]=1+n;
+}
+
 static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int ply){
+    if(ply<=MAX_SEARCH_LINE)ctx->lengths[ply]=0;
     ctx->nodes++;
     if (time_or_node_limit(ctx)) return 0;
 
@@ -557,7 +586,10 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
     if (te->key == key && te->flag) {
         ttm = te->best; has_ttm = 1;
         if (te->depth >= depth) {
-            if (te->flag == TT_EXACT) return te->score;
+            if (te->flag == TT_EXACT) {
+                if(ply<MAX_SEARCH_LINE){ctx->pv[ply][0]=te->best;ctx->lengths[ply]=1;}
+                return te->score;
+            }
             if (te->flag == TT_ALPHA && te->score <= alpha) return alpha;
             if (te->flag == TT_BETA && te->score >= beta) return beta;
         }
@@ -602,7 +634,7 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
                 score = -pvs(ctx, &next, depth - 1, -beta, -alpha, ply + 1);
         }
         if (ctx->aborted) return 0;
-        if (score > best_score) { best_score = score; best_mv = moves[i]; }
+        if (score > best_score) { best_score = score; best_mv = moves[i]; record_line(ctx,ply,moves[i]); }
         if (score > alpha) alpha = score;
         if (alpha >= beta) break;
     }
@@ -722,7 +754,8 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     double t0 = now();
 
     LpChessSearchPolicy pol = policy_override ? *policy_override : lp_chess_search_policy();
-    if (pol.max_depth <= 0) pol.max_depth = 6;
+    if (!isfinite(pol.temperature) || pol.temperature<0.0 || pol.max_depth<=0 ||
+        pol.max_depth>MAX_SEARCH_LINE || pol.quiesce_depth<0 || pol.quiesce_depth>MAX_SEARCH_LINE)return 2;
     if (pol.eval_scale < 0.0) pol.eval_scale = 0.0;
     if (pol.book_weight > 0) {
         if (pol.knn_k <= 0) pol.knn_k = 12;
@@ -756,6 +789,8 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
             Mv bm = ranked[0].move;
             Bd nb = root; lp_chess_make(&nb, &bm);
             lp_chess_move_uci(&bm, &root, out->best_uci);
+            out->npv=1;
+            memcpy(out->pv[0],out->best_uci,sizeof out->best_uci);
             lp_chess_san_of(&root, &bm, legal, nm, 1, out->best_san);
             lp_chess_id_move(&root, &bm, &out->move_id);
             lp_chess_id_position(&nb, &out->next_position_id);
@@ -931,6 +966,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         .nodes = 0, .start_s = t0, .aborted = 0,
         .tt = calloc(TT_SIZE, sizeof(TTEntry))
     };
+    if(!ctx.tt){lp_traj_field_free(tf);return 3;}
     uint64_t rhash = board_hash(&root);
     ctx.pos_hash[0] = rhash;
     ctx.line_hash[0] = rhash;
@@ -945,6 +981,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     for (int d = 1; d <= pol.max_depth; d++) {
         int alpha = -SCORE_INF, beta = SCORE_INF;
         int cur_best = -SCORE_INF;
+        double selected=-INFINITY;
         int cur_idx = 0;
         for (int i = 0; i < nm; i++) {
             Bd next = root;
@@ -953,7 +990,10 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
             int adj_alpha = alpha > -SCORE_INF + 5000 ? alpha - pr : -SCORE_INF;
             int adj_beta  = beta  <  SCORE_INF - 5000 ? beta  - pr :  SCORE_INF;
             int raw;
-            if (i == 0) {
+            if(pol.temperature>0){
+                /* Sampling requires exact root scores, never fail-low bounds. */
+                raw=-pvs(&ctx,&next,d-1,-SCORE_INF,SCORE_INF,1);
+            }else if (i == 0) {
                 raw = -pvs(&ctx, &next, d - 1, -adj_beta, -adj_alpha, 1);
             } else {
                 raw = -pvs(&ctx, &next, d - 1, -adj_alpha - 1, -adj_alpha, 1);
@@ -962,10 +1002,28 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
             }
             if (ctx.aborted) break;
             int sc = raw + pr;
-            if (sc > cur_best) { cur_best = sc; cur_idx = i; }
+            double value=(double)sc;
+            if(pol.temperature>0){
+                /* Gumbel-max with a reproducible draw per legal successor.
+                 * Iteration and move ordering cannot shift the random stream. */
+                uint64_t draw=splitmix64((uint64_t)pol.seed ^ rhash ^ board_hash(&next));
+                double u=((double)(draw>>12)+0.5)*0x1p-52;
+                value-=pol.temperature*log(-log(u));
+            }
+            if(value>selected){
+                selected=value;cur_best=sc;cur_idx=i;
+                record_line(&ctx,0,rm[i].mv);
+            }
             if (sc > alpha) alpha = sc;
         }
         if (ctx.aborted) break;
+        /* A cancelled next iteration must leave the last completed PV intact. */
+        Bd line=root;
+        out->npv=(uint32_t)ctx.lengths[0];
+        for(uint32_t k=0;k<out->npv;k++){
+            lp_chess_move_uci(&ctx.pv[0][k],&line,out->pv[k]);
+            lp_chess_make(&line,&ctx.pv[0][k]);
+        }
         best_root = rm[cur_idx];
         best_score = cur_best;
         depth_done = d;
@@ -982,6 +1040,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     }
     lp_traj_field_free(tf);
     free(ctx.tt);
+    if(!depth_done)return 4;
 
     Bd nb = root; lp_chess_make(&nb, &best_root.mv);
     lp_chess_move_uci(&best_root.mv, &root, out->best_uci);
