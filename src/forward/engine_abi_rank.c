@@ -76,7 +76,13 @@ int32_t lp_engine_salience(LpEngineHandle *h,const LpEngineOccurrenceQuery *q,co
     return rc;
 }
 
-typedef struct { Ids ids; lp_vec(double) curve; } Trajectory;
+typedef struct { Ids ids; lp_vec(double) curve,scalars; } Trajectory;
+static bool scalar_curve(Trajectory *t,LpEngineUtf8 input){
+    if(input.bytes>SIZE_MAX/(4*sizeof(double)))return false;
+    lp_vec_reserve(&t->scalars,4*input.bytes);
+    t->scalars.n=lp_text_scalar_curve(T0,(const uint8_t *)input.text,input.bytes,t->scalars.v,input.bytes);
+    return t->scalars.n>0;
+}
 static void segment(void *context,size_t start,size_t length,const lp_ref *value){
     (void)start;(void)length;
     Trajectory *t=context;
@@ -86,6 +92,7 @@ static void segment(void *context,size_t start,size_t length,const lp_ref *value
     for(int i=0;i<4;i++)lp_push(&t->curve,point[i]);
 }
 static void clear_trajectory(Trajectory *t){
+    lp_vec_free(&t->scalars);
     lp_vec_free(&t->curve);
     lp_vec_free(&t->ids);
 }
@@ -113,7 +120,7 @@ static int rank_documents(PGconn *pg,void *context,char *err,size_t cap){
     int n=0,result=-1;
     LpSalienceRow *weights=NULL;
     lp_text_segments(lane_context,q->query.text,q->query.bytes,segment,&query);
-    if(!query.ids.n || query.ids.n>INT_MAX){snprintf(err,cap,"Invalid query length");goto done;}
+    if(!query.ids.n || query.ids.n>INT_MAX || !scalar_curve(&query,q->query)){snprintf(err,cap,"Invalid query length");goto done;}
     weights=salience_of(pg,query.ids.v,(int)query.ids.n,NULL,0,&n);
     if(!weights || (size_t)n!=query.ids.n){if(!*err)snprintf(err,cap,"Incomplete query weights");goto done;}
     double total=0;
@@ -139,7 +146,18 @@ static int rank_documents(PGconn *pg,void *context,char *err,size_t cap){
         lp_idmap_free(freq);
         if(total>0)item->coverage/=total;
         if(doc.ids.n){
-            item->frechet=lp_frechet4(query.curve.v,query.ids.n,doc.curve.v,doc.ids.n);
+            if(!scalar_curve(&doc,input)){snprintf(err,cap,"Invalid document scalars");goto done;}
+            /* The query may occur anywhere within the document. Preserve the
+             * original scalar trajectory even when the entire identifier is
+             * a single segment, and measure ordered segments at their own tier. */
+            double scalar=lp_frechet4_sub(query.scalars.v,query.scalars.n,doc.scalars.v,doc.scalars.n,NULL,NULL);
+            if(!isfinite(scalar) || scalar<0){snprintf(err,cap,"Cannot compare scalars");goto done;}
+            item->frechet=scalar;
+            if(query.ids.n>1 && doc.ids.n>1){
+                double word=lp_frechet4_sub(query.curve.v,query.ids.n,doc.curve.v,doc.ids.n,NULL,NULL);
+                if(!isfinite(word) || word<0){snprintf(err,cap,"Cannot compare segments");goto done;}
+                item->frechet=(scalar+word)/2;
+            }
             if(!isfinite(item->frechet) || item->frechet<0){
                 snprintf(err,cap,"Cannot compare document trajectory");goto done;
             }
