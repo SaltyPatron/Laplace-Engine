@@ -16,6 +16,8 @@ int32_t lp_engine_write_page(LpEngineHandle *,LpEngineCancelled,void *,LpPageRea
 int32_t lp_engine_local_page(LpEngineHandle *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
 int32_t lp_engine_lane_page(LpLaneClass,LpEngineHandle *,const LpEngineAuthorityScope *,
     const char *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
+int32_t lp_engine_evidence_page(LpLaneClass,LpEngineHandle *,const LpEngineAuthorityScope *,
+    const char *,LpEngineCancelled,void *,LpPageRead,void *,bool,char *,size_t);
 int32_t lp_engine_read_page(LpEngineHandle *,const LpEngineAuthorityScope *,
     const char *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
 

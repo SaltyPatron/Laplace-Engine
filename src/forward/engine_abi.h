@@ -222,6 +222,9 @@ typedef struct {
 
 LP_ENGINE_API LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap);
 LP_ENGINE_API LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap);
+/* A transport with local tools can start before PostgreSQL. Database
+ * operations still require a connection and a valid snapshot on their lane. */
+LP_ENGINE_API LpEngineHandle *lp_engine_init_deferred(const LpEngineConfig *cfg, char *err, size_t err_cap);
 typedef int32_t (*LpEngineCancelled)(void *context);
 /* Each operation uses the same installed reader as the CLI. No executable,
  * connection, or firmware path can be selected through the operands. */

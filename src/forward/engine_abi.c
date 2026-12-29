@@ -310,7 +310,7 @@ int32_t lp_engine_pool_status(LpEngineHandle *h,LpEnginePoolStatus *status){
     return 0;
 }
 
-LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap){
+static LpEngineHandle *init_handle(const LpEngineConfig *cfg,bool deferred,char *err,size_t err_cap){
     if (err && err_cap) err[0] = 0;
     db_conninfo_default(LAPLACE_CONNINFO_DEFAULT);
     const char *cfg_path = (cfg && cfg->config_path && *cfg->config_path) ? cfg->config_path : NULL;
@@ -409,15 +409,24 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
         os_config_resolve_conninfo(conninfo, resolved, sizeof resolved);
         h->conninfo = strdup(resolved);
         char derr[256] = "";
-        if(h->conninfo)h->lanes[0].pg = db_try_err(h->conninfo, derr, sizeof derr);
-        if (!h->lanes[0].pg) {
-            if (err && err_cap) snprintf(err, err_cap, "%s", derr[0] ? derr : "failed to connect to PostgreSQL");
+        if(h->conninfo && !deferred)h->lanes[0].pg = db_try_err(h->conninfo, derr, sizeof derr);
+        if (!h->conninfo || (!deferred && !h->lanes[0].pg)) {
+            if (err && err_cap) snprintf(err, err_cap, "%s", !h->conninfo ? "out of memory" :
+                (derr[0] ? derr : "failed to connect to PostgreSQL"));
             lp_engine_free(h);
             return NULL;
         }
         db_note(h->conninfo);
     }
     return h;
+}
+
+LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg,char *err,size_t err_cap){
+    return init_handle(cfg,false,err,err_cap);
+}
+
+LpEngineHandle *lp_engine_init_deferred(const LpEngineConfig *cfg,char *err,size_t err_cap){
+    return init_handle(cfg,true,err,err_cap);
 }
 
 LpEngineHandle *lp_engine_init(const char *conninfo, char *err, size_t err_cap){
@@ -1262,6 +1271,12 @@ int32_t lp_engine_visit_snapshot(LpEngineHandle *h,const LpEngineAuthorityScope 
 int32_t lp_engine_lane_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAuthorityScope *authority,
     const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
     char *error,size_t capacity){
+    return lp_engine_evidence_page(kind,h,authority,snapshot,cancelled,context,read,request,false,error,capacity);
+}
+
+int32_t lp_engine_evidence_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAuthorityScope *authority,
+    const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
+    bool optional,char *error,size_t capacity){
     char disposition[160]={0};
     if(authority_preflight(authority,LP_CAP_READ,0,disposition,sizeof disposition,error,capacity))return 2;
     if(authority && (authority->scoped || authority->nwitnesses || authority->min_trust!=0)){
@@ -1286,7 +1301,11 @@ int32_t lp_engine_lane_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAut
         snprintf(error,capacity,"Page selection cancelled");
     }else{
         PGconn *pg=lane_pg(h,lane);
-        if(!pg || !db_read_begin(pg,snapshot)){
+        if(!pg && optional && !authority && !snapshot){
+            /* Only a reader which explicitly represents absent testimony can
+             * run without PostgreSQL. Never retry a failed snapshot locally. */
+            rows=read(NULL,request,error,capacity);
+        }else if(!pg || !db_read_begin(pg,snapshot)){
             snprintf(error,capacity,"Read snapshot unavailable");
         }else{
             db_contract_turn_guard(pg,error,capacity);

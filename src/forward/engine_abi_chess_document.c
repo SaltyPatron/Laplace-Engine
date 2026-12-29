@@ -85,7 +85,10 @@ int32_t lp_engine_chess_document(LpEngineHandle *h,const char *operation,const c
         chess_error(&req.doc,400,"Expected a JSON object",NULL);
     else{
         req.doc.input=doc;
-        rc=lp_engine_lane_page(LP_CHESS,h,scope,NULL,cancel,ctx,document_page,&req,error,capacity);
+        /* Syzygy supplies the verdict. This reader reports database=false
+         * and null claims when the optional testimony is unavailable. */
+        rc=lp_engine_evidence_page(LP_CHESS,h,scope,NULL,cancel,ctx,document_page,&req,
+                                   req.read==chess_read_tablebase,error,capacity);
     }
     if(doc)lp_json_free(doc);
     if(rc || !req.doc.output){free(req.doc.output);return rc?rc:1;}
