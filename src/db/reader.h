@@ -316,6 +316,7 @@ void    reader_prefetch_closure(Reader *, const lp_id *ids, size_t count, int ma
 int reader_cached_children(Reader *,const lp_id *,const lp_realize_child **,size_t *);
 char   *reader_full_text_masked(Reader *,const lp_id *,size_t *,uint32_t said_skip_mask);
 char   *reader_full_text(Reader *,const lp_id *,size_t *length);     /* raw byte length, NULL on a missing path */
+char   *reader_preview(Reader *,const lp_id *,size_t,size_t *);
 char   *reader_text(Reader *, const lp_id *id, size_t limit);         /* its text (malloc'd), cut at limit bytes with an ellipsis */
 char   *reader_text_masked(Reader *, const lp_id *id, size_t limit, uint32_t said_skip_mask); /* realize text skipping custom LP_SAID_* bits */
 uint64_t reader_trips(const Reader *);                                /* round trips made */

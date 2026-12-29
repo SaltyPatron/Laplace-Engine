@@ -136,6 +136,13 @@ static int web(PGconn *pg,void *data,char *error,size_t capacity){
     return n;
 }
 
+int lp_engine_web_snapshot(PGconn *pg,const LpEngineWebQuery *q,LpEngineEdge **out,int32_t *n,char *err,size_t cap){
+    Selection s={.query=q};
+    int rc=web(pg,&s,err,cap);
+    *out=s.edges;*n=s.n;
+    return rc;
+}
+
 static int players(PGconn *pg,void *data,char *error,size_t capacity){
     Selection *s=data;
     const LpEngineRosterQuery *q=s->query;

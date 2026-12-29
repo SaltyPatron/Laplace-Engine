@@ -9,4 +9,5 @@ typedef int (*LpPageRead)(PGconn *,void *,char *,size_t);
 int32_t lp_engine_read_page(LpEngineHandle *,const LpEngineAuthorityScope *,
     const char *,LpEngineCancelled,void *,LpPageRead,void *,char *,size_t);
 
+int lp_engine_web_snapshot(PGconn *,const LpEngineWebQuery *,LpEngineEdge **,int32_t *,char *,size_t);
 #endif

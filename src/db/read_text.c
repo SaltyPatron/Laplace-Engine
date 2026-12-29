@@ -242,18 +242,25 @@ char *reader_full_text_masked(Reader *r,const lp_id *id,size_t *length,uint32_t 
     *length=out.n;
     out.b=xrealloc(out.b,out.n+1);out.b[out.n]=0;return out.b;
 }
-char *reader_text_masked(Reader *r,const lp_id *id,size_t limit,uint32_t said_skip_mask){
+static char *bounded_text(Reader *r,const lp_id *id,size_t limit,uint32_t said_skip_mask,size_t *length){
     uint64_t before=r->trips;
     Out out={0};out.limit=limit?limit:SIZE_MAX;out.cap=64;out.b=malloc(out.cap);reader_want(r,id);
     for(;;){fetch(r);out.n=out.wants=0;expand_masked(r,id,said_skip_mask,&out);if(!out.wants)break;}
     r->render_trips+=r->trips-before;
     Ent *x=ent(r,id,0);
-    if(!out.n && x && x->state==2){free(out.b);char hex[33];lp_id_hex(id,hex);char *text=malloc(48);snprintf(text,48,"{%s}",hex);return text;}
+    if(!out.n && x && x->state==2){free(out.b);char hex[33];lp_id_hex(id,hex);char *text=malloc(48);snprintf(text,48,"{%s}",hex);*length=34;return text;}
     if(out.n>=out.limit){
         size_t n=out.n;if(n>out.limit){n=out.limit;while(n>0 && ((uint8_t)out.b[n]&0xC0)==0x80)n--;}
-        out.b=xrealloc(out.b,n+8);memcpy(out.b+n,"\xE2\x80\xA6",4);return out.b;
+        out.b=xrealloc(out.b,n+8);memcpy(out.b+n,"\xE2\x80\xA6",4);*length=n+3;return out.b;
     }
-    out.b=xrealloc(out.b,out.n+1);out.b[out.n]=0;return out.b;
+    out.b=xrealloc(out.b,out.n+1);out.b[out.n]=0;*length=out.n;return out.b;
+}
+char *reader_preview(Reader *r,const lp_id *id,size_t limit,size_t *length){
+    return bounded_text(r,id,limit,LP_SAID_SKIP_DEFAULT,length);
+}
+char *reader_text_masked(Reader *r,const lp_id *id,size_t limit,uint32_t said_skip_mask){
+    size_t length;
+    return bounded_text(r,id,limit,said_skip_mask,&length);
 }
 char *reader_text(Reader *r,const lp_id *id,size_t limit){
     return reader_text_masked(r,id,limit,LP_SAID_SKIP_DEFAULT);

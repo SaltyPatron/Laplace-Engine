@@ -81,6 +81,7 @@ static bool admitted(int id){
     switch(id){
     /* Only binary reads under the same authority, database and MVCC
      * snapshot. Parameter bytes include filters, order, page and bounds. */
+    case LP_SQL_COOCCURRENCE_HANDLES: case LP_SQL_EXPLORE_FACETS:
     case LP_SQL_EDITION_TRUNKS: case LP_SQL_EDITION_SUPPORT:
     case LP_SQL_SOURCE_HANDLES: case LP_SQL_NAME_HANDLES: case LP_SQL_LEADER_HANDLES:
     case LP_SQL_CHESS_PLAYER_HANDLES: case LP_SQL_CHESS_CONTINUATION_CURVES:

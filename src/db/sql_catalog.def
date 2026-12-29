@@ -28,6 +28,14 @@ LP_SQL(PRESENT_TRUNKS, 1,
     "SELECT ordinal, id FROM @extschema@.laplace_present_trunks($1::@extschema@.blake3[])")
 LP_SQL(ENTITIES_TIER, 1,
     "SELECT ordinal, tier FROM @extschema@.laplace_entities($1::@extschema@.blake3[])")
+LP_SQL(COOCCURRENCE_HANDLES, 3,
+    "SELECT peer_id, co_paths, salience, paths_examined, paths_total, radius_clipped, truncated"
+    " FROM @extschema@.laplace_cooccurrence_handles($1::@extschema@.blake3,$2::integer,$3::integer)")
+LP_SQL(EXPLORE_FACETS, 1,
+    "SELECT e.tier, e.mask, e.hilbert, p.x, p.y, p.z, p.m, s.rating, s.deviation, s.volatility, s.matches"
+    " FROM @extschema@.laplace_entities($1::@extschema@.blake3[]) e"
+    " JOIN @extschema@.laplace_entity_points($1::@extschema@.blake3[]) p USING (ordinal)"
+    " LEFT JOIN @extschema@.laplace_standings($1::@extschema@.blake3[]) s USING (ordinal)")
 LP_SQL(ENTITY_POINTS, 1,
     "SELECT ordinal, id, x, y, z, m FROM @extschema@.laplace_entity_points($1::@extschema@.blake3[])")
 LP_SQL(PHYSICALITIES, 1,

@@ -408,6 +408,41 @@ LP_ENGINE_API int32_t lp_engine_graph_walk(LpEngineHandle *,const LpEngineWalkQu
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
 LP_ENGINE_API int32_t lp_engine_entity_web(LpEngineHandle *,const LpEngineWebQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEdge **,int32_t *,char *,size_t);
+typedef struct {
+    lp_id seed;
+    int32_t limit, path_budget, preview_bytes; /* zero budget = operator default */
+} LpEnginePeerQuery;
+typedef struct {
+    LpEngineLabel peer;
+    double salience;
+    int64_t paths, examined, total, clipped;
+    int32_t truncated;
+} LpEnginePeer;
+typedef struct {
+    LpEngineWebQuery web;
+    int32_t vertices, peers, path_budget, preview_bytes;
+} LpEngineEntityQuery;
+typedef struct {
+    LpEngineLabel child;
+    uint32_t run, said;
+} LpEngineVertex;
+typedef struct {
+    LpEngineLabel entity;
+    lp_mask256 path_mask;
+    int64_t mask, hilbert, matches, vertex_total;
+    double x, y, z, m, rating, deviation, volatility;
+    LpEngineVertex *vertices;
+    LpEnginePeer *peers;
+    LpEngineEdge *edges;
+    int32_t nvertices, npeers, nedges;
+    int16_t tier, has_standing;
+} LpEngineEntity;
+LP_ENGINE_API int32_t lp_engine_cooccurrence(LpEngineHandle *,const LpEnginePeerQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePeer **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_peers_free(LpEnginePeer *,int32_t);
+LP_ENGINE_API int32_t lp_engine_explore_entity(LpEngineHandle *,const LpEngineEntityQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEngineEntity **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_entities_free(LpEngineEntity *,int32_t);
 LP_ENGINE_API void lp_engine_edges_free(LpEngineEdge *,int32_t);
 LP_ENGINE_API int32_t lp_engine_chess_players(LpEngineHandle *,const LpEngineRosterQuery *,const char *,
     const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePlayer **,int32_t *,char *,size_t);
