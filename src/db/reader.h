@@ -94,6 +94,21 @@ void holder_claim_counts_of(PGconn *pg,const lp_id *ids,int n,int64_t *claims_ou
 typedef struct { int64_t df, total; double info_bits; } LpPostingStats;
 void posting_stats_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has,LpPostingStats *counts);
 void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has);
+typedef struct {
+    lp_id claim, predicate, subject, object;
+    lp_rating rating;
+    int64_t matches;
+    double confidence;
+    lp_mask256 mask;
+    int16_t tier;
+    bool has_predicate, has_parts, has_path;
+} LpLeaderRow;
+/* NULL predicates selects all standings. A non-NULL empty set selects none.
+ * Supply space for limit rows. A negative result is a contract/query error. */
+int lp_read_leaders(PGconn *, const lp_id *predicates, size_t count,
+                    const lp_mask256 *required, int16_t tier, int64_t minimum,
+                    int limit, int offset, bool by_matches, LpLeaderRow *out,
+                    char *err, size_t errsz);
 void standings_of_ids(PGconn *pg,const lp_id *ids,int n,const lp_id *witnesses,int nwitnesses,int scoped,
                       lp_rating *out_r,int64_t *out_matches,uint8_t *has);
 void standings_into_reader(PGconn *,Reader *,const lp_id *,int,const lp_id *,int,int,

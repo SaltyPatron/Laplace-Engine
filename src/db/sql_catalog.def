@@ -442,6 +442,11 @@ LP_SQL(MCP_CATALOG, 0,
     " 'registered_witness_rows', x.s->>'registered_witness_rows',"
     " 'as_of', pg_catalog.statement_timestamp(), 'count_kind', x.s->>'count_kind')::text"
     " FROM x")
+LP_SQL(LEADER_HANDLES, 7,
+    "SELECT claim_id, predicate_id, subject_id, object_id, rating, deviation, volatility,"
+    " matches, confidence, tier, mask FROM @extschema@.laplace_leaderboard("
+    " $1::@extschema@.blake3[], $2::@extschema@.mask256, $3::smallint,"
+    " $4::bigint, $5::integer, $6::integer, $7::boolean)")
 LP_SQL(LIBRARY_PAGE, 1,
     "SELECT entity, tier, path, mask FROM @extschema@.laplace_library_page($1::@extschema@.blake3, 65)")
 LP_SQL(ENTITIES_ORDINAL, 1,

@@ -492,6 +492,7 @@ static int path_mask_column(LpSqlId id)
         case LP_SQL_ELECTED_HOLDERS:
         case LP_SQL_FORWARD_HOLDERS: return 4;
         case LP_SQL_BRIDGE_EVIDENCE: return 7;
+        case LP_SQL_LEADER_HANDLES: return 10;
         default: return -1;
     }
 }
@@ -614,7 +615,8 @@ PGresult *db_call_wait_try(PGconn *pg, LpSqlId id, Args *a, char *err, size_t er
         bool ok=PQnfields(r)>mask && PQfformat(r,mask)==1 && PQfsize(r,mask)==sizeof(lp_mask256);
         for (int i=0;ok && i<PQntuples(r);i++) {
             if (PQgetisnull(r,i,mask)) {
-                ok=(mask==4 && col_bool(r,i,6)) || (id==LP_SQL_BRIDGE_EVIDENCE && PQgetisnull(r,i,5));
+                ok=(mask==4 && col_bool(r,i,6)) || (id==LP_SQL_BRIDGE_EVIDENCE && PQgetisnull(r,i,5)) ||
+                   (id==LP_SQL_LEADER_HANDLES && !PQgetisnull(r,i,9) && col_i16(r,i,9)==0);
             } else ok=PQgetlength(r,i,mask)==sizeof(lp_mask256);
         }
         if (!ok) {
