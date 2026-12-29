@@ -95,16 +95,19 @@ typedef struct { int64_t df, total; double info_bits; } LpPostingStats;
 void posting_stats_of(PGconn *pg,const lp_id *ids,int n,uint64_t *masks,uint8_t *has,LpPostingStats *counts);
 void standings_ids_of(PGconn *pg,const lp_id *ids,int n,lp_rating *ratings,int64_t *matches,uint8_t *has);
 typedef struct {
-    const lp_id *root, *variants, *members;
-    size_t nvariants, nmembers;
     const int16_t *tiers;
     size_t ntiers;
     const int32_t *entity_bits;
     size_t nbits;
     const lp_mask256 *required;
     const int64_t *hilbert; /* optional inclusive [lo,hi] */
-    bool discover;
     int limit, offset, cap;
+} LpNameFilters;
+typedef struct {
+    LpNameFilters filters;
+    const lp_id *root, *variants, *members;
+    size_t nvariants, nmembers;
+    bool discover;
 } LpNameQuery;
 typedef struct {
     lp_id id, matched;
@@ -117,6 +120,19 @@ typedef struct {
     bool has_entity_mask, has_path, has_standing, truncated;
 } LpNameRow;
 int lp_read_names(PGconn *,const LpNameQuery *,LpNameRow *out,char *err,size_t errsz);
+typedef struct {
+    LpNameFilters filters;
+    /* NULL with no FIDE node lists all players. Non-NULL with zero keys
+     * describes an empty name search, never an unfiltered roster. */
+    const lp_id *keys, *fide;
+    size_t nkeys;
+} LpRosterQuery;
+typedef struct {
+    lp_id name, fide, digits, title;
+    int64_t games, total;
+    bool registered, has_fide, has_title, truncated;
+} LpRosterRow;
+int lp_read_players(PGconn *,const LpRosterQuery *,LpRosterRow *out,char *err,size_t errsz);
 typedef struct {
     lp_id claim, predicate, subject, object;
     lp_rating rating;

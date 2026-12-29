@@ -551,6 +551,11 @@ LP_SQL(FORWARD_SUFFIX_SOURCES_SCOPED, 3,
     "SELECT i, j, next, times, trajectory FROM @extschema@.laplace_forward_suffix_sources($1::@extschema@.blake3[], $2::bigint, $3::@extschema@.blake3[])")
 LP_SQL(CHESS_PLAYER, 5,
     "SELECT @extschema@.laplace_chess_player($1::bytea[], $2::bytea, $3::int4, $4::int4, $5::int4)")
+LP_SQL(CHESS_PLAYER_HANDLES, 10,
+    "SELECT name_id, games, registered, fide_id, digits_id, title_id, total_count, truncated"
+    " FROM @extschema@.laplace_chess_players($1::smallint[], $2::integer[], $3::@extschema@.blake3[],"
+    " $4::integer, $5::integer, $6::integer, $7::@extschema@.blake3, $8::@extschema@.mask256,"
+    " $9::bigint, $10::bigint)")
 LP_SQL(CHESS_PLAYERS, 3,
     "SELECT @extschema@.laplace_chess_players($1::text, $2::int4, $3::int4)")
 LP_SQL(CHESS_CONTINUATION_CURVES, 5,
