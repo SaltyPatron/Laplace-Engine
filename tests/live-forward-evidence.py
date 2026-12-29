@@ -10,6 +10,7 @@ Use libpq authentication outside CONNINFO. Requires auto_explain preloaded and
 permission to set its session parameters except in --salience and --ordered-receipt modes.
 Traces contain the supplied prompts.
 """
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -29,11 +30,45 @@ def run(args, options="", sql=None):
     return result
 
 
-def check_salience(conn, prompt, events):
+def sql_ids(keys):
+    if any(not re.fullmatch("[0-9a-f]{32}", k) for k in keys):
+        raise ValueError("Invalid handle in evidence or firmware")
+    return "'{" + ",".join(keys) + "}'::blake3[]"
+
+
+@cache
+def firmware(engine):
+    return json.loads(run([engine, "firmware", "--json"]).stdout)
+
+
+def salience_operator(policy, roles):
+    ids = "ARRAY(SELECT id FROM segments ORDER BY pos)"
+    if any(r.get("normalization") == "unary" for r in roles):
+        if (len(roles) != 1 or not policy["standalone_readings"] or not policy["loss_windows"]
+                or "alternative_id" in roles[0] or roles[0]["loss_contrast"] is not None):
+            raise ValueError("Invalid unary normalization")
+        return f"laplace_salience_df({ids})", "NULL"
+    args = [ids, "NULL::blake3[]", sql_ids(policy["loss_excluded_ids"]),
+            json.dumps(policy["loss_claim_endpoints"])]
+    if policy["loss_windows"]:
+        sentences = [r["sentence"] for r in roles]
+        if (any(type(s) is not int or s < 0 for s in sentences)
+                or sentences != sorted(sentences)):
+            raise ValueError("Invalid sentence ordinals")
+        args.extend(["ARRAY" + str(sentences) + "::integer[]", json.dumps(policy["loss_inline_windows"])])
+    return "laplace_prompt_salience(" + ",".join(args) + ")", "s.loss_contrast"
+
+
+def check_salience(engine, conn, prompt, events):
     """Derive positions from the original UTF-8, independently of the CLI's keys."""
     resolution, = (e for e in events if e["event"] == "resolve")
     if resolution["scoped"]:
         raise ValueError("An unscoped reference cannot validate a scoped receipt")
+    policy = firmware(engine)
+    if resolution["firmware_id"] != policy["firmware_id"] or resolution["fan"] != policy["fan"]:
+        raise ValueError("Installed firmware differs from receipt")
+    roles = resolution["roles"]
+    operator, contrast = salience_operator(policy, roles)
     raw = prompt.encode("utf-8")
     sql = f"""
     WITH segments AS (
@@ -42,8 +77,8 @@ def check_salience(conn, prompt, events):
     )
     SELECT json_build_object('id',s.id::text,'segment',p.segment,'df',s.df,
         'info_bits',s.info_bits,'span_lift',s.span_lift,
-        'loss_contrast',s.loss_contrast,'salience',s.salience)
-    FROM laplace_salience(ARRAY(SELECT id FROM segments ORDER BY pos), '{{}}'::blake3[]) s
+        'loss_contrast',{contrast},'salience',s.salience)
+    FROM {operator} s
     JOIN segments p ON p.pos=s.ord AND p.id=s.id ORDER BY s.ord;
     """
     result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn],
@@ -51,7 +86,6 @@ def check_salience(conn, prompt, events):
     expected = [json.loads(line) for line in result.stdout.splitlines()]
     if not expected or "".join(row["segment"] for row in expected) != prompt:
         raise ValueError("Server segment readback did not reconstruct the prompt")
-    roles = resolution["roles"]
     if len(roles) != len(expected):
         raise ValueError(f"Expected {len(expected)} occurrences, received {len(roles)}")
     offset = 0
@@ -59,11 +93,13 @@ def check_salience(conn, prompt, events):
     for i, (role, row) in enumerate(zip(roles, expected)):
         length = len(row["segment"].encode("utf-8"))
         target = dict(index=i, offset=offset, length=length, id=row["id"],
+                      tier=int(len(row["segment"]) > 1),
                       span_lift=row["span_lift"], loss_contrast=row["loss_contrast"])
         # Missing entities retain their unknown obligation. Separators have
         # zero weight and no role, even when their index posting is large.
         if row["df"] or role.get("alternative_id") or row["salience"] == 0:
             target["salience"] = row["salience"]
+        target["exact_df"] = row["df"] if row["salience"] > 0 else 0
         if row["salience"] > 0:
             target["info_bits"] = row["info_bits"]
         for key, value in target.items():
@@ -72,60 +108,149 @@ def check_salience(conn, prompt, events):
         offset += length
     errors.extend(check_parents(conn, resolution))
     if any(e.get("op") == "COUPLE" and e["execute"] for e in events):
-        errors.extend(check_postings(conn, resolution))
+        errors.extend(check_windows(conn, resolution, policy, expected))
+        errors.extend(check_postings(conn, resolution, policy))
     return errors
 
 
-def check_postings(conn, resolution):
-    """Compare the unscoped prompt batch with independent claim and observation reads."""
+def check_windows(conn, resolution, policy, segments):
+    """Nominate every in-sentence width from server segments, including absent receipt entries."""
+    if not policy["multi_tier"]:
+        return []
+    roles = resolution["roles"]
+    words = [i for i, s in enumerate(segments) if s["salience"] > 0]
+    candidates = []
+    for i, begin in enumerate(words):
+        for last in words[i+1:i+policy["window"]]:
+            if roles[begin]["sentence"] != roles[last]["sentence"]:
+                break
+            end = last + 1
+            parts = [s["id"] for s in segments[begin:end]]
+            candidates.append(f"({begin},{end},'window',{sql_ids(parts)})")
+            if "alternative_id" in roles[begin]:
+                parts[0] = roles[begin]["alternative_id"]
+                candidates.append(f"({begin},{end},'alternative',{sql_ids(parts)})")
+    if not candidates:
+        return []
+    sql_ids([resolution["prompt"]])
+    sql = f"""
+    WITH candidates(a,b,source,parts) AS (VALUES {','.join(candidates)}),
+         windows AS MATERIALIZED (SELECT a,b,source,laplace_compose(parts) AS id FROM candidates)
+    SELECT w.a,w.b,w.source,w.id FROM windows w
+      JOIN entity e ON e.id=w.id WHERE w.id <> '{resolution["prompt"]}'::blake3;
+    """
+    result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
+    expected = sorted(result.stdout.splitlines())
+    received = sorted(f"{s['begin']}|{s['end']}|{s['source']}|{s['id']}"
+                      for s in resolution["spans"] if s["source"] in ("window", "alternative"))
+    if received != expected:
+        return [f"Window occurrences differ: expected {expected}, received {received}"]
+    return []
+
+
+def standalone_sql(policy):
+    refused = ["laplace_text_id(convert_from(decode('" + name.encode("utf-8").hex()
+               + "','hex'),'UTF8'))" for name in policy["refuse_predicate"]]
+    predicates = sql_ids(policy["standalone_predicate_ids"])
+    if not policy["standalone_predicate_ids"]:
+        raise ValueError("Missing standalone predicates")
+    return f"""
+      UNION ALL
+      SELECT h.ordinal, e.entity
+      FROM (SELECT DISTINCT ordinal FROM claims WHERE hub) h
+      CROSS JOIN input
+      CROSS JOIN LATERAL laplace_claims_each(ARRAY[k[h.ordinal]],NULL::bigint,
+          ARRAY[0]::smallint[],ARRAY[{','.join(refused)}]::blake3[],3::smallint,
+          {predicates},3::bigint,NULL::blake3[],NULL::blake3[],
+          NULL::smallint,NULL::smallint,NULL::smallint[]) e
+      WHERE k[h.ordinal] = root
+    """
+
+
+def check_postings(conn, resolution, policy):
+    """Replay only independently probed keys, keeping contextual occurrences distinct."""
     if resolution["scoped"]:
         raise ValueError("Unscoped posting reference requested for a restricted turn")
+    if any(policy[k] for k in ("require_mask", "forbid_mask", "min_tier", "max_tier")):
+        raise ValueError("Unfiltered reference cannot validate a form-restricted receipt")
     returned = resolution["postings"]
-    keys = [row["id"] for row in returned]
-    if len(set(keys)) != len(keys) or not all(re.fullmatch("[0-9a-f]{32}", k) for k in keys):
-        raise ValueError("Invalid or duplicate posting identity")
+    postings = {row["id"]: row for row in returned}
+    if len(postings) != len(returned):
+        raise ValueError("Duplicate posting identity")
+    sql_ids(postings)
+    keys = []
+    empty = dict(probed=False, contextual=True, claims=0, standing_claims=0, observations=0,
+                 claim_saturated=False, observation_saturated=False)
+    for key, row in postings.items():
+        if row.get("probed", True):
+            keys.append(key)
+        elif row != dict(empty, id=key) or key == resolution["prompt"]:
+            raise ValueError(f"Invalid contextual posting {row}")
+    roles = resolution["roles"]
     required = {resolution["prompt"]}
-    for role in resolution["roles"]:
-        if role["weight"] > 0 or role["exact_probed"]:
+    for role in roles:
+        if role["weight"] > 0 or role["exact_probed"] or role.get("contextual"):
             required.add(role["id"])
         if "alternative_id" in role:
             required.add(role["alternative_id"])
     required.update(p["id"] for p in resolution["parents"] if p["exact_probed"])
-    if missing := required.difference(keys):
-        raise ValueError(f"Unprobed identities: {sorted(missing)}")
+    required.update(s["id"] for s in resolution["spans"])
+    if missing := required.difference(postings):
+        raise ValueError(f"Missing posting identities: {sorted(missing)}")
+    for part in [*roles, *resolution["parents"]]:
+        posting = postings.get(part["id"])
+        if part["exact_probed"] != bool(posting and posting.get("probed", True)):
+            raise ValueError(f"Occurrence probe mismatch {part}")
+        if posting and "sentence" in part and (
+                posting.get("contextual", False) != part.get("contextual", False)
+                or posting["claim_saturated"] != part["claim_saturated"]):
+            raise ValueError(f"Occurrence coverage mismatch {part}")
+    for span in resolution["spans"]:
+        posting = dict(probed=True, contextual=False)
+        posting.update(postings[span["id"]])
+        if any(span[k] != v for k, v in posting.items()):
+            raise ValueError(f"Span coverage mismatch {span}")
+    fan = int(resolution["fan"])
+    elected = standalone_sql(policy) if len(roles) == 1 and policy["standalone_readings"] else ""
     sql = f"""
-    WITH input AS (SELECT '{{{','.join(keys)}}}'::blake3[] AS k),
+    WITH input AS (SELECT {sql_ids(keys)} AS k, '{resolution["prompt"]}'::blake3 AS root),
     claims AS MATERIALIZED (
-      SELECT ordinal,entity FROM input CROSS JOIN LATERAL
-        laplace_holders(k,'{{}}'::blake3[],true,(-1)::smallint,-1::bigint,
+      SELECT ordinal,entity,hub FROM input CROSS JOIN LATERAL
+        laplace_holders(k,'{{}}'::blake3[],true,(-1)::smallint,{fan}::bigint,
                         1::smallint,NULL::smallint[],0::smallint)
-    ), ids AS (SELECT array_agg(DISTINCT entity ORDER BY entity) AS a FROM claims),
+    ), selected AS MATERIALIZED (
+      SELECT ordinal,entity FROM claims WHERE NOT hub
+      {elected}
+    ), ids AS (SELECT array_agg(DISTINCT entity ORDER BY entity) AS a FROM selected),
     stood AS (SELECT a[s.ordinal] AS entity FROM ids CROSS JOIN LATERAL laplace_standings(a) s
               WHERE s.rating IS NOT NULL),
     testimony AS (
       SELECT ordinal,count(*) AS claims,count(stood.entity) AS standing_claims
-      FROM claims LEFT JOIN stood USING(entity) GROUP BY ordinal
+      FROM selected LEFT JOIN stood USING(entity) GROUP BY ordinal
     ), observed AS (
       SELECT ordinal,count(*) FILTER (WHERE NOT hub) AS observations,bool_or(hub) AS saturated
       FROM input CROSS JOIN LATERAL laplace_holders(k,'{{}}'::blake3[],true,(-1)::smallint,
-           {int(resolution['fan'])}::bigint,2::smallint,NULL::smallint[],0::smallint) GROUP BY ordinal
+           {fan}::bigint,2::smallint,NULL::smallint[],0::smallint) GROUP BY ordinal
     )
     SELECT json_build_object('id', k[i]::text,'claims',coalesce(t.claims,0),
-      'standing_claims',coalesce(t.standing_claims,0),'claim_saturated',false,
+      'standing_claims',coalesce(t.standing_claims,0),'claim_saturated',
+      EXISTS(SELECT FROM claims c WHERE c.ordinal=i AND c.hub),
       'observations',coalesce(o.observations,0),'observation_saturated',coalesce(o.saturated,false))
     FROM input CROSS JOIN LATERAL generate_subscripts(k,1) i
     LEFT JOIN testimony t ON t.ordinal=i LEFT JOIN observed o ON o.ordinal=i ORDER BY i;
     """
     result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
     expected = [json.loads(line) for line in result.stdout.splitlines()]
-    return [f"Posting mismatch {actual} vs {reference}"
-            for actual, reference in zip(returned, expected, strict=True) if actual != reference]
+    return [f"Posting mismatch {postings[key]} vs {reference}"
+            for key, reference in zip(keys, expected, strict=True) if postings[key] != reference]
 
 
 def check_parents(conn, resolution):
     """Recompose each nested parent and the root from the recorded child order."""
     roles = resolution["roles"]
-    if len(roles) < 2:
+    if len(roles) == 1:
+        if roles[0]["id"] != resolution["prompt"] or roles[0]["tier"] != resolution["prompt_tier"]:
+            raise ValueError("Unary prompt did not collapse to its child")
         return []
     nodes = {i: (i + 1, r["tier"], r["id"]) for i, r in enumerate(roles)}
     root = dict(begin=0, end=len(roles), id=resolution["prompt"], tier=resolution["prompt_tier"])
@@ -148,10 +273,28 @@ def check_parents(conn, resolution):
             raise ValueError("Invalid parent handle")
         nodes[start] = (end, height + 1, key)
         checks.append(f"('{key}'::blake3,'{{{','.join(children)}}}'::blake3[])")
+    for span in resolution.get("spans", []):
+        a, b, kind = span["begin"], span["end"], span["source"]
+        if not 0 <= a < b - 1 < len(roles) or span["sentence"] != roles[a]["sentence"]:
+            raise ValueError(f"Invalid span boundaries {span}")
+        if kind == "parent":
+            if not any((p["begin"], p["end"], p["id"]) == (a, b, span["id"])
+                       for p in resolution["parents"]):
+                raise ValueError(f"Unregistered nested parent {span}")
+            continue
+        if kind not in ("alternative", "window", "anchor", "packed"):
+            raise ValueError(f"Unknown span source {kind}")
+        if roles[a]["sentence"] != roles[b-1]["sentence"]:
+            raise ValueError(f"Window crossed sentence boundary {span}")
+        parts = [r["id"] for r in roles[a:b]]
+        if kind == "alternative":
+            parts[0] = roles[a]["alternative_id"]
+        sql_ids([span["id"]])
+        checks.append(f"('{span['id']}'::blake3,{sql_ids(parts)})")
     sql = ("SELECT id FROM (VALUES " + ",".join(checks) +
            ") v(id,parts) WHERE laplace_compose(parts) IS DISTINCT FROM id;")
     result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", conn], sql=sql)
-    return [f"Parent failed recomposition: {key}" for key in result.stdout.splitlines()]
+    return [f"Composition failed readback: {key}" for key in result.stdout.splitlines()]
 
 
 def salience_turn(engine, conn, prompt):
@@ -162,7 +305,7 @@ def salience_turn(engine, conn, prompt):
     work, = (e for e in events if e["event"] == "work")
     if witness["witnessed"] or work["truncated"]:
         raise RuntimeError("Expected a read-only turn without truncation")
-    errors = check_salience(conn, prompt, events)
+    errors = check_salience(engine, conn, prompt, events)
     resolution, = (e for e in events if e["event"] == "resolve")
     answer, = (e for e in events if e["event"] == "realize")
     print(json.dumps(dict(prompt=resolution["prompt"], positions=len(resolution["roles"]),
@@ -361,7 +504,7 @@ def check_gloss(engine, conn):
             if steps or answer["text"] or not answer["disposition"].startswith("abstained"):
                 raise ValueError(f"Unsupported emission for {prompt}")
             if prompt == mixed:
-                errors = check_salience(conn, prompt, events)
+                errors = check_salience(engine, conn, prompt, events)
                 if errors:
                     raise ValueError("\n".join(errors))
                 resolution, = (e for e in events if e["event"] == "resolve")
@@ -553,7 +696,7 @@ def audit(engine, conn, folder, prompt):
     if not scans or not any(e.get("witnessed") is False for e in events):
         raise RuntimeError("Missing PostgreSQL execution plans or read-only receipt")
     rows = {}
-    errors = check_salience(conn, prompt, events)
+    errors = check_salience(engine, conn, prompt, events)
     for step in (e for e in events if e["event"] == "step"):
         if "claim_id" not in step:
             raise RuntimeError("Engine does not report claim provenance")
