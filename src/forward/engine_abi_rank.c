@@ -121,7 +121,11 @@ static int rank_documents(PGconn *pg,void *context,char *err,size_t cap){
     LpSalienceRow *weights=NULL;
     lp_text_segments(lane_context,q->query.text,q->query.bytes,segment,&query);
     if(!query.ids.n || query.ids.n>INT_MAX || !scalar_curve(&query,q->query)){snprintf(err,cap,"Invalid query length");goto done;}
-    weights=salience_of(pg,query.ids.v,(int)query.ids.n,NULL,0,&n);
+    /* Only info_bits enter the coverage ratio. An explicit empty testimony
+     * scope retains the sequence operator's layout, occurrence and DF rules
+     * without expanding every claim to compute an unused loss contrast. */
+    weights=salience_with_variants_of(pg,query.ids.v,(int)query.ids.n,NULL,0,1,
+                                      NULL,0,NULL,NULL,false,NULL,false,&n);
     if(!weights || (size_t)n!=query.ids.n){if(!*err)snprintf(err,cap,"Incomplete query weights");goto done;}
     double total=0;
     for(int j=0;j<n;j++)total+=weights[j].info_bits;

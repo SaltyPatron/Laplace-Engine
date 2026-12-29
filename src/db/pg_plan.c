@@ -83,6 +83,18 @@ int db_read_end(PGconn *pg){
     }
     connection_clear(state);return 1;
 }
+/* Export and stamp the same read view in one round trip. Export identifiers
+ * are unique even for equivalent views. Retain the actual MVCC horizon and
+ * in-flight set, plus the authority and session context, in the cache key. */
+#define READ_STAMP "pg_catalog.json_build_array(pg_catalog.pg_current_snapshot()::text," \
+                   "pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true)," \
+                   "pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true))::text"
+static int stamp_read(ReadConnection *state,PGresult *r,int column){
+    state->stamped=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1 &&
+        !PQgetisnull(r,0,column) && lp_blake3_128((const uint8_t *)PQgetvalue(r,0,column),
+            (size_t)PQgetlength(r,0,column),&state->scope.generation);
+    return state->stamped;
+}
 int db_read_begin(PGconn *pg,const char *snapshot){
     ReadConnection *state=connection_state(pg);
     if(state->snapshot || PQtransactionStatus(pg)!=PQTRANS_IDLE)return 0;
@@ -98,21 +110,19 @@ int db_read_begin(PGconn *pg,const char *snapshot){
         r=PQexec(pg,sql);free(sql);
         ok=PQresultStatus(r)==PGRES_COMMAND_OK;PQclear(r);
         if(ok)state->snapshot=strdup(snapshot);
+        if(ok && state->snapshot && state->scope.cache){
+            r=PQexec(pg,"SELECT " READ_STAMP);
+            ok=stamp_read(state,r,0);
+            PQclear(r);
+        }
     }else{
-        r=PQexec(pg,"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SELECT pg_catalog.pg_export_snapshot()");
+        r=PQexec(pg,state->scope.cache?
+            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SELECT pg_catalog.pg_export_snapshot()," READ_STAMP :
+            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SELECT pg_catalog.pg_export_snapshot()");
         ok=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1;
-        if(ok)state->snapshot=strdup(PQgetvalue(r,0,0));PQclear(r);
-    }
-    /* Export IDs distinguish even equivalent snapshots. Stamp the actual
-     * MVCC horizon and in-flight set instead. Unrelated commits can evict
-     * reads conservatively. Imported scopes use the imported snapshot. */
-    if(ok && state->snapshot && state->scope.cache){
-        r=PQexec(pg,"SELECT pg_catalog.json_build_array(pg_catalog.pg_current_snapshot()::text,"
-                    "pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true),"
-                    "pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true))::text");
-        ok=PQresultStatus(r)==PGRES_TUPLES_OK && PQntuples(r)==1 &&
-           lp_blake3_128((const uint8_t *)PQgetvalue(r,0,0),(size_t)PQgetlength(r,0,0),&state->scope.generation);
-        PQclear(r);state->stamped=ok;
+        if(ok && state->scope.cache)ok=stamp_read(state,r,1);
+        if(ok)state->snapshot=strdup(PQgetvalue(r,0,0));
+        PQclear(r);
     }
     if(ok && state->snapshot)return 1;
 failed:
