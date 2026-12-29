@@ -104,26 +104,11 @@ done:
     return result;
 }
 
-int lexicalize_concept(State *st,lp_id concept,AttestedReading *best){
-    AttestedReadings names=read_attested_readings(st,&concept,1);
-    int found=0;
-    for (size_t i=0;i<names.n;i++){
-        AttestedReading *r=names.v+i;
-        if (!found || r->usage>best->usage ||
-            (r->usage==best->usage && r->confidence>best->confidence)){
-            *best=*r;
-            found=1;
-        }
-    }
-    lp_vec_free(&names);
-    return found;
-}
-
 /* Both ordered language assertions occur in the substrate. Resolve them
  * in bounded windows for terminal proposals and explanatory glosses. */
-void lp_program_language_matches(State *st,const lp_id *ids,size_t count,uint8_t *matched){
+static void language_claims(State *st,const lp_id *ids,size_t count,uint8_t *matched,double *support){
     if (!count) return;
-    memset(matched,0,count);
+    if (matched) memset(matched,0,count);
     if (!st->pg || !st->nlang || !st->fw->language[0][0]) return;
     const lp_id relation=st->fw->id.language[0];
     size_t per=(size_t)st->nlang*2;
@@ -132,6 +117,7 @@ void lp_program_language_matches(State *st,const lp_id *ids,size_t count,uint8_t
     lp_id *claims=lp_alloc(window*sizeof *claims);
     lp_rating *ratings=lp_alloc(window*sizeof *ratings);
     uint8_t *present=lp_alloc(window);
+    double strongest=0.0;
     for (size_t at=0;at<per*count && require_probes(st,1);){
         size_t n=per*count-at;
         if (n>window) n=window;
@@ -145,13 +131,60 @@ void lp_program_language_matches(State *st,const lp_id *ids,size_t count,uint8_t
         standings_of_ids(st->pg,claims,(int)n,st->witness_scope,st->nwitness_scope,
                          st->witness_scoped,ratings,NULL,present);
         st->trips++; st->work.db_probes++;
-        for (size_t i=0;i<n;i++) if (present[i]){
-            st->work.rows_scanned++;
-            if (ratings[i].rating>LP_GLICKO_RATING) matched[(at+i)/per]=1;
+        for (size_t i=0;i<n;i++){
+            size_t pos=at+i;
+            if (present[i]){
+                st->work.rows_scanned++;
+                if (ratings[i].rating>LP_GLICKO_RATING){
+                    if (matched) matched[pos/per]=1;
+                    if (support){
+                        double conf=lp_confidence(ratings+i,st->fw->k);
+                        if (conf>strongest) strongest=conf;
+                    }
+                }
+            }
+            /* Both encodings describe one word-language pair, including
+             * when the two claims straddle the probe window. */
+            if (support && pos%2){
+                support[(pos%per)/2]+=strongest;
+                strongest=0.0;
+            }
         }
         at+=n;
     }
     lp_free(claims); lp_free(ratings); lp_free(present);
+}
+
+void lp_program_language_matches(State *st,const lp_id *ids,size_t count,uint8_t *matched){
+    language_claims(st,ids,count,matched,NULL);
+}
+
+int lexicalize_concept(State *st,lp_id concept,AttestedReading *best){
+    AttestedReadings names=read_attested_readings(st,&concept,1);
+    if (names.n==0){ lp_vec_free(&names); return 0; }
+    /* Distinct languages can support every content word equally. Consult
+     * explicit language testimony on the original forms before breaking
+     * such a tie by holder order. Repetitions cast a single vote. */
+    double *support=lp_zalloc((size_t)st->nlang*sizeof *support);
+    for (size_t i=1;i<names.n;i++){
+        if (names.v[i].row.language==names.v[0].row.language) continue;
+        lp_idmap *forms=lp_idmap_new();
+        for (int k=0;k<st->nocc;k++)
+            if (st->composed[k]) lp_idmap_put(forms,st->occ+k,NULL);
+        language_claims(st,lp_idmap_keys(forms),lp_idmap_count(forms),NULL,support);
+        lp_idmap_free(forms);
+        break;
+    }
+    *best=names.v[0];
+    for (size_t i=1;i<names.n;i++){
+        AttestedReading *r=names.v+i;
+        double a=support[r->row.language],b=support[best->row.language];
+        if (a>b || (a==b && (r->usage>best->usage ||
+            (r->usage==best->usage && r->confidence>best->confidence)))) *best=*r;
+    }
+    lp_free(support);
+    lp_vec_free(&names);
+    return 1;
 }
 
 /* Let the endpoint operator qualify the claim bit and requested end(s),

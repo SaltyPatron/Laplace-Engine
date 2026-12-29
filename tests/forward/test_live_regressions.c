@@ -381,6 +381,7 @@ int test_live_regressions(const AbiVtable *abi){
                 { "Elena hid the key near Marcus. Who sent the key?", NULL, 1 },
                 { "Is a dog a mammal?", "Yes", 0 },
                 { "¿Es un perro un mamífero?", "Sí", 0 },
+                { "¿Es un gato un mamífero?", "Sí", 0 },
                 { "¿Es un perro un canino?", "Sí", 0 },
                 { "¿Es un perro un animal?", "Sí", 0 },
                 { "¿Es una ballena un pez?", "No", 0 },
