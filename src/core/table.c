@@ -286,6 +286,7 @@ static void discard_image(const TableImage *image);
 
 /* A private file stays in its lane through commit. Only shared streaming
  * windows exchange arenas with the asynchronous publisher. */
+unsigned table_reader_capacity(void){return (unsigned)(SLOTS_MAX/(4*NCHUNK));}
 void table_readers_open(unsigned count){
     if(readers){
         if(count>reader_count){fputs("file reader pool size changed\n",stderr);exit(1);}
@@ -572,7 +573,9 @@ void table_kinds(void){
 static lp_ref compose_sink(void *sink, const lp_ref *ch, uint32_t n, uint8_t tier){ (void)sink; return compose(ch, n, tier); }
 
 /* Text, decomposed by Laplace-Native and recorded here. */
-Ctx **CTX; const lp_highway *HW;
+Ctx **shared_contexts;
+__thread Ctx *lane_context;
+const lp_highway *HW;
 Ref highway_typed(const char *list, const uint8_t *kv, size_t kn, int *has){
     *has = 0; Ref x; memset(&x, 0, sizeof x); if (!HW || !kn || kn > 1000) return x;
     char key[1001]; memcpy(key, kv, kn); key[kn] = 0;
@@ -583,8 +586,9 @@ Ref highway_typed(const char *list, const uint8_t *kv, size_t kn, int *has){
     x.id = rec->id; memcpy(x.c.m, rec->m, 32); x.tier = (uint8_t)rec->pad; *has = 1; return x;
 }
 void ctx_open(int threads){
+    if(lane_context)return;
     if (!HW) HW = lp_highway_map(NULL);                                    /* the types' mask bits, when the highway is there */
-    CTX = malloc(sizeof(Ctx *) * (size_t)threads);
+    shared_contexts = malloc(sizeof(Ctx *) * (size_t)threads);
     for (int i = 0; i < threads; i++) { CTX[i] = lp_text_new(T0); if (!CTX[i]) { fprintf(stderr, "cannot open ICU's break iterators\n"); exit(1); } }
 }
 typedef struct { lp_id *out; size_t cap, count; } TextOccurrences;

@@ -82,6 +82,7 @@ extern __thread NodeTable *file_table;
 static inline NodeTable *active_table(void){ return file_table ? file_table : &shared_table; }
 #define NODE (active_table()->nodes)
 #define VTX (active_table()->vertices)
+unsigned table_reader_capacity(void);
 void table_readers_open(unsigned readers);
 void table_reader_begin(unsigned lane, uint64_t bytes);
 void table_reader_end(void);
@@ -121,7 +122,11 @@ uint64_t table_resident_bytes(void);                /* current node/vertex arena
 
 /* ---- decomposition (each thread keeps its own working state) */
 typedef lp_text Ctx;
-extern Ctx **CTX;                                                     /* one per thread */
+extern Ctx **shared_contexts;
+extern __thread Ctx *lane_context;
+/* Ingest workers index the OpenMP context array. An in-process Engine
+ * lease uses its own ICU state for the entire prompt and all its plies. */
+#define CTX (lane_context ? &lane_context : shared_contexts)
 void   ctx_open(int threads);
 Ref    text_ref(Ctx *, const uint8_t *s, size_t n);                  /* UAX #29, recorded in the node table */
 Ref    text_visit(Ctx *, const uint8_t *s, size_t n, lp_text_segment_fn visit, void *sink);

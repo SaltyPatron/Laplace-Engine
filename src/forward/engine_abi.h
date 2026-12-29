@@ -24,6 +24,12 @@ extern "C" {
 #endif
 
 typedef struct LpEngineHandle LpEngineHandle;
+typedef struct {
+    uint32_t capacity, active, waiting, peak;
+    uint32_t by_class[4]; /* interactive, turn, background, chess */
+    uint64_t leases;
+} LpEnginePoolStatus;
+LP_ENGINE_API int32_t lp_engine_pool_status(LpEngineHandle *,LpEnginePoolStatus *);
 
 typedef struct {
     const lp_id *witnesses;

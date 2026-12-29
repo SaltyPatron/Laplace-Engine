@@ -124,12 +124,12 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     double t_s0 = now();
     tier0_open(NULL); table_init(); ctx_open(1);
     double t_s1 = now();
-    lp_text *c = lp_text_new(T0);
+    lp_text *c = lane_context ? lane_context : lp_text_new(T0);
     if (!c) { snprintf(out->error, sizeof out->error, "cannot open ICU's break iterators\n"); out->exit_code = 1; return 1; }
 
     InternalFirmware internal;
     int irc=lp_internal_load(c,&internal,out->error,sizeof out->error);
-    if (irc) { lp_text_free(c); out->exit_code=irc; return irc; }
+    if (irc) { if(c!=lane_context) lp_text_free(c); out->exit_code=irc; return irc; }
     State *st = calloc(1, sizeof(State));
     #undef fw
     st->fw = fw_ptr; st->c = c; st->t_start_s = T; st->trace_out = req->trace_out;
@@ -148,13 +148,13 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     out->firmware_id = fw.id.image_id;
     if (occurrences > INT_MAX) {
         snprintf(out->error, sizeof out->error, "turn: %zu occurrences exceed the native ordinal type", occurrences);
-        state_free(st); lp_text_free(c);
+        state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code = 2; return 2;
     }
 
     if (st->path_error) {
         snprintf(out->error,sizeof out->error,"turn: prompt composition does not cover its UAX segments");
-        state_free(st); lp_text_free(c);
+        state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code=2; return 2;
     }
     if (st->trace_out) firmware_say(&fw, FW_PULL);
@@ -235,7 +235,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
                 size_t parts = reader_parts(st->rd, turn, NULL, 0);
                 if (parts != 2) {
                     snprintf(out->error, sizeof out->error, "turn: stored turn %d has %zu constituents, expected prompt and response", tc[i].position, parts);
-                    free(tc); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+                    free(tc); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); if(c!=lane_context) lp_text_free(c);
                     out->exit_code = 2; return 2;
                 }
                 lp_vec_reserve(&st->disc, st->disc.n + parts);
@@ -255,7 +255,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         }
         if (turns>=INT_MAX) {
             snprintf(out->error,sizeof out->error,"turn: too many prior observations");
-            reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+            reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); if(c!=lane_context) lp_text_free(c);
             out->exit_code=2; return 2;
         }
         nturn=(int)turns; ordinal=nturn+1;
@@ -266,7 +266,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         snprintf(out->error,sizeof out->error,"turn: %s",valid<0?"conversation occurrence index overflow":
                  st->stored_count?"stored message failed identity verification":"prior message composition does not cover its UAX segments");
         lp_program_frame_input_free(&history);
-        reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+        reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code=2; return 2;
     }
     lp_id image=pair_id(internal.image,fw.id.image_id);
@@ -294,7 +294,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         snprintf(out->error, sizeof out->error, "turn: invalid or incomplete occurrence salience result");
         reader_free(st->rd);
         if (owns_pg) PQfinish(pg);
-        state_free(st); lp_text_free(c);
+        state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code = 1;
         return 1;
     }
@@ -325,7 +325,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     if (chess_turn && out->exit_code) {
         lp_program_frame_input_free(&history);
         free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg);
-        state_free(st); lp_text_free(c);
+        state_free(st); if(c!=lane_context) lp_text_free(c);
         return out->exit_code;
     }
     if(!chess_turn && (fw.discover || (fw.discovery_rounds && req->experiment_scope)))
@@ -349,7 +349,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         if (prompt_keys > (size_t)INT_MAX / 2 || st->disc.n > (size_t)INT_MAX / 2 - prompt_keys) {
             lp_program_frame_input_free(&history);
             snprintf(out->error, sizeof out->error, "turn: discourse exceeds indexed ordinal capacity");
-            free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+            free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg); state_free(st); if(c!=lane_context) lp_text_free(c);
             out->exit_code = 2; return 2;
         }
         uniq = lp_idmap_new();
@@ -432,7 +432,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
             forward_holders_free(&phrases); forward_holders_free(&initial);
             lp_free(hub); lp_free(bocc); lp_idmap_free(uniq);
             free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg);
-            state_free(st); lp_text_free(c); out->exit_code=2; return 2;
+            state_free(st); if(c!=lane_context) lp_text_free(c); out->exit_code=2; return 2;
         }
         if (want_times && st->trace_out)
             fprintf(st->trace_out,"[TIME] packed spans=%.1fms keys=%d rows=%d\n",
@@ -693,7 +693,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
         else snprintf(out->error,sizeof out->error,"invalid observation path or run overflow");
         free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
         if (owns_pg) PQfinish(pg);
-        state_free(st); lp_text_free(c);
+        state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code=1;
         return 1;
     }
@@ -776,7 +776,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
      * auto-witness untrusted claims onto the Ring-1 session trajectory. */
     if (lp_internal_witness(&internal, &ws, !st->work.truncated, !req->read_only && !out->ring2_tainted, req->receipt_out)) {
         free(out_buf); free(bind); field_free(&fd); reader_free(st->rd);
-        if (owns_pg) PQfinish(pg); state_free(st); lp_text_free(c);
+        if (owns_pg) PQfinish(pg); state_free(st); if(c!=lane_context) lp_text_free(c);
         out->exit_code = 1; return 1;
     }
 
@@ -822,7 +822,7 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
 
     field_free(&fd); free(bind); reader_free(st->rd);
     if (owns_pg) PQfinish(pg);
-    state_free(st); lp_text_free(c);
+    state_free(st); if(c!=lane_context) lp_text_free(c);
     out->exit_code = 0;
     #undef fw
     return 0;

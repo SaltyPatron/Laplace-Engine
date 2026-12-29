@@ -1,6 +1,7 @@
 /* In-process fixed-width shared library ABI for Laplace-Engine (dotnet / MCP / native tests). */
 #include "engine_abi.h"
 #include "engine_abi_reads.h"
+#include "engine_pool.h"
 #include "program_internal.h"
 #include "ooda.h"
 #include "experiment.h"
@@ -51,11 +52,18 @@ typedef struct {
     Firmware *fw;
 } AbiFwCacheEntry;
 
-struct LpEngineHandle {
-    pthread_mutex_t mu;
-    char           *conninfo;
-    PGconn         *pg;
+typedef struct {
+    PGconn *pg;
+    Ctx *text;
     struct LpHistoryIndex *history_index;
+} EngineLane;
+
+struct LpEngineHandle {
+    pthread_mutex_t firmware_mu;
+    char *conninfo;
+    LpLanePool *pool;
+    unsigned capacity;
+    EngineLane *lanes;
     AbiFwCacheEntry fw_cache[ABI_FW_CACHE_CAP];
     size_t          fw_cache_n;
 };
@@ -162,12 +170,43 @@ static int resolve_firmware_path(const LpEngineTurnRequest *req, char *buf, size
     return 0;
 }
 
-static PGconn *ensure_pg_locked(LpEngineHandle *h){
-    if (!h || !h->conninfo || !*h->conninfo) return NULL;
-    if (h->pg && PQstatus(h->pg) == CONNECTION_OK) return h->pg;
-    if (h->pg) { PQreset(h->pg); if (PQstatus(h->pg) == CONNECTION_OK) return h->pg; PQfinish(h->pg); h->pg = NULL; }
-    h->pg = db_try(h->conninfo);
-    return h->pg;
+static EngineLane *borrow_lane(LpEngineHandle *h,LpLaneClass kind,LpEngineCancelled cancel,void *context){
+    if(lane_context || file_table)return NULL;
+    int slot=lp_pool_take(h->pool,kind,cancel,context);
+    if(slot<0)return NULL;
+    EngineLane *lane=h->lanes+slot;
+    lane_context=lane->text;
+    table_reader_begin((unsigned)slot,0);
+    return lane;
+}
+
+static void release_lane(LpEngineHandle *h,EngineLane *lane){
+    if(lane->pg){
+        db_contract_cancel_hook(lane->pg,NULL,NULL);
+        if(PQstatus(lane->pg)!=CONNECTION_OK || PQtransactionStatus(lane->pg)!=PQTRANS_IDLE){
+            PQfinish(lane->pg);
+            lane->pg=NULL;
+        }
+    }
+    table_reader_end();
+    lane_context=NULL;
+    lp_pool_return(h->pool,(int)(lane-h->lanes));
+}
+
+static PGconn *lane_pg(LpEngineHandle *h,EngineLane *lane){
+    if(!h->conninfo || !*h->conninfo)return NULL;
+    if(lane->pg && PQstatus(lane->pg)!=CONNECTION_OK){
+        PQfinish(lane->pg);
+        lane->pg=NULL;
+    }
+    if(!lane->pg)lane->pg=db_try(h->conninfo);
+    return lane->pg;
+}
+
+int32_t lp_engine_pool_status(LpEngineHandle *h,LpEnginePoolStatus *status){
+    if(!h || !status)return 2;
+    lp_pool_inspect(h->pool,status);
+    return 0;
 }
 
 LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size_t err_cap){
@@ -228,27 +267,45 @@ LpEngineHandle *lp_engine_init_config(const LpEngineConfig *cfg, char *err, size
     }
     tier0_open(NULL);
     table_init();
-    ctx_open(abi_threads > 0 ? abi_threads : 1);
+    if(!shared_contexts)ctx_open(abi_threads > 0 ? abi_threads : 1);
+    int workers=omp_get_num_procs();
+    int requested=os_config()->db_pool_size;
+    unsigned count=(unsigned)(requested>0 ? requested : (workers<8 ? workers : 8));
+    LpLanePool *pool=count && count<=table_reader_capacity() ? lp_pool_create(count) : NULL;
+    if(pool)table_readers_open(count);
     pthread_mutex_unlock(&abi_cfg_mu);
+    if(!pool){
+        if(err && err_cap)snprintf(err,err_cap,"Cannot allocate process Engine pool of %u lanes or change its configured size",count);
+        return NULL;
+    }
 
     LpEngineHandle *h = calloc(1, sizeof *h);
     if (!h) {
+        lp_pool_close(pool);
         if (err && err_cap) snprintf(err, err_cap, "out of memory");
         return NULL;
     }
-    pthread_mutex_init(&h->mu, NULL);
+    h->pool=pool;
+    pthread_mutex_init(&h->firmware_mu,NULL);
+    h->lanes=calloc(count,sizeof *h->lanes);
+    if(h->lanes) for(;h->capacity<count;h->capacity++){
+        h->lanes[h->capacity].text=lp_text_new(T0);
+        if(!h->lanes[h->capacity].text)break;
+    }
+    if(h->capacity!=count){
+        if(err && err_cap)snprintf(err,err_cap,"Cannot initialize Engine lane contexts");
+        lp_engine_free(h);return NULL;
+    }
     const char *conninfo = (cfg && cfg->conninfo && *cfg->conninfo) ? cfg->conninfo : laplace_db();
     if (conninfo && *conninfo) {
         char resolved[4096];
         os_config_resolve_conninfo(conninfo, resolved, sizeof resolved);
         h->conninfo = strdup(resolved);
         char derr[256] = "";
-        h->pg = db_try_err(h->conninfo, derr, sizeof derr);
-        if (!h->pg) {
+        if(h->conninfo)h->lanes[0].pg = db_try_err(h->conninfo, derr, sizeof derr);
+        if (!h->lanes[0].pg) {
             if (err && err_cap) snprintf(err, err_cap, "%s", derr[0] ? derr : "failed to connect to PostgreSQL");
-            free(h->conninfo);
-            pthread_mutex_destroy(&h->mu);
-            free(h);
+            lp_engine_free(h);
             return NULL;
         }
         db_note(h->conninfo);
@@ -318,9 +375,9 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         return 1;
     }
     char ferr[512] = "";
-    pthread_mutex_lock(&h->mu);
+    pthread_mutex_lock(&h->firmware_mu);
     int frc = load_cached_firmware_locked(h, fw_path, fw, ferr, sizeof ferr);
-    pthread_mutex_unlock(&h->mu);
+    pthread_mutex_unlock(&h->firmware_mu);
     if (frc) {
         free(fw);
         out->status_code = frc;
@@ -354,7 +411,12 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
     if (req->max_tokens > 0 && (env.max_tokens_out == 0 || (uint32_t)req->max_tokens < env.max_tokens_out))
         env.max_tokens_out = (uint32_t)req->max_tokens;
 
-    pthread_mutex_lock(&h->mu);
+    EngineLane *lane=borrow_lane(h,is_ooda ? LP_BACKGROUND : LP_TURN,NULL,NULL);
+    if(!lane){
+        free(fw);out->status_code=1;
+        snprintf(out->error,sizeof out->error,"Turn lane unavailable");
+        return 1;
+    }
     Ids disc = {0};
     lp_vec(LpPriorMessage) prior={0};
     /* Each segment consumes at least one byte. Reserve enough for a full
@@ -397,9 +459,9 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         text_occurrences(CTX[0], (const uint8_t *)text, bytes, disc.v + disc.n, bytes, &got);
         disc.n += got;
     }
-    PGconn *pg = ensure_pg_locked(h);
+    PGconn *pg = lane_pg(h,lane);
     if (!pg && !is_ooda) {
-        pthread_mutex_unlock(&h->mu);
+        release_lane(h,lane);
         free(fw);
         lp_vec_free(&disc);
         lp_vec_free(&prior);
@@ -434,7 +496,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         .ndiscourse = disc.n,
         .prior_messages = prior.v,
         .nprior_messages = prior.n,
-        .history_index = &h->history_index,
+        .history_index = &lane->history_index,
         .on_step = collect_turn_step,
         .on_step_ctx = &steps_col,
         .trace_out = (abi_trace_enabled || os_config()->abi_trace) ? stderr : NULL,
@@ -486,7 +548,7 @@ int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngi
         }
         free(att);
     }
-    pthread_mutex_unlock(&h->mu);
+    release_lane(h,lane);
     free(fw);
     lp_vec_free(&disc);
     lp_vec_free(&prior);
@@ -554,14 +616,16 @@ int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req,
     if (req->max_wall_us > 0) pol.max_wall_us = req->max_wall_us;
 
     PGconn *pg = NULL;
-    if (h) { pthread_mutex_lock(&h->mu); pg = ensure_pg_locked(h); }
+    EngineLane *lane=h ? borrow_lane(h,LP_CHESS,NULL,NULL) : NULL;
+    if(h && !lane){out->status_code=1;snprintf(out->error,sizeof out->error,"Chess lane unavailable");return 1;}
+    if(lane)pg=lane_pg(h,lane);
     LpChessSearchResult sr = { 0 };
     int rc = lp_chess_search(pg, req->fen, req->variant,
         req->authority ? req->authority->witnesses : NULL,
         req->authority ? (int)req->authority->nwitnesses : 0,
         req->authority ? req->authority->scoped : 0,
         &pol, &sr);
-    if (h) pthread_mutex_unlock(&h->mu);
+    if (h) release_lane(h,lane);
 
     out->status_code = rc;
     out->score_cp = sr.score_cp;
@@ -601,10 +665,11 @@ int32_t lp_engine_mold_checkpoint(LpEngineHandle *h, const LpEngineMoldRequest *
 
     int rc = 1;
     if (h) {
-        pthread_mutex_lock(&h->mu);
-        PGconn *pg = ensure_pg_locked(h);
+        EngineLane *lane=borrow_lane(h,LP_BACKGROUND,NULL,NULL);
+        if(!lane){out->status_code=1;snprintf(out->error,sizeof out->error,"Export lane unavailable");return 1;}
+        PGconn *pg = lane_pg(h,lane);
         rc = lp_engine_mold_execute(pg, req, out);
-        pthread_mutex_unlock(&h->mu);
+        release_lane(h,lane);
     } else {
         out->status_code = 1;
         snprintf(out->error, sizeof out->error, "mold export requires initialized engine handle with PostgreSQL substrate");
@@ -637,8 +702,9 @@ int32_t lp_engine_contrast(LpEngineHandle *h,const char *witness_ids,const char 
             if(!allowed){snprintf(error,error_cap,"witness outside authority scope");goto done;}
         }
     }
-    pthread_mutex_lock(&h->mu);
-    PGconn *pg=ensure_pg_locked(h);
+    EngineLane *lane=borrow_lane(h,LP_BACKGROUND,NULL,NULL);
+    if(!lane){snprintf(error,error_cap,"Contrast lane unavailable");goto done;}
+    PGconn *pg=lane_pg(h,lane);
     if(!pg || !db_read_begin(pg,NULL)){
         snprintf(error,error_cap,"contrast snapshot unavailable");
     }else{
@@ -662,7 +728,7 @@ int32_t lp_engine_contrast(LpEngineHandle *h,const char *witness_ids,const char 
         }else snprintf(error,error_cap,"incomplete or out-of-scope contrast inputs");
         lp_experiment_free(&x);
     }
-    pthread_mutex_unlock(&h->mu);
+    release_lane(h,lane);
 done:
     free(scope); free(subjects);
     return rc;
@@ -681,11 +747,12 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
     }
     if(!h){snprintf(error,capacity,"Missing Engine handle");return 2;}
     int rows=-1;
-    pthread_mutex_lock(&h->mu);
+    EngineLane *lane=borrow_lane(h,LP_INTERACTIVE,cancelled,context);
+    if(!lane){snprintf(error,capacity,"Page cancelled or lane unavailable");return 1;}
     if(cancelled && cancelled(context)){
         snprintf(error,capacity,"Page selection cancelled");
     }else{
-        PGconn *pg=ensure_pg_locked(h);
+        PGconn *pg=lane_pg(h,lane);
         if(!pg || !db_read_begin(pg,snapshot)){
             snprintf(error,capacity,"Read snapshot unavailable");
         }else{
@@ -693,12 +760,12 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
             rows=read(pg,request,error,capacity);
             db_contract_cancel_hook(pg,NULL,NULL);
             if(!db_read_end(pg)){
-                PQfinish(h->pg); h->pg=NULL;
+                PQfinish(lane->pg); lane->pg=NULL;
                 if(!*error)snprintf(error,capacity,"Cannot release read snapshot");
             }
         }
     }
-    pthread_mutex_unlock(&h->mu);
+    release_lane(h,lane);
     if(rows<0 || *error || (cancelled && cancelled(context))){
         if(!*error)snprintf(error,capacity,"Page selection failed or cancelled");
         return 1;
@@ -708,13 +775,16 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
 
 void lp_engine_free(LpEngineHandle *h){
     if (!h) return;
-    pthread_mutex_lock(&h->mu);
-    if (h->pg) { PQfinish(h->pg); h->pg = NULL; }
-    for (size_t i = 0; i < h->fw_cache_n; i++) { free(h->fw_cache[i].fw); h->fw_cache[i].fw = NULL; }
-    h->fw_cache_n = 0;
-    lp_program_history_free(h->history_index);
-    free(h->conninfo); h->conninfo = NULL;
-    pthread_mutex_unlock(&h->mu);
-    pthread_mutex_destroy(&h->mu);
+    lp_pool_close(h->pool);
+    for(unsigned i=0;i<h->capacity;i++){
+        EngineLane *lane=h->lanes+i;
+        if(lane->pg)PQfinish(lane->pg);
+        lp_program_history_free(lane->history_index);
+        lp_text_free(lane->text);
+    }
+    free(h->lanes);
+    for(size_t i=0;i<h->fw_cache_n;i++)free(h->fw_cache[i].fw);
+    free(h->conninfo);
+    pthread_mutex_destroy(&h->firmware_mu);
     free(h);
 }
