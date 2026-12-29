@@ -462,7 +462,7 @@ int cmd_firmware(int argc, char **argv){
 }
 
 const char *const lp_election_key[FW_E_KEYS] = {
-    "grounds", "continuity", "agree", "cooccur", "walks", "shape", "confidence", "shared", "heads", "lexical"
+    "grounds", "continuity", "agree", "cooccur", "walks", "shape", "confidence", "shared", "heads", "lexical", "bindings"
 };
 
 void firmware_say(const Firmware *fw, int op){

@@ -138,7 +138,9 @@ for pull
   lift 2
   # Prefer grounded, ordered, named realizations over glosses, then break ties
   # by corroborated Glicko-2 standing before least-shared meeting identity.
-  elect grounds lexical confidence continuity shared agree cooccur walks shape heads
+  # Distinguish ambiguous readings by additional attested predicates that
+  # bind the same operands and positions before comparing posting counts.
+  elect grounds lexical confidence continuity bindings shared agree cooccur walks shape heads
   tie first
   seed observation
   ooda 1

@@ -159,6 +159,7 @@ static int key_cmp(const Prop *x, const Prop *y, int k){
     case FW_E_WALKS:      return x->walk != y->walk ? (x->walk > y->walk ? -1 : 1) : 0;
     case FW_E_SHAPE:      return x->shape != y->shape ? (x->shape < y->shape ? -1 : 1) : 0;
     case FW_E_LEXICAL:    return y->lexical - x->lexical;
+    case FW_E_BINDINGS:   return (x->bindings < y->bindings) - (x->bindings > y->bindings);
     case FW_E_HEADS:      return x->heads != y->heads ? (x->heads > y->heads ? -1 : 1) : 0;
     case FW_E_CONFIDENCE: return x->conf != y->conf ? (x->conf > y->conf ? -1 : 1) : 0;
     case FW_E_SHARED:

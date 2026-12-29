@@ -1690,6 +1690,11 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                      * replace the proof that supplied its input positions. */
                     size_t prior=clabel_orig[s]==2 ? catalog_basis[s] : 0;
                     cat_converged = 1;
+                    lp_push(&st->bindings,((CatalogBinding){
+                        x->catalog_bindings,src_cat_claim,rel,predicate_label,h[r].entity,comb,
+                        catalog_dates_proof(st,0,&h[r].entity)
+                    }));
+                    x->catalog_bindings=st->bindings.n;
                     if (retain_tuple_support(st, x, h[r].entity, 1, jconf, comb)) {
                         x->binding_claim = src_cat_claim;
                         size_t label=catalog_append(st,prior,src_cat_claim);
@@ -2555,6 +2560,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 double ev_conf = src_c->evidence_conf;
                 int ev_pred = src_c->evidence_predicate;
                 size_t proof=src_c->catalog_proof;
+                size_t bindings=src_c->catalog_bindings;
                 src_c->bridge = 1; /* Catalog entity has a language-tagged label; never emit raw ID. */
 
                 Cell *sc = cell(fd, &best_surf[i]);
@@ -2571,6 +2577,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                 if (retain_tuple_support(st, sc, ev_id, ev_pred, pconf, ev_sup)) {
                     sc->binding_claim = best_lclaim[i];
                     sc->catalog_proof=proof;
+                    sc->catalog_bindings=bindings;
                     sc->r = src_r; sc->has_r = 1;
                     sc->via = via_id; sc->rel = rel_id; sc->claim_id = ev_id;
                     if (pconf > sc->chain_conf) sc->chain_conf = pconf;

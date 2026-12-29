@@ -56,6 +56,14 @@ typedef struct {
 } TaxonProof;
 
 typedef struct { size_t previous; lp_id claim; } CatalogProof;
+/* Alternatives that bind the same value occupy one immutable list. The
+ * subject proof and occurrence positions distinguish homonymous readings. */
+typedef struct {
+    size_t previous;
+    lp_id operand, predicate, label, statement;
+    Bits positions;
+    size_t dates;
+} CatalogBinding;
 typedef struct { size_t previous; lp_id claim; int year; bool end,known; } CatalogDate;
 typedef struct { int occurrence, year; } YearPosition;
 
@@ -76,7 +84,7 @@ typedef struct {
     lp_id origin_claim, origin_sense;
     const ActivityProof *activity_origin, *activity_evidence;
     size_t spec_trace, gen_trace, taxon_origin, taxon_evidence;
-    size_t catalog_proof;
+    size_t catalog_proof, catalog_bindings;
     lp_id lexical_source, lexical_from, lexical_to, lexical_concept;
     lp_id reading_claim, reading_concept;
     Bits lexical_support, lexical_occs;
@@ -213,6 +221,7 @@ typedef struct {
     lp_vec(ActivityProof *) activities;
     lp_vec(TaxonProof) taxon;
     lp_vec(CatalogProof) catalog;
+    lp_vec(CatalogBinding) bindings;
     lp_idmap *catalog_dates;
     lp_vec(CatalogDate) boundaries;
     lp_vec(YearPosition) years;
@@ -971,7 +980,7 @@ typedef struct {
     long cooc, walk;
     Bits by[3];
     double shape;
-    size_t heads;
+    size_t heads, bindings, binding_proof;
     int inlang, lexical;
 } Prop;
 

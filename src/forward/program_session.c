@@ -528,6 +528,14 @@ void lp_program_receipt_step(FILE *R, const State *st, int step, const char *kin
         !lp_id_eq(&cell->binding_claim, &(lp_id){{0}}))
         receipt_id(R, "binding_claim", &cell->binding_claim);
     if (claim && cell && lp_id_eq(claim,&cell->evidence) && cell->catalog_proof) {
+        if (sel->bindings) {
+            fprintf(R,",\"additional_predicates\":%zu,\"binding_proofs\":[",sel->bindings);
+            for (size_t k=sel->binding_proof;k;k=st->catalog.v[k-1].previous) {
+                char hex[33]; id_text(&st->catalog.v[k-1].claim,hex);
+                fprintf(R,"%s\"%s\"",k==sel->binding_proof ? "" : ",",hex);
+            }
+            fputc(']',R);
+        }
         fputs(",\"catalog_claims\":[",R);
         int comma=0;
         for (size_t k=cell->catalog_proof;k;k=st->catalog.v[k-1].previous) {

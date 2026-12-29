@@ -415,7 +415,7 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             char *nm; fw.nelect = 0;
             while ((nm = strtok(NULL, " \t\r\n")) && nm[0] != '#') {
                 int k = -1; for (int i = 0; i < FW_E_KEYS; i++) if (!strcmp(nm, lp_election_key[i])) k = i;
-                if (k < 0 || fw.nelect >= FW_E_KEYS) { rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY... (grounds continuity agree heads cooccur walks shape confidence shared lexical)\n", file_path, line); goto done; }
+                if (k < 0 || fw.nelect >= FW_E_KEYS) { rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY... (grounds continuity agree heads cooccur walks shape confidence shared lexical bindings)\n", file_path, line); goto done; }
                 fw.elect[fw.nelect++] = k;
             }
             if (!fw.nelect) rc = fw_fail(err, err_cap, 2, "%s:%d: elect KEY...\n", file_path, line);
