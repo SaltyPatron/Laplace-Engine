@@ -917,6 +917,12 @@ void lp_engine_contrast_free(char *json){lp_free(json);}
 int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *authority,
     const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
     char *error,size_t capacity){
+    return lp_engine_lane_page(LP_INTERACTIVE,h,authority,snapshot,cancelled,context,read,request,error,capacity);
+}
+
+int32_t lp_engine_lane_page(LpLaneClass kind,LpEngineHandle *h,const LpEngineAuthorityScope *authority,
+    const char *snapshot,LpEngineCancelled cancelled,void *context,LpPageRead read,void *request,
+    char *error,size_t capacity){
     char disposition[160]={0};
     if(authority_preflight(authority,LP_CAP_READ,0,disposition,sizeof disposition,error,capacity))return 2;
     if(authority && (authority->scoped || authority->nwitnesses || authority->min_trust!=0)){
@@ -925,7 +931,7 @@ int32_t lp_engine_read_page(LpEngineHandle *h,const LpEngineAuthorityScope *auth
     }
     if(!h){snprintf(error,capacity,"Missing Engine handle");return 2;}
     int rows=-1;
-    EngineLane *lane=borrow_lane(h,LP_INTERACTIVE,cancelled,context);
+    EngineLane *lane=borrow_lane(h,kind,cancelled,context);
     if(!lane){snprintf(error,capacity,"Page cancelled or lane unavailable");return 1;}
     if(cancelled && cancelled(context)){
         snprintf(error,capacity,"Page selection cancelled");

@@ -185,6 +185,8 @@ def check_forward_contracts(path: Path, violations: list[str]) -> None:
         "FORWARD_SUFFIX_SOURCES_SCOPED": (3, "laplace_forward_suffix_sources", 3),
         "FORWARD_HOLDERS": (8, "laplace_holders_with_standings", 11),
         "ELECTED_HOLDERS": (4, "laplace_physicalities", 3),
+        "CHESS_MOVE_STANDINGS": (5, "laplace_chess_continuations", 5),
+        "CHESS_VARIANT_CURVES": (6, "laplace_chess_continuation_curves", 6),
         "CHESS_CONTINUATION_CURVES": (5, "laplace_chess_continuation_curves", 5),
         "SHAPE_HILBERT_NEIGHBORS": (6, "laplace_hilbert_neighbors", 6),
     }

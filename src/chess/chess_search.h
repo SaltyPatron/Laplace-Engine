@@ -27,6 +27,9 @@ typedef struct LpChessSearchResult {
     char pv[LP_CHESS_SEARCH_LINE][8];
 } LpChessSearchResult;
 
+PGresult *lp_chess_continuation_rows(PGconn *,const lp_id *,const lp_id *,int,
+                                     const lp_id *,int32_t,int32_t,char *,size_t);
+void lp_chess_transition_id(const lp_id *,const lp_id *,const lp_id *,lp_id *);
 int lp_chess_apply_uci(Bd *,const char *);
 int lp_chess_move_uci(const Mv *m, const Bd *b, char out[8]);
 uint64_t lp_chess_board_hash(const Bd *b);

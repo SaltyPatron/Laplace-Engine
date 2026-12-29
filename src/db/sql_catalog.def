@@ -595,6 +595,12 @@ LP_SQL(CHESS_PLAYER_HANDLES, 10,
     " $9::bigint, $10::bigint)")
 LP_SQL(CHESS_PLAYERS, 3,
     "SELECT @extschema@.laplace_chess_players($1::text, $2::int4, $3::int4)")
+LP_SQL(CHESS_MOVE_STANDINGS, 5,
+    "SELECT ordinal, child_pos, games, rating, deviation"
+    " FROM @extschema@.laplace_chess_continuations($1::bytea, $2::bytea[], $3::int4, $4::@extschema@.blake3[], $5::@extschema@.blake3)")
+LP_SQL(CHESS_VARIANT_CURVES, 6,
+    "SELECT ordinal, child_pos, games, rating, path, game_rating, game_deviation, game_volatility, game_matches"
+    " FROM @extschema@.laplace_chess_continuation_curves($1::bytea, $2::bytea[], $3::int4, $4::int4, $5::@extschema@.blake3[], $6::@extschema@.blake3)")
 LP_SQL(CHESS_CONTINUATION_CURVES, 5,
     "SELECT ordinal, child_pos, games, rating, path, game_rating, game_deviation, game_volatility, game_matches"
     " FROM @extschema@.laplace_chess_continuation_curves($1::bytea, $2::bytea[], $3::int4, $4::int4, $5::@extschema@.blake3[])")

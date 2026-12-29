@@ -654,14 +654,14 @@ static int pvs(SearchCtx *ctx, const Bd *b, int depth, int alpha, int beta, int 
 /* Match in logical positions, with repeated board runs expanded only in
  * the window consumed by the trajectory field. */
 static bool add_continuation_curve(LpTrajField *tf, lp_path p, const lp_id *parent,
-                                   const lp_id *child, lp_rating rating, int64_t matches){
+                                   const lp_id *child, lp_rating rating, int64_t matches,const lp_id *variant){
     if (p.n<2 || matches<=0) return false;
     lp_id first=lp_path_id(p,0);
-    if (lp_chess_is_variant_tag_id(&first)) return false;
+    if (variant ? !lp_id_eq(&first,variant) : lp_chess_is_variant_tag_id(&first)) return false;
     lp_vertex window[LP_TRAJ_MAX_LEN+2]={0};
     size_t used=0,match=0;
     bool found=false;
-    for (size_t k=0;k<p.n && used<sizeof window/sizeof *window;k++) {
+    for (size_t k=variant?1:0;k<p.n && used<sizeof window/sizeof *window;k++) {
         lp_id v=lp_path_id(p,k);
         uint32_t run=lp_path_run(p,k);
         for (uint32_t j=0;j<run && used<sizeof window/sizeof *window;j++) {
@@ -685,20 +685,16 @@ static bool add_continuation_curve(LpTrajField *tf, lp_path p, const lp_id *pare
     return true;
 }
 
-/* The move standing requires every contributing trajectory. A failed
- * database read cannot be interpreted as an unsupported move. */
-static bool probe_continuations(
-    PGconn *pg, const lp_id *pid, int side, const lp_id *child_ids, int nm,
-    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out,
-    LpTrajField *tf, int32_t cap, int32_t curve_fan)
-{
-    if (!pg || !pid || !child_ids || nm<=0 || !tf) return false;
+/* All legal children are scoped together before the per-child cap. */
+PGresult *lp_chess_continuation_rows(PGconn *pg,const lp_id *pid,const lp_id *child_ids,int nm,
+    const lp_id *variant,int32_t cap,int32_t curve_fan,char *error,size_t errsz){
+    if(!pg || !pid || !child_ids || nm<=0 || cap<1 || curve_fan<0)return NULL;
     const lp_id *tags=NULL;
-    int ntags=lp_chess_variant_tags(&tags);
-    if (ntags<=0) return false;
+    int ntags=variant?0:lp_chess_variant_tags(&tags);
+    if (!variant && ntags<=0) return NULL;
     const uint8_t **ptrs=malloc((size_t)nm*sizeof *ptrs);
     size_t *lens=malloc((size_t)nm*sizeof *lens);
-    if (!ptrs || !lens) { free(ptrs); free(lens); return false; }
+    if (!ptrs || !lens) { free(ptrs); free(lens); return NULL; }
     for (int i = 0; i < nm; i++) {
         ptrs[i] = child_ids[i].b;
         lens[i] = sizeof(lp_id);
@@ -707,12 +703,33 @@ static bool probe_continuations(
     arg_raw(&a, pid->b, sizeof(lp_id));
     arg_bytea_array(&a, ptrs, lens, (size_t)nm);
     arg_i32(&a,cap);
-    arg_i32(&a,curve_fan);
+    if(curve_fan)arg_i32(&a,curve_fan);
     arg_ids(&a,tags,(size_t)ntags);
     free(ptrs);
     free(lens);
-    PGresult *q = db_call_try(pg, LP_SQL_CHESS_CONTINUATION_CURVES, &a, NULL, 0);
+    if(variant)arg_id(&a,variant);
+    else if(!curve_fan)arg_null(&a);
+    PGresult *q=db_call_try(pg,!curve_fan?LP_SQL_CHESS_MOVE_STANDINGS:
+        variant?LP_SQL_CHESS_VARIANT_CURVES:LP_SQL_CHESS_CONTINUATION_CURVES,&a,error,errsz);
     args_free(&a);
+    return q;
+}
+
+void lp_chess_transition_id(const lp_id *variant,const lp_id *start,const lp_id *next,lp_id *claim){
+    lp_id ids[3]={{{0}},*start,*next};
+    if(variant)ids[0]=*variant;
+    lp_id_compose(ids+(variant?0:1),variant?3:2,claim);
+}
+
+/* The move standing requires every contributing trajectory. A failed
+ * database read cannot be interpreted as an unsupported move. */
+static bool probe_continuations(
+    PGconn *pg, const lp_id *pid, int side, const lp_id *child_ids, int nm,
+    double *ev_out, int64_t *matches_out, double *rating_out, uint8_t *has_out,
+    LpTrajField *tf, int32_t cap, int32_t curve_fan,const lp_id *variant)
+{
+    if (!pg || !pid || !child_ids || nm<=0 || !tf) return false;
+    PGresult *q=lp_chess_continuation_rows(pg,pid,child_ids,nm,variant,cap,curve_fan,NULL,0);
     if (!q) return false;
     double side_sign = (side == 0) ? 1.0 : -1.0;
     int nr = PQntuples(q);
@@ -727,7 +744,7 @@ static bool probe_continuations(
         int64_t g = col_i64(q, r, 2);
         double avg_white = col_f64(q, r, 3);
         if (g<=0 || !isfinite(avg_white) || !add_continuation_curve(tf,col_path(q,r,4),pid,
-                child_ids+idx,col_rating(q,r,5),col_i64(q,r,8))) {
+                child_ids+idx,col_rating(q,r,5),col_i64(q,r,8),variant)) {
             PQclear(q);
             return false;
         }
@@ -772,6 +789,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     lp_id var_id = { { 0 } };
     int has_var_id = (!is_std) ? lp_chess_variant_tag_id(law, &var_id) : 0;
 
+    if(!is_std && !has_var_id)return 2;
     Bd root;
     if (!lp_chess_board_law_fen(&root, fen, strlen(fen), law)) return 2;
     lp_chess_id_position(&root, &out->position_id);
@@ -798,13 +816,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
             lp_chess_san_of(&root, &bm, legal, nm, 1, out->best_san);
             lp_chess_id_move(&root, &bm, &out->move_id);
             lp_chess_id_position(&nb, &out->next_position_id);
-            if (!is_std && has_var_id) {
-                lp_id c3[3] = { var_id, out->position_id, out->next_position_id };
-                lp_id_compose(c3, 3, &out->claim_id);
-            } else {
-                lp_id c2[2] = { out->position_id, out->next_position_id };
-                lp_id_compose(c2, 2, &out->claim_id);
-            }
+            lp_chess_transition_id(has_var_id?&var_id:NULL,&out->position_id,&out->next_position_id,&out->claim_id);
             out->syzygy_wdl = wdl;
             out->from_syzygy = 1;
             out->score_cp = wdl > 0 ? 10000 - ranked[0].dtz : wdl < 0 ? -10000 - ranked[0].dtz : 0;
@@ -856,9 +868,9 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
         double *pov_rats = calloc((size_t)nm, sizeof(double));
         int64_t *matches = calloc((size_t)nm, sizeof(int64_t));
         uint8_t *has = calloc((size_t)nm, 1);
-        if (is_std && !scoped) {
+        if (!scoped) {
             if (!probe_continuations(pg,&out->position_id,root.side,child_ids,nm,
-                                     alt_ev,matches,pov_rats,has,tf,cap,curve_fan)) {
+                                     alt_ev,matches,pov_rats,has,tf,cap,curve_fan,has_var_id?&var_id:NULL)) {
                 free(child_ids); free(child_xyzm); free(child_has_c);
                 free(alt_ev); free(pov_rats); free(matches); free(has);
                 lp_traj_field_free(tf);
@@ -1051,13 +1063,7 @@ int lp_chess_search_with_history(PGconn *pg, const char *fen, const char *varian
     lp_chess_san_of(&root, &best_root.mv, legal, nm, 1, out->best_san);
     lp_chess_id_move(&root, &best_root.mv, &out->move_id);
     lp_chess_id_position(&nb, &out->next_position_id);
-    if (!is_std && has_var_id) {
-        lp_id c3[3] = { var_id, out->position_id, out->next_position_id };
-        lp_id_compose(c3, 3, &out->claim_id);
-    } else {
-        lp_id c2[2] = { out->position_id, out->next_position_id };
-        lp_id_compose(c2, 2, &out->claim_id);
-    }
+    lp_chess_transition_id(has_var_id?&var_id:NULL,&out->position_id,&out->next_position_id,&out->claim_id);
     out->score_cp = best_score;
     out->depth_reached = depth_done;
     out->nodes_searched = ctx.nodes;

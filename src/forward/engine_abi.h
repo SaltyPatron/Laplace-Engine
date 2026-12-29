@@ -228,6 +228,29 @@ LP_ENGINE_API int32_t lp_engine_turn_cancelable(LpEngineHandle *, const LpEngine
 LP_ENGINE_API int32_t lp_engine_turn(LpEngineHandle *h, const LpEngineTurnRequest *req, LpEngineTurnResponse *out);
 LP_ENGINE_API void    lp_engine_turn_response_free(LpEngineTurnResponse *out);
 /* Zero indicates missing or invalid trajectory limits in the active chess firmware. */
+typedef struct {
+    const char *fen, *variant;
+    const char *const *uci_moves;
+    int32_t nuci_moves, limit;
+    double deviation_multiplier;
+} LpEnginePositionQuery;
+typedef struct {
+    lp_id move, next, claim;
+    char uci[8], san[16];
+    int64_t games;
+    double rating, deviation, confidence;
+} LpEngineContinuation;
+typedef struct {
+    lp_id position, variant;
+    lp_mask256 form;
+    LpEngineContinuation *moves;
+    int32_t count, legal, supported, side, outcome, tagged;
+} LpEnginePosition;
+LP_ENGINE_API int32_t lp_engine_chess_explore(LpEngineHandle *,const LpEnginePositionQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePosition **,int32_t *,char *,size_t);
+LP_ENGINE_API int32_t lp_engine_chess_position_audit(LpEngineHandle *,const LpEnginePositionQuery *,const char *,
+    const LpEngineAuthorityScope *,LpEngineCancelled,void *,LpEnginePosition **,int32_t *,char *,size_t);
+LP_ENGINE_API void lp_engine_positions_free(LpEnginePosition *,int32_t);
 LP_ENGINE_API int32_t lp_engine_chess_trajectory_cap(void);
 LP_ENGINE_API int32_t lp_engine_chess_play(LpEngineHandle *h, const LpEngineChessRequest *req, LpEngineChessResponse *out);
 LP_ENGINE_API int32_t lp_engine_chess_play_v2(LpEngineHandle *, const LpEngineChessRequestV2 *, LpEngineChessResponseV2 *);
