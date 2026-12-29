@@ -1051,6 +1051,7 @@ PGresult *lp_program_couple_query(State *,const lp_id *,int,int,CoupleProjection
 ForwardHolders lp_program_inputs(State *,const lp_id *,int,int *,int);
 int lp_program_shape_measured(State *st, const lp_id *ids, int n, const int *occ_of, const Hold *h0, int nh0, Curve **result);
 int couple(State *st, Field *fd, const lp_id *ids, int n, const int *occ_of, int kind, Curve *near, int keep);
+bool lp_first_claim_credit(lp_strmap *credited, const lp_id *source, const lp_id *claim);
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind);
 int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw);
 int lp_program_couple_concepts(State *st, Field *fd, const lp_highway *hw);

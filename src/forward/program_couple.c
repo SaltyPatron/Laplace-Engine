@@ -131,6 +131,16 @@ void lp_program_context_fill(State *st, int from, int to, const int *at, int nk,
     free(km); free(kn); lp_vec_free(&ids); (void)keys;
 }
 
+/* A standing can reach a saturated source both through elected strands
+ * and through an explicit firmware up relation. Credit it once per source.
+ * The occurrence index still carries all positions for that source. */
+bool lp_first_claim_credit(lp_strmap *credited, const lp_id *source, const lp_id *claim){
+    lp_id pair[2] = { *source, *claim };
+    bool fresh;
+    lp_strmap_put(credited, pair, sizeof pair, &fresh);
+    return fresh;
+}
+
 void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int *hub, const lp_id *keys, const int *of, int nk, const int *occ_of, int kind){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
@@ -236,6 +246,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
 
     typedef struct { lp_id target, subject; } SenseOrder;
     lp_idmap *senses = lp_idmap_sized(sizeof(SenseOrder));
+    lp_strmap *credited = fw->nup ? lp_strmap_sized(sizeof(uint8_t)) : NULL;
 
     for (int i = 0; i < nh; i++) {
         int s = h[i].src; if (s < 0 || s >= nk) continue;
@@ -314,6 +325,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 }
                 if (!any_ep_in_prompt) continue;
             }
+            if (credited && hub[2 * s] &&
+                !lp_first_claim_credit(credited, &keys[s], &h[i].entity)) continue;
             int before = fd->n; Cell *x = cell(fd, &rn.v[other]);
             if (h[i].has_mask && h[i].mask && hw) {
                 if (lf_bank) { int lfs = lp_mask_get(h[i].mask, lf_bank); if (lfs >= 0 && lfs < 64) x->lexfile_bits |= (UINT64_C(1) << lfs); }
@@ -459,23 +472,8 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         size_t capacity = (size_t)nk + nf;
         lp_id *hk = malloc(capacity*sizeof *hk);
         int *hof = malloc(capacity*sizeof *hof), nhk = 0;
-        const lp_bank *up_upos = hw ? lp_highway_bank(hw, "upos") : NULL;
         for (int k = 0; k < nk; k++) {
-            int raw_o = occ_of ? occ_of[of[k]] : -1;
-            int occ = raw_o >= 0 ? raw_o : (raw_o <= -case_slot_base(st) ? -(raw_o + case_slot_base(st)) : -1);
-            int is_deferred_content = 0;
-            if (hub[2 * k] == 2 && occ >= 0 && occ < st->nocc) {
-                if (bit_test(&prompt_anc_mask, occ)) {
-                    is_deferred_content = 1;
-                } else if (bit_test(&st->open, occ) && up_upos && up_upos->list &&
-                           !lp_id_eq(&st->role_read[occ], &(lp_id){{0}})) {
-                    int64_t rslot = lp_highway_slot(hw, up_upos->list, &st->role_read[occ]);
-                    if (rslot == LP_UPOS_SLOT_NOUN || rslot == LP_UPOS_SLOT_PROPN ||
-                        rslot == LP_UPOS_SLOT_VERB || rslot == LP_UPOS_SLOT_ADJ)
-                        is_deferred_content = 1;
-                }
-            }
-            if ((hub[2 * k] == 1 || is_deferred_content) && lp_tier0_codepoint(T0, &keys[k]) < 0) {
+            if (hub[2 * k] && lp_tier0_codepoint(T0, &keys[k]) < 0) {
                 hk[nhk] = keys[k];
                 hof[nhk++] = of[k];
             }
@@ -521,6 +519,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
                 if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
                 int other = lp_tuple_other(rn.v, rn.n, &hk[s]); if (other < 0) continue;
+                if (!lp_first_claim_credit(credited, &hk[s], &h2[i].entity)) continue;
                 lp_rating rt = h2[i].r; lp_id rel = rn.n >= 3 ? rn.v[1] : hk[s];
                 double raw_c = lp_confidence(&rt, fw->k);
                 double conf = lp_cond_series(raw_c, strand_weight(fw, fw->id.weigh, rn.v, (int)rn.n));
@@ -554,6 +553,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
             }
             holds_free(h2, n2);
         }
+        lp_strmap_free(credited);
         free(hk); free(hof);
     }
 

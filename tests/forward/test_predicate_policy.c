@@ -15,6 +15,21 @@ void test_predicate_policy(void){
     arg_null(&wide);
     assert(wide.n==1 && wide.a[0].binary==SQL_NULL);
     args_free(&wide);
+    /* Re-reading the same claim by a different operator supplies no new
+     * evidence. Distinct sources of that claim and distinct claims survive. */
+    {
+        const lp_id a = {{1}}, b = {{2}};
+        lp_id ab, ba;
+        lp_id_compose((lp_id[]){a,b}, 2, &ab);
+        lp_id_compose((lp_id[]){b,a}, 2, &ba);
+        lp_strmap *credited = lp_strmap_sized(sizeof(uint8_t));
+        assert(lp_first_claim_credit(credited, &a, &ab));
+        assert(lp_first_claim_credit(credited, &b, &ab));
+        assert(lp_first_claim_credit(credited, &a, &ba));
+        assert(!lp_first_claim_credit(credited, &a, &ab));
+        assert(!lp_first_claim_credit(credited, &b, &ab));
+        lp_strmap_free(credited);
+    }
     test_history_segments(text);
     test_session_projection(text);
     char error[512] = "";
