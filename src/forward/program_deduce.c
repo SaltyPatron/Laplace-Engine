@@ -67,8 +67,10 @@ static int cmp_derived_cand(const void *a, const void *b){
 typedef struct { int begin, end; } WitRange;
 
 /* Mark candidates whose premise1 and premise2 have at least one distinct positive witness. */
-static void score_cross_source(PGconn *pg, const Firmware *fw, DerivedCandidate *cands, size_t n){
+static void score_cross_source(State *st, DerivedCandidate *cands, size_t n){
+    PGconn *pg=st->pg;
     if (!pg || !n) return;
+    if (st->fw->nobservation_witness && !lp_program_witnesses(st)) return;
     lp_idmap *claims = lp_idmap_sized(sizeof(WitRange));
     for (size_t i = 0; i < n; i++) {
         lp_idmap_put(claims, &cands[i].premise1, NULL);
@@ -86,7 +88,7 @@ static void score_cross_source(PGconn *pg, const Firmware *fw, DerivedCandidate 
     lp_id *wits = lp_alloc((size_t)(rows ? rows : 1) * sizeof *wits);
     int nw = 0;
     for (int r = 0; r < rows; r++) {
-        if (lp_observation_source(fw,col_id(q,r,1))) continue;
+        if (lp_observation_source(st,col_id(q,r,1))) continue;
         double games = col_f64(q, r, 2);
         if (!(games > 0.0 && col_f64(q, r, 4) * 2.0 > games && col_f64(q, r, 6) > 0.0)) continue;
         WitRange *rg = lp_idmap_lookup(claims, col_id(q, r, 0));
@@ -236,13 +238,13 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
     lp_vec_free(&raw_seeds);
 
     size_t nanc = lp_idmap_count(anchor_set);
-    if (!nanc) { free(wst.owned_witness_scope); lp_idmap_free(anchor_set); lp_text_free(tc); reader_free(rd); return 0; }
+    if (!nanc) { lp_idmap_free(wst.registered_sources); free(wst.owned_witness_scope); lp_idmap_free(anchor_set); lp_text_free(tc); reader_free(rd); return 0; }
     const lp_id *anc_keys = lp_idmap_keys(anchor_set);
 
     /* 2. Hop-1: read positive attested 3-part outgoing taxonomic edges [A, R1, B]. */
     if (fw.fan <= 0) {
         fprintf(stderr, "laplace deduce: firmware declares non-positive fan (%d)\n", fw.fan);
-        free(wst.owned_witness_scope); lp_idmap_free(anchor_set); lp_text_free(tc); reader_free(rd);
+        lp_idmap_free(wst.registered_sources); free(wst.owned_witness_scope); lp_idmap_free(anchor_set); lp_text_free(tc); reader_free(rd);
         return 2;
     }
     int fan = fw.fan;
@@ -557,7 +559,7 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
 
     /* 6. Score cross-source witness independence, sort deterministically, enforce per-anchor & total budgets. */
     if (cands.n > 0) {
-        score_cross_source(pg, &fw, cands.v, cands.n);
+        score_cross_source(&wst, cands.v, cands.n);
         if (cross_only) {
             size_t kept = 0;
             for (size_t i = 0; i < cands.n; i++)
@@ -728,7 +730,7 @@ int lp_program_deduce(PGconn *pg, const Firmware *fw_in, const char *witness_nam
     if (trunk_out) *trunk_out = witness_trunk;
     if (emitted_out) *emitted_out = admitted;
 
-    free(wst.owned_witness_scope);
+    lp_idmap_free(wst.registered_sources); free(wst.owned_witness_scope);
     lp_vec_free(&cands);
     lp_idmap_free(anchor_set);
     lp_text_free(tc);

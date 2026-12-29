@@ -316,10 +316,14 @@ static inline void lp_morph_scope(const State *st, const lp_id **w, int *nw, int
 
 /* Observation sources can supply code and case material but cannot
  * contribute an independent vote on a factual proposition. */
-static inline bool lp_observation_source(const Firmware *fw,const lp_id *source){
-    for (int i=0;i<fw->nobservation_witness;i++)
-        if (lp_id_eq(source,fw->observation_witness_id+i)) return true;
+static inline bool lp_witness_selected(const State *st,const lp_id *source,const lp_id *selectors,int n){
+    const RegisteredWitness *w=st->registered_sources ? lp_idmap_lookup(st->registered_sources,source) : NULL;
+    for (int i=0;i<n;i++)
+        if (lp_id_eq(source,selectors+i) || (w && w->has_record && lp_id_eq(&w->record,selectors+i))) return true;
     return false;
+}
+static inline bool lp_observation_source(const State *st,const lp_id *source){
+    return lp_witness_selected(st,source,st->fw->observation_witness_id,st->fw->nobservation_witness);
 }
 bool lp_program_testimony_scope(State *st,const lp_id **ids,int *count,int *scoped);
 void lp_program_testimony_paths(State *st,lp_idmap *paths);

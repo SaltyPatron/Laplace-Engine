@@ -24,9 +24,23 @@ const lp_idmap *lp_program_witnesses(State *st){
     PGresult *q=call_st(st,LP_SQL_WITNESS_TRUST_ID_ORDERED,&args);
     args_free(&args);
     if (!q) { st->path_error=1; return NULL; }
-    st->registered_sources=lp_idmap_new();
     int n=PQntuples(q);
-    for (int i=0;i<n;i++) lp_idmap_put(st->registered_sources,col_id(q,i,0),NULL);
+    /* Resolve the first record of each registered trunk in one batch.
+     * The source name is that record's identity. Several trunks can
+     * share it and firmware can outlive every one of them. */
+    bool names=st->fw && (st->fw->nrefuse_witness || st->fw->nobservation_witness);
+    if (names && !st->rd) { PQclear(q); st->path_error=1; return NULL; }
+    RegisteredWitness *records=names ? reader_witness_records(st->rd,q) : NULL;
+    if (st->work.truncated || st->path_error) {
+        PQclear(q); lp_free(records); return NULL;
+    }
+    st->registered_sources=lp_idmap_sized(sizeof(RegisteredWitness));
+    for (int i=0;i<n;i++) {
+        const lp_id *trunk=col_id(q,i,0);
+        RegisteredWitness *w=lp_idmap_get(st->registered_sources,trunk,NULL);
+        *w=records ? records[i] : (RegisteredWitness){.trunk=*trunk};
+    }
+    lp_free(records);
     PQclear(q);
     return st->registered_sources;
 }

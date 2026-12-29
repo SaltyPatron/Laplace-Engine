@@ -617,6 +617,7 @@ int lp_ooda_run(const LpOodaRequest *req, LpOodaResult *out){
         evidence.nwitness_scope = policy->nwitness_scope;
         evidence.witness_scoped = policy->witness_scoped;
         reader_free(policy->rd);
+        lp_idmap_free(policy->registered_sources);
         free(policy);
     }
 
