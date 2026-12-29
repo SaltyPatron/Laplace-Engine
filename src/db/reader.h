@@ -151,6 +151,25 @@ typedef struct {
  * An optional reader retains the validated winning paths for realization. */
 int lp_read_web(PGconn *,Reader *,const LpWebQuery *,LpWebRow *,char *err,size_t errsz);
 typedef struct {
+    lp_id seed;
+    const lp_id *relations;
+    size_t nrelations;
+    int depth, breadth, limit;
+    bool directed;
+    double hop_tax;
+} LpWalkQuery;
+typedef struct {
+    lp_id target, predecessor, claim, relation;
+    lp_rating rating;
+    lp_mask256 mask;
+    int64_t witnesses, matches;
+    double confidence, cost;
+    int hops, parent; /* earlier output index, or -1 at the seed */
+    bool forward, has_relation, truncated;
+} LpWalkRow;
+/* Return complete cost ties at the requested boundary. Release *out with lp_free. */
+int lp_read_walk(PGconn *,Reader *,const LpWalkQuery *,LpWalkRow **out,char *err,size_t errsz);
+typedef struct {
     lp_id claim, predicate, subject, object;
     lp_rating rating;
     int64_t matches;
