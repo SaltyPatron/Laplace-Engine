@@ -450,6 +450,21 @@ static int32_t turn_cancelled(void *context){
     return g->cancelled || g->expired;
 }
 
+/* The envelope owns time exhaustion, including queueing and SQL waits.
+ * A caller disconnect remains an error. Never return a partial emission. */
+static int32_t deadline_response(LpEngineTurnResponse *out,const TurnGuard *guard){
+    lp_work_counters work=out->work;
+    lp_id prompt=out->prompt_id,firmware=out->firmware_id,program=out->program_id;
+    lp_engine_turn_response_free(out);
+    out->firmware_id=firmware;out->program_id=program;out->prompt_id=prompt;
+    work.wall_us=(uint64_t)((now()-guard->start)*1e6);
+    work.truncated=1;
+    work.exhausted_reason=LP_LIMIT_WALL_US;
+    out->work=work;
+    snprintf(out->disposition,sizeof out->disposition,"truncated: wall deadline exceeded");
+    return 0;
+}
+
 static int32_t run_turn(LpEngineHandle *h,const LpEngineTurnRequest *req,
     LpEngineTurnResponse *out,LpEngineCancelled cancelled,void *context,FILE *receipt,FILE *trace){
     double started=now();
@@ -515,8 +530,10 @@ static int32_t run_turn(LpEngineHandle *h,const LpEngineTurnRequest *req,
     LpEngineCancelled check=cancelled || guard.deadline_us ? turn_cancelled:NULL;
     EngineLane *lane=borrow_lane(h,is_ooda ? LP_BACKGROUND : LP_TURN,check,&guard);
     if(!lane){
-        free(fw);out->status_code=1;
-        snprintf(out->error,sizeof out->error,"%s",guard.expired?"Turn deadline exceeded":guard.cancelled?"Turn cancelled":"Turn lane unavailable");
+        free(fw);
+        if(guard.expired)return deadline_response(out,&guard);
+        out->status_code=1;
+        snprintf(out->error,sizeof out->error,"%s",guard.cancelled?"Turn cancelled":"Turn lane unavailable");
         return 1;
     }
     Ids disc = {0};
@@ -677,11 +694,11 @@ static int32_t run_turn(LpEngineHandle *h,const LpEngineTurnRequest *req,
     snprintf(out->disposition, sizeof out->disposition, "%s", fres.disposition);
     snprintf(out->error, sizeof out->error, "%s", fres.error);
     lp_forward_result_free(&fres);
-    if(guard.cancelled || guard.expired || turn_error[0]){
+    if(guard.expired)return deadline_response(out,&guard);
+    if(guard.cancelled || turn_error[0]){
         lp_engine_turn_response_free(out);
         out->status_code=1;
-        snprintf(out->error,sizeof out->error,"%s",guard.expired?"Turn deadline exceeded":
-            guard.cancelled?"Turn cancelled":turn_error);
+        snprintf(out->error,sizeof out->error,"%s",guard.cancelled?"Turn cancelled":turn_error);
         snprintf(out->disposition,sizeof out->disposition,"error: turn interrupted");
         return 1;
     }
