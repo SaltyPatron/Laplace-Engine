@@ -644,6 +644,15 @@ void load_stop_publisher(LoadStats *st){
 int load(const char *conninfo,int npg,File *files,int nfiles,LoadStats *st){
     return load_window(conninfo,npg,files,nfiles,NULL,0,st,0);
 }
+static int db_verbose_batches(void){
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("LAPLACE_INGEST_VERBOSE");
+        cached = (v && *v && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
 static int write_window(Loader *pool,Fold *fold,File *files,int nfiles,File *const *completed,size_t ncomplete,LoadStats *st,int handoff){
     if(!table_masks_valid())return 1;
     if(!file_table)table_kinds(); /* Private readers classified their nodes before joining the pool-> */
@@ -659,10 +668,12 @@ static int write_window(Loader *pool,Fold *fold,File *files,int nfiles,File *con
     file_phase(pool->team,FILE_DEDUP,0);
     uint64_t queries=(pool->team?db_thread_traffic():db_traffic()).commands-before.commands;
     st->presence_calls+=queries;
-    fprintf(stderr,"presence: %llu rounds, %llu SQL commands, %llu IDs sent, %llu cached roots\n",
-        (unsigned long long)(st->rounds-tier_rounds),(unsigned long long)queries,
-        (unsigned long long)(st->checked-ids_before),(unsigned long long)(st->cached-cached_before));
-    fflush(stderr);
+    if (db_verbose_batches()) {
+        fprintf(stderr,"presence: %llu rounds, %llu SQL commands, %llu IDs sent, %llu cached roots\n",
+            (unsigned long long)(st->rounds-tier_rounds),(unsigned long long)queries,
+            (unsigned long long)(st->checked-ids_before),(unsigned long long)(st->cached-cached_before));
+        fflush(stderr);
+    }
     st->t_dedup+=now()-begin;begin=now();
     file_phase(pool->team,FILE_PREPARE,1);
     const PublicationMasks masks=publication_masks(HW);
@@ -691,11 +702,13 @@ static int write_window(Loader *pool,Fold *fold,File *files,int nfiles,File *con
     }
     size_t count=selected.n;Row *rows=selected.v;
     if(ncomplete && !load_whole)count=prune_stored_masks(pool,rows,count,&masks,st);
-    size_t complete=0,metadata=0,overlays=0;
-    for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
-        else{metadata++;overlays+=rows[i].annotations!=0;}
-    fprintf(stderr,"batch transport: %zu complete payloads, %zu existing metadata IDs, %zu annotation overlays\n",complete,metadata,overlays);
-    fflush(stderr);
+    if (db_verbose_batches()) {
+        size_t complete=0,metadata=0,overlays=0;
+        for(size_t i=0;i<count;i++)if(rows[i].node->keep==INSERT_NODE)complete++;
+            else{metadata++;overlays+=rows[i].annotations!=0;}
+        fprintf(stderr,"batch transport: %zu complete payloads, %zu existing metadata IDs, %zu annotation overlays\n",complete,metadata,overlays);
+        fflush(stderr);
+    }
     /* Size parallel publication lanes using a 512 KiB per-lane threshold
      * (publish_grain / 8) so real waves engage all open PostgreSQL writer lanes
      * instead of serializing 4-16 MiB waves onto a single connection. */
@@ -904,13 +917,15 @@ static int apply_window(Loader *pool,Publication *job){
     lp_free(rows);
     job->ended=now();st->t_copy=job->ended-persistence_begin;
     file_phase(pool->team,FILE_PERSIST,0);
-    DbTraffic after=pool->team?db_thread_traffic():db_traffic();
-    double batch_s = job->ended - job->started;
-    double batch_rps = batch_s > 0.0 ? (double)(st->ent_rows + st->phy_rows) / batch_s : 0.0;
-    fprintf(stderr,"batch database: %llu tier rounds, %llu SQL commands, %llu COPY streams, %.2f s (%.0f rows/s); startup and source registration separate\n",
-        (unsigned long long)job->rounds,(unsigned long long)(after.commands-job->before.commands),
-        (unsigned long long)(after.copy_streams-job->before.copy_streams), batch_s, batch_rps);
-    fflush(stderr);
+    if (db_verbose_batches()) {
+        DbTraffic after=pool->team?db_thread_traffic():db_traffic();
+        double batch_s = job->ended - job->started;
+        double batch_rps = batch_s > 0.0 ? (double)(st->ent_rows + st->phy_rows) / batch_s : 0.0;
+        fprintf(stderr,"batch database: %llu tier rounds, %llu SQL commands, %llu COPY streams, %.2f s (%.0f rows/s); startup and source registration separate\n",
+            (unsigned long long)job->rounds,(unsigned long long)(after.commands-job->before.commands),
+            (unsigned long long)(after.copy_streams-job->before.copy_streams), batch_s, batch_rps);
+        fflush(stderr);
+    }
     return 0;
 }
 

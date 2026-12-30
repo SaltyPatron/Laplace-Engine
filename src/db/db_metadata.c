@@ -50,9 +50,17 @@ void start_loader(const char *conninfo, int requested){
     /* Intermediate stage-merge and attestation-range commits flush asynchronously;
      * writer.series keeps synchronous_commit = on so the final source publication
      * commit flushes all prior WAL to disk atomically at source completion.
-     * Every lane inherits the server's GIN policy. Completed waves drain
-     * pending postings independently of work_mem and maintenance_work_mem. */
+     * Every lane inherits the server's GIN policy; read the server limit once
+     * so wave-boundary maintenance drains only when pending lists approach it. */
     db_exec_contract(control, LP_SQL_SET_SYNC_COMMIT_OFF, NULL);
+    {
+        PGresult *gl = db_call(control, LP_SQL_GIN_PENDING_LIMIT_PAGES, NULL);
+        if (PQntuples(gl) == 1 && !PQgetisnull(gl, 0, 0)) {
+            int64_t lim = col_i64(gl, 0, 0);
+            if (lim > 0) writer.gin_pending_limit_pages = (uint64_t)lim;
+        }
+        PQclear(gl);
+    }
     writer.conninfo = conninfo;
     db_exec_contract(control, LP_SQL_ENSURE_STAGE, NULL);
     db_exec_contract(control, LP_SQL_STAGE_RETIRE, NULL);

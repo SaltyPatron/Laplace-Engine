@@ -114,12 +114,25 @@ static uint64_t schedule_publication(int publish, int wave, LoadStats *load){
     int used_pending_probe = 0;
     if (partitions) {
         if (writer.has_pending_gin_probe) {
+            uint64_t min_pages = 1u, trigger = 1u;
+            if (wave && writer.gin_pending_limit_pages > 0) {
+                trigger = (writer.gin_pending_limit_pages * 3u) / 4u;
+                if (trigger < 512u) trigger = 512u;
+                min_pages = writer.gin_pending_limit_pages / 2u;
+                if (min_pages < 256u) min_pages = 256u;
+                if (min_pages > trigger) min_pages = trigger;
+            }
             Args ga = {0};
             arg_oid_array(&ga, writer.touched_partitions.v, partitions);
-            arg_i32(&ga, 1);
+            arg_i32(&ga, (int32_t)(min_pages > (uint64_t)INT32_MAX ? INT32_MAX : min_pages));
             PGresult *gq = db_call(probe, LP_SQL_PENDING_GIN_INDEXES, &ga);
             args_free(&ga);
-            for (int r = 0; r < PQntuples(gq); r++) {
+            int nq = PQntuples(gq);
+            if (wave && (nq <= 0 || PQgetisnull(gq, 0, 1) || (uint64_t)col_i64(gq, 0, 1) < trigger)) {
+                PQclear(gq);
+                return 0;
+            }
+            for (int r = 0; r < nq; r++) {
                 if (!PQgetisnull(gq, r, 0) && PQgetlength(gq, r, 0) == 4)
                     lp_push(&gin_indexes, (uint32_t)lp_be((const uint8_t *)PQgetvalue(gq, r, 0), 4));
             }

@@ -21,6 +21,7 @@ typedef lp_vec(uint32_t) IndexPartitions;
 typedef struct {
     PGconn **copy, *series; int ncopy, from_ingest, witness_changed, series_changed, window_index, direct_pending, has_single_witness, has_pending_gin_probe;
     lp_id single_witness;
+    uint64_t gin_pending_limit_pages;
     uint64_t pending_bucket_rows[16], restored_pending;
     char (*entity)[96], (*path)[96];
     char delta[96], pending[96], pending_part[16][96], witnesses[96], affected[96];

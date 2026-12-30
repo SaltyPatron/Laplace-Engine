@@ -12,6 +12,7 @@ static struct {
     PGconn *journal;
     lp_buf frames;
     double last_write;
+    double last_window_log;
     int journal_failed;
     File *files;
     int nfiles;
@@ -425,7 +426,13 @@ static const char *progress_basename(const char *path) {
 
 static void progress_log_window(uint64_t window_no) {
     if (!ingest_progress.files || !ingest_progress.stats || ingest_progress.explicit_out) return;
-    double elapsed_s = now() - ingest_progress.started_at;
+    double t = now();
+    const char *verb = getenv("LAPLACE_INGEST_VERBOSE");
+    int verbose = (verb && *verb && strcmp(verb, "0") != 0);
+    if (!verbose && window_no > 1 && ingest_progress.last_window_log > 0.0 && (t - ingest_progress.last_window_log) < 15.0)
+        return;
+    ingest_progress.last_window_log = t;
+    double elapsed_s = t - ingest_progress.started_at;
     char elapsed_buf[32], eta_buf[48];
     progress_format_span(elapsed_s, elapsed_buf, sizeof elapsed_buf);
     uint64_t prog_done = ingest_progress.bytes;

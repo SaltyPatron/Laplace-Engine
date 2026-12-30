@@ -10,6 +10,9 @@ LP_SQL(TX_COMMIT, 0, "COMMIT")
 LP_SQL(TX_ROLLBACK, 0, "ROLLBACK")
 LP_SQL(SET_SYNC_COMMIT_OFF, 0, "SET synchronous_commit = off")
 LP_SQL(SET_SYNC_COMMIT_ON, 0, "SET synchronous_commit = on")
+LP_SQL(GIN_PENDING_LIMIT_PAGES, 0,
+    "SELECT GREATEST(1::bigint, pg_catalog.pg_size_bytes(pg_catalog.current_setting('gin_pending_list_limit'))"
+    " / pg_catalog.current_setting('block_size')::bigint)")
 LP_SQL(EXT_BINDING, 0,
     "SELECT n.nspname, gn.nspname, t.oid, t.typarray"
     " FROM pg_catalog.pg_extension e"

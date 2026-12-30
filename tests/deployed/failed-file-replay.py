@@ -59,11 +59,15 @@ def main():
                 if 'attestation publication:' in output:
                     raise SystemExit(f'failed-file-replay: {name}: rejection ran publication\n{output}')
                 if prefix and attempt == 0:
-                    waves = [line for line in output.splitlines() if 'GIN window maintenance:' in line]
                     maintenance = [line for line in output.splitlines() if line.startswith('GIN maintenance:')]
-                    if not waves or len(maintenance) != 1:
-                        raise SystemExit(f'failed-file-replay: {name}: expected wave maintenance and a final sweep\n{output}')
-                    print(waves[-1].split('GIN window maintenance:')[-1].strip())
+                    if len(maintenance) != 1:
+                        raise SystemExit(f'failed-file-replay: {name}: expected one final GIN sweep\n{output}')
+                    pending = sql(
+                        "SELECT COALESCE(SUM(pending_pages), 0) FROM laplace_pending_gin_indexes("
+                        "ARRAY(SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.physicality'::regclass), 1)"
+                    )
+                    if pending != '0':
+                        raise SystemExit(f'failed-file-replay: {name}: rejection left {pending} pending GIN pages\n{output}')
                     print(maintenance[0])
             path.write_text(prefix + corrected, encoding='utf-8', newline='\n')
             ingest(name, 0)
