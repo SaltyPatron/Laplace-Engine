@@ -933,8 +933,7 @@ LP_SQL(PAGE_ENTITY_FACETS_DETAIL, 1,
     " f.path_len, f.rating, f.deviation, f.confidence, f.matches, f.witnesses, f.parts_json::text FROM"
     " @extschema@.laplace_entity_facets(ARRAY[$1::bytea], 160) f")
 LP_SQL(PAGE_EVIDENCE_COUNT, 1,
-    "SELECT count(*)::bigint FROM @extschema@.laplace_claim_testimony_labeled(ARRAY[$1::bytea], 0::smallint,"
-    " -1, false, 0)")
+    "SELECT @extschema@.laplace_claim_testimony_count(ARRAY[$1::bytea])")
 LP_SQL(PAGE_ENTITY_PHYSICALITIES, 1,
     "SELECT p.tier, f.x, f.y, f.z, f.m, f.radius, @extschema@.laplace_path_length(p.path) FROM"
     " @extschema@.laplace_physicalities(ARRAY[@extschema@.blake3_from_bytea($1)]) p CROSS JOIN"
