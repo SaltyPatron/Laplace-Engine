@@ -24,7 +24,7 @@ got=$(takes conceptnet | tr '\n' ' '); want="conceptnet iso-639 unicode "
 got=$(takes tatoeba | tr '\n' ' '); want="iso-639 tatoeba unicode "
 [ "$got" = "$want" ] || fail "an ingest of tatoeba takes in [$got], not [$want]"
 
-# recipes/order is unchanged by it: an ingest of every source still has wiktionary before conceptnet before tatoeba
+# recipes/order places core ConceptNet ahead of optional bulk Tatoeba and full Wiktionary
 order=$(grep -n -x -E 'wiktionary|conceptnet|tatoeba' "$LAPLACE_RECIPES/order" | cut -d: -f2 | tr '\n' ' ')
-[ "$order" = "wiktionary conceptnet tatoeba " ] || fail "recipes/order: [$order]"
-echo "source-after: conceptnet and tatoeba take in only unicode and iso-639; recipes/order keeps their places"
+[ "$order" = "conceptnet tatoeba wiktionary " ] || fail "recipes/order: [$order]"
+echo "source-after: conceptnet and tatoeba take in only unicode and iso-639; recipes/order places core conceptnet before optional tatoeba and wiktionary"
