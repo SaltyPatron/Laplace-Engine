@@ -102,14 +102,22 @@ static void test_handle_segments(void){
 }
 
 static void test_local_refs(void){
-    lp_id square;
-    lp_chess_id_square(0,&square);
-    Ref first={0},dense={0};
     if (os_exists(chess_cache_path()) || getenv("LAPLACE_CHESS")) {
-        assert(chess_cache_ref(&square,&first));
-        assert(chess_square(0,&dense) && lp_id_eq(&square,&dense.id));
-        assert(first.tier==dense.tier && !memcmp(first.c.m,dense.c.m,sizeof first.c.m));
-        assert(!chess_cache_admitted(&square));
+        const lp_perfcache *pc=chess_cache();
+        assert(pc);
+        const lp_section *squares=lp_perfcache_section(pc,"square");
+        assert(squares && squares->count==64);
+        for (int i=0;i<64;i++) {
+            lp_id square;
+            lp_chess_id_square(i,&square);
+            Ref first={0},preview={0};
+            const lp_tier0_record *dense=lp_perfcache_at(pc,squares,(uint32_t)i);
+            assert(dense && lp_id_eq(&square,&dense->id));
+            assert(chess_cache_ref(&square,&first) && lp_id_eq(&first.id,&square));
+            assert(first.tier==dense->pad && !memcmp(first.c.m,dense->m,sizeof first.c.m));
+            /* Dense access does not authorize pruning a preview's child path. */
+            assert(!chess_cache_admitted(&square) && !chess_square(i,&preview));
+        }
     }
     if (os_exists(math_cache_path()) || getenv("LAPLACE_MATH_CACHE")) {
         const lp_perfcache *math=math_cache_map();

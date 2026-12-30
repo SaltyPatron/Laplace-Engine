@@ -131,7 +131,10 @@ void test_abi_dll_offline(const AbiVtable *abi){
     int32_t cap,fan;
     assert(abi->chess_cap && lp_chess_trajectory_limits(&cap,&fan) && abi->chess_cap()==cap);
     LpEngineChessResponse cres = { 0 };
-    assert(abi->chess_play(NULL, &creq, &cres) == 0 && strcmp(cres.best_uci, "e1e8") == 0);
+    int rc=abi->chess_play(NULL,&creq,&cres);
+    if (rc || strcmp(cres.best_uci,"e1e8"))
+        fprintf(stderr,"Disconnected chess rc=%d move=%s error=%s\n",rc,cres.best_uci,cres.error);
+    assert(rc==0 && strcmp(cres.best_uci,"e1e8")==0);
 
     LpEngineMoldRequest mreq = { .out_path = "laplace_abi_disconnected.gguf", .model_name = "abi-test",
         .hidden_dim = 32, .n_layers = 2, .n_heads = 4 };
