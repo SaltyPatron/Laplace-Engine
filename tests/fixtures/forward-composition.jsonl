@@ -1,0 +1,26 @@
+{"prompt":"Is a tulip a woody plant?","preset":"deep","expected":"unsupported"}
+{"prompt":"Is the tulip a kind of woody plant?","preset":"deep","expected":"unsupported"}
+{"prompt":"Is a tulip a carnivorous plant?","preset":"deep","expected":"unsupported"}
+{"prompt":"Is the tulip a kind of carnivorous plant?","preset":"deep","expected":"unsupported"}
+{"prompt":"Is a tulip a metallic plant?","preset":"deep","expected":"abstain"}
+{"prompt":"Is a tulip a mechanical plant?","preset":"deep","expected":"abstain"}
+{"prompt":"Is a tulip a wooden plant?","preset":"deep","expected":"abstain"}
+{"prompt":"Is a violin a wooden musical instrument?","preset":"deep","expected":"abstain"}
+{"prompt":"Is a tulip a flowering plant?","preset":"deep","expected":"yes"}
+{"prompt":"Is a whale a marine mammal?","preset":"deep","expected":"yes"}
+{"prompt":"Is a dog a domestic animal?","preset":"deep","expected":"yes"}
+{"prompt":"Is the capital of France Paris?","preset":"deep","expected":"yes"}
+{"prompt":"Is Paris the capital of France?","preset":"deep","expected":"yes"}
+{"prompt":"Can a bird fly?","preset":"deep","expected":"yes"}
+{"prompt":"Does a dog bark?","preset":"deep","expected":"yes"}
+{"prompt":"Is a whale a mammal?","preset":"deep","expected":"yes"}
+{"prompt":"Is a dog a mammal?","preset":"deep","expected":"yes"}
+{"prompt":"Is a whale a fish?","preset":"deep","expected":"no"}
+{"prompt":"Who is the father of George Washington?","answer":"Augustine Washington","expected":"exact","preset":"deep"}
+{"prompt":"Who is the mother of George Washington?","answer":"Mary Ball Washington","expected":"exact","preset":"deep"}
+{"prompt":"What is the capital of France?","answer":"Paris","expected":"exact","preset":"deep"}
+{"prompt":"Who wrote Moby Dick?","answer":"Herman Melville","expected":"exact","preset":"deep"}
+{"prompt":"Who is the father of the father of Charles III?","answer":"Prince Andrew of Greece and Denmark","expected":"exact","preset":"deep"}
+{"prompt":"Who is the mother of the father of Charles III?","answer":"Princess Alice of Battenberg","expected":"exact","preset":"deep"}
+{"prompt":"Who is the father of the father of a nuvexalith?","preset":"deep","expected":"abstain"}
+{"prompt":"Who is the spaceship of Sherlock Holmes?","preset":"deep","expected":"abstain"}

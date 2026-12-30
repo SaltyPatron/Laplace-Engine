@@ -679,6 +679,51 @@ static EndpointRows reverse_bindings(State *st, Field *fd, const lp_id *keys,
     return left;
 }
 
+/* A single-token catalog label can occur at several positions. The
+ * surface lookup deduplicates the identity, but each edge binds just one
+ * occurrence. Multi-token names retain their complete support. */
+static Bits catalog_neighbors(State *, const Bits *, const Bits *);
+
+static Bits catalog_positions(State *st, const Cell *label, const Bits *used){
+    Bits open=label->label_support;
+    bit_intersect(st->pool,&open,&LAYER_ANCHORS);
+    if (!bit_any(&open)) return open;
+    int first=-1;
+    for (int w=0;w<position_words(st);w++) {
+        uint64_t b=bit_word(&open,w);
+        if (b) { first=w*64+__builtin_ctzll(b); break; }
+    }
+    const Bits *same=first>=0 ? lp_idmap_lookup(st->occurrence_keys,st->occ+first) : NULL;
+    if (same && bit_count_and(&open,same)==bit_count_and(&open,&open)) {
+        open=*same;
+        bit_intersect(st->pool,&open,&LAYER_ANCHORS);
+        bit_clear(st->pool,&open,used);
+        if (bit_count_and(&open,&open)>1) {
+            open=catalog_neighbors(st,used,&open);
+            /* Independent open occurrences on both sides require a
+             * direction witness. Neither can pay for the other. */
+            if (bit_count_and(&open,&open)>1) return (Bits){0};
+        }
+    } else if (bit_count_and(&open,used)) return (Bits){0};
+    return open;
+}
+
+/* In a nested join the operand binds the closest remaining relation on
+ * each side first. A later wave extends the proof outwards. */
+static Bits catalog_neighbors(State *st, const Bits *used, const Bits *open){
+    Bits result={0};
+    int left=-1, right=-1;
+    for (int i=0;i<st->nocc;i++) {
+        if (bit_test(used,i)) {
+            if (left<0) left=i;
+            right=i;
+        }
+    }
+    for (int i=left-1;i>=0;i--) if (bit_test(open,i)) { bit_set(st->pool,&result,i); break; }
+    for (int i=right+1;i<st->nocc;i++) if (bit_test(open,i)) { bit_set(st->pool,&result,i); break; }
+    return result;
+}
+
 static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *keys, int n, const int *partial, int matches){
     lp_id *fetch=lp_alloc((size_t)n*sizeof *fetch);
     int *slot=lp_alloc((size_t)n*sizeof *slot),nf=0,nd=0;
@@ -702,7 +747,9 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
              * label supplies a value for a subject or object position. */
             if (!cx->label_indirect) { l1_slot[nl1] = i; l1_keys[nl1++] = keys[i]; }
         }
-        else if (cx && cx->label_origin == 2 && cx->evidence_conf > 0.0 && round >= 2) {
+        /* A reached operand may also carry a prompt label. Preserve its
+         * incoming proof when binding the next open relation. */
+        if (cx && cx->catalog_proof && cx->evidence_conf > 0.0 && round >= 2) {
             l2_ranks[nl2++] = (InterRank){ i, bit_count_and(&cx->evidence_support, &LAYER_ANCHORS), cx->evidence_conf };
         }
         if (partial[2*i] == ALL_ENDPOINTS) { slot[nf]=i; fetch[nf++]=keys[i]; continue; }
@@ -821,8 +868,10 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
             const Cell *lc = &fd->c[z];
             if (lc->label_origin != 1 || !(lc->label_conf > 0.0)) continue;
             int disjoint_any = 0;
-            for (int i = 0; i < nfinter && !disjoint_any; i++)
-                if (bit_count_and(&isup[i], &lc->label_support) == 0) disjoint_any = 1;
+            for (int i = 0; i < nfinter && !disjoint_any; i++) {
+                Bits open=catalog_positions(st,lc,isup+i);
+                disjoint_any=bit_any(&open);
+            }
             if (disjoint_any) lp_idmap_put(upred_map, &lc->id, NULL);
         }
         int nupreds = (int)lp_idmap_count(upred_map);
@@ -838,7 +887,9 @@ static EndpointRows layer_rows(State *st, Field *fd, int round, const lp_id *key
                 lp_claim_parts c;
                 if (!lp_claim_decode(endpoint_path(h),&c)) continue;
                 const Cell *pred=cell_find(fd,&c.rel);
-                if (!pred || bit_count_and(&isup[h->src],&pred->label_support) ||
+                if (!pred) continue;
+                Bits open=catalog_positions(st,pred,isup+h->src);
+                if (!bit_any(&open) ||
                     (pred->label_indirect && !lp_id_eq(&c.subj,ikeys+h->src))) continue;
                 cond_out.rows[admitted++]=*h;
             }
@@ -1288,6 +1339,26 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     int ngloss_ord = 0;
     int fresh_n = hw_added;
     int total_layer_anc = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS);
+    /* Compare aliases and reverse readings with the actual outgoing
+     * primary statements for this same source, independent of row order. */
+    Bits *primary=lp_zalloc((size_t)(m ? m : 1)*sizeof *primary);
+    lp_idmap *bound_relations=lp_idmap_sized(sizeof(Bits));
+    for (int r=0;r<nh;r++) {
+        int s=h[r].src;
+        const Endpoint *e=batch.rows+r;
+        if (!clabel_orig[s] || e->n!=3 || e->other!=2 || e->property ||
+            !h[r].claim || !h[r].stood || h[r].r.rating<=LP_GLICKO_RATING) continue;
+        const Cell *label=cell_find(fd,&e->relation);
+        if (!label || label->label_origin!=1 || label->label_projected) continue;
+        const Bits *used=catalog_basis[s] && chas_ev[s] ? cev_sup+s : clabel_sup+s;
+        Bits open=catalog_positions(st,label,used);
+        if (!bit_any(&open)) continue;
+        bool fresh;
+        Bits *bound=lp_idmap_get(bound_relations,&e->relation,&fresh);
+        if (fresh) *bound=open;
+        else bit_union(st->pool,bound,&open);
+        if (label->label_primary) bit_union(st->pool,primary+s,&open);
+    }
     const lp_bank *lf_bank = hw ? lp_highway_bank(hw, "lexfile") : NULL;
     const lp_bank *wf_bank = hw ? lp_highway_bank(hw, "wnframe") : NULL;
     /* Per-hop typed-head cohesion set: on round >= 2, track the non-internal
@@ -1674,7 +1745,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             h[r].r.rating > LP_GLICKO_RATING && sw > 0 && edge_c > 0.0 &&
             (clabel_orig[s] > 0 || chas_ev[s])) {
             Bits src_cat_sup = {0}; double src_cat_conf = 0.0; lp_id src_cat_claim = {{0}};
-            if (clabel_orig[s] == 2 && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) >= 2) {
+            bool extending = catalog_basis[s] && chas_ev[s] && bit_count_and(&cev_sup[s], &LAYER_ANCHORS) >= 2;
+            if (extending) {
                 src_cat_sup = cev_sup[s]; src_cat_conf = cev_conf[s]; src_cat_claim = cev_claim[s];
             } else if (clabel_orig[s] == 1 && clabel_conf[s] > 0.0 && bit_count_and(&clabel_sup[s], &LAYER_ANCHORS) > 0) {
                 src_cat_sup = clabel_sup[s]; src_cat_conf = clabel_conf[s]; src_cat_claim = clabel_claim[s];
@@ -1682,19 +1754,30 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             if (src_cat_conf > 0.0 && bit_count_and(&src_cat_sup, &LAYER_ANCHORS) > 0 &&
                 catalog_time(st,&h[r].entity,&src_cat_sup,&src_cat_sup)) {
                 const Cell *pred_c = cell_find(fd, &rel);
-                if (pred_c && pred_c->label_origin == 1 && pred_c->label_conf > 0.0 &&
-                    (!pred_c->label_indirect || other == 2) &&
-                    bit_count_and(&pred_c->label_support, &LAYER_ANCHORS) > 0 &&
-                    bit_count_and(&src_cat_sup, &pred_c->label_support) == 0) {
+                Bits positions={0};
+                if (pred_c && pred_c->label_origin==1 && pred_c->label_conf>0.0 &&
+                    (!pred_c->label_indirect || other==2)) {
+                    positions=catalog_positions(st,pred_c,&src_cat_sup);
+                    if (bit_count_and(&positions,primary+s)) {
+                        if (other!=2 || !pred_c->label_primary || pred_c->label_projected)
+                            positions=(Bits){0};
+                        else if (bit_count_and(primary+s,primary+s)>1) {
+                            Bits near=catalog_neighbors(st,&src_cat_sup,primary+s);
+                            if (!bit_count_and(&positions,&near)) positions=(Bits){0};
+                        }
+                    }
+                }
+                const Bits *bound=lp_idmap_lookup(bound_relations,keys+s);
+                if (bit_any(&positions)) {
                     Bits comb = src_cat_sup;
-                    bit_union(st->pool, &comb, &pred_c->label_support);
+                    bit_union(st->pool, &comb, &positions);
                     double jconf = cbrt(lp_clamp01(src_cat_conf) * lp_clamp01(pred_c->label_conf) * lp_clamp01(edge_c));
                     /* A statement that binds a predicate must carry its own
                      * operand. Navigation votes on the destination cannot fill it. */
                     lp_id predicate_label=pred_c->label_claim;
                     /* A later hit on the source in this wave cannot
                      * replace the proof that supplied its input positions. */
-                    size_t prior=clabel_orig[s]==2 ? catalog_basis[s] : 0;
+                    size_t prior=extending ? catalog_basis[s] : 0;
                     cat_converged = 1;
                     lp_push(&st->bindings,((CatalogBinding){
                         x->catalog_bindings,src_cat_claim,rel,predicate_label,h[r].entity,comb,
@@ -1713,7 +1796,11 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
                         if (x->layer < round) { x->layer = round; fresh_n++; }
                     }
                 } else if (clabel_orig[s] == 1 && !clabel_projected[s] &&
-                           other == 0 && !lp_id_eq(&x->id, &rel)) {
+                           other == 0 && !lp_id_eq(&x->id, &rel) &&
+                           (!bound || !bit_count_and(bound,&src_cat_sup))) {
+                    /* A handle bound as a predicate in this wave cannot also
+                     * satisfy the same occurrence as an unbound object of
+                     * metadata about that predicate. */
                     /* A projected label can nominate or bind an explicit
                      * predicate above. An unbound reverse intersection needs
                      * an operand from the prompt, including its exact spans. */
@@ -2605,6 +2692,8 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
         lp_free(lids);
     }
 
+    lp_idmap_free(bound_relations);
+    lp_free(primary);
     free(clabel_projected); free(clabel_orig); free(clabel_sup); free(clabel_conf); free(clabel_claim);
     free(cmask); free(clf_bits); free(cwf_bits); free(chas_mask);
     free(clex_sup); free(clex_conf); free(clex_claim);

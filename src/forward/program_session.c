@@ -784,6 +784,7 @@ int lp_forward_write_work(FILE *out,const LpForwardResult *res){
 }
 
 int cmd_turn(int argc, char **argv){
+    const char *preset = NULL;
     const char *witness_ids = NULL, *watch_ids = NULL;
     const char *conninfo = laplace_db(), *fwp = NULL, *user = default_turn_user(), *session = NULL, *receipt = NULL;
     const char *code_file = NULL, *code_lang = "c", *verify_cmd = NULL;
@@ -797,6 +798,7 @@ int cmd_turn(int argc, char **argv){
         { .flag = "--read", .kind = 'b', .at = &read_only },
         { .flag = "--times", .kind = 'b', .at = &show_times },
         { .flag = "--unbounded", .kind = 'b', .at = &want_unbounded },
+        { .flag = "--envelope", .kind = 's', .at = &preset },
         { .flag = "--watch-ids", .kind = 's', .at = &watch_ids },
         { .flag = "--witness-ids", .kind = 's', .at = &witness_ids },
         { .flag = "--files", .kind = 'b', .at = &files },
@@ -816,8 +818,24 @@ int cmd_turn(int argc, char **argv){
         return 2;
     }
     if (a + 1 != argc || (stream_receipt && receipt)) {
-        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--read [--witness-ids ID,ID,...] [--watch-ids ID,ID,...]] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
+        fprintf(stderr, "usage: laplace turn [-d conninfo] [--firmware FILE] [--as USER] [--session NAME] [--seed N] [--envelope fast|standard|deep|unlimited | --unbounded] [--read [--witness-ids ID,ID,...] [--watch-ids ID,ID,...]] [--files] [--receipt FILE | --receipt-stdout] [--code-file FILE] [--lang LANG] [--verify-cmd CMD] [--write] [--] prompt\n");
         return 2;
+    }
+    lp_envelope cli_env = want_unbounded || os_config()->unbounded
+        ? lp_envelope_preset(LP_ENVELOPE_UNLIMITED) : lp_default_turn_envelope();
+    if (preset) {
+        if (want_unbounded) {
+            fputs("turn: choose either --envelope or --unbounded\n", stderr);
+            return 2;
+        }
+        if (!strcmp(preset,"fast")) cli_env = lp_envelope_preset(LP_ENVELOPE_FAST);
+        else if (!strcmp(preset,"standard")) cli_env = lp_envelope_preset(LP_ENVELOPE_STANDARD);
+        else if (!strcmp(preset,"deep")) cli_env = lp_envelope_preset(LP_ENVELOPE_DEEP);
+        else if (!strcmp(preset,"unlimited")) cli_env = lp_envelope_preset(LP_ENVELOPE_UNLIMITED);
+        else {
+            fputs("turn: --envelope requires fast, standard, deep or unlimited\n", stderr);
+            return 2;
+        }
     }
     if (!user || !*user) user = "user";
     if (!session && !code_file && !verify_cmd) session = "session";
@@ -855,9 +873,10 @@ int cmd_turn(int argc, char **argv){
     lp_program_cli_times = show_times;
     if (show_times || os_config()->times) setvbuf(stdout, NULL, _IONBF, 0);
 
-    int unbounded = want_unbounded || os_config()->unbounded;
-    lp_envelope cli_env = unbounded ? lp_envelope_preset(LP_ENVELOPE_UNLIMITED)
-                                    : lp_default_turn_envelope();
+    if (preset && (stream_receipt || rcp))
+        fprintf(stream_receipt ? stdout : rcp,
+                "{\"event\":\"envelope\",\"preset\":\"%s\",\"max_hops\":%u,\"max_db_probes\":%llu}\n",
+                preset, cli_env.max_hops, (unsigned long long)cli_env.max_db_probes);
     LpForwardRequest req = {
         .conninfo = conninfo, .fw = &fw, .prompt_text = prompt_text, .prompt_len = prompt_n,
         .user = user, .session = session, .responder = "Laplace", .seed_value = seedv,

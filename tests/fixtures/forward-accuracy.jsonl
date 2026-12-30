@@ -1,0 +1,69 @@
+{"prompt":"What is a platypus?","preset":"standard","expected":"exact","answer":"small densely furred aquatic monotreme of Australia and Tasmania having a broad bill and tail and webbed feet; only species in the family Ornithorhynchidae"}
+{"prompt":"Define platypus.","preset":"standard","expected":"exact","answer":"small densely furred aquatic monotreme of Australia and Tasmania having a broad bill and tail and webbed feet; only species in the family Ornithorhynchidae"}
+{"prompt":"What is a nuvexalith?","preset":"standard","expected":"abstain"}
+{"prompt":"Define nuvexalith.","preset":"standard","expected":"abstain"}
+{"prompt":"Is a platypus a monotreme?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is the platypus a kind of monotreme?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is a platypus a prototherian?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is the platypus a kind of prototherian?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is a platypus a mammal?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is the platypus a kind of mammal?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is a platypus a vertebrate?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is the platypus a kind of vertebrate?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is a platypus a chordate?","preset":"standard","expected":"yes","depth":5}
+{"prompt":"Is the platypus a kind of chordate?","preset":"standard","expected":"yes","depth":5}
+{"prompt":"Is a platypus an animal?","preset":"standard","expected":"yes","depth":6}
+{"prompt":"Is the platypus a kind of animal?","preset":"standard","expected":"yes","depth":6}
+{"prompt":"Is a platypus a violin?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is the platypus a kind of violin?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a violin a bowed stringed instrument?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is the violin a kind of bowed stringed instrument?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is a violin a stringed instrument?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is the violin a kind of stringed instrument?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is a violin a musical instrument?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is the violin a kind of musical instrument?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is a violin a device?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is the violin a kind of device?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is a violin a tulip?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is the violin a kind of tulip?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a tulip a liliaceous plant?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is the tulip a kind of liliaceous plant?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is a tulip a bulbous plant?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is the tulip a kind of bulbous plant?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is a tulip a vascular plant?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is the tulip a kind of vascular plant?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is a tulip a plant?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is the tulip a kind of plant?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is a tulip a bicycle?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is the tulip a kind of bicycle?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a bicycle a wheeled vehicle?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is the bicycle a kind of wheeled vehicle?","preset":"standard","expected":"yes","depth":1}
+{"prompt":"Is a bicycle a vehicle?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is the bicycle a kind of vehicle?","preset":"standard","expected":"yes","depth":2}
+{"prompt":"Is a bicycle a conveyance?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is the bicycle a kind of conveyance?","preset":"standard","expected":"yes","depth":3}
+{"prompt":"Is a bicycle an instrumentality?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is the bicycle a kind of instrumentality?","preset":"standard","expected":"yes","depth":4}
+{"prompt":"Is a bicycle a platypus?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is the bicycle a kind of platypus?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a tulip a woody plant?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is the tulip a kind of woody plant?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a tulip a carnivorous plant?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is the tulip a kind of carnivorous plant?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a platypus a chordate?","preset":"deep","expected":"yes","depth":5}
+{"prompt":"Is the platypus a kind of chordate?","preset":"deep","expected":"yes","depth":5}
+{"prompt":"Is a platypus an animal?","preset":"deep","expected":"yes","depth":6}
+{"prompt":"Is the platypus a kind of animal?","preset":"deep","expected":"yes","depth":6}
+{"prompt":"Is a platypus a violin?","preset":"deep","expected":"unsupported"}
+{"prompt":"Is the platypus a kind of violin?","preset":"deep","expected":"unsupported"}
+{"prompt":"Is a wheeled vehicle a vehicle?","preset":"standard","expected":"yes"}
+{"prompt":"Is a stringed instrument a musical instrument?","preset":"standard","expected":"yes"}
+{"prompt":"Is a woody plant a plant?","preset":"standard","expected":"yes"}
+{"prompt":"Is a bowed stringed instrument a stringed instrument?","preset":"standard","expected":"yes"}
+{"prompt":"Is a musical instrument a device?","preset":"standard","expected":"yes"}
+{"prompt":"Is a carnivorous plant a bicycle?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a stringed instrument a wheeled vehicle?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a wheeled vehicle a stringed instrument?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a violin a wind instrument?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a bicycle a motor vehicle?","preset":"standard","expected":"unsupported"}
+{"prompt":"Is a tulip a purple plant?","preset":"standard","expected":"unsupported"}

@@ -135,6 +135,7 @@ static const Param
     VERIFY_CMD = { "verify_cmd", "--verify-cmd", ARG_TEXT, NULL, "toolchain verification command (ToolchainVerification = 0.90)" },
     TIMES      = { "times", "--times", ARG_FLAG, NULL, "print per-stage timings during the forward pass" },
     UNBOUNDED  = { "unbounded", "--unbounded", ARG_FLAG, NULL, "run with the unlimited execution envelope" },
+    ENVELOPE   = { "envelope", "--envelope", ARG_TEXT, NULL, "select fast, standard, deep or unlimited work limits" },
     BATCH_MB   = { "batch_mb", "--batch-mb", ARG_INT, NULL, "ingest batch memory budget in MiB" },
     TRUNKS     = { "trunks", "--trunks", ARG_FLAG, NULL, "print each ingested file trunk ID to stderr" },
     INGEST_ONE = { "one", "--one", ARG_FLAG, NULL, "ingest named sources directly without spawning prerequisite runs" },
@@ -183,7 +184,7 @@ static const Arg A_TREE[] = { O(RECIPES), O(SOURCE), O(GRAMMAR), { &NODES, 0, NU
 static const Arg A_TEXT[] = { O(SEGMENTS), { &TEXT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_FIRMWARE[] = { O(FIRMWARE), O(FW_OPERATION), O(FW_JSON), END };
 static const Arg A_PULL[] = { O(CONNINFO), O(FIRMWARE), O(SEED), O(TIMES), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
-static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(TIMES), O(UNBOUNDED), O(WITNESS_IDS), O(WATCH_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
+static const Arg A_TURN[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(SEED), O(READ), O(TIMES), O(UNBOUNDED), O(ENVELOPE), O(WITNESS_IDS), O(WATCH_IDS), O(PROMPT_FILE), O(RECEIPT), O(RECEIPT_STDOUT), O(CODE_FILE), O(CODE_LANG), O(VERIFY_CMD), O(WRITE), { &PROMPT, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_SAID[] = { O(CONNINFO), O(FIRMWARE), O(AS), O(SESSION), O(BY), O(AS_FILES), O(RECEIPT), { &PROMPT, ARG_REQUIRED, NULL, NULL }, { &RESPONSE, ARG_REQUIRED, NULL, NULL }, END };
 static const Arg A_HOP[] = { O(CONNINFO), { &LIMIT, 0, NULL, "24" }, O(FIRMWARE), O(FAN), O(K),
                              { &TEXT, ARG_REQUIRED | ARG_MANY, "text | subject predicate object (? for a part left open)", NULL }, END };

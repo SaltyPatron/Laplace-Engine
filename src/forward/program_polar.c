@@ -28,7 +28,7 @@ static void phrase_set_free(PhraseSet *ps){
 }
 
 static void phrase_set_add(PhraseSet *ps, const lp_id *words, size_t n){
-    if (!ps || !words || !n || n > 16) return;
+    if (!ps || !words || !n) return;
     for (size_t i = 0; i < ps->n; i++) {
         if (ps->v[i].n == n && memcmp(ps->v[i].words, words, n * sizeof(lp_id)) == 0) return;
     }
@@ -127,8 +127,52 @@ static FrameProjection polar_answer(State *st,int positive,double confidence,
     return out;
 }
 
+/* A polar operand keeps its whole identity, including the separators between
+ * its original occurrences. The final occurrence supplies the grammatical role. */
 typedef struct {
-    int occ;
+    lp_id id;
+    int begin, last;
+    bool nominal;
+} PolarTerm;
+
+static int term_keys(const State *st, PolarTerm term, lp_id keys[2]){
+    keys[0] = term.id;
+    if (term.begin != term.last || !st->has_occ_lower[term.last] ||
+        lp_id_eq(&term.id, &st->occ_lower[term.last])) return 1;
+    keys[1] = st->occ_lower[term.last];
+    return 2;
+}
+
+static void term_forms(const State *st, PolarTerm term, lp_idmap *forms){
+    lp_id keys[2];
+    int n = term_keys(st, term, keys);
+    for (int i = 0; i < n; i++) {
+        lp_idmap_put(forms, keys+i, NULL);
+        for (int y = 0; y < st->nlang; y++) {
+            lp_id pair[2] = {keys[i], st->lang[y]}, qualified;
+            lp_id_compose(pair, 2, &qualified);
+            lp_idmap_put(forms, &qualified, NULL);
+        }
+    }
+}
+
+/* A modifier can describe an independent property of another branch.
+ * Shared ancestry alone cannot establish that this property is absent. */
+static bool qualified_term(const State *st, const lp_highway *hw, PolarTerm t){
+    const lp_bank *upos = lp_highway_bank(hw, "upos");
+    for (int i = t.begin; i < t.last; i++)
+        if (st->composed[i] && occ_has_upos(st, hw, upos, i, LP_UPOS_SLOT_ADJ)) return true;
+    return false;
+}
+
+static int term_supported(const State *st, const Bits *support, PolarTerm term){
+    for (int i = term.begin; i <= term.last; i++)
+        if (st->composed[i] && !bit_test(support, i)) return 0;
+    return 1;
+}
+
+typedef struct {
+    PolarTerm term;
     uint32_t want_upos;
     PhraseSet *syns;
     Ids *concepts;
@@ -141,21 +185,30 @@ static void collect_polar_slots_batch(State *st, const Field *fd, const lp_highw
     const lp_bank *upos_bk = hw ? lp_highway_bank(hw, "upos") : NULL;
     lp_idmap *cset = lp_idmap_sized(sizeof(uint32_t));
     for (int s = 0; s < nspecs; s++) {
-        int occ = specs[s].occ;
-        if (occ < 0 || occ >= st->nocc) continue;
-        phrase_set_add_single(specs[s].syns, st->occ[occ]);
-        if (st->has_occ_lower[occ]) phrase_set_add_single(specs[s].syns, st->occ_lower[occ]);
-        if (st->forms) {
-            for (size_t i = 0; i < lp_idmap_count(st->forms); i++) {
-                const Bits *bs = lp_idmap_at(st->forms, i);
-                if (bs && bit_test(bs, occ)) phrase_set_add_single(specs[s].syns, *lp_idmap_key(st->forms, i));
+        PolarTerm term = specs[s].term;
+        phrase_set_add_single(specs[s].syns, term.id);
+        if (term.begin != term.last) {
+            /* Attested examples expose the ordered atoms of a phrase. */
+            Ids atoms = {0};
+            for (int i = term.begin; i <= term.last; i++)
+                if (st->composed[i]) lp_push(&atoms, st->occ[i]);
+            phrase_set_add(specs[s].syns, atoms.v, atoms.n);
+            lp_vec_free(&atoms);
+        } else {
+            int occ = term.last;
+            if (st->has_occ_lower[occ]) phrase_set_add_single(specs[s].syns, st->occ_lower[occ]);
+            if (st->forms) {
+                for (size_t i = 0; i < lp_idmap_count(st->forms); i++) {
+                    const Bits *bs = lp_idmap_at(st->forms, i);
+                    if (bs && bit_test(bs, occ)) phrase_set_add_single(specs[s].syns, *lp_idmap_key(st->forms, i));
+                }
             }
         }
         if (!hw || !st->rd || !st->pg) continue;
         for (int z = 0; z < fd->n; z++) {
             const Cell *x = &fd->c[z];
             if (!(x->lexical_conf > 0.0) || !x->inlang) continue;
-            if (!bit_test(&x->lexical_support, occ)) continue;
+            if (!term_supported(st, &x->lexical_support, term)) continue;
             if (upos_bk && x->has_mask && (x->mask & lp_mask_field(upos_bk)) &&
                 !lp_mask_has(x->mask, upos_bk, specs[s].want_upos))
                 continue;
@@ -361,19 +414,16 @@ static void fill_concept_lexfiles_from_claims(State *st, const lp_highway *hw, c
     lp_free(tests);
 }
 
-static size_t collect_copular_concepts(State *st, const lp_highway *hw, int occ, uint32_t want_upos,
+static size_t collect_copular_concepts(State *st, const lp_highway *hw, PolarTerm term, uint32_t want_upos,
                                        CopConcept **result){
     *result = NULL;
-    if (!st || !st->pg || !st->rd || !hw || occ < 0 || occ >= st->nocc) return 0;
+    if (!st || !st->pg || !st->rd || !hw || term.begin < 0 || term.last >= st->nocc) return 0;
     const lp_bank *upos_bk = lp_highway_bank(hw, "upos");
     const lp_bank *lf_bk = lp_highway_bank(hw, "lexfile");
     if (st->lexical.np != 3 || lp_id_eq(&st->lexical.sense, &(lp_id){{0}}) || !require_probes(st, 1)) return 0;
 
-    lp_id keys[2]; int nk = 0;
-    keys[nk++] = st->occ[occ];
-    if (st->has_occ_lower[occ] && !lp_id_eq(&st->occ_lower[occ], &st->occ[occ]))
-        keys[nk++] = st->occ_lower[occ];
-
+    lp_id keys[2];
+    int nk = term_keys(st, term, keys);
     EndpointRows sr = read_filtered_endpoints(st, keys, nk, &st->lexical.sense, 1);
     typedef struct { lp_id tuple,proof; double conf; } SenseHit;
     lp_vec(SenseHit) hits = {0};
@@ -621,16 +671,25 @@ static int has_lexfile(const CopConcept *items,size_t n,int lexfile){
 }
 
 static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highway *hw,
-                                           int subj_occ, int cop_occ, uint32_t cop_upos,
+                                           PolarTerm subject, PolarTerm predicate, uint32_t cop_upos,
                                            int prompt_pol, FILE *receipt_out){
-    (void)fd;
+    int subj_occ = subject.last, cop_occ = predicate.last;
     FrameProjection out = { .active = 1, .ordinal = -1,
         .reason = "abstained: no attested polar evidence confirms or refutes the predication" };
-    if (st->oov_occ[subj_occ] || st->oov_occ[cop_occ]) {
+    if ((subject.begin == subj_occ && st->oov_occ[subj_occ]) ||
+        (predicate.begin == cop_occ && st->oov_occ[cop_occ])) {
         out.reason = "abstained: unknown entity in polar question has no grounding in substrate";
         return out;
     }
 
+    if (receipt_out) {
+        char sh[33], ph[33];
+        lp_id_hex(&subject.id, sh);
+        lp_id_hex(&predicate.id, ph);
+        fprintf(receipt_out, "{\"event\":\"polar_operands\",\"subject\":\"%s\",\"predicate\":\"%s\","
+                "\"subject_range\":[%d,%d],\"predicate_range\":[%d,%d]}\n",
+                sh, ph, subject.begin, subject.last+1, predicate.begin, predicate.last+1);
+    }
     int pos_votes = 0, neg_votes = 0;
     double best_pos_conf = 0.0, best_neg_conf = 0.0;
     lp_id best_pos_claim = {{0}}, best_neg_claim = {{0}};
@@ -638,19 +697,9 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
 
     /* 1. Direct surface / language-qualified taxonomic & negation claims
      *    (e.g. [dog, IsA, pet], [whale, NotIsA, fish], [hot, antonym, cold]). */
-    lp_id s_base = st->has_occ_lower[subj_occ] ? st->occ_lower[subj_occ] : st->occ[subj_occ];
-    lp_id p_base = st->has_occ_lower[cop_occ]  ? st->occ_lower[cop_occ]  : st->occ[cop_occ];
     lp_idmap *s_forms = lp_idmap_new(), *p_forms = lp_idmap_new();
-    lp_idmap_put(s_forms, &s_base, NULL);
-    lp_idmap_put(s_forms, &st->occ[subj_occ], NULL);
-    lp_idmap_put(p_forms, &p_base, NULL);
-    lp_idmap_put(p_forms, &st->occ[cop_occ], NULL);
-    for (int y = 0; y < st->nlang; y++) {
-        lp_id s2[2] = { s_base, st->lang[y] }, p2[2] = { p_base, st->lang[y] }, sc, pc;
-        lp_id_compose(s2, 2, &sc); lp_id_compose(p2, 2, &pc);
-        lp_idmap_put(s_forms, &sc, NULL);
-        lp_idmap_put(p_forms, &pc, NULL);
-    }
+    term_forms(st, subject, s_forms);
+    term_forms(st, predicate, p_forms);
 
     lp_idmap *isa_rels = lp_idmap_new();
     for (int i = 0; i < st->fw->ntaxonomic_isa; i++) lp_idmap_put(isa_rels, &st->fw->id.taxonomic_isa[i], NULL);
@@ -706,10 +755,12 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
         for (int z = 0; z < fd->n; z++) {
             const Cell *cx = &fd->c[z];
             if (cx->label_origin != 1 || cx->label_indirect || !(cx->label_conf > 0.0)) continue;
-            if (bit_test(&cx->label_support, subj_occ) && !bit_test(&cx->label_support, cop_occ)) {
+            int s_match = term_supported(st, &cx->label_support, subject);
+            int p_match = term_supported(st, &cx->label_support, predicate);
+            if (s_match && !p_match) {
                 s_cat[nscat] = cx->id; s_cc[nscat++] = cx->label_conf;
             }
-            if (bit_test(&cx->label_support, cop_occ) && !bit_test(&cx->label_support, subj_occ)) {
+            if (p_match && !s_match) {
                 p_cat[npcat] = cx->id; p_cc[npcat++] = cx->label_conf;
             }
         }
@@ -749,8 +800,8 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
 
     /* 2. POS-matched CILI/Synset taxonomic tree evaluation. */
     CopConcept *s_con, *p_con;
-    size_t nsc = collect_copular_concepts(st, hw, subj_occ, LP_UPOS_SLOT_NOUN, &s_con);
-    size_t npc = collect_copular_concepts(st, hw, cop_occ, cop_upos, &p_con);
+    size_t nsc = collect_copular_concepts(st, hw, subject, LP_UPOS_SLOT_NOUN, &s_con);
+    size_t npc = collect_copular_concepts(st, hw, predicate, cop_upos, &p_con);
 
     if (st->trace_out){
         fprintf(st->trace_out,"POLAR      subject[%d]=%zu predicate[%d]=%zu; languages",subj_occ,nsc,cop_occ,npc);
@@ -801,7 +852,8 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
          * neither is an ancestor of the other, and they meet at a non-root sub-domain
          * LCA (within shared_lf) that itself still has at least one hypernym in the
          * same lexfile domain (excluding vague domain roots like `animal`). */
-        if (!included && !envelope_hit(st) && pos_votes == 0 && shared && cop_upos == LP_UPOS_SLOT_NOUN) {
+        if (!included && !envelope_hit(st) && pos_votes == 0 && shared && cop_upos == LP_UPOS_SLOT_NOUN &&
+            !qualified_term(st, hw, subject) && !qualified_term(st, hw, predicate)) {
             int rev_included = 0;
             for (size_t si = 0; si < nsc && !rev_included; si++)
                 if (lp_idmap_lookup(p_anc, &s_con[si].id)) rev_included = 1;
@@ -920,10 +972,94 @@ static FrameProjection solve_copular_polar(State *st, Field *fd, const lp_highwa
     return out;
 }
 
-static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
-                                    FILE *receipt_out, const lp_bank *upos_bk, const int *widx, int nw);
+/* Use the already retrieved, positively witnessed lexical subjects. A
+ * window, an incidental holder or a hit on only its final word is insufficient.
+ * Index by occurrence so repeated phrases retain their separate roles. */
+static int polar_terms(State *st, const lp_highway *hw, const lp_bank *upos,
+                       const Hold *rows, int nrows, int *words, int nw,
+                       uint8_t *articles, PolarTerm *terms){
+    lp_idmap *lexemes = lp_idmap_new();
+    for (int i = 0; i < nrows; i++) {
+        lp_claim_parts claim;
+        if (catalog_statement(rows+i, &claim) && lp_id_eq(&claim.rel, &st->lexical.sense))
+            lp_idmap_put(lexemes, &claim.subj, NULL);
+    }
+    for (size_t i = 0; i < st->span_addresses.n; i++) {
+        const SpanAddress *a = st->span_addresses.v+i;
+        int last = a->end-1;
+        if (a->begin <= words[0] || last <= a->begin || last <= terms[a->begin].last ||
+            !st->composed[last]) continue;
+        const lp_id *key = &st->spans[a->slot].id;
+        if (lp_idmap_find(lexemes, key) < 0) continue;
+        if (occ_has_upos(st, hw, upos, last, LP_UPOS_SLOT_NOUN) ||
+            occ_is_resolved_upos(st, hw, upos, last, LP_UPOS_SLOT_PROPN))
+            terms[a->begin] = (PolarTerm){*key, a->begin, last, true};
+    }
+    int n = 0;
+    bool has_argument = false;
+    for (int i = 0; i < nw; i++) {
+        int begin = words[i];
+        PolarTerm t = terms[begin];
+        /* Never consume all remaining words as the subject. A homonymous
+         * compound must leave a separate predicate in a polar frame. */
+        bool determiner = articles[i] || occ_is_resolved_upos(st, hw, upos, begin, LP_UPOS_SLOT_DET);
+        if (determiner || t.last <= begin || (!has_argument && t.last == words[nw-1])) {
+            /* A tied role leaves a noun reading open. Only nominate it when
+             * the lexical subject is witnessed. Sense and language are still
+             * checked by the evidence stage before accepting any verdict. */
+            bool tied = st->role_confidence[begin] > 0.0 &&
+                lp_id_eq(st->role_read+begin, &(lp_id){{0}}) &&
+                occ_has_upos(st, hw, upos, begin, LP_UPOS_SLOT_NOUN) &&
+                lp_idmap_find(lexemes, st->occ+begin) >= 0;
+            t = (PolarTerm){st->occ[begin], begin, begin, tied ||
+                occ_is_resolved_upos(st, hw, upos, begin, LP_UPOS_SLOT_NOUN) ||
+                occ_is_resolved_upos(st, hw, upos, begin, LP_UPOS_SLOT_PROPN)};
+        }
+        while (i+1 < nw && words[i+1] <= t.last) i++;
+        words[n] = t.last;
+        articles[n] = determiner;
+        if (n && !determiner && t.nominal) has_argument = true;
+        terms[n++] = t;
+    }
+    lp_idmap_free(lexemes);
 
-FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out){
+    /* An unattested modifier is still a required part of the proposition.
+     * Retain the complete ordered surface for the usual evidence probes.
+     * Do not let an unqualified suffix answer a more specific question. */
+    int out = 0, start = -1;
+    bool prior = false, nominal = false;
+    for (int i = 0; i < n; i++) {
+        PolarTerm t = terms[i];
+        int head = t.last;
+        if (articles[i] || (!t.nominal && occ_is_resolved_upos(st, hw, upos, head, LP_UPOS_SLOT_ADP))) {
+            start = out+1;
+            prior = nominal;
+        } else if (t.nominal) {
+            /* Without a second argument the final nominal may itself be
+             * the predicate. Never consume both sides of the frame. */
+            if (start >= 0 && start < out && (prior || i+1 < n)) {
+                t.begin = terms[start].begin;
+                lp_id_compose(st->occ+t.begin, (size_t)(head-t.begin+1), &t.id);
+                out = start;
+            }
+            nominal = true;
+            if (terms[i].begin != head) start = -1;
+        } else if (!st->oov_occ[head] && !occ_is_resolved_upos(st, hw, upos, head, LP_UPOS_SLOT_ADJ)) {
+            start = -1;
+        }
+        terms[out] = t;
+        words[out] = head;
+        articles[out++] = articles[i];
+    }
+    return out;
+}
+
+static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
+                                    FILE *receipt_out, const lp_bank *upos_bk, int *widx, int nw,
+                                    const Hold *rows, int nrows, PolarTerm *terms);
+
+FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out,
+                                 const Hold *rows, int nrows){
     FrameProjection out = { .ordinal = -1 };
     if (!st || !st->pg || !st->rd || !st->fw || !fd || !hw || st->witness_scoped ||
         st->nlang <= 0 || st->nocc < 3 || envelope_hit(st))
@@ -952,7 +1088,11 @@ FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FIL
     int nw = 0;
     for (int i = 0; i < st->nocc; i++)
         if (st->composed[i]) widx[nw++] = i;
-    if (nw >= 3) out = polar_words(st, fd, hw, receipt_out, upos_bk, widx, nw);
+    if (nw >= 3) {
+        PolarTerm *terms = lp_zalloc((size_t)st->nocc * sizeof *terms);
+        out = polar_words(st, fd, hw, receipt_out, upos_bk, widx, nw, rows, nrows, terms);
+        lp_free(terms);
+    }
     lp_free(widx);
     return out;
 }
@@ -999,7 +1139,8 @@ static void polar_roles(State *st,const lp_highway *hw,const lp_bank *upos,const
 }
 
 static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
-                                    FILE *receipt_out, const lp_bank *upos_bk, const int *widx, int nw){
+                                    FILE *receipt_out, const lp_bank *upos_bk, int *widx, int nw,
+                                    const Hold *rows, int nrows, PolarTerm *terms){
     FrameProjection out = { .ordinal = -1 };
     int aux_pos = 0;
     int aux_occ = widx[0];
@@ -1015,30 +1156,29 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
     if (disputed) polar_roles(st,hw,upos_bk,widx,nw,supported);
     if (disputed && !supported[0]) { lp_free(supported); return out; }
 
+    nw = polar_terms(st, hw, upos_bk, rows, nrows, widx, nw, supported, terms);
     /* Locate main VERB predicate after at least one subject nominal. */
     int pred_w = -1, subj_w = -1, obj_w = -1;
     for (int w = aux_pos + 1; w < nw; w++) {
         int o = widx[w];
         if (supported[w]) continue;
         if (subj_w < 0) {
-            if (occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_NOUN) ||
-                occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_PROPN)) {
+            if (terms[w].nominal) {
                 subj_w = w;
             }
             continue;
         }
         if (pred_w < 0) {
+            if (terms[w].nominal) continue;
             if (occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_VERB) ||
                 (occ_has_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_VERB) &&
                  !occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_DET) &&
-                 !occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_ADP) &&
-                 !occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_NOUN))) {
+                 !occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_ADP))) {
                 pred_w = w;
             }
             continue;
         }
-        if (occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_NOUN) ||
-            occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_PROPN)) {
+        if (terms[w].nominal) {
             obj_w = w;
         }
     }
@@ -1050,8 +1190,7 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
             for (int w = subj_w + 1; w < nw; w++) {
                 int o = widx[w];
                 if (supported[w]) continue;
-                if (occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_NOUN) ||
-                    occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_PROPN)) {
+                if (terms[w].nominal) {
                     cop_w = w; cop_upos = LP_UPOS_SLOT_NOUN;
                 } else if (cop_w < 0 && occ_is_resolved_upos(st, hw, upos_bk, o, LP_UPOS_SLOT_ADJ)) {
                     cop_w = w; cop_upos = LP_UPOS_SLOT_ADJ;
@@ -1061,7 +1200,7 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
                 int cpol = (st->polarity[widx[cop_w]] < 0 || st->polarity[widx[subj_w]] < 0 || st->polarity[aux_occ] < 0) ? -1 : 1;
                 lp_free(supported);
                 if (disputed) lp_program_resolve_lang_witnesses(st,true);
-                return solve_copular_polar(st, fd, hw, widx[subj_w], widx[cop_w], cop_upos, cpol, receipt_out);
+                return solve_copular_polar(st, fd, hw, terms[subj_w], terms[cop_w], cop_upos, cpol, receipt_out);
             }
         }
         if (st->trace_out) fprintf(st->trace_out, "POLAR skip nw=%d subj_w=%d pred_w=%d obj_w=%d\n", nw, subj_w, pred_w, obj_w);
@@ -1202,22 +1341,8 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
     /* Gather Subject (and Object if transitive) bare + language-qualified keys and
      * query ONLY modal-compatible claims via POSITIVE GIN INTERSECTION. */
     lp_idmap *probe_ents = lp_idmap_new();
-    lp_id s_base = st->has_occ_lower[subj_occ] ? st->occ_lower[subj_occ] : st->occ[subj_occ];
-    lp_idmap_put(probe_ents, &s_base, NULL);
-    for (int y = 0; y < st->nlang; y++) {
-        lp_id p2[2] = { s_base, st->lang[y] }, c2;
-        lp_id_compose(p2, 2, &c2);
-        lp_idmap_put(probe_ents, &c2, NULL);
-    }
-    if (obj_occ >= 0) {
-        lp_id o_base = st->has_occ_lower[obj_occ] ? st->occ_lower[obj_occ] : st->occ[obj_occ];
-        lp_idmap_put(probe_ents, &o_base, NULL);
-        for (int y = 0; y < st->nlang; y++) {
-            lp_id p2[2] = { o_base, st->lang[y] }, c2;
-            lp_id_compose(p2, 2, &c2);
-            lp_idmap_put(probe_ents, &c2, NULL);
-        }
-    }
+    term_forms(st, terms[subj_w], probe_ents);
+    if (obj_w >= 0) term_forms(st, terms[obj_w], probe_ents);
 
     EndpointRows polar_er = {0};
     if (lp_idmap_count(probe_ents) > 0 && lp_idmap_count(allowed_rels) > 0 && require_probes(st, 1)) {
@@ -1244,9 +1369,9 @@ static FrameProjection polar_words(State *st, Field *fd, const lp_highway *hw,
     PhraseSet subj_syns = {0}, obj_syns = {0}, pred_phrases = {0};
     Ids subj_concepts = {0}, obj_concepts = {0}, pred_concepts = {0};
     PolarSlotSpec specs[3] = {
-        { subj_occ, LP_UPOS_SLOT_NOUN, &subj_syns,    &subj_concepts },
-        { pred_occ, LP_UPOS_SLOT_VERB, &pred_phrases, &pred_concepts },
-        { obj_occ,  LP_UPOS_SLOT_NOUN, &obj_syns,     &obj_concepts  }
+        { terms[subj_w], LP_UPOS_SLOT_NOUN, &subj_syns,    &subj_concepts },
+        { terms[pred_w], LP_UPOS_SLOT_VERB, &pred_phrases, &pred_concepts },
+        { obj_w >= 0 ? terms[obj_w] : (PolarTerm){0}, LP_UPOS_SLOT_NOUN, &obj_syns,     &obj_concepts  }
     };
     collect_polar_slots_batch(st, fd, hw, specs, obj_occ >= 0 ? 3 : 2);
 

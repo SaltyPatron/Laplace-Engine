@@ -18,14 +18,19 @@ if (usage.returncode or alias.returncode or not usage.stdout.startswith("laplace
         or alias.stdout != usage.stdout or alias.stderr):
     raise SystemExit(f"turn help mismatch: {usage!r}, {alias!r}")
 
-for option in ("--reaad", "--session", "-d", "--witness-ids", "--watch-ids"):
+for option in ("--reaad", "--session", "-d", "--witness-ids", "--watch-ids", "--envelope"):
     result = run("turn", "--as", "test", option)
     if (result.returncode != 2 or result.stdout
             or f"unknown or incomplete option {option}" not in result.stderr):
         raise SystemExit(f"option entered turn execution: {result!r}")
 
-if "--witness-ids" not in usage.stdout or "--watch-ids" not in usage.stdout:
+if "--witness-ids" not in usage.stdout or "--watch-ids" not in usage.stdout or "--envelope" not in usage.stdout:
     raise SystemExit("turn help omitted a read-only selector")
+
+for options in (["--envelope", "invalid"], ["--envelope", "deep", "--unbounded"]):
+    result = run("turn", "--read", *options, "test")
+    if result.returncode != 2 or result.stdout or "--envelope" not in result.stderr:
+        raise SystemExit(f"invalid envelope entered turn: {result!r}")
 
 wid = "abcdef0123456789" * 2
 for options in ([], ["--read"], ["--receipt-stdout"], ["--read", "--receipt-stdout", "--write"]):

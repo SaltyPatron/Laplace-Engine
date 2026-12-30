@@ -287,7 +287,7 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
             if (!v->projection.active && !envelope_hit(st)) lp_program_couple_concepts(st,fd,lp_highway_map(NULL));
             if (!v->projection.active && !envelope_hit(st)) lp_program_couple_labels(st,fd,lp_highway_map(NULL));
             if (!v->projection.active && !envelope_hit(st))
-                v->projection=lp_program_polar(st,fd,lp_highway_map(NULL),req->receipt_out);
+                v->projection=lp_program_polar(st,fd,lp_highway_map(NULL),req->receipt_out,rows,n);
             lp_joint_finish(st,fd,&v->plan,1);
             break;
         default: st->path_error=1; return;

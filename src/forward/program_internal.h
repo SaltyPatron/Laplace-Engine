@@ -109,7 +109,7 @@ typedef struct {
     int64_t label_df; /* join planning only */
     uint8_t has_mask;
     /* Unified catalog/label origin metadata (firmware `label_predicate` [E, label|alias, [lang, surf]]). */
-    uint8_t label_origin, label_indirect, label_projected;
+    uint8_t label_origin, label_indirect, label_projected, label_primary;
     Bits label_support;
     double label_conf;
     lp_id label_claim;
@@ -1147,7 +1147,8 @@ int lp_program_couple_concepts(State *st, Field *fd, const lp_highway *hw);
 void lp_program_prepare_predicate_bridge(State *st, const lp_id *rels, size_t nrels);
 int lp_program_resolve_predicate_rels(State *st, const Field *fd, lp_idmap *out_rels);
 int lp_program_codepoint_frechet_eq(const uint8_t *a, size_t na, const uint8_t *b, size_t nb, double *frechet_out);
-FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out);
+FrameProjection lp_program_polar(State *st, Field *fd, const lp_highway *hw, FILE *receipt_out,
+                                 const Hold *rows, int nrows);
 void lp_program_couple_joint_anchors(State *st, Field *fd,
                                     lp_idmap *probed, const int *hub, const Hold *rows, int nrows);
 int lp_program_relation_words(State *,const Field *,const lp_highway *,const int *,const uint8_t *,

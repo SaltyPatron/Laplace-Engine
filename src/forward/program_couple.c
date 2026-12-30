@@ -1166,7 +1166,7 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
  * Zero hardcoded entity/property IDs, relation names, or English words. */
 enum { LABEL_DIRECT, LABEL_LEXICAL, LABEL_ROLE };
 typedef struct { lp_id surf; Bits sup; double qual; uint8_t derivation; } LabelSurfCand;
-typedef struct { lp_id id, claim; Bits sup; lp_rating r; double conf, score; uint8_t derivation; size_t previous; } LabelEntCand;
+typedef struct { lp_id id, claim; Bits sup; lp_rating r; double conf, score; uint8_t derivation, primary; size_t previous; } LabelEntCand;
 
 static int cmp_label_ent(const void *a, const void *b){
     const LabelEntCand *x = a, *y = b;
@@ -1199,7 +1199,7 @@ static void push_label_surf(LabelSurfCand **arr, size_t *n, size_t *cap,
 }
 
 static void push_label_ent(lp_idmap *heads, LabelEntCand **arr, size_t *n, size_t *cap,
-                           const lp_id *id, Bits sup, lp_rating r, double conf, double score, lp_id claim, uint8_t derivation){
+                           const lp_id *id, Bits sup, lp_rating r, double conf, double score, lp_id claim, uint8_t derivation, bool primary){
     bool fresh;
     size_t *head = lp_idmap_get(heads, id, &fresh);
     if (fresh) *head = 0;
@@ -1211,13 +1211,14 @@ static void push_label_ent(lp_idmap *heads, LabelEntCand **arr, size_t *n, size_
                 (conf > (*arr)[i].conf || (conf == (*arr)[i].conf &&
                  memcmp(claim.b, (*arr)[i].claim.b, sizeof claim.b) < 0)))) {
                 (*arr)[i].derivation=derivation;
+                (*arr)[i].primary=primary;
                 (*arr)[i].r = r; (*arr)[i].conf = conf; (*arr)[i].score = score; (*arr)[i].claim = claim;
             }
             return;
         }
     }
     lp_reserve((void **)arr, cap, *n + 1, sizeof **arr);
-    (*arr)[(*n)++] = (LabelEntCand){ .previous = *head, .id = *id, .claim = claim, .sup = sup, .r = r, .conf = conf, .score = score, .derivation = derivation };
+    (*arr)[(*n)++] = (LabelEntCand){ .previous = *head, .id = *id, .claim = claim, .sup = sup, .r = r, .conf = conf, .score = score, .derivation = derivation, .primary = primary };
     *head = *n;
 }
 
@@ -1457,7 +1458,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
              * never noisy aliases ("purpose"/"role"/"for" -> P366 "has use"). */
             if (surfs[si].derivation==LABEL_ROLE && !is_primary) continue;
             double sc = ec * (is_primary ? 1.0 : 0.90) * surfs[si].qual;
-            push_label_ent(heads, &ents, &nent, &ent_cap, &pts.v[0], surfs[si].sup, lrows.rows[r].r, ec, sc, lrows.rows[r].entity, surfs[si].derivation);
+            push_label_ent(heads, &ents, &nent, &ent_cap, &pts.v[0], surfs[si].sup, lrows.rows[r].r, ec, sc, lrows.rows[r].entity, surfs[si].derivation, is_primary);
         }
         lp_vec_free(&pts);
         release_endpoint_rows(&lrows);
@@ -1510,6 +1511,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             x->label_origin = 1;
             x->label_indirect = ents[i].derivation==LABEL_ROLE;
             x->label_projected = ents[i].derivation!=LABEL_DIRECT;
+            x->label_primary = ents[i].primary;
             x->label_support = ents[i].sup;
             x->label_conf = ents[i].conf;
             x->label_claim = ents[i].claim;
