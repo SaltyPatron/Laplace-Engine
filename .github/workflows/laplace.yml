@@ -24,7 +24,7 @@ concurrency:
 jobs:
   engine:
     runs-on: [self-hosted, laplace, Laplace-Engine]
-    timeout-minutes: 150
+    timeout-minutes: 210
     outputs:
       deploys: ${{ steps.changes.outputs.deploys }}
     steps:
@@ -118,10 +118,6 @@ jobs:
           cp -a --reflink=auto --no-preserve=ownership "$LAPLACE_FLAGS" "$RUNNER_TEMP/engine/inputs/tier0.flags"
           cp -a --reflink=auto --no-preserve=ownership "${LAPLACE_FLAGS}.layout" "$RUNNER_TEMP/engine/inputs/tier0.flags.layout"
           cp -a --reflink=auto --no-preserve=ownership "$LAPLACE_HIGHWAY" "$RUNNER_TEMP/engine/inputs/highway.bin"
-      # The run's binary, for its plan job: uploaded only when the estate audit job was requested.
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_estate
-        with: { name: laplace-engine, path: "${{ runner.temp }}/engine/", retention-days: 1, overwrite: true, if-no-files-found: error }
       - name: checks
         run: |
           L=$RUNNER_TEMP/engine/laplace
@@ -166,38 +162,28 @@ jobs:
           done
           bash -n Laplace-Engine/tests/deployed/run.sh || { echo "::error::Engine database check runner does not parse"; failed=1; }
           exit "$failed"
-  # Every source in recipes/order is where its recipe says, on the data host (Laplace-Engine#60): the plan walks each
-  # source's root and matches its files to recipes, without the database, and fails on a source whose root is unset, at
-  # none of its roots or holding no files. Its own job: what it finds is the data's, and does not hold the deploy.
-  plan:
-    # Corpus availability is an estate audit, not a software build requirement.
-    if: github.event_name == 'workflow_dispatch' && inputs.verify_estate
-    needs: engine
-    runs-on: [self-hosted, laplace, Laplace-Engine]
-    timeout-minutes: 60
-    steps:
-      - name: Select this run's canonical cache closure
-        run: |
-          echo "LAPLACE_TIER0=$RUNNER_TEMP/engine/inputs/tier0.bin" >> "$GITHUB_ENV"
-          echo "LAPLACE_FLAGS=$RUNNER_TEMP/engine/inputs/tier0.flags" >> "$GITHUB_ENV"
-          echo "LAPLACE_HIGHWAY=$RUNNER_TEMP/engine/inputs/highway.bin" >> "$GITHUB_ENV"
-          echo "LAPLACE_GRAMMARS=$RUNNER_TEMP/engine/inputs/grammars" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-        with: { path: Laplace-Engine }
-      - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/Laplace-Operations", path: Laplace-Operations, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
-      - uses: actions/download-artifact@v4
-        with: { name: laplace-engine, path: "${{ runner.temp }}/engine" }
-      - name: the run's own binary
-        run: chmod +x "$RUNNER_TEMP/engine/laplace" && (cd "$RUNNER_TEMP/engine" && sed "s#  .*#  laplace#" laplace.sha256 | sha256sum -c -)
-      - name: ingest --plan, every source
+      - name: Verify the built binary and plan every source locally
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_estate
+        timeout-minutes: 60
         shell: bash
         run: |
+          set -eo pipefail
           . Laplace-Operations/laplace.env
+          sha256sum -c "$RUNNER_TEMP/engine/laplace.sha256"
           export LAPLACE_RECIPES=$GITHUB_WORKSPACE/Laplace-Engine/recipes
           export LAPLACE_FIRMWARE=$GITHUB_WORKSPACE/Laplace-Engine/firmware/program.firmware LAPLACE_WORK=${RUNNER_TEMP:?}
-          export LAPLACE_HIGHWAY=${LAPLACE_HIGHWAY:-${LAPLACE_TIER0%.bin}.highway}
-          "$RUNNER_TEMP/engine/laplace" ingest --plan | tee -a "$GITHUB_STEP_SUMMARY"
+          inputs="$RUNNER_TEMP/engine/inputs"
+          export LAPLACE_TIER0="$inputs/tier0.bin" LAPLACE_FLAGS="$inputs/tier0.flags"
+          export LAPLACE_HIGHWAY="$inputs/highway.bin" LAPLACE_GRAMMARS="$inputs/grammars"
+          umask 077
+          root="$(getent passwd "$(id -u)" | cut -d: -f6)"
+          plans="${root:?}/.local/state/laplace-ci/plans"
+          mkdir -p "$plans"
+          find "$plans" -maxdepth 1 -type f -name 'plan-[0-9]*.log' -mtime +14 -delete
+          out="$plans/plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          echo "Estate plan on $(hostname -s) in $out"
+          "$RUNNER_TEMP/engine/laplace" ingest --plan > "$out" 2>&1
+          echo "Estate plan lines: $(wc -l < "$out")" >> "$GITHUB_STEP_SUMMARY"
   # Every merge to main that passes and can move the deployment deploys hart-server: Laplace-Operations' deployment runs
   # with this commit (its laplace.yml, on a repository_dispatch main-merged; the token is the secret LAPLACE_CHECKOUT,
   # agents.sh's), and its job tests runs this commit's database checks (tests/deployed/) against what it deployed.
