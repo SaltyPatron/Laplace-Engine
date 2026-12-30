@@ -4,6 +4,7 @@
 #include "program_internal.h"
 #include "program_endpoints.h"
 #include <math.h>
+#include <omp.h>
 #include <limits.h>
 #include <unicode/uchar.h>
 
@@ -175,12 +176,16 @@ static bool ends_pivot(const State *st,const DagPivot *pivot,lp_path path,size_t
     return boundary;
 }
 
+typedef struct { Bits mask; double weight; } Trigger;
+typedef struct { lp_id id; DagVote vote; } ScoredVote;
+typedef lp_vec(ScoredVote) ScoredVotes;
+
 /* Score non-prompt content words within a bounded content-word gap of ALL secondary anchors'
  * CILI neighborhoods inside one narrative sentence path. Every secondary anchor `k = 0..n_other-1`
  * must match in this sentence (prevents 1-of-2 anchor leaks on 3-anchor prompts). */
 static void score_segment(const State *st, const lp_id *container_id,
-                          int sent_dist, const DagPivot *pivot, lp_idmap *const *rel_nbrs,
-                          int n_other, lp_idmap *cands, const Ids *wbuf){
+                          int sent_dist, const DagPivot *pivot, lp_idmap *triggers,
+                          int n_other, OccPool *pool, ScoredVotes *votes, const Ids *wbuf){
     if (wbuf->n < 3) return;
     size_t first = wbuf->n, last = 0;
     for (size_t i = 0; i < wbuf->n; i++) {
@@ -191,23 +196,19 @@ static void score_segment(const State *st, const lp_id *container_id,
     }
     if (!sent_dist && first == wbuf->n) return;
     Bits all_mask={0};
-    for (int a=0;a<n_other;a++) bit_set(st->pool,&all_mask,a);
+    for (int a=0;a<n_other;a++) bit_set(pool,&all_mask,a);
     const Firmware *fw = st->fw;
     double hop_keep = lp_clamp01(1.0 - fw->lambda);
     double tree_decay = pow(hop_keep, (double)sent_dist + (sent_dist > 0 ? 1.0 : 0.0));
     if (fw->window <= 0) return;
     size_t window = (size_t)fw->window;
-    typedef struct { Bits mask; double weight; } Trigger;
     Trigger *trig = lp_zalloc(wbuf->n * sizeof *trig);
     Bits seen={0};
     for (size_t t = 0; t < wbuf->n; t++) {
-        for (int a = 0; a < n_other; a++) {
-            const double *rw = lp_idmap_lookup(rel_nbrs[a], &wbuf->v[t]);
-            if (!rw || !(*rw > 0.0)) continue;
-            bit_set(st->pool,&trig[t].mask,a);
-            if (*rw > trig[t].weight) trig[t].weight = *rw;
-        }
-        bit_union(st->pool,&seen,&trig[t].mask);
+        const Trigger *match=lp_idmap_lookup(triggers,wbuf->v+t);
+        if (!match) continue;
+        trig[t]=*match;
+        bit_union(pool,&seen,&trig[t].mask);
     }
     if (!bit_equal(&seen,&all_mask)) { lp_free(trig); return; }
 
@@ -253,20 +254,14 @@ static void score_segment(const State *st, const lp_id *container_id,
                     if (to_pivot < gap) gap = to_pivot;
                 }
                 if (gap > window) continue;
-                bit_union(st->pool,&covered,&trig[t].mask);
+                bit_union(pool,&covered,&trig[t].mask);
                 double w = trig[t].weight * tree_decay / (1.0 + 0.5 * (double)gap);
                 if (w > strength) { strength=w; strongest=t; }
             }
             if (bit_equal(&covered,&all_mask) && strength > vote_w) { vote_w=strength; best=strongest; }
         }
         if (!(vote_w > 0.0)) continue;
-        bool fresh = false;
-        DagCand *dc = lp_idmap_at(cands, lp_idmap_put(cands, vid, &fresh));
-        if (fresh) {
-            memset(dc, 0, sizeof *dc);
-            dc->id = *vid;
-        }
-        lp_push(&dc->votes,((DagVote){*container_id,wbuf->v[best],vote_w,sent_dist}));
+        lp_push(votes,((ScoredVote){*vid,{*container_id,wbuf->v[best],vote_w,sent_dist}}));
     }
     lp_free(trig);
 }
@@ -275,8 +270,8 @@ static void score_segment(const State *st, const lp_id *container_id,
  * utterances. Never join a question to whatever happens to follow it. */
 static void score_sentence_window(const State *st, lp_path path, const lp_id *container_id,
                                   int sent_dist, const DagPivot *pivot,
-                                  lp_idmap *const *rel_nbrs, int n_other,
-                                  lp_idmap *cands, Ids *wbuf, lp_idmap *word_atom_cache){
+                                  lp_idmap *triggers, int n_other,
+                                  OccPool *pool, ScoredVotes *votes, Ids *wbuf, lp_idmap *word_atom_cache){
     if (path.n < 3 || n_other <= 0) return;
     wbuf->n = 0;
     for (size_t k = 0; k < path.n; k++) {
@@ -284,16 +279,14 @@ static void score_sentence_window(const State *st, lp_path path, const lp_id *co
         if (!sent_dist && ends_pivot(st,pivot,path,k,&vid)) { lp_push(wbuf,pivot->id); continue; }
         int32_t cp = lp_tier0_codepoint(T0, &vid);
         if (cp >= 0 && u_hasBinaryProperty(cp, UCHAR_S_TERM)) {
-            score_segment(st, container_id, sent_dist, pivot, rel_nbrs, n_other, cands, wbuf);
+            score_segment(st, container_id, sent_dist, pivot, triggers, n_other, pool, votes, wbuf);
             wbuf->n = 0;
             continue;
         }
-        bool fresh = false;
-        uint32_t *is_w = lp_idmap_get(word_atom_cache, &vid, &fresh);
-        if (fresh) *is_w = lp_is_uax29_word_atom_id(&vid);
-        if (*is_w) lp_push(wbuf, vid);
+        const uint32_t *is_w=lp_idmap_lookup(word_atom_cache,&vid);
+        if (is_w && *is_w) lp_push(wbuf,vid);
     }
-    score_segment(st, container_id, sent_dist, pivot, rel_nbrs, n_other, cands, wbuf);
+    score_segment(st, container_id, sent_dist, pivot, triggers, n_other, pool, votes, wbuf);
 }
 
 /* Batch Glicko-2 UPOS check for Stage-E proper-noun candidates (script-agnostic, 1 PK probe).
@@ -336,7 +329,9 @@ static void verify_propn_standings(State *st, const lp_highway *hw, const lp_id 
             np++;
         }
     }
-    if (np == 0 || !require_probes(st, 1)) {
+    size_t trips=np ? 1+(np-1)/DB_ID_WINDOW : 0;
+    if (np>INT_MAX) st->path_error=1;
+    if (!np || np>INT_MAX || !require_probes(st,trips)) {
         lp_free(p_tag); lp_free(p_cand); lp_free(pairs);
         return;
     }
@@ -344,7 +339,8 @@ static void verify_propn_standings(State *st, const lp_highway *hw, const lp_id 
     lp_rating *rats = lp_zalloc(np * sizeof *rats);
     uint8_t *rhas = lp_zalloc(np);
     standings_ids_of(st->pg, pairs, (int)np, rats, NULL, rhas);
-    st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)np;
+    st->trips+=trips; st->work.db_probes+=trips;
+    for (size_t i=0;i<np;i++) st->work.rows_scanned+=rhas[i]!=0;
 
     double *propn_c = lp_zalloc(n * sizeof *propn_c);
     double *noun_c  = lp_zalloc(n * sizeof *noun_c);
@@ -389,12 +385,11 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
     int piv_idx = -1;
     int64_t best_df = INT64_MAX;
     int64_t fan_lim = (int64_t)fw->fan;
-    int64_t max_piv_df = (int64_t)DB_ID_WINDOW;
     for (int k = 0; k < n_anc; k++) {
         if (!anc_is_propn[k]) continue;
         int o = ancs[k];
         int64_t d = st->df_exact[o] > 0 ? st->df_exact[o] : st->df[o];
-        if (d <= 0 || d > max_piv_df) continue;
+        if (d <= 0) continue;
         double ib = st->info_bits[o] > 0.0 ? st->info_bits[o]
                   : (max_piv_bits > 0.0 ? max_piv_bits - log2((double)d + 1.0) : 0.0);
         double ifrac = max_piv_bits > 0.0 ? lp_clamp01(ib / max_piv_bits) : 0.5;
@@ -473,9 +468,8 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
     if (piv_src < 0 && st->has_occ_lower[piv_occ]) piv_src = lp_idmap_find(probed, &st->occ_lower[piv_occ]);
     if (piv_src < 0) return 0;
 
-    /* Collect pivot's Tier-2 narrative observation rows already in RAM; if the
-     * selective pivot exceeded initial_holders' per-key observation fan cap,
-     * fetch a single bounded observation slice for this one pivot (1 DB probe). */
+    /* A wire batch width is independent of the number of paths containing
+     * a pivot. Fetch the complete observation set if the initial fan omitted it. */
     const Hold *piv_src_rows = rows;
     int piv_src_nrows = nrows;
     int piv_match_src = (int)piv_src;
@@ -488,17 +482,13 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
             have_ram_t2 = 1;
     }
     if (!have_ram_t2 && best_df > fan_lim && require_probes(st, 1)) {
-        int obs_cap = (int)(best_df + 256LL);
-        if (obs_cap > (int)max_piv_df) obs_cap = (int)max_piv_df;
-        int piv_hub[2] = { 0, 0 };
-        piv_extra = holds_capped_scoped(st->pg, &st->occ[piv_occ], 1, obs_cap, 0, 2,
-                                        st->witness_scope, st->nwitness_scope, st->witness_scoped,
-                                        piv_hub, &n_piv_extra);
+        piv_extra=holds_trajectory_union(st->pg,&st->occ[piv_occ],1,st->witness_scope,
+                                         st->nwitness_scope,st->witness_scoped,&n_piv_extra);
         st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)n_piv_extra;
         if (piv_extra && n_piv_extra > 0) {
             piv_src_rows = piv_extra;
             piv_src_nrows = n_piv_extra;
-            piv_match_src = 0;
+            piv_match_src = -1; /* union rows have no per-key ordinal */
         }
     }
 
@@ -571,33 +561,11 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
         return 0;
     }
 
-    /* Build per-anchor CILI concept neighborhoods (1 map per secondary anchor). */
-    int n_other=0;
-    size_t n_rel_nbr_total=0;
-    for (int k=0;k<n_anc;k++) {
-        if (ancs[k]>=pivot.begin && ancs[k]<pivot.end) continue;
-        lp_idmap *neighbors=lp_idmap_sized(sizeof(double));
-        rel_nbrs[n_other++]=neighbors;
-        lp_program_relation_words(st,fd,hw,ancs[k],anc_is_propn[k],co_counts,neighbors);
-        n_rel_nbr_total+=lp_idmap_count(neighbors);
-    }
-    if (n_rel_nbr_total == 0 || envelope_hit(st)) {
-        if (piv_extra) holds_free(piv_extra, n_piv_extra);
-        for (int a = 0; a < n_other; a++) lp_idmap_free(rel_nbrs[a]);
-        lp_vec_free(&wbuf); lp_free(piv_row_idx);
-        lp_idmap_free(word_atom_cache); lp_idmap_free(co_counts);
-        lp_idmap_free(adj_counts); lp_idmap_free(piv_t2_set);
-        return 0;
-    }
-
-    lp_idmap *cands = lp_idmap_sized(sizeof(DagCand));
-
-    /* Stage A: Scan all pivot Tier-2 sentences already in RAM (0 DB trips, sent_dist = 0). */
-    for (int pi = 0; pi < n_piv_rows; pi++) {
-        const Hold *row = &piv_src_rows[piv_row_idx[pi]];
-        lp_path p = lp_path_of(row->path, (size_t)row->path_len);
-        score_sentence_window(st, p, &row->entity, 0, &pivot, rel_nbrs, n_other, cands, &wbuf, word_atom_cache);
-    }
+    /* Collect all eligible sibling paths before projecting lexical forms.
+     * Keep their bytes owned by the result through the scoring pass. */
+    typedef struct { lp_path path; lp_id parent; int distance; } Sibling;
+    lp_vec(Sibling) siblings={0};
+    PGresult *q_sib=NULL;
 
     /* Stage B: Asymmetric Merkle DAG upward climb strictly from pivot's Tier-2 sentences
      * via zero-SPI `laplace_above` across user-firmware `take constituents` depth. */
@@ -697,7 +665,7 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
         if (n_sibs > 0 && require_probes(st, 1)) {
             Args sa = {0};
             arg_ids(&sa, lp_idmap_keys(sib_map), n_sibs);
-            PGresult *q_sib = call_st(st, LP_SQL_PHYSICALITIES, &sa);
+            q_sib = call_st(st, LP_SQL_PHYSICALITIES, &sa);
             args_free(&sa);
             for (int r = 0; r < PQntuples(q_sib); r++) {
                 if (PQgetisnull(q_sib, r, 1) || PQgetisnull(q_sib, r, 2)) continue;
@@ -710,16 +678,94 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
                 size_t raw_len = (size_t)PQgetlength(q_sib, r, 1);
                 if (lp_is_internal_metadata_path(st->c, raw, raw_len)) continue;
                 lp_path sp = lp_path_of(raw, raw_len);
-                score_sentence_window(st, sp, &si->parent, si->sent_dist, &pivot, rel_nbrs, n_other, cands, &wbuf, word_atom_cache);
+                if (sp.n<3) continue;
+                lp_push(&siblings,((Sibling){sp,si->parent,si->sent_dist}));
+                for (size_t k=0;k<sp.n;k++) {
+                    lp_id id=lp_path_id(sp,k);
+                    bool fresh;
+                    uint32_t *word=lp_idmap_get(word_atom_cache,&id,&fresh);
+                    if (fresh) *word=lp_is_uax29_word_atom_id(&id);
+                }
             }
-            PQclear(q_sib);
         }
         lp_idmap_free(sib_map);
     }
 
+    /* All possible trigger words are now known, including explicit watches.
+     * Expansion still requires a match on the pivot's own path. */
+    for (int i=0;i<req->nwatch;i++) {
+        bool fresh;
+        uint32_t *word=lp_idmap_get(word_atom_cache,req->watch_ids+i,&fresh);
+        if (fresh) *word=lp_is_uax29_word_atom_id(req->watch_ids+i);
+    }
+    int n_other=lp_program_relation_words(st,fd,hw,ancs,anc_is_propn,n_anc,pivot.begin,pivot.end,
+                                          co_counts,word_atom_cache,rel_nbrs);
+    lp_idmap *triggers=lp_idmap_sized(sizeof(Trigger));
+    size_t n_rel_nbr_total=0;
+    for (int a=0;a<n_other;a++) {
+        lp_idmap *m=rel_nbrs[a];
+        n_rel_nbr_total+=lp_idmap_count(m);
+        for (size_t i=0;i<lp_idmap_count(m);i++) {
+            Trigger *t=lp_idmap_get(triggers,lp_idmap_key(m,i),NULL);
+            bit_set(st->pool,&t->mask,a);
+            double w=*(double *)lp_idmap_at(m,i);
+            if (w>t->weight) t->weight=w;
+        }
+    }
+    lp_idmap *cands=lp_idmap_sized(sizeof(DagCand));
+    if (n_other && !envelope_hit(st)) {
+        /* All path bytes and handle maps are immutable here. Give each lane
+         * private occurrence storage, then fold contiguous path ranges in
+         * their original order regardless of the team size. */
+        size_t paths=(size_t)n_piv_rows+siblings.n;
+        int lanes=omp_get_max_threads();
+        if ((size_t)lanes>paths) lanes=(int)paths;
+        ScoredVotes *votes=lp_zalloc((size_t)lanes*sizeof *votes);
+        int workers=0;
+        #pragma omp parallel num_threads(lanes) reduction(+:workers)
+        {
+            int lane=omp_get_thread_num(),team=omp_get_num_threads();
+            size_t lo=paths*(size_t)lane/team,hi=paths*(size_t)(lane+1)/team;
+            OccPool *pool=occ_pool_new();
+            Ids buf={0};
+            ScoredVotes local={0};
+            workers++;
+            for (size_t i=lo;i<hi;i++) {
+                if (i<(size_t)n_piv_rows) {
+                    const Hold *row=piv_src_rows+piv_row_idx[i];
+                    lp_path p=lp_path_of(row->path,(size_t)row->path_len);
+                    score_sentence_window(st,p,&row->entity,0,&pivot,triggers,n_other,pool,&local,&buf,word_atom_cache);
+                } else {
+                    const Sibling *s=siblings.v+(i-n_piv_rows);
+                    score_sentence_window(st,s->path,&s->parent,s->distance,&pivot,triggers,n_other,pool,&local,&buf,word_atom_cache);
+                }
+            }
+            votes[lane]=local;
+            lp_vec_free(&buf);
+            occ_pool_free(pool);
+        }
+        for (int lane=0;lane<workers;lane++) {
+            for (size_t i=0;i<votes[lane].n;i++) {
+                const ScoredVote *v=votes[lane].v+i;
+                DagCand *dc=lp_idmap_get(cands,&v->id,NULL);
+                dc->id=v->id;
+                lp_push(&dc->votes,v->vote);
+            }
+            lp_vec_free(&votes[lane]);
+        }
+        lp_free(votes);
+        if (lp_program_cli_times && st->trace_out)
+            fprintf(st->trace_out,"[TIME] dag_score paths=%zu workers=%d requested=%d\n",paths,workers,lanes);
+    }
+    lp_idmap_free(triggers);
+    lp_vec_free(&siblings);
+    if (q_sib) PQclear(q_sib);
+
     /* Stage E: Strict multi-container corroboration, conditional compound-name rejection,
      * self-information filter, and Glicko-2 UPOS verification. */
     size_t nc = lp_idmap_count(cands);
+    /* Watched proofs are written to one ordered receipt stream. */
+    #pragma omp parallel for schedule(static) if(nc>1 && !req->nwatch)
     for (size_t i=0;i<nc;i++) reduce_dag_votes(lp_idmap_at(cands,i),req);
     int added = 0;
     lp_id top_id = {{0}};
@@ -754,30 +800,38 @@ static int couple_operands(State *st,Field *fd,lp_idmap *probed,const Hold *rows
             const uint32_t *cc = lp_idmap_lookup(co_counts, &dc->id);
             if (ac && *ac >= 2 && cc && *cc > 0 && ((double)(*ac) / (double)(*cc)) >= 0.40) continue;
             if (ac && n_piv_rows >= 4 && ((double)(*ac) / (double)n_piv_rows) >= 0.15) continue;
+            if (hw && lp_highway_contains(hw,&dc->id)) continue;
             all[nkeep++] = *dc;
         }
         if (nkeep > 0) {
             lp_id *cids = lp_alloc(nkeep * sizeof *cids);
             for (size_t i = 0; i < nkeep; i++) cids[i] = all[i].id;
             lp_mask *cmasks = lp_zalloc(nkeep * sizeof *cmasks);
-            LpPostingStats *cstats = lp_zalloc(nkeep * sizeof *cstats);
-            lp_program_posting_stats(st, cids, (int)nkeep, cmasks, NULL, cstats);
+            lp_program_posting_stats(st,cids,nkeep,cmasks,NULL,NULL);
 
             /* Since the pivot is strictly a verified PROPN individual, require narrative
              * co-occurrence answers to also be verified named individuals (PROPN, excluding
              * common nouns like "planets" and Abbr=Yes honorifics like "Dr"). */
             uint8_t *is_true_propn = lp_zalloc(nkeep);
             verify_propn_standings(st, hw, cids, cmasks, nkeep, is_true_propn);
+            size_t eligible=0;
+            for (size_t i=0;i<nkeep;i++) if (is_true_propn[i]) {
+                cids[eligible]=cids[i];
+                all[eligible++]=all[i];
+            }
+            if (lp_program_cli_times && st->trace_out)
+                fprintf(st->trace_out,"[TIME] dag_candidates paths=%zu masks=%zu counts=%zu\n",nc,nkeep,eligible);
+            nkeep=eligible;
+            LpPostingStats *cstats=nkeep ? lp_zalloc(nkeep*sizeof *cstats) : NULL;
+            lp_program_posting_stats(st,cids,nkeep,NULL,NULL,cstats);
 
             double max_bits = st->substrate_total > 1 ? log2((double)st->substrate_total + 1.0) : 28.0;
             double total_n = (double)(st->substrate_total > 1 ? st->substrate_total : 300000000LL);
 
-            RankedDagCand *ranked = lp_alloc(nkeep * sizeof *ranked);
+            RankedDagCand *ranked = nkeep ? lp_alloc(nkeep * sizeof *ranked) : NULL;
             size_t nranked = 0;
             for (size_t i = 0; i < nkeep; i++) {
                 if (cstats[i].df <= 0) continue;
-                if (hw && lp_highway_contains(hw, &cids[i])) continue;
-                if (!is_true_propn[i]) continue;
 
                 double ib = -log2(((double)cstats[i].df + 1.0) / (total_n + 1.0));
                 double ifrac = max_bits > 0.0 ? lp_clamp01(ib / max_bits) : 0.5;

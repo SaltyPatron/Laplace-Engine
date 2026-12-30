@@ -4,6 +4,7 @@
 #include "ooda.h"
 #include "chess/chess_ooda.h"
 #include <unicode/uchar.h>
+#include <omp.h>
 
 int lp_program_cli_times = 0;
 
@@ -840,7 +841,15 @@ int lp_forward_execute(const LpForwardRequest *req, LpForwardResult *out){
         return 1;
     }
     *fw_heap = *req->fw;
+    /* Decode teams finish before a blocking database call. Let them sleep
+     * immediately between regions, without changing an operator's wait
+     * policy or the block time of the calling lane's next workload. */
+    const char *block = getenv("KMP_BLOCKTIME");
+    const char *policy = getenv("OMP_WAIT_POLICY");
+    int previous = (!block || !*block) && (!policy || !*policy) ? kmp_get_blocktime() : 0;
+    if (previous > 0) kmp_set_blocktime(0);
     int rc = lp_forward_execute_impl(req, out, fw_heap);
+    if (previous > 0) kmp_set_blocktime(previous);
     free(fw_heap);
     return rc;
 }
