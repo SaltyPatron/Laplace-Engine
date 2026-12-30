@@ -1,6 +1,7 @@
 #include "program_stages.h"
 #include "program_evidence.h"
 #include "program_endpoints.h"
+#include <limits.h>
 
 int lp_stage_steer(StepState *ss){
     State *st = ss->st;
@@ -245,7 +246,7 @@ int lp_stage_select(StepState *ss){
     int np = ss->np;
 
     /* Turn-level OODA pre-emission verification (governed by firmware `ooda N`):
-     * Batch-check top candidate(s) against the 4-table substrate in 1 PK probe (~1 ms):
+     * Check the firmware's candidate range against the substrate in batches:
      *   1. Prior direct refutation: [cand, prompt] carries negative Glicko-2 standing
      *      (rating < LP_GLICKO_RATING) from user feedback, correction, or prior OODA rejection.
      *   2. Direct negate_relation contradiction: [via, neg_rel, cand] carries strictly
@@ -253,10 +254,8 @@ int lp_stage_select(StepState *ss){
      * Contradicted candidates are rejected (logged to receipt + st->ooda_rejected);
      * if no grounded unrejected candidate remains, fail closed and abstain honestly. */
     uint8_t *ooda_bad = NULL;
-    if (fw->ooda_rounds > 0 && np > 0 && st->pg && !envelope_hit(st) && require_probes(st, 1)) {
-        int nchk = fw->ooda_rounds + 1;
-        if (nchk > np) nchk = np;
-        if (nchk > 16) nchk = 16;
+    if (fw->ooda_rounds > 0 && np > 0 && st->pg && !envelope_hit(st)) {
+        int nchk = fw->ooda_rounds>=np ? np : fw->ooda_rounds+1;
 
         typedef struct { int cand_idx; int is_neg; lp_id id; } OodaCheck;
         OodaCheck *chks = NULL;
@@ -279,71 +278,61 @@ int lp_stage_select(StepState *ss){
                 }
             }
         }
-        if (nchks > 0) {
-            lp_id *qids = lp_alloc(nchks * sizeof *qids);
-            for (size_t i = 0; i < nchks; i++) qids[i] = chks[i].id;
-            lp_rating *qrat = lp_alloc(nchks * sizeof *qrat);
-            uint8_t *qhas = lp_zalloc(nchks);
-            standings_of_ids(st->pg, qids, (int)nchks,
+        lp_idmap *checks=lp_idmap_new();
+        for (size_t i=0;i<nchks;i++) lp_idmap_put(checks,&chks[i].id,NULL);
+        size_t nkeys=lp_idmap_count(checks);
+        size_t trips=nkeys ? 1+(nkeys-1)/DB_ID_WINDOW : 0;
+        if (nkeys>INT_MAX) st->path_error=1;
+        if (nkeys && nkeys<=INT_MAX && require_probes(st,trips)) {
+            lp_rating *qrat=lp_alloc(nkeys*sizeof *qrat);
+            uint8_t *qhas=lp_zalloc(nkeys);
+            standings_of_ids(st->pg,lp_idmap_keys(checks),(int)nkeys,
                              st->witness_scope, st->nwitness_scope, st->witness_scoped,
                              qrat, NULL, qhas);
-            st->trips++; st->work.db_probes++; st->work.rows_scanned += (uint64_t)nchks;
+            st->trips+=trips; st->work.db_probes+=trips;
+            for (size_t i=0;i<nkeys;i++) st->work.rows_scanned+=qhas[i]!=0;
 
             ooda_bad = lp_zalloc((size_t)np);
             int nrej_this_step = 0;
-            lp_vec(size_t) rejected = {0};
-            Ids render = {0};
             for (size_t i = 0; i < nchks; i++) {
-                if (!qhas[i]) continue;
+                size_t at=(size_t)lp_idmap_find(checks,&chks[i].id);
+                if (!qhas[at]) continue;
                 int k = chks[i].cand_idx;
                 if (ooda_bad[k]) continue;
                 const char *reason = NULL;
                 if (!chks[i].is_neg) {
-                    if (qrat[i].rating < LP_GLICKO_RATING)
+                    if (qrat[at].rating < LP_GLICKO_RATING)
                         reason = "refuted by negative substrate standing on [candidate, prompt]";
                 } else {
-                    if (qrat[i].rating > LP_GLICKO_RATING &&
-                        lp_confidence(&qrat[i], fw->k) > pp[k].conf)
+                    if (qrat[at].rating > LP_GLICKO_RATING &&
+                        lp_confidence(&qrat[at], fw->k) > pp[k].conf)
                         reason = "contradicted by higher-standing negate_relation claim";
                 }
                 if (reason && nrej_this_step < fw->ooda_rounds) {
                     ooda_bad[k] = 1;
                     nrej_this_step++;
-                    lp_push(&st->ooda_rejected, pp[k].id);
-                    lp_push(&rejected, k);
-                    if (pp[k].kind != P_BOUND && pp[k].kind != P_COMPUTED)
-                        lp_push(&render, pp[k].id);
+                    if (ss->req && !ss->req->read_only) {
+                        bool projected=pp[k].kind==P_BOUND || pp[k].kind==P_COMPUTED;
+                        const char *prior=projected && ss->projection ? ss->projection->prior_answer : NULL;
+                        lp_push(&st->ooda_rejected,((RejectedDecision){pp[k].id,prior ? strdup(prior) : NULL,projected}));
+                    }
                     if (ss->req && ss->req->receipt_out) {
                         char ch_c[33], ch_r[33];
                         lp_id_hex(&pp[k].id, ch_c); lp_id_hex(&chks[i].id, ch_r);
                         fprintf(ss->req->receipt_out,
                                 "{\"event\":\"ooda_reject\",\"step\":%d,\"candidate\":\"%s\",\"refuting_claim\":\"%s\",\"rating\":%.2f,\"reason\":\"%s\"}\n",
-                                ss->step + 1, ch_c, ch_r, qrat[i].rating, reason);
+                                ss->step + 1, ch_c, ch_r, qrat[at].rating, reason);
                     }
                     if (st->trace_out) {
                         char ch_c[33]; lp_id_hex(&pp[k].id, ch_c);
                         fprintf(st->trace_out, "OODA       rejected candidate %s (rating=%.1f, %s)\n",
-                                ch_c, qrat[i].rating, reason);
+                                ch_c, qrat[at].rating, reason);
                     }
                 }
             }
-            if (st->rd && render.n) reader_prefetch(st->rd,render.v,render.n,0);
-            for (size_t j = 0; j < rejected.n; j++) {
-                size_t k = rejected.v[j];
-                char *rtxt = NULL;
-                if (pp[k].kind == P_BOUND || pp[k].kind == P_COMPUTED) {
-                    if (ss->projection && ss->projection->prior_answer)
-                        rtxt = strdup(ss->projection->prior_answer);
-                } else if (st->rd) {
-                    rtxt = reader_text(st->rd, &pp[k].id, 0);
-                }
-                st->ooda_rejected_text = xrealloc(st->ooda_rejected_text,
-                    (st->ooda_rejected_text_n + 1) * sizeof *st->ooda_rejected_text);
-                st->ooda_rejected_text[st->ooda_rejected_text_n++] = rtxt;
-            }
-            lp_vec_free(&render); lp_vec_free(&rejected);
-            lp_free(qhas); lp_free(qrat); lp_free(qids);
+            lp_free(qhas); lp_free(qrat);
         }
+        lp_idmap_free(checks);
         lp_free(chks);
     }
 

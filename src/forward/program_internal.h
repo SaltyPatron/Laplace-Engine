@@ -122,6 +122,7 @@ typedef struct {
 typedef struct { Cell *c; int n; size_t cap; lp_idmap *m; } Field;
 typedef struct { const Hold *row; size_t next; } PredicateHit;
 typedef struct { lp_id id; int begin, end; uint8_t tier; } PromptParent;
+typedef struct { lp_id id; char *prior; bool projected; } RejectedDecision;
 typedef lp_vec(PromptParent) PromptParents;
 typedef struct { lp_id id; size_t offset, length; uint8_t tier; unsigned sentence; } PromptSegment;
 typedef lp_vec(PromptSegment) PromptSegments;
@@ -270,8 +271,7 @@ typedef struct {
     lp_vec(lp_idmap *) context_maps;
     lp_idmap **ctx; int *ctx_n, *ctx_hub; lp_idmap *ctx_all; int ctx_total;
     lp_idmap *heads, *ctx_obs, *internal_heads, *pred_bridge;
-    Ids ooda_rejected;
-    char **ooda_rejected_text; size_t ooda_rejected_text_n;
+    lp_vec(RejectedDecision) ooda_rejected;
     const lp_id *witness_scope; int nwitness_scope, witness_scoped;
     lp_id *lang_witnesses; int nlang_witnesses;
     const lp_envelope *envelope; lp_work_counters work; double t_start_s;

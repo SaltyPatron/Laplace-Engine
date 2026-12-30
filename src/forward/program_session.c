@@ -75,7 +75,7 @@ static File compose_prompt_file(Ref who, Ref handle, Ref pr, int ordinal){
 static File compose_decision_file(Ref by, Ref handle, Ref pr, int has_resp, Ref resp,
                                   const lp_id *decision_id, const lp_id *fw_image_id, const char *disposition,
                                   const lp_id *claims, size_t nclaims,
-                                  const lp_id *rejected, const char *const *rejected_text, size_t nrejected,
+                                  const State *st,
                                   int ordinal){
     const lp_trust_class *mc = lp_trust_class_named("InternalMonologue");
     double trust = mc ? mc->prior : 0.10;
@@ -134,8 +134,7 @@ static File compose_decision_file(Ref by, Ref handle, Ref pr, int has_resp, Ref 
     }
     /* 2. [dec_hex, "derived from", claim_hex] for each unique supporting substrate claim */
     lp_idmap *seen = lp_idmap_new();
-    size_t added_claims = 0;
-    for (size_t i = 0; i < nclaims && added_claims < 32u; i++) {
+    for (size_t i = 0; i < nclaims; i++) {
         if (lp_id_eq(&claims[i], &(lp_id){{0}})) continue;
         bool fresh = false;
         lp_idmap_put(seen, &claims[i], &fresh);
@@ -149,14 +148,31 @@ static File compose_decision_file(Ref by, Ref handle, Ref pr, int has_resp, Ref 
         Event ev = { .claim = cl.id, .witnessed = cl.id, .score = 1.0f, .enter_rating = 1500.0f,
                      .position = (uint32_t)ordinal, .kind = EV_CLAIM };
         ev_push(&f.ev, &ev);
-        added_claims++;
     }
     lp_idmap_free(seen);
 
     /* 3. OODA-rejected candidates: [turn, "rejected", rej_hex] + negative [rej_ref, pr] (score 0.0) */
-    for (size_t i = 0; i < nrejected && i < 16u; i++) {
-        if (lp_id_eq(&rejected[i], &(lp_id){{0}})) continue;
-        char rh[33]; lp_id_hex(&rejected[i], rh);
+    /* Only publication needs to verify that a rejected spelling reconstructs
+     * the exact entity. Prefetch one frontier for the whole decision and
+     * validate each distinct stored spelling once, retaining every occurrence. */
+    lp_idmap *stored=lp_idmap_sized(sizeof(Ref));
+    for (size_t i=0;st->rd && i<st->ooda_rejected.n;i++) {
+        const RejectedDecision *r=st->ooda_rejected.v+i;
+        if (!r->projected && !lp_id_eq(&r->id,&(lp_id){{0}}))
+            lp_idmap_put(stored,&r->id,NULL);
+    }
+    if (lp_idmap_count(stored)) {
+        reader_prefetch(st->rd,lp_idmap_keys(stored),lp_idmap_count(stored),0);
+        for (size_t i=0;i<lp_idmap_count(stored);i++) {
+            char *text=reader_text(st->rd,lp_idmap_key(stored,i),0);
+            if (text && *text) *(Ref *)lp_idmap_at(stored,i)=text_ref(CTX[0],(const uint8_t *)text,strlen(text));
+            free(text);
+        }
+    }
+    for (size_t i=0;i<st->ooda_rejected.n;i++) {
+        const RejectedDecision *r=st->ooda_rejected.v+i;
+        if (lp_id_eq(&r->id,&(lp_id){{0}})) continue;
+        char rh[33]; lp_id_hex(&r->id, rh);
         Ref rhr = text_ref(CTX[0], (const uint8_t *)rh, 32);
         Ref rp[3] = { turn_ref, r_rej, rhr };
         Ref rc = said_claim(compose(rp, 3, ref_above(rp, 3)));
@@ -165,9 +181,10 @@ static File compose_decision_file(Ref by, Ref handle, Ref pr, int has_resp, Ref 
         Event ev = { .claim = rc.id, .witnessed = rc.id, .score = 1.0f, .enter_rating = 1500.0f,
                      .position = (uint32_t)ordinal, .kind = EV_CLAIM };
         ev_push(&f.ev, &ev);
-        if (rejected_text && rejected_text[i] && *rejected_text[i]) {
-            Ref rr = text_ref(CTX[0], (const uint8_t *)rejected_text[i], strlen(rejected_text[i]));
-            if (lp_id_eq(&rr.id, &rejected[i])) {
+        const Ref *stored_ref=r->projected ? NULL : lp_idmap_lookup(stored,&r->id);
+        if (stored_ref || (r->prior && *r->prior)) {
+            Ref rr=stored_ref ? *stored_ref : text_ref(CTX[0],(const uint8_t *)r->prior,strlen(r->prior));
+            if (lp_id_eq(&rr.id,&r->id)) {
                 Ref np[2] = { rr, pr }; np[0].said = np[1].said = 0;
                 Ref nc = said_claim(compose(np, 2, ref_above(np, 2)));
                 nc.outcome = (uint8_t)lp_outcome_of(0.0, &nc.spare); nc.position = (uint32_t)ordinal;
@@ -179,6 +196,7 @@ static File compose_decision_file(Ref by, Ref handle, Ref pr, int has_resp, Ref 
         }
     }
 
+    lp_idmap_free(stored);
     Ref body = body_refs.n == 1 ? body_refs.v[0]
              : compose(body_refs.v, (uint32_t)body_refs.n, ref_above(body_refs.v, body_refs.n));
     lp_vec_free(&body_refs);
@@ -212,8 +230,7 @@ static int publish_turn(PGconn *pg, Ref who, Ref by, Ref handle, Ref pr, const R
         for (size_t i = 0; i < ws->out->operation_claims.n; i++) lp_push(&claims, ws->out->operation_claims.v[i]);
         files[n++] = compose_decision_file(by, handle, pr, response != NULL, response ? *response : (Ref){0},
                                            &ws->decision_id, &st->fw->id.image_id, ws->disposition,
-                                           claims.v, claims.n, st->ooda_rejected.v,
-                                           (const char *const *)st->ooda_rejected_text, st->ooda_rejected.n, ordinal);
+                                           claims.v, claims.n, st, ordinal);
         lp_vec_free(&claims);
     }
     int failed = lp_publish_files(pg, files, n, stats);

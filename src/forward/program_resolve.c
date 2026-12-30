@@ -1288,9 +1288,8 @@ void state_free(State *st){
     lp_idmap_free(st->testimony_scope);
     lp_idmap_free(st->path_testimony);
     lp_idmap_free(st->pred_bridge);
+    for (size_t i=0;i<st->ooda_rejected.n;i++) free(st->ooda_rejected.v[i].prior);
     lp_vec_free(&st->ooda_rejected);
-    for (size_t i = 0; i < st->ooda_rejected_text_n; i++) free(st->ooda_rejected_text[i]);
-    free(st->ooda_rejected_text);
     free(st->salience_rows);
     free(st->owned_witness_scope);
     lp_free(st->lang_witnesses);
