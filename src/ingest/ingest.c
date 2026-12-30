@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 /* laplace ingest: files through their recipes.
  *   laplace ingest [-d conninfo] [-t tier0.bin] [-r recipes/] [-j threads] [-s source] [--whole] [--no-load] [--plan] file...
  *   laplace ingest [options]          with nothing named: every source, in the order they go in
@@ -384,6 +386,29 @@ static void ingest_failed(LoadStats *stats, const lp_id *source_id, const char *
     load_reject(stats);
     progress_end("failed",source_id,error);
 }
+static void report_quarantine_summary(File *files, int nfiles){
+    for (int i = 0; i < nfiles; i++) {
+        if (!files[i].partial && !files[i].known && !files[i].skipped && !files[i].incomplete && !files[i].invalid) {
+            uint64_t qn = files[i].quarantined + files[i].quarantined_unknown;
+            if (qn) {
+                double ppm = files[i].records ? ((double)qn * 1e6 / (double)files[i].records) : 0.0;
+                char qmsg[256];
+                snprintf(qmsg, sizeof qmsg, "quarantined %llu/%llu records (%.1f ppm <= %u ppm limit)",
+                    (unsigned long long)qn, (unsigned long long)files[i].records, ppm,
+                    files[i].source ? files[i].source->quarantine_ppm : 0u);
+                fprintf(stderr, "  %s: %s\n", files[i].path, qmsg);
+                progress_write_msg("quarantine-summary", &files[i], NULL, NULL, qmsg);
+            }
+        }
+    }
+}
+
+static uint64_t total_quarantined_records(const File *files, int nfiles){
+    uint64_t total_q = 0;
+    for (int i = 0; i < nfiles; i++) total_q += files[i].quarantined + files[i].quarantined_unknown;
+    return total_q;
+}
+
 int cmd_ingest(int argc, char **argv){
     const char *conninfo = laplace_db(), *t0p = NULL, *rdir = laplace_recipes();
     int highway = 0, threads = 0, do_load = 1, show_claims = 0, entities = 0, catalog = 0, list = 0, list_categories = 0;
@@ -904,20 +929,7 @@ int cmd_ingest(int argc, char **argv){
         fold_free(fold); return 1;
     }
     if (end_rc) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "source finalization failed"); return 1; }
-    for (int i = 0; i < nfiles; i++) {
-        if (!files[i].partial && !files[i].known && !files[i].skipped && !files[i].incomplete && !files[i].invalid) {
-            uint64_t qn = files[i].quarantined + files[i].quarantined_unknown;
-            if (qn) {
-                double ppm = files[i].records ? ((double)qn * 1e6 / (double)files[i].records) : 0.0;
-                char qmsg[256];
-                snprintf(qmsg, sizeof qmsg, "quarantined %llu/%llu records (%.1f ppm <= %u ppm limit)",
-                    (unsigned long long)qn, (unsigned long long)files[i].records, ppm,
-                    files[i].source ? files[i].source->quarantine_ppm : 0u);
-                fprintf(stderr, "  %s: %s\n", files[i].path, qmsg);
-                progress_write_msg("quarantine-summary", &files[i], NULL, NULL, qmsg);
-            }
-        }
-    }
+    report_quarantine_summary(files, nfiles);
     t_dec += now() - source_finish - (completion.database_seconds - database_before);
     if (do_load && stream_window_flush(&window)) { CLOSE_BATCH_PG(); ingest_failed(&st, NULL, "final stream window flush failed"); return 1; }
     if (do_load) printf("\n  streaming persistence: %'llu shared working windows, resident budget %'llu bytes\n",
@@ -940,8 +952,7 @@ int cmd_ingest(int argc, char **argv){
     if (do_load) printf("   files reusing a stored trunk with testimony from this reading: %'llu\n", (unsigned long long)st.known);
     printf("   %'llu compositions, %'llu reused; %'llu claims said by records\n",(unsigned long long)table_total(), (unsigned long long)table_hits(), (unsigned long long)nev);
     {
-        uint64_t total_q = 0;
-        for (int i = 0; i < nfiles; i++) total_q += files[i].quarantined + files[i].quarantined_unknown;
+        uint64_t total_q = total_quarantined_records(files, nfiles);
         if (total_q) printf("   %'llu upstream-defective records quarantined within declared tolerance\n", (unsigned long long)total_q);
     }
     uint64_t incomplete = !aligned_inputs(files, nfiles);
