@@ -320,9 +320,10 @@ size_t lp_record_window_bytes(void){
         if (*end || *override == '-' || !bytes) bytes = UINT64_MAX;
     }
     if (!bytes) {
-        /* The input buffer is shared by concurrent readers. The SQL
-         * transaction size is independent of grammar framing. */
-        bytes = (UINT64_C(32) << 20) / (unsigned)omp_get_max_threads();
+        /* A streaming reader frames records into one shared buffer and parses
+         * them in parallel across threads; never divide by core count (which
+         * shrank a 32-thread CPU to a 1 MiB framing slice). */
+        bytes = UINT64_C(32) << 20;
         if (cfg->stream_budget_bytes && bytes > cfg->stream_budget_bytes)
             bytes = cfg->stream_budget_bytes;
     }

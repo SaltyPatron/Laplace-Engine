@@ -643,16 +643,15 @@ int cmd_ingest(int argc, char **argv){
     uint64_t target = working_bytes < batch ? working_bytes : batch;
     if (os_config()->stream_budget_bytes && os_config()->stream_budget_bytes < target)
         target = os_config()->stream_budget_bytes;
-    /* Aggregate short frames up to a reader's share of the working set.
-     * SQL merge size and record framing are independent of this bound.
-     * Honor an explicit record-window override (tests/diagnostics); otherwise
-     * let streaming windows fill window.budget instead of flushing PostgreSQL
-     * on every 2.67 MiB record-framing quantum. */
-    window.budget = target / (unsigned)threads;
-    if (!window.budget) window.budget = 1;
+    /* Streaming holds at most two tables in flight (active producer + one
+     * handed-off TableImage), never threads copies. Dividing by threads
+     * starved high-core CPUs (32 MiB on 32T instead of 512 MiB). */
+    window.budget = target >= 2u ? (target / 2u) : 1u;
+    const char *work_env = getenv("LAPLACE_WORKING_SET_BYTES");
     const char *rec_win_env = getenv("LAPLACE_RECORD_WINDOW_BYTES");
+    int explicit_working = os_config()->working_set_bytes > 0 || os_config()->stream_budget_bytes > 0 || (work_env && *work_env);
     int explicit_rec_win = os_config()->record_window_bytes > 0 || (rec_win_env && *rec_win_env);
-    window.input_limit = (explicit_rec_win && quantum < window.budget) ? quantum : window.budget;
+    window.input_limit = (!explicit_working && explicit_rec_win && quantum < window.budget) ? quantum : window.budget;
     if (target > quantum) target = quantum;
     InputFlow flow = {.bytes=target, .readers=threads, .loading=do_load,
         .preview=independent_preview, .show=show_claims,

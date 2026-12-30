@@ -716,6 +716,7 @@ static int write_window(Loader *pool,Fold *fold,File *files,int nfiles,File *con
     for(size_t i=0;i<count;i++) payload+=row_payload_bytes(rows+i);
     uint64_t grain = lp_db_publish_grain();
     uint64_t wave_grain = grain >= (UINT64_C(512) << 10) ? grain / 8u : grain;
+    if (wave_grain > (UINT64_C(512) << 10)) wave_grain = UINT64_C(512) << 10;
     if (wave_grain < (UINT64_C(64) << 10)) wave_grain = UINT64_C(64) << 10;
     if (wave_grain > grain) wave_grain = grain;
     uint64_t wanted=(payload + wave_grain - 1u)/wave_grain;

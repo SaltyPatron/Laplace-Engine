@@ -313,7 +313,9 @@ void flush_series(Loader *pool,Fold *f){
         }
         const size_t row_bytes=2*sizeof(int16_t)+11*sizeof(int32_t)+3*sizeof(lp_id)
                               +2*sizeof(int64_t)+3*sizeof(double);
-        if(f->dirty.n<=lp_db_publish_grain()/row_bytes){
+        uint64_t single_series_limit = lp_db_publish_grain();
+        if (single_series_limit > (UINT64_C(2) << 20)) single_series_limit = UINT64_C(2) << 20;
+        if(f->dirty.n<=single_series_limit/row_bytes){
             copy_series_rows(lp_db_lane(pool,0),pool->pending,f,f->dirty.v,f->dirty.n,1);
         }else{
             size_t *bidx[16] = {0};

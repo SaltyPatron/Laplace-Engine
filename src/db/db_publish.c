@@ -4,7 +4,7 @@
 
 uint64_t lp_db_publish_grain(void){
     uint64_t configured = os_config()->publish_grain_bytes;
-    return configured ? configured : (UINT64_C(4) << 20);
+    return configured ? configured : (UINT64_C(32) << 20);
 }
 
 enum { buckets = sizeof writer.pending_part / sizeof writer.pending_part[0] };
