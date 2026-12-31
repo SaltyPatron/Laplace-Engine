@@ -27,6 +27,7 @@ typedef struct {
     char delta[96], pending[96], pending_part[16][96], witnesses[96], affected[96];
     lp_idmap *known;
     DbReadCache *presence;
+    lp_id db_identity;
     int64_t epoch;
     uint64_t known_budget;
     lp_idmap *registered, *new_witnesses;

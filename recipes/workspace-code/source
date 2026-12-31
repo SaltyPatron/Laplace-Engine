@@ -9,6 +9,7 @@ called Laplace Workspace
 class UserCuratedResource
 root $LAPLACE_SRC
 files $LAPLACE_SRC/Laplace
+files $LAPLACE_SRC/Laplace-UI
 files $LAPLACE_SRC/Laplace-Native
 files $LAPLACE_SRC/Laplace-postgres
 files $LAPLACE_SRC/Laplace-Engine

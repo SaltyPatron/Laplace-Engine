@@ -163,6 +163,19 @@ static void progress_write_msg(const char *event, File *file, const lp_id *sourc
             (unsigned long long)file->bytes, (unsigned long long)file->records);
         if (file->has_file) { char id[33]; id_text(&file->file.id, id);
             lp_buf_cstr(out, ",\"file_id\":"); lp_json_cstr(out, id); }
+        if (!strcmp(event, "quarantine-summary")) {
+            uint64_t qrec = file->quarantined + file->quarantined_unknown;
+            uint32_t qlim = file->source ? file->source->quarantine_ppm : 0u;
+            double qppm = file->records ? ((double)qrec * 1e6 / (double)file->records) : 0.0;
+            lp_buf_fmt(out,
+                ",\"quarantined_records\":%llu,\"quarantined_parse\":%llu"
+                ",\"quarantined_unknown_records\":%llu,\"quarantined_unknown_keys\":%llu"
+                ",\"quarantine_ppm\":%.3f,\"quarantine_limit_ppm\":%u"
+                ",\"quarantine_units\":\"records\",\"disposition\":\"admitted\"",
+                (unsigned long long)qrec, (unsigned long long)file->quarantined,
+                (unsigned long long)file->quarantined_unknown, (unsigned long long)file->quarantined_unknown_keys,
+                qppm, qlim);
+        }
     }
     if (source_id) { char id[33]; id_text(source_id, id);
         lp_buf_cstr(out, ",\"source_id\":"); lp_json_cstr(out, id); }

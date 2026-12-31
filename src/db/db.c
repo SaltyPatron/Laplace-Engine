@@ -109,7 +109,7 @@ static void prune(Loader *pool,File *files,int nfiles,File *const *completed,siz
             Node *x=candidates->item[i];if(x->keep!=QUEUED)continue;
             const Published *seen=lp_idmap_lookup(pool->known,&x->id);
             if((seen && seen->metadata && seen->tier<=x->tier) ||
-                db_known_path(pool->presence,pool->epoch,&x->id,x->tier) ||
+                db_known_path(pool->presence,&pool->db_identity,pool->epoch,&x->id,x->tier) ||
                 lp_tier0_contains(T0,&x->id) || chess_cache_admitted(&x->id) || math_cache_admitted(&x->id)){
                 known_tree(&todo,x,record_root(x)?COVERED:STORED);
                 st->cached++;
@@ -135,7 +135,7 @@ static void prune(Loader *pool,File *files,int nfiles,File *const *completed,siz
                 Node *x=candidates->item[i];
                 if(x->keep!=QUEUED)continue;
                 if(hit[i]){
-                    db_remember_path(pool->presence,pool->epoch,&x->id,x->tier);
+                    db_remember_path(pool->presence,&pool->db_identity,pool->epoch,&x->id,x->tier);
                     known_tree(&todo,x,record_root(x)?COVERED:STORED);st->found++;
                 }
                 else{x->keep=INSERT_NODE;st->new_nodes++;for(uint32_t j=0;j<x->nv;j++)queue_root(frontier,&VTX[x->voff+j].id);}
@@ -1125,7 +1125,10 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
     if(pool.presence){
         char message[512]={0};
         PGresult *epoch=db_call_try(pg,LP_SQL_PUBLICATION_EPOCH,NULL,message,sizeof message);
-        if(!epoch || PQntuples(epoch)!=1 || PQnfields(epoch)!=1 || PQgetlength(epoch,0,0)!=8){
+        if(!epoch || PQntuples(epoch)!=1 || PQnfields(epoch)!=2 ||
+           PQgetisnull(epoch,0,0) || PQgetlength(epoch,0,0)!=8 ||
+           PQgetisnull(epoch,0,1) || PQgetlength(epoch,0,1)<=0 ||
+           !lp_blake3_128((const uint8_t *)PQgetvalue(epoch,0,1),(size_t)PQgetlength(epoch,0,1),&pool.db_identity)){
             fprintf(stderr,"Cannot establish publication generation: %s\n",message);
             PQclear(epoch);return 1;
         }
@@ -1193,7 +1196,7 @@ int lp_stage_publish_fast(PGconn *pg,Fold *f,const LoadWitness *roots,size_t nro
         for(size_t i=0;i<count;i++){
             const Node *x=rows[i].node;
             if(x->keep==INSERT_NODE && x->tier)
-                db_remember_path(pool.presence,pool.epoch,&x->id,x->tier);
+                db_remember_path(pool.presence,&pool.db_identity,pool.epoch,&x->id,x->tier);
         }
     }
     failed=0;

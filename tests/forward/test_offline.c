@@ -1,5 +1,6 @@
 #include "test_common.h"
 #include "db/handle_path.h"
+#include "db/read_cache.h"
 #include "chess/syzygy_position.h"
 #include "chess/chess_cache.h"
 #include "chess/chess_ooda.h"
@@ -962,7 +963,31 @@ void test_standardization_offline(void){
             if (FORM_CASES[fi].expect) assert(d >= 0.0 && d <= 0.30);
         }
     }
-    puts("[PASS] Standardization offline suite (LpTrajField, 4D Karcher/Frechet-sub/Hausdorff, S^3 Frechet+UCD form bridge, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups)");
+    /* 8. Positive presence-proof cache isolation across database incarnations (Laplace-Engine#199) */
+    {
+        DbReadCache *rc = db_cache_new(1u << 20);
+        assert(rc);
+        lp_id db_a = {0}, db_b = {0}, ent = {0};
+        assert(lp_blake3_128((const uint8_t *)"[1,1,100,200,10,300,11,400,400]", 31, &db_a));
+        assert(lp_blake3_128((const uint8_t *)"[1,1,101,200,10,300,11,400,400]", 31, &db_b));
+        assert(lp_blake3_128((const uint8_t *)"closure-participant", 19, &ent));
+        assert(!db_known_path(rc, &db_a, 0, &ent, 1));
+        db_remember_path(rc, &db_a, 0, &ent, 1);
+        /* Same database identity, epoch, and tier -> valid reuse */
+        assert(db_known_path(rc, &db_a, 0, &ent, 1));
+        /* Replaced database at same epoch 0 -> must NOT reuse proof */
+        assert(!db_known_path(rc, &db_b, 0, &ent, 1));
+        /* Same database after deletion epoch bump -> must NOT reuse proof */
+        assert(!db_known_path(rc, &db_a, 1, &ent, 1));
+        /* Different tier on same database -> must NOT reuse proof */
+        assert(!db_known_path(rc, &db_a, 0, &ent, 2));
+        /* Missing database identity -> fail-closed */
+        assert(!db_known_path(rc, NULL, 0, &ent, 1));
+        db_remember_path(rc, NULL, 0, &ent, 1);
+        assert(!db_known_path(rc, NULL, 0, &ent, 1));
+        db_cache_free(rc);
+    }
+    puts("[PASS] Standardization offline suite (LpTrajField, 4D Karcher/Frechet-sub/Hausdorff, S^3 Frechet+UCD form bridge, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups, presence db_identity isolation)");
 }
 
 /* Caller supplies a multilingual word, two independently verified

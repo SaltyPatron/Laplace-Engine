@@ -70,7 +70,7 @@ typedef struct {
     SeatInfo seat[2];
     uint32_t res_cp;              /* '1', '0', '=', '*', or 0 when no meta */
     lp_id date, event, site, round, eco, tc, variant, counters;
-    uint8_t has_date, has_event, has_site, has_round, has_eco, has_tc, has_variant, has_counters;
+    uint8_t has_date, has_event, has_site, has_round, has_eco, has_tc, tc_is_tuple, has_variant, has_counters;
     int64_t order;
     int side;                     /* 0 White, 1 Black, -1 none */
 } Game;

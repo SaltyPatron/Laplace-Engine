@@ -704,6 +704,33 @@ LP_ENGINE_API int32_t lp_engine_parse_ast(const char *grammar,const uint8_t *sou
                                         LpEngineAst *out,char *error,size_t capacity);
 LP_ENGINE_API void lp_engine_ast_free(LpEngineAst *ast);
 
+/* Lossless substrate media probe & realization (images, audio, video frames). */
+typedef struct {
+    int32_t  found;       /* 0 = not media, 1 = image, 2 = audio, 3 = video */
+    uint32_t width;
+    uint32_t height;
+    uint32_t channels;
+    uint32_t sample_rate;
+    uint32_t reserved;
+    uint64_t frame_count;
+    char     mime_type[64];
+    char     codec[32];
+} LpEngineMediaInfo;
+
+typedef struct {
+    LpEngineMediaInfo info;
+    uint8_t *data;
+    size_t   bytes;
+} LpEngineMediaBlob;
+
+LP_ENGINE_API int32_t lp_engine_probe_media(LpEngineHandle *h,const lp_id *id,const char *snapshot,
+    const LpEngineAuthorityScope *scope,LpEngineCancelled cancel,void *ctx,
+    LpEngineMediaInfo *out,char *error,size_t capacity);
+LP_ENGINE_API int32_t lp_engine_realize_media(LpEngineHandle *h,const lp_id *id,int64_t frame_index,
+    const char *snapshot,const LpEngineAuthorityScope *scope,LpEngineCancelled cancel,void *ctx,
+    LpEngineMediaBlob *out,char *error,size_t capacity);
+LP_ENGINE_API void lp_engine_media_free(LpEngineMediaBlob *blob);
+
 LP_ENGINE_API void    lp_engine_free(LpEngineHandle *h);
 
 #ifdef __cplusplus

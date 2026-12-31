@@ -135,6 +135,10 @@ int cmd_uci(int argc, char **argv){
                     if (budget_ms < 50) budget_ms = 50;
                     if (budget_ms > rem / 2) budget_ms = rem / 2;
                     pol.max_wall_us = (uint64_t)budget_ms * 1000ULL;
+                } else {
+                    /* Untimed UCI requests must terminate strictly on deterministic
+                     * depth/node bounds, never wall-clock drift (Laplace-Engine#186). */
+                    pol.max_wall_us = 0;
                 }
             }
 

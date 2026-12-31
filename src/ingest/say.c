@@ -400,7 +400,7 @@ static void unit_range(RecordWorker *k, const SemanticRecord *t, uint32_t g0, ui
 /* Own the evaluation frame and restore it before another record runs. */
 void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, uint64_t ordinal, int bind_keys){
     size_t record_mark = scratch_mark();
-    RecordWorker *k = sink; const Say *s = k->s; k->kr.unit = ordinal; uint64_t ev0 = k->ev.n; k->score = 1.0f;
+    RecordWorker *k = sink; const Say *s = k->s; k->kr.unit = ordinal; uint64_t ev0 = k->ev.n, unk0 = k->unknown; k->score = 1.0f;
     k->dependence_class=NULL; memset(&k->dependence,0,sizeof k->dependence);
     keys_reader_file(k->kr.file);
     uint8_t binding_phase = k->binding_phase; k->binding_phase = (uint8_t)(bind_keys == 1 || k->defer_missing);
@@ -424,6 +424,7 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
     if (s->has_field_axes) record_prepare_field_axes(k,t);
     record_index_keys(k, t);
     if (s->nadmission && !record_admit_references(k,t,root,!bind_keys)) {
+        if (!bind_keys && !k->hw && k->unknown > unk0) k->unknown_records++;
         k->binding_phase=binding_phase; tls_back(&previous); record_selection_pair(prev_pair); scratch_restore(record_mark); return;
     }
     if (bind_keys) { record_publish_keys(k, t, root, bind_keys == 3); k->binding_phase = binding_phase; tls_back(&previous); record_selection_pair(prev_pair); scratch_restore(record_mark); return; }
@@ -509,6 +510,7 @@ void record_execute(RecordWorker *sink, const SemanticRecord *t, int32_t root, u
             whole = record_entity(k, t, root, &T);
     }
     record_build_provenance(k, t, root, ev0, whole ? &T : NULL);
+    if (!bind_keys && !k->hw && k->unknown > unk0) k->unknown_records++;
     k->binding_phase = binding_phase;
     tls_back(&previous);
     record_selection_pair(prev_pair);

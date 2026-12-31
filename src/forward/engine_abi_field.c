@@ -85,8 +85,10 @@ static bool decode(const PGresult *q,int i,LpEngineField *r,lp_idmap *ids){
     return true;
 }
 
+static const size_t FIELD_LABEL_LIMIT = 1024;
+
 static char *field_label(Reader *reader,const lp_id *id,size_t *bytes){
-    char *text=reader_full_text(reader,id,bytes);
+    char *text=reader_preview(reader,id,FIELD_LABEL_LIMIT,bytes);
     if(text)return text;
     text=malloc(33);
     if(text){lp_id_hex(id,text);*bytes=32;}
@@ -115,10 +117,10 @@ static int read_field(PGconn *pg,void *data,char *error,size_t capacity){
         tier0_open(NULL);
         Reader *r=reader_new(pg);
         reader_error_buffer(r,error,capacity);
-        reader_prefetch(r,lp_idmap_keys(labels),lp_idmap_count(labels),0);
+        reader_prefetch(r,lp_idmap_keys(labels),lp_idmap_count(labels),FIELD_LABEL_LIMIT);
         for(int i=0;i<p->rows && !*error;i++){
             LpEngineField *row=p->page+i;
-            if(row->has_source)row->source_label=reader_full_text(r,&row->source,&row->source_bytes);
+            if(row->has_source)row->source_label=reader_preview(r,&row->source,FIELD_LABEL_LIMIT,&row->source_bytes);
             row->target_label=field_label(r,&row->target,&row->target_bytes);
             if(row->has_relation)row->relation_label=field_label(r,&row->relation,&row->relation_bytes);
             if(!row->target_label || (row->has_relation && !row->relation_label))

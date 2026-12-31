@@ -194,20 +194,24 @@ void db_cache_store(const DbReadScope *scope,const lp_id *key,PGresult *rows){
     insert(scope->cache,key,copy);
 }
 
-/* Positive proofs only. The deletion epoch can advance with unchanged
- * total population. Never use a presence hit to suppress mask enrichment. */
-static lp_id presence_key(int64_t epoch,const lp_id *id,uint8_t tier){
-    uint8_t bytes[sizeof *id+sizeof epoch+1];
-    memcpy(bytes,id,sizeof *id);
-    memcpy(bytes+sizeof *id,&epoch,sizeof epoch);
+/* Positive proofs only. Bound to both the physical database identity
+ * (cluster system_identifier, database OID, extension/entity catalog identity)
+ * and the deletion epoch so reconnecting to a replaced database on the same
+ * name/socket never reuses stale existence proofs (Laplace-Engine#199).
+ * Never use a presence hit to suppress mask enrichment. */
+static lp_id presence_key(const lp_id *db_identity,int64_t epoch,const lp_id *id,uint8_t tier){
+    uint8_t bytes[sizeof *db_identity+sizeof *id+sizeof epoch+1];
+    memcpy(bytes,db_identity,sizeof *db_identity);
+    memcpy(bytes+sizeof *db_identity,id,sizeof *id);
+    memcpy(bytes+sizeof *db_identity+sizeof *id,&epoch,sizeof epoch);
     bytes[sizeof bytes-1]=tier;
     lp_id key;
     lp_blake3_128(bytes,sizeof bytes,&key);
     return key;
 }
-bool db_known_path(DbReadCache *cache,int64_t epoch,const lp_id *id,uint8_t tier){
-    if(!cache)return false;
-    lp_id key=presence_key(epoch,id,tier);
+bool db_known_path(DbReadCache *cache,const lp_id *db_identity,int64_t epoch,const lp_id *id,uint8_t tier){
+    if(!cache || !db_identity)return false;
+    lp_id key=presence_key(db_identity,epoch,id,tier);
     Shard *s=shard(cache,&key);
     pthread_mutex_lock(&s->lock);
     Entry *e=*locate(s,&key);
@@ -217,8 +221,8 @@ bool db_known_path(DbReadCache *cache,int64_t epoch,const lp_id *id,uint8_t tier
     pthread_mutex_unlock(&s->lock);
     return hit;
 }
-void db_remember_path(DbReadCache *cache,int64_t epoch,const lp_id *id,uint8_t tier){
-    if(!cache)return;
-    lp_id key=presence_key(epoch,id,tier);
+void db_remember_path(DbReadCache *cache,const lp_id *db_identity,int64_t epoch,const lp_id *id,uint8_t tier){
+    if(!cache || !db_identity)return;
+    lp_id key=presence_key(db_identity,epoch,id,tier);
     insert(cache,&key,NULL);
 }

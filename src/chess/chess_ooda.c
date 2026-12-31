@@ -253,6 +253,7 @@ int lp_chess_ooda_try_turn(State *st,const LpForwardRequest *req,const FrameInpu
 
     Mv moves[LP_CHESS_MOVES];
     int count=lp_chess_gen(&b,moves);
+    int pre_legal=count;
     int idx=conversational_move(st,&b,moves,count,force,recovered);
     if (idx==-2) return 0;
     lp_id before; lp_chess_id_position(&b,&before);
@@ -264,20 +265,36 @@ int lp_chess_ooda_try_turn(State *st,const LpForwardRequest *req,const FrameInpu
         lp_chess_fen_of(&b,fen);
         snprintf(out->disposition,sizeof out->disposition,"rejected: illegal_chess_move");
         length=snprintf(msg,sizeof msg,"Illegal or ambiguous chess move from position %s (%d legal moves available).",fen,count);
+        if (req->receipt_out) fprintf(req->receipt_out,
+            "{\"event\":\"chess\",\"status\":\"rejected\",\"verifier\":\"illegal_move\",\"recovered\":%s,"
+            "\"before\":\"%s\",\"legal_moves\":%d,\"termination\":\"illegal_move\"}\n",
+            recovered?"true":"false",before_hex,pre_legal);
     } else {
         char user_san[16],user_uci[8];
         lp_chess_san_of(&b,moves+idx,moves,count,1,user_san);
         lp_chess_move_uci(moves+idx,&b,user_uci);
         lp_chess_make(&b,moves+idx);
         int res=lp_chess_result(&b);
+        LpChessSearchPolicy pol=lp_chess_search_policy();
+        /* Untimed conversational turns must be bounded deterministically by depth/nodes,
+         * never cut off by wall-clock drift during root DB probes (AGENTS.md §4 / #185). */
+        pol.max_wall_us=0;
+        if (req->seed_value>=0) pol.seed=(uint64_t)req->seed_value;
         LpChessSearchResult reply={0};
         if (res==LP_CHESS_ON){
             lp_chess_fen_of(&b,fen);
-            int rc=lp_chess_search(st->pg,fen,NULL,st->witness_scope,st->nwitness_scope,st->witness_scoped,NULL,&reply);
+            int rc=lp_chess_search(st->pg,fen,NULL,st->witness_scope,st->nwitness_scope,st->witness_scoped,&pol,&reply);
             st->trips+=reply.db_probes;
             st->work.db_probes+=reply.db_probes;
             if (rc || !reply.best_uci[0]){
+                snprintf(out->disposition,sizeof out->disposition,"failed: chess_search");
                 snprintf(out->error,sizeof out->error,"chess search did not produce a verified move (rc=%d)",rc);
+                if (req->receipt_out) fprintf(req->receipt_out,
+                    "{\"event\":\"chess\",\"status\":\"search_failed\",\"verifier\":\"legal\",\"rc\":%d,"
+                    "\"recovered\":%s,\"before\":\"%s\",\"user_uci\":\"%s\",\"legal_moves\":%d,"
+                    "\"max_depth\":%d,\"max_nodes\":%llu,\"db_probes\":%llu,\"termination\":\"search_error\"}\n",
+                    rc,recovered?"true":"false",before_hex,user_uci,pre_legal,
+                    pol.max_depth,(unsigned long long)pol.max_nodes,(unsigned long long)reply.db_probes);
                 out->exit_code=1;
                 return 1;
             }
@@ -296,18 +313,33 @@ int lp_chess_ooda_try_turn(State *st,const LpForwardRequest *req,const FrameInpu
             snprintf(out->disposition,sizeof out->disposition,"answered: chess_terminal");
             length=snprintf(msg,sizeof msg,"Played %s (%s). Game over: %s. FEN: %s | %s | form: %s",
                             user_san,user_uci,results[res],fen,position_hex,desc);
+            if (req->receipt_out) fprintf(req->receipt_out,
+                "{\"event\":\"chess\",\"status\":\"terminal\",\"verifier\":\"legal\",\"recovered\":%s,"
+                "\"before\":\"%s\",\"user_uci\":\"%s\",\"reply_uci\":\"\",\"position\":\"%s\","
+                "\"result\":\"%s\",\"termination\":\"terminal\"}\n",
+                recovered?"true":"false",before_hex,user_uci,position_hex,results[res]);
         } else {
+            const char *term = abs(reply.score_cp) >= 199900 ? "mate" :
+                               (pol.max_nodes && reply.nodes_searched >= pol.max_nodes) ? "node_limit" :
+                               "depth_limit";
             snprintf(out->disposition,sizeof out->disposition,"answered: chess_ooda");
             length=snprintf(msg,sizeof msg,
                 "%s (%s) [after %s (%s)] | score %d cp | depth %d | nodes %llu | mode %s | FEN: %s | %s | form: %s",
                 reply.best_san[0]?reply.best_san:reply.best_uci,reply.best_uci,user_san,user_uci,
                 reply.score_cp,reply.depth_reached,(unsigned long long)reply.nodes_searched,
                 reply.source,fen,position_hex,desc);
+            if (req->receipt_out) fprintf(req->receipt_out,
+                "{\"event\":\"chess\",\"status\":\"reply\",\"verifier\":\"legal\",\"recovered\":%s,"
+                "\"before\":\"%s\",\"user_uci\":\"%s\",\"reply_uci\":\"%s\",\"position\":\"%s\","
+                "\"source\":\"%s\",\"score_cp\":%d,\"depth\":%d,\"nodes\":%llu,"
+                "\"max_depth\":%d,\"max_nodes\":%llu,\"db_probes\":%llu,\"search_wall_us\":%llu,"
+                "\"termination\":\"%s\"}\n",
+                recovered?"true":"false",before_hex,user_uci,reply.best_uci,position_hex,
+                reply.source[0]?reply.source:"search",reply.score_cp,reply.depth_reached,
+                (unsigned long long)reply.nodes_searched,pol.max_depth,(unsigned long long)pol.max_nodes,
+                (unsigned long long)reply.db_probes,(unsigned long long)reply.wall_us,term);
         }
         out->ooda_verified=1;
-        if (req->receipt_out) fprintf(req->receipt_out,
-            "{\"event\":\"chess\",\"recovered\":%s,\"before\":\"%s\",\"user_uci\":\"%s\",\"reply_uci\":\"%s\",\"position\":\"%s\"}\n",
-            recovered?"true":"false",before_hex,user_uci,reply.best_uci,position_hex);
     }
     if (length<=0 || (size_t)length>=sizeof msg) return fail_chess(out,"invalid chess response size");
     lp_id response;

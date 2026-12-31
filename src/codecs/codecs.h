@@ -62,6 +62,8 @@ int lp_image_realize_png(const lp_id *root, const lp_tier0_record *t0,
                          uint8_t **png_out, size_t *png_len);
 int lp_image_realize_png_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
                                 uint8_t **png_out, size_t *png_len);
+int lp_image_realize_thumb_png_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                      uint8_t **png_out, size_t *png_len);
 int lp_image_realize(const lp_id *root, const lp_tier0_record *t0,
                      uint8_t **png_out, size_t *png_len);
 int lp_image_realize_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,

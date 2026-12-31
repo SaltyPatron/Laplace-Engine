@@ -511,7 +511,11 @@ static void finish_laid(RecordPipeline *pipeline){
         for (size_t j = 0; j < part[i].things.n; j++) record_refs_push(&things, &part[i].things.c[j]);
         for (size_t j = 0; j < part[i].meta.n; j++) record_refs_push(&meta, &part[i].meta.c[j]);
         open += part[i].open[0]; record_collect_diagnostics_ex(r->name, &part[i], can_quarantine);
-        if (can_quarantine) { f->quarantined_unknown += part[i].unknown; if (part[i].obl_more) f->invalid = 1; }
+        if (can_quarantine) {
+            f->quarantined_unknown += part[i].unknown_records ? part[i].unknown_records : part[i].unknown;
+            f->quarantined_unknown_keys += part[i].unknown;
+            if (part[i].obl_more) f->invalid = 1;
+        }
         else if (part[i].unknown || part[i].obl_more) f->invalid = 1;
         for(int j=0;j<part[i].nobl;j++)if(part[i].obl[j].what=='o' && part[i].obl[j].count)f->invalid=1;
     }
@@ -531,9 +535,10 @@ static void finish_laid(RecordPipeline *pipeline){
         if (file_quarantine_allowed(f, f->quarantined + f->quarantined_unknown)) {
             record_quarantine_commit(f->quarantined_unknown, 1);
         } else {
-            record_quarantine_commit(f->quarantined_unknown, 0);
+            record_quarantine_commit(f->quarantined_unknown_keys ? f->quarantined_unknown_keys : f->quarantined_unknown, 0);
             f->invalid = 1;
             f->quarantined_unknown = 0;
+            f->quarantined_unknown_keys = 0;
         }
     }
     if (f->emit) { file_stream_finish(f); free(things.c); free(meta.c); record_workers_free(part, nc); free(pipeline); return; }

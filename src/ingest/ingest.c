@@ -392,10 +392,17 @@ static void report_quarantine_summary(File *files, int nfiles){
             uint64_t qn = files[i].quarantined + files[i].quarantined_unknown;
             if (qn) {
                 double ppm = files[i].records ? ((double)qn * 1e6 / (double)files[i].records) : 0.0;
-                char qmsg[256];
-                snprintf(qmsg, sizeof qmsg, "quarantined %llu/%llu records (%.1f ppm <= %u ppm limit)",
-                    (unsigned long long)qn, (unsigned long long)files[i].records, ppm,
-                    files[i].source ? files[i].source->quarantine_ppm : 0u);
+                char qmsg[320];
+                if (files[i].quarantined_unknown_keys) {
+                    snprintf(qmsg, sizeof qmsg, "quarantined %llu/%llu records (%llu unknown keys, %.1f ppm <= %u ppm limit)",
+                        (unsigned long long)qn, (unsigned long long)files[i].records,
+                        (unsigned long long)files[i].quarantined_unknown_keys, ppm,
+                        files[i].source ? files[i].source->quarantine_ppm : 0u);
+                } else {
+                    snprintf(qmsg, sizeof qmsg, "quarantined %llu/%llu records (%.1f ppm <= %u ppm limit)",
+                        (unsigned long long)qn, (unsigned long long)files[i].records, ppm,
+                        files[i].source ? files[i].source->quarantine_ppm : 0u);
+                }
                 fprintf(stderr, "  %s: %s\n", files[i].path, qmsg);
                 progress_write_msg("quarantine-summary", &files[i], NULL, NULL, qmsg);
             }

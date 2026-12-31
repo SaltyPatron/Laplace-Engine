@@ -22,10 +22,16 @@ for f in a.c build/x.c sub/a.log keep.log top.txt sub/top.txt .hidden/x.c sub/se
 done
 printf 'x = 1\n' > "$w/sub/b.py"
 printf '# readme\n' > "$LAPLACE_SRC/Laplace-MCP/README.md"
+ui="$LAPLACE_SRC/Laplace-UI"
+mkdir -p "$ui"/{apps,dist,node_modules}
+printf 'dist/\nnode_modules/\n' > "$ui/.gitignore"
+printf 'export function Panel() { return <main />; }\n' > "$ui/apps/Panel.tsx"
+printf 'export const bundle = 1;\n' > "$ui/dist/index.js"
+printf 'export const dependency = 2;\n' > "$ui/node_modules/index.js"
 
 out=$(LAPLACE_TRUNKS=1 LAPLACE_INGEST_ONE=1 "$L" ingest --no-load workspace-code 2>&1 | tr -d '\r') || fail "the ingest failed: $out"
 got=$(grep -o "$LAPLACE_SRC/[^ ]*" <<<"$out" | sed "s|$LAPLACE_SRC/||" | LC_ALL=C sort | tr '\n' ' ')
-want="Laplace-MCP/README.md Laplace/a.c Laplace/docs/z.md Laplace/keep.log Laplace/sub/b.py Laplace/sub/top.txt "
+want="Laplace-MCP/README.md Laplace-UI/apps/Panel.tsx Laplace/a.c Laplace/docs/z.md Laplace/keep.log Laplace/sub/b.py Laplace/sub/top.txt "
 [ "$got" = "$want" ] || fail "read [$got], not [$want]"
 grep -q 'mismatched 0' <<<"$out" || fail "a file did not recompose: $out"
 echo "workspace-code: directories walked through their ignore files; ${want// /, }read"

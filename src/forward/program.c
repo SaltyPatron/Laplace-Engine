@@ -324,6 +324,24 @@ static int lp_forward_execute_impl(const LpForwardRequest *req, LpForwardResult 
     int chess_turn=!req->in_ooda_probe && !envelope_hit(st) &&
         lp_chess_ooda_try_turn(st,req,&history,out,&projection);
     if (chess_turn && out->exit_code) {
+        st->work.wall_us = (uint64_t)((now() - T) * 1e6);
+        out->work = st->work;
+        if (have_pg_sc0 && pg) {
+            uint64_t end[5];
+            if (scan_snapshot(pg, end)) {
+                int reset = 0;
+                for (int k = 0; k < 5; ++k) reset |= end[k] < pg_sc0[k];
+                if (reset) out->pg_scan_status = "reset";
+                else {
+                    out->pg_scan_status = "measured";
+                    out->pg_gin_scans = end[0] - pg_sc0[0];
+                    out->pg_postings_nominated = end[1] - pg_sc0[1];
+                    out->pg_heap_visited = end[2] - pg_sc0[2];
+                    out->pg_exact_pages = end[3] - pg_sc0[3];
+                    out->pg_lossy_pages = end[4] - pg_sc0[4];
+                }
+            }
+        }
         lp_program_frame_input_free(&history);
         free(out_buf); reader_free(st->rd); if (owns_pg) PQfinish(pg);
         state_free(st); if(c!=lane_context) lp_text_free(c);

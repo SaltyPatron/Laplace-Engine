@@ -225,7 +225,7 @@ static void games_load_indices(PGconn *pg, Load *L, const size_t *indices, size_
         if (!lp_chess_cp_is(&mv->id[5], '-')) { g->round = mv->id[5]; g->has_round = 1; if (mode >= 2) lp_idmap_put(texts, &g->round, NULL); }
         if (!lp_chess_cp_is(&mv->id[6], '-')) { g->eco = mv->id[6]; g->has_eco = 1; if (mode >= 2) lp_idmap_put(texts, &g->eco, NULL); }
         if (!lp_chess_cp_is(&mv->id[7], '-')) {
-            g->tc = mv->id[7]; g->has_tc = 1;
+            g->tc = mv->id[7]; g->has_tc = 1; g->tc_is_tuple = (mv->said[7] == LP_SAID_TUPLE);
             if (mode >= 2) {
                 const Verts *tv = mv->said[7] == LP_SAID_TUPLE ? lp_chess_path_at(&p, &mv->id[7]) : NULL;
                 if (tv && tv->n == 2) { lp_idmap_put(texts, &tv->id[0], NULL); lp_idmap_put(texts, &tv->id[1], NULL); }
@@ -295,14 +295,16 @@ char *lp_chess_date_text(Reader *rd, const Game *g){
 }
 char *lp_chess_tc_text(Reader *rd, const Game *g){
     if (!g->has_tc) return NULL;
-    lp_id parts[3];
-    size_t n = reader_parts(rd, &g->tc, parts, 3);
-    if (n == 2) {
-        unsigned base = 0, inc = 0;
-        if (lp_chess_uint_from_reader(rd, &parts[0], &base) && lp_chess_uint_from_reader(rd, &parts[1], &inc)) {
-            char *out = malloc(32);
-            snprintf(out, 32, "%u+%u", base, inc);
-            return out;
+    if (g->tc_is_tuple) {
+        lp_id parts[3];
+        size_t n = reader_parts(rd, &g->tc, parts, 3);
+        if (n == 2) {
+            unsigned base = 0, inc = 0;
+            if (lp_chess_uint_from_reader(rd, &parts[0], &base) && lp_chess_uint_from_reader(rd, &parts[1], &inc)) {
+                char *out = malloc(32);
+                snprintf(out, 32, "%u+%u", base, inc);
+                return out;
+            }
         }
     }
     return reader_text(rd, &g->tc, 64);

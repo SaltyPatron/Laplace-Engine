@@ -192,6 +192,7 @@ void record_merge_diagnostics(RecordWorker *result, const RecordWorker *worker){
     for (int i = 0; i < 256; i++) result->open[i] += worker->open[i];
     record_merge_open_names(&result->open_names,worker);
     result->unknown += worker->unknown;
+    result->unknown_records += worker->unknown_records;
     result->excluded += worker->excluded;
     for (int i = 0; i < worker->nunk && result->nunk < 8; i++)
         memcpy(result->unknm[result->nunk++], worker->unknm[i], sizeof result->unknm[0]);

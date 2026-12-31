@@ -1120,6 +1120,15 @@ void chess_read_game_audit(ChessDocument *c, const lp_json *body){
     int w_think_n = 0, b_think_n = 0, w_tac_think_n = 0, b_tac_think_n = 0;
     int w_min_clk = INT_MAX, b_min_clk = INT_MAX, w_tt = 0, b_tt = 0;
     int last_w_clk = -1, last_b_clk = -1;
+    int last_w_ply = -1, last_b_ply = -1;
+    char *tc = lp_chess_tc_text(L.rd, g);
+    int tc_inc_ds = 0;
+    if (tc) {
+        const char *plus = strchr(tc, '+');
+        unsigned inc_sec = 0;
+        if (plus && lp_chess_parse_uint_str(plus + 1, &inc_sec) && inc_sec <= 86400u)
+            tc_inc_ds = (int)(inc_sec * 10u);
+    }
 
     for (size_t i = 1; i <= nply; i++) {
         uint64_t w1 = w1_arr[i];
@@ -1182,21 +1191,27 @@ void chess_read_game_audit(ChessDocument *c, const lp_json *body){
             if (wmvd) {
                 if (ck < w_min_clk) w_min_clk = ck;
                 if (ck < 300) w_tt++;
-                if (last_w_clk >= 0) {
-                    int td = last_w_clk - ck; if (td < 0) td = 0;
-                    think_ds[i - 1] = td; w_think_sum += td; w_think_n++;
-                    if (is_sharp) { w_tac_think_sum += td; w_tac_think_n++; }
+                if (last_w_clk >= 0 && last_w_ply >= 0 && (int)i - last_w_ply == 2) {
+                    int td = last_w_clk + tc_inc_ds - ck;
+                    if (td >= 0) {
+                        think_ds[i - 1] = td; w_think_sum += td; w_think_n++;
+                        if (is_sharp) { w_tac_think_sum += td; w_tac_think_n++; }
+                    }
                 }
                 last_w_clk = ck;
+                last_w_ply = (int)i;
             } else {
                 if (ck < b_min_clk) b_min_clk = ck;
                 if (ck < 300) b_tt++;
-                if (last_b_clk >= 0) {
-                    int td = last_b_clk - ck; if (td < 0) td = 0;
-                    think_ds[i - 1] = td; b_think_sum += td; b_think_n++;
-                    if (is_sharp) { b_tac_think_sum += td; b_tac_think_n++; }
+                if (last_b_clk >= 0 && last_b_ply >= 0 && (int)i - last_b_ply == 2) {
+                    int td = last_b_clk + tc_inc_ds - ck;
+                    if (td >= 0) {
+                        think_ds[i - 1] = td; b_think_sum += td; b_think_n++;
+                        if (is_sharp) { b_tac_think_sum += td; b_tac_think_n++; }
+                    }
                 }
                 last_b_clk = ck;
+                last_b_ply = (int)i;
             }
         }
     }
@@ -1246,7 +1261,6 @@ void chess_read_game_audit(ChessDocument *c, const lp_json *body){
     int has_we = g->seat[0].has_elo && lp_chess_uint_from_reader(L.rd, &g->seat[0].elo, &we);
     int has_be = g->seat[1].has_elo && lp_chess_uint_from_reader(L.rd, &g->seat[1].elo, &be);
     char *dt = lp_chess_date_text(L.rd, g);
-    char *tc = lp_chess_tc_text(L.rd, g);
     const char *res_s = lp_chess_result_str(g);
     const char *term_s = lp_chess_termination_label(term_slot);
     const char *spd_s = lp_chess_speed_label(speed_slot);

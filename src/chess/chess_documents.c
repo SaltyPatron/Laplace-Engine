@@ -1291,6 +1291,10 @@ void chess_read_play(ChessDocument *c, const lp_json *body){
             return;
         }
         pol.max_wall_us = (uint64_t)mv * 1000ULL;
+    } else {
+        /* Untimed /v1/chess_play requests terminate strictly on deterministic
+         * depth/node bounds, never wall-clock drift (Laplace-Engine#186). */
+        pol.max_wall_us = 0;
     }
     uint32_t d_node = lp_json_get(doc, LP_JSON_ROOT, "depth");
     if (d_node != LP_JSON_NONE) {

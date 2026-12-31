@@ -182,7 +182,20 @@ LP_SQL(STAGE_RESTORE_PRUNED, 4,
 LP_SQL(REGISTER_WITNESSES, 1,
     "SELECT @extschema@.laplace_register_witnesses($1::text::regclass)")
 LP_SQL(PUBLICATION_EPOCH, 0,
-    "SELECT @extschema@.laplace_publication_epoch()")
+    "SELECT @extschema@.laplace_publication_epoch(),"
+    " pg_catalog.json_build_array(s.system_identifier, ck.timeline_id, d.oid, e.oid, e.xmin, c.oid, c.xmin, pop.oid, pop.relfilenode)::text"
+    " FROM pg_catalog.pg_control_system() s,"
+    " pg_catalog.pg_control_checkpoint() ck,"
+    " pg_catalog.pg_database d,"
+    " pg_catalog.pg_extension e,"
+    " pg_catalog.pg_class c,"
+    " pg_catalog.pg_class pop"
+    " WHERE d.datname = pg_catalog.current_database()"
+    " AND e.extname = 'laplace'"
+    " AND c.relnamespace = e.extnamespace"
+    " AND c.relname = 'entity'"
+    " AND pop.relnamespace = e.extnamespace"
+    " AND pop.relname = 'laplace_posting_population'")
 LP_SQL(PUBLISH_CHECKED, 5,
     "SELECT entity_rows, physicality_rows, updated_rows, admitted, consensus_rows"
     " FROM @extschema@.laplace_publish_batch($1::bytea, $2::bytea, $3::bytea, $4::bytea, $5::bigint)")
@@ -729,7 +742,7 @@ LP_SQL(INGEST_JOURNAL, 2,
     "   RETURNING run_id,source_name"
     " ), files AS ("
     "   SELECT DISTINCT ON (obj->>'file') obj AS f, min((obj->>'ts')::timestamptz) OVER (PARTITION BY obj->>'file') AS started"
-    "   FROM frames WHERE obj ? 'file' ORDER BY obj->>'file',j DESC"
+    "   FROM frames WHERE obj ? 'file' AND obj->>'event' <> 'quarantine-summary' ORDER BY obj->>'file',j DESC"
     " ), stored AS ("
     "   INSERT INTO app.ingest_run_files AS t(run_id,file_label,source_name,file_id,status,started_at,ended_at,bytes,records,error)"
     "   SELECT run_id,f->>'file',source_name,f->>'file_id',"
@@ -744,12 +757,12 @@ LP_SQL(INGEST_JOURNAL, 2,
     "   INSERT INTO app.ingest_run_events(run_id,occurred_at,level,phase,event_kind,source_name,file_label,message,details)"
     "   SELECT run.run_id,(obj->>'ts')::timestamptz,"
     "     CASE WHEN obj->>'event' IN ('failed','file-failed') THEN 'error'"
-    "          WHEN obj->>'event' IN ('cancelled','diagnostic') THEN 'warning' ELSE 'info' END,"
+    "          WHEN obj->>'event' IN ('cancelled','diagnostic','quarantine-summary') THEN 'warning' ELSE 'info' END,"
     "     coalesce(nullif(obj->>'phase',''),obj->>'event'),obj->>'event',run.source_name,obj->>'file',"
     "     coalesce(nullif(obj->>'message',''),nullif(obj->>'error',''),obj->>'event'),"
     "     obj - 'event' - 'ts' - 'run_id' - 'parent_run_id' - 'trace_id' - 'host' - 'pid' - 'source' - 'message' - 'error'"
     "   FROM frames CROSS JOIN run"
-    "   WHERE obj->>'event' IN ('inventory','window','source-trunk','source-publication','retiring-prior-witness','diagnostic','file-failed','complete','failed','cancelled')"
+    "   WHERE obj->>'event' IN ('inventory','window','source-trunk','source-publication','retiring-prior-witness','diagnostic','quarantine-summary','file-failed','complete','failed','cancelled')"
     "   ORDER BY j"
     " )"
     " SELECT run_id FROM run")
@@ -905,12 +918,13 @@ LP_SQL(SCAN_COUNTERS, 0,
 LP_SQL(READ_SCOPE, 1,
     "SELECT CASE WHEN $1::boolean THEN pg_catalog.pg_export_snapshot() END,"
     " pg_catalog.json_build_array(@extschema@.laplace_read_generation()::text,"
-    " pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true),"
+    " s.system_identifier,ck.timeline_id,d.oid,pg_catalog.current_database(),current_user,pg_catalog.current_schemas(true),"
     " pg_catalog.pg_postmaster_start_time(),pg_catalog.current_setting('laplace.ingest_generation',true),"
     " e.oid,e.extversion,e.xmin,p.oid,p.xmin,p.probin,p.prosrc)::text"
-    " FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_proc p ON p.pronamespace=e.extnamespace"
+    " FROM pg_catalog.pg_control_system() s, pg_catalog.pg_control_checkpoint() ck, pg_catalog.pg_database d,"
+    " pg_catalog.pg_extension e JOIN pg_catalog.pg_proc p ON p.pronamespace=e.extnamespace"
     " AND p.proname='laplace_read_generation' AND p.pronargs=0"
-    " WHERE e.extname='laplace' AND p.probin IS NOT NULL")
+    " WHERE d.datname=pg_catalog.current_database() AND e.extname='laplace' AND p.probin IS NOT NULL")
 LP_SQL(SENSE_HANDLES, 4,
     "SELECT sense, lemma, language_id, synset, gloss, confidence, witnesses, arity"
     " FROM @extschema@.laplace_lexical_senses($1::@extschema@.blake3, $2::@extschema@.blake3,"

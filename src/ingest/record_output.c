@@ -166,16 +166,24 @@ static uint32_t record_rows(RecordWorker *k, const SemanticRecord *t, int32_t ro
         if (t->n[c].kind != S_GROUP || !record_field_matches(&t->n[c], lay>=0 ? s->layers[lay].row : s->tree_row)) continue;
         if (nrow < rcap) rows[nrow++] = c; }
     Ref empty = empty_ref(s), *v = scratch_alloc(sizeof(Ref) * (nrow ? nrow : 1));
-    for (int L = 0; lay>=0 && L < s->layers[lay].count && nrow && np < cap; L++) {           /* each layer down the rows */
-        int any_value = 0;
-        for (uint32_t r = 0; r < nrow; r++) {
-            if (field_of(k, t, rows[r], s->layers[lay].field[L], &v[r])) any_value = 1;
-            else v[r] = empty;
+    if (lay >= 0 && nrow) {
+        int nl = s->layers[lay].count;
+        Ref *layer_refs = scratch_alloc(sizeof(Ref) * (nl ? (size_t)nl : 1));
+        int any_layer_value = 0;
+        for (int L = 0; L < nl; L++) {                                        /* each declared layer down the rows */
+            for (uint32_t r = 0; r < nrow; r++) {
+                if (field_of(k, t, rows[r], s->layers[lay].field[L], &v[r])) any_layer_value = 1;
+                else v[r] = empty;
+            }
+            Ref x = nrow == 1 ? v[0] : compose(v, nrow, ref_above(v, nrow)); x.said = 0;
+            layer_refs[L] = x;
         }
-        if (!any_value) continue;                                             /* skip all-empty placeholder layers ("____") */
-        Ref x = nrow == 1 ? v[0] : compose(v, nrow, ref_above(v, nrow)); x.said = 0;
-        int dup = 0; for (uint32_t p = 0; p < np && !dup; p++) dup = lp_id_eq(&part[p].id, &x.id);
-        if (!dup) part[np++] = x; }
+        /* Preserve every declared layer slot in source order without dropping
+         * equal values across distinct fields or shifting over empty slots (#197). */
+        if (any_layer_value) {
+            for (int L = 0; L < nl && np < cap; L++) part[np++] = layer_refs[L];
+        }
+    }
     if (tree && nrow && np < cap) {                                           /* the tree by head: pointers resolved, written nowhere */
         const char *key = s->tree_key_index ? s->key[s->tree_key_index - 1].name : NULL;
         TNode *tn = scratch_alloc(sizeof(TNode) * nrow); memset(tn, 0, sizeof(TNode) * nrow);
@@ -222,11 +230,13 @@ void record_emit_layers(RecordWorker *worker, const SemanticRecord *record, int3
     Ref layers[20]; uint32_t count=record_rows(worker,record,root,layers,20);
     if (!count) return;
     if (count==1 && lp_id_eq(&subject.id,&layers[0].id)) return;
-    Ref bundle[21]; bundle[0]=subject;
-    for (uint32_t i=0; i<count; i++) bundle[i+1]=layers[i];
-    /* The aligned axes describe one source record together. Separate pairs
-     * erase which axis an equal-valued sequence occupies. */
-    record_emit_claim(worker,bundle,(int)count+1);
+    /* Wrap multi-axis aligned layers into one LP_SAID_TUPLE payload so every
+     * declared slot retains its exact order and multiplicity (including repeated
+     * equal values) while staying structurally distinct from [S, P, O] relation
+     * claims (Laplace-Engine#197 / Laplace-postgres#61). */
+    Ref payload = count == 1 ? layers[0] : said_tuple(compose(layers, count, ref_above(layers, count)));
+    Ref bundle[2] = { subject, payload };
+    record_emit_claim(worker, bundle, 2);
 }
 
 int record_claim_vertex(const Event *e, Ref *out){

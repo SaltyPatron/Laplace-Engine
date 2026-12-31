@@ -127,7 +127,44 @@ static void test_image_codec(void){
 
     stbi_image_free(dec);
     free(out_png); free(png); free(rgba); free(f.ev.e); free(f.said);
-    printf("[PASS] image_grammar PNG roundtrip + scalar '255' parity + VRUN>1\n");
+
+    /* Verify lp-image-v2 2D 8x8 patch / 64x64 region lossless round-trip + O(patch) thumbnail */
+    const int W2 = 144, H2 = 128;
+    uint8_t *rgba2 = malloc((size_t)W2 * (size_t)H2 * 4u);
+    for (int y = 0; y < H2; y++) {
+        for (int x = 0; x < W2; x++) {
+            uint8_t *p = rgba2 + ((size_t)y * W2 + x) * 4u;
+            if (x < 64 && y < 64) {
+                /* Solid 64x64 region collapses to 1 patch entity + 1 region entity */
+                p[0] = 250; p[1] = 250; p[2] = 250; p[3] = 255;
+            } else {
+                p[0] = (uint8_t)((x * 3) & 255); p[1] = (uint8_t)((y * 2) & 255);
+                p[2] = (uint8_t)(((x + y) * 5) & 255); p[3] = 255;
+            }
+        }
+    }
+    uint8_t *png2 = NULL; size_t png2_len = 0;
+    make_png(W2, H2, rgba2, "laplace-v2-test", &png2, &png2_len);
+    File f2 = { .path = "synthetic-v2.png", .trust = 0.8 };
+    image_grammar.read(NULL, &f2, png2, png2_len);
+    assert(!f2.invalid && f2.records == 1);
+    uint8_t *out2 = NULL; size_t out2_len = 0;
+    assert(lp_image_realize_png(&f2.trunk.id, T0, &out2, &out2_len));
+    int rw2 = 0, rh2 = 0, rc2 = 0;
+    uint8_t *dec2 = stbi_load_from_memory(out2, (int)out2_len, &rw2, &rh2, &rc2, 4);
+    assert(dec2 && rw2 == W2 && rh2 == H2 && memcmp(dec2, rgba2, (size_t)W2 * H2 * 4u) == 0);
+    stbi_image_free(dec2);
+    free(out2);
+    /* Verify O(patch) 1/8-scale thumbnail (144/8 = 18 x 128/8 = 16) */
+    uint8_t *th = NULL; size_t th_len = 0;
+    assert(lp_image_realize_thumb_png_reader(&f2.trunk.id, T0, NULL, &th, &th_len));
+    int tw = 0, thh = 0, tc = 0;
+    uint8_t *tdec = stbi_load_from_memory(th, (int)th_len, &tw, &thh, &tc, 4);
+    assert(tdec && tw == 18 && thh == 16);
+    assert(tdec[0] == 250 && tdec[1] == 250 && tdec[2] == 250 && tdec[3] == 255);
+    stbi_image_free(tdec);
+    free(th); free(png2); free(rgba2); free(f2.ev.e); free(f2.said);
+    printf("[PASS] image_grammar lp-image-v2 8x8/64x64 roundtrip + O(patch) thumb + scalar '255' parity\n");
 }
 
 static void put_le16(uint8_t *p, uint16_t v){ p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }

@@ -11,7 +11,11 @@ extern unsigned char *stbi_load_from_memory(const unsigned char *buffer, int len
                                             int desired_channels);
 extern void stbi_image_free(void *retval_from_stbi_load);
 
-#define IMAGE_MAGIC "lp-image-v1"
+#define IMAGE_MAGIC_V1 "lp-image-v1"
+#define IMAGE_MAGIC_V2 "lp-image-v2"
+#define IMAGE_PATCH_DIM 8u
+#define IMAGE_REGION_PATCHES 8u
+#define IMAGE_REGION_DIM (IMAGE_PATCH_DIM * IMAGE_REGION_PATCHES)
 
 static lp_ref codecs_compose_sink(void *sink, const lp_ref *ch, uint32_t n, uint8_t tier){
     (void)sink;
@@ -348,7 +352,7 @@ int lp_rgba_encode_png(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t **pn
 
     uLongf zcap = compressBound((uLong)raw_len);
     uint8_t *zbuf = malloc(zcap);
-    if (!zbuf || compress2(zbuf, &zcap, raw, (uLong)raw_len, Z_DEFAULT_COMPRESSION) != Z_OK) {
+    if (!zbuf || compress2(zbuf, &zcap, raw, (uLong)raw_len, Z_BEST_SPEED) != Z_OK) {
         free(raw);
         free(zbuf);
         return 0;
@@ -454,36 +458,72 @@ static void image_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
         }
     }
 
-    Ref *rows = malloc(sizeof *rows * (size_t)h);
-    Ref *row_pix = malloc(sizeof *row_pix * (size_t)w);
-    for (int y = 0; y < h; y++) {
-        const uint8_t *rp = rgba + (size_t)y * (size_t)w * 4u;
-        for (int x = 0; x < w; x++) {
-            const uint8_t *px = rp + (size_t)x * 4u;
-            Ref ch[4] = {
-                lp_scalar_u8(sc, px[0]),
-                lp_scalar_u8(sc, px[1]),
-                lp_scalar_u8(sc, px[2]),
-                lp_scalar_u8(sc, px[3])
-            };
-            row_pix[x] = compose(ch, 4, ref_above(ch, 4));
+    /* Tier 2 (RGBA pixel) -> Tier 3 (8x8 patch) -> Tier 4 (64x64 region) -> Tier 5 (regions_root).
+     * Identical solid/repeated 8x8 patches and 64x64 regions collapse to one BLAKE3 entity across
+     * the entire image and across all ingested images in the substrate. */
+    uint32_t uw = (uint32_t)w, uh = (uint32_t)h;
+    uint32_t px_cols = (uw + IMAGE_PATCH_DIM - 1u) / IMAGE_PATCH_DIM;
+    uint32_t py_rows = (uh + IMAGE_PATCH_DIM - 1u) / IMAGE_PATCH_DIM;
+    uint32_t rx_cols = (px_cols + IMAGE_REGION_PATCHES - 1u) / IMAGE_REGION_PATCHES;
+    uint32_t ry_rows = (py_rows + IMAGE_REGION_PATCHES - 1u) / IMAGE_REGION_PATCHES;
+    size_t n_regions = (size_t)rx_cols * (size_t)ry_rows;
+
+    Ref *regions = malloc(sizeof *regions * n_regions);
+    Ref patch_pix[IMAGE_PATCH_DIM * IMAGE_PATCH_DIM];
+    Ref region_patches[IMAGE_REGION_PATCHES * IMAGE_REGION_PATCHES];
+
+    for (uint32_t ry = 0; ry < ry_rows; ry++) {
+        uint32_t py0 = ry * IMAGE_REGION_PATCHES;
+        uint32_t rph = py_rows - py0 < IMAGE_REGION_PATCHES ? py_rows - py0 : IMAGE_REGION_PATCHES;
+        for (uint32_t rx = 0; rx < rx_cols; rx++) {
+            uint32_t px0 = rx * IMAGE_REGION_PATCHES;
+            uint32_t rpw = px_cols - px0 < IMAGE_REGION_PATCHES ? px_cols - px0 : IMAGE_REGION_PATCHES;
+            size_t rpi = 0;
+            for (uint32_t dpy = 0; dpy < rph; dpy++) {
+                uint32_t y0 = (py0 + dpy) * IMAGE_PATCH_DIM;
+                uint32_t ph = uh - y0 < IMAGE_PATCH_DIM ? uh - y0 : IMAGE_PATCH_DIM;
+                for (uint32_t dpx = 0; dpx < rpw; dpx++) {
+                    uint32_t x0 = (px0 + dpx) * IMAGE_PATCH_DIM;
+                    uint32_t pw = uw - x0 < IMAGE_PATCH_DIM ? uw - x0 : IMAGE_PATCH_DIM;
+                    size_t pi = 0;
+                    for (uint32_t dy = 0; dy < ph; dy++) {
+                        const uint8_t *rp = rgba + ((size_t)(y0 + dy) * (size_t)uw + (size_t)x0) * 4u;
+                        for (uint32_t dx = 0; dx < pw; dx++) {
+                            const uint8_t *px = rp + (size_t)dx * 4u;
+                            Ref ch[4] = {
+                                lp_scalar_u8(sc, px[0]),
+                                lp_scalar_u8(sc, px[1]),
+                                lp_scalar_u8(sc, px[2]),
+                                lp_scalar_u8(sc, px[3])
+                            };
+                            patch_pix[pi++] = compose(ch, 4, ref_above(ch, 4));
+                        }
+                    }
+                    region_patches[rpi++] = pi == 1u
+                        ? patch_pix[0]
+                        : compose(patch_pix, (uint32_t)pi, ref_above(patch_pix, pi));
+                }
+            }
+            regions[(size_t)ry * (size_t)rx_cols + (size_t)rx] = rpi == 1u
+                ? region_patches[0]
+                : compose(region_patches, (uint32_t)rpi, ref_above(region_patches, rpi));
         }
-        rows[y] = compose(row_pix, (uint32_t)w, ref_above(row_pix, (size_t)w));
     }
-    free(row_pix);
     stbi_image_free(rgba);
 
-    Ref rows_root = codec_block_tree(rows, (size_t)h);
-    free(rows);
+    Ref regions_root = codec_block_tree(regions, n_regions);
+    free(regions);
 
-    Ref hdr_parts[4] = {
-        text_ref(CTX[0], (const uint8_t *)IMAGE_MAGIC, sizeof IMAGE_MAGIC - 1),
+    Ref hdr_parts[6] = {
+        text_ref(CTX[0], (const uint8_t *)IMAGE_MAGIC_V2, sizeof IMAGE_MAGIC_V2 - 1),
         lp_ref_u64(T0, (uint64_t)w, codecs_compose_sink, NULL),
         lp_ref_u64(T0, (uint64_t)h, codecs_compose_sink, NULL),
-        lp_ref_u64(T0, (uint64_t)(comp > 0 ? comp : 4), codecs_compose_sink, NULL)
+        lp_ref_u64(T0, (uint64_t)(comp > 0 ? comp : 4), codecs_compose_sink, NULL),
+        lp_ref_u64(T0, (uint64_t)IMAGE_PATCH_DIM, codecs_compose_sink, NULL),
+        lp_ref_u64(T0, (uint64_t)IMAGE_REGION_DIM, codecs_compose_sink, NULL)
     };
-    Ref hdr = compose(hdr_parts, 4, ref_above(hdr_parts, 4));
-    Ref root_parts[2] = { hdr, rows_root };
+    Ref hdr = compose(hdr_parts, 6, ref_above(hdr_parts, 6));
+    Ref root_parts[2] = { hdr, regions_root };
     Ref content = compose(root_parts, 2, ref_above(root_parts, 2));
 
     lp_vec(Ref) claims = { 0 };
@@ -507,8 +547,16 @@ static void image_read(const Recipe *r, File *f, const uint8_t *src, size_t n){
     lp_scalars_free(sc);
 }
 
-static int find_image_content(LpCodecReader *cr, const lp_id *id, int depth,
-                              uint64_t *w_out, uint64_t *h_out, lp_id *rows_root_out){
+typedef struct {
+    int      version;     /* 1 = lp-image-v1 scanlines, 2 = lp-image-v2 2D patches/regions */
+    uint64_t w;
+    uint64_t h;
+    uint64_t patch_dim;
+    uint64_t region_dim;
+    lp_id    payload_root;
+} ImageSpec;
+
+static int find_image_content(LpCodecReader *cr, const lp_id *id, int depth, ImageSpec *spec){
     if (depth > 4) return 0;
     lp_realize_child *ch = NULL; size_t nch = 0;
     if (!lp_codec_node_runs(cr, id, &ch, &nch)) return 0;
@@ -517,85 +565,139 @@ static int find_image_content(LpCodecReader *cr, const lp_id *id, int depth,
         lp_realize_child *hch = NULL; size_t nh = 0;
         if (lp_codec_node_runs(cr, &ch[0].id, &hch, &nh)) {
             size_t hexp = 0;
-            lp_id hp[4];
-            for (size_t i = 0; i < nh && hexp <= 4; i++) {
-                for (uint32_t r = 0; r < hch[i].run && hexp <= 4; r++) {
-                    if (hexp < 4) hp[hexp] = hch[i].id;
-                    hexp++;
+            lp_id hp[6];
+            if (nh >= 2 && nh <= 8) {
+                for (size_t i = 0; i < nh && hexp < 6; i++) {
+                    for (uint32_t r = 0; r < hch[i].run && hexp < 6; r++) {
+                        hp[hexp++] = hch[i].id;
+                    }
                 }
             }
             free(hch);
-            if (hexp == 4) {
+            if (hexp >= 4) {
                 char *magic = NULL; size_t ml = 0;
-                if (lp_codec_realize_text_cr(cr, &hp[0], &magic, &ml)
-                    && ml == sizeof IMAGE_MAGIC - 1 && !memcmp(magic, IMAGE_MAGIC, ml)) {
+                if (lp_codec_realize_text_cr(cr, &hp[0], &magic, &ml) && magic) {
+                    int ver = 0;
+                    if (ml == sizeof IMAGE_MAGIC_V1 - 1 && !memcmp(magic, IMAGE_MAGIC_V1, ml)) ver = 1;
+                    else if (ml == sizeof IMAGE_MAGIC_V2 - 1 && !memcmp(magic, IMAGE_MAGIC_V2, ml)) ver = 2;
                     free(magic);
-                    uint64_t w = 0, h = 0;
-                    if (lp_codec_decode_u64_cr(cr, &hp[1], &w)
-                        && lp_codec_decode_u64_cr(cr, &hp[2], &h)
-                        && w > 0 && h > 0) {
-                        *w_out = w;
-                        *h_out = h;
-                        *rows_root_out = ch[1].id;
-                        free(ch);
-                        return 1;
+                    if (ver > 0) {
+                        uint64_t w = 0, h = 0, pdim = IMAGE_PATCH_DIM, rdim = IMAGE_REGION_DIM;
+                        if (lp_codec_decode_u64_cr(cr, &hp[1], &w)
+                            && lp_codec_decode_u64_cr(cr, &hp[2], &h)
+                            && w > 0 && h > 0) {
+                            if (ver == 2 && hexp >= 6) {
+                                (void)lp_codec_decode_u64_cr(cr, &hp[4], &pdim);
+                                (void)lp_codec_decode_u64_cr(cr, &hp[5], &rdim);
+                                if (!pdim || pdim > 64u || !rdim || (rdim % pdim) != 0) {
+                                    free(ch);
+                                    return 0;
+                                }
+                            }
+                            *spec = (ImageSpec){
+                                .version = ver, .w = w, .h = h,
+                                .patch_dim = pdim, .region_dim = rdim,
+                                .payload_root = ch[1].id
+                            };
+                            free(ch);
+                            return 1;
+                        }
                     }
+                } else {
+                    free(magic);
                 }
-                free(magic);
             }
         }
     }
 
-    for (size_t v = 0; v < nch; v++) {
-        if (find_image_content(cr, &ch[v].id, depth + 1, w_out, h_out, rows_root_out)) {
-            free(ch);
-            return 1;
+    if (nch <= 8) {
+        for (size_t v = 0; v < nch; v++) {
+            if (find_image_content(cr, &ch[v].id, depth + 1, spec)) {
+                free(ch);
+                return 1;
+            }
         }
     }
     free(ch);
     return 0;
 }
 
-static int decode_pixel_rgba(LpCodecReader *cr, const lp_id *px_id, uint8_t rgba[4]){
-    lp_realize_child *ch = NULL; size_t nch = 0;
-    if (!lp_codec_node_runs(cr, px_id, &ch, &nch)) return 0;
+static int decode_pixel_rgba_fast(LpCodecReader *cr, lp_idmap *px_cache, const lp_id *px_id, uint8_t rgba[4]){
+    if (px_cache) {
+        int64_t hit = lp_idmap_find(px_cache, px_id);
+        if (hit >= 0) {
+            uint64_t packed = *lp_idmap_value(px_cache, (size_t)hit);
+            rgba[0] = (uint8_t)(packed & 0xFFu);
+            rgba[1] = (uint8_t)((packed >> 8) & 0xFFu);
+            rgba[2] = (uint8_t)((packed >> 16) & 0xFFu);
+            rgba[3] = (uint8_t)((packed >> 24) & 0xFFu);
+            return 1;
+        }
+    }
+    const lp_realize_child *cached = NULL;
+    size_t nch = 0;
+    lp_realize_child *owned = NULL;
+    const lp_realize_child *ch = NULL;
+    if (!NODE && cr->rd && reader_cached_children(cr->rd, px_id, &cached, &nch) && cached && nch > 0) {
+        ch = cached;
+    } else {
+        if (!lp_codec_node_runs(cr, px_id, &owned, &nch)) return 0;
+        ch = owned;
+    }
     size_t nc = 0;
     for (size_t v = 0; v < nch; v++) {
         uint8_t val = 0;
-        if (!lp_codec_decode_u8_cr(cr, &ch[v].id, &val)) { free(ch); return 0; }
+        if (!lp_codec_decode_u8_cr(cr, &ch[v].id, &val)) { free(owned); return 0; }
         for (uint32_t k = 0; k < ch[v].run; k++) {
-            if (nc >= 4u) { free(ch); return 0; }
+            if (nc >= 4u) { free(owned); return 0; }
             rgba[nc++] = val;
         }
     }
-    free(ch);
-    return nc == 4u;
+    free(owned);
+    if (nc != 4u) return 0;
+    if (px_cache) {
+        bool fresh = false;
+        size_t idx = lp_idmap_put(px_cache, px_id, &fresh);
+        *lp_idmap_value(px_cache, idx) = (uint64_t)rgba[0]
+            | ((uint64_t)rgba[1] << 8)
+            | ((uint64_t)rgba[2] << 16)
+            | ((uint64_t)rgba[3] << 24);
+    }
+    return 1;
 }
 
-static int emit_row_pixels(LpCodecReader *cr, const lp_id *row_id, uint64_t w, uint8_t *dst_row){
-    if (w == 1u) return decode_pixel_rgba(cr, row_id, dst_row);
-    lp_realize_child *ch = NULL; size_t nch = 0;
-    if (!lp_codec_node_runs(cr, row_id, &ch, &nch)) return 0;
+static int emit_row_pixels(LpCodecReader *cr, lp_idmap *px_cache, const lp_id *row_id, uint64_t w, uint8_t *dst_row){
+    if (w == 1u) return decode_pixel_rgba_fast(cr, px_cache, row_id, dst_row);
+    const lp_realize_child *cached = NULL;
+    size_t nch = 0;
+    lp_realize_child *owned = NULL;
+    const lp_realize_child *ch = NULL;
+    if (!NODE && cr->rd && reader_cached_children(cr->rd, row_id, &cached, &nch) && cached && nch > 0) {
+        ch = cached;
+    } else {
+        if (!lp_codec_node_runs(cr, row_id, &owned, &nch)) return 0;
+        ch = owned;
+    }
     uint64_t col = 0;
     for (size_t v = 0; v < nch; v++) {
         uint8_t rgba[4];
-        if (!decode_pixel_rgba(cr, &ch[v].id, rgba)) { free(ch); return 0; }
+        if (!decode_pixel_rgba_fast(cr, px_cache, &ch[v].id, rgba)) { free(owned); return 0; }
         for (uint32_t k = 0; k < ch[v].run; k++) {
-            if (col >= w) { free(ch); return 0; }
+            if (col >= w) { free(owned); return 0; }
             memcpy(dst_row + col * 4u, rgba, 4);
             col++;
         }
     }
-    free(ch);
+    free(owned);
     return col == w;
 }
 
-static int emit_rows_tree(LpCodecReader *cr, const lp_id *node_id, int depth,
+static int emit_rows_tree(LpCodecReader *cr, lp_idmap *px_cache, const lp_id *node_id, int depth,
                           uint64_t w, uint64_t h, uint64_t *cur_y, uint8_t *rgba_buf){
     if (*cur_y >= h) return 0;
     if (depth == 0) {
         uint8_t *row_buf = rgba_buf + (*cur_y) * w * 4u;
-        if (!emit_row_pixels(cr, node_id, w, row_buf)) return 0;
+        if (!emit_row_pixels(cr, px_cache, node_id, w, row_buf)) return 0;
         (*cur_y)++;
         return 1;
     }
@@ -603,10 +705,144 @@ static int emit_rows_tree(LpCodecReader *cr, const lp_id *node_id, int depth,
     if (!lp_codec_node_runs(cr, node_id, &ch, &nch)) return 0;
     for (size_t v = 0; v < nch; v++) {
         for (uint32_t k = 0; k < ch[v].run; k++) {
-            if (!emit_rows_tree(cr, &ch[v].id, depth - 1, w, h, cur_y, rgba_buf)) {
+            if (!emit_rows_tree(cr, px_cache, &ch[v].id, depth - 1, w, h, cur_y, rgba_buf)) {
                 free(ch);
                 return 0;
             }
+        }
+    }
+    free(ch);
+    return 1;
+}
+
+typedef struct {
+    lp_idmap *px_cache;
+    lp_idmap *patch_map;     /* full patch_id -> tile offset in patch_arena */
+    uint8_t  *patch_arena;
+    size_t    patch_used;
+    size_t    patch_cap;
+    size_t    full_patch_bytes;
+} PatchDecodeCache;
+
+static int emit_v2_patch(LpCodecReader *cr, PatchDecodeCache *pc, const lp_id *patch_id,
+                         uint32_t x0, uint32_t y0, uint32_t pw, uint32_t ph,
+                         uint32_t w, uint32_t pdim, uint8_t *rgba_buf){
+    size_t expect = (size_t)pw * (size_t)ph;
+    bool is_full = (pw == pdim && ph == pdim);
+    if (is_full && pc->patch_map) {
+        int64_t hit = lp_idmap_find(pc->patch_map, patch_id);
+        if (hit >= 0) {
+            size_t off = (size_t)(*lp_idmap_value(pc->patch_map, (size_t)hit));
+            const uint8_t *tile = pc->patch_arena + off;
+            for (uint32_t dy = 0; dy < ph; dy++) {
+                memcpy(rgba_buf + ((size_t)(y0 + dy) * (size_t)w + (size_t)x0) * 4u,
+                       tile + (size_t)dy * (size_t)pw * 4u, (size_t)pw * 4u);
+            }
+            return 1;
+        }
+    }
+    uint8_t tile_tmp[64u * 64u * 4u];
+    if (expect == 1u) {
+        if (!decode_pixel_rgba_fast(cr, pc->px_cache, patch_id, tile_tmp)) return 0;
+    } else {
+        const lp_realize_child *cached = NULL;
+        size_t nch = 0;
+        lp_realize_child *owned = NULL;
+        const lp_realize_child *ch = NULL;
+        if (!NODE && cr->rd && reader_cached_children(cr->rd, patch_id, &cached, &nch) && cached && nch > 0) {
+            ch = cached;
+        } else {
+            if (!lp_codec_node_runs(cr, patch_id, &owned, &nch)) return 0;
+            ch = owned;
+        }
+        size_t pi = 0;
+        for (size_t v = 0; v < nch; v++) {
+            uint8_t rgba[4];
+            if (!decode_pixel_rgba_fast(cr, pc->px_cache, &ch[v].id, rgba)) { free(owned); return 0; }
+            for (uint32_t k = 0; k < ch[v].run; k++) {
+                if (pi >= expect) { free(owned); return 0; }
+                memcpy(tile_tmp + pi * 4u, rgba, 4);
+                pi++;
+            }
+        }
+        free(owned);
+        if (pi != expect) return 0;
+    }
+    for (uint32_t dy = 0; dy < ph; dy++) {
+        memcpy(rgba_buf + ((size_t)(y0 + dy) * (size_t)w + (size_t)x0) * 4u,
+               tile_tmp + (size_t)dy * (size_t)pw * 4u, (size_t)pw * 4u);
+    }
+    if (is_full && pc->patch_map && pc->full_patch_bytes <= sizeof tile_tmp) {
+        if (pc->patch_used + pc->full_patch_bytes > pc->patch_cap) {
+            size_t ncap = pc->patch_cap ? pc->patch_cap * 2u : 262144u;
+            while (ncap < pc->patch_used + pc->full_patch_bytes) ncap *= 2u;
+            uint8_t *nb = realloc(pc->patch_arena, ncap);
+            if (nb) { pc->patch_arena = nb; pc->patch_cap = ncap; }
+        }
+        if (pc->patch_arena && pc->patch_used + pc->full_patch_bytes <= pc->patch_cap) {
+            size_t off = pc->patch_used;
+            memcpy(pc->patch_arena + off, tile_tmp, pc->full_patch_bytes);
+            pc->patch_used += pc->full_patch_bytes;
+            bool fresh = false;
+            size_t idx = lp_idmap_put(pc->patch_map, patch_id, &fresh);
+            *lp_idmap_value(pc->patch_map, idx) = (uint64_t)off;
+        }
+    }
+    return 1;
+}
+
+static int emit_v2_region(LpCodecReader *cr, PatchDecodeCache *pc, const lp_id *region_id,
+                          uint32_t rx, uint32_t ry, uint32_t px_cols, uint32_t py_rows,
+                          uint32_t w, uint32_t h, uint32_t pdim, uint32_t rpatches, uint8_t *rgba_buf){
+    uint32_t px0 = rx * rpatches;
+    uint32_t py0 = ry * rpatches;
+    uint32_t rpw = px_cols - px0 < rpatches ? px_cols - px0 : rpatches;
+    uint32_t rph = py_rows - py0 < rpatches ? py_rows - py0 : rpatches;
+    size_t expect = (size_t)rpw * (size_t)rph;
+    if (expect == 1u) {
+        uint32_t x0 = px0 * pdim, y0 = py0 * pdim;
+        uint32_t pw = w - x0 < pdim ? w - x0 : pdim;
+        uint32_t ph = h - y0 < pdim ? h - y0 : pdim;
+        return emit_v2_patch(cr, pc, region_id, x0, y0, pw, ph, w, pdim, rgba_buf);
+    }
+    const lp_realize_child *cached = NULL;
+    size_t nch = 0;
+    lp_realize_child *owned = NULL;
+    const lp_realize_child *ch = NULL;
+    if (!NODE && cr->rd && reader_cached_children(cr->rd, region_id, &cached, &nch) && cached && nch > 0) {
+        ch = cached;
+    } else {
+        if (!lp_codec_node_runs(cr, region_id, &owned, &nch)) return 0;
+        ch = owned;
+    }
+    size_t ri = 0;
+    for (size_t v = 0; v < nch; v++) {
+        for (uint32_t k = 0; k < ch[v].run; k++) {
+            if (ri >= expect) { free(owned); return 0; }
+            uint32_t dpy = (uint32_t)(ri / rpw);
+            uint32_t dpx = (uint32_t)(ri % rpw);
+            uint32_t x0 = (px0 + dpx) * pdim;
+            uint32_t y0 = (py0 + dpy) * pdim;
+            uint32_t pw = w - x0 < pdim ? w - x0 : pdim;
+            uint32_t ph = h - y0 < pdim ? h - y0 : pdim;
+            if (!emit_v2_patch(cr, pc, &ch[v].id, x0, y0, pw, ph, w, pdim, rgba_buf)) {
+                free(owned);
+                return 0;
+            }
+            ri++;
+        }
+    }
+    free(owned);
+    return ri == expect;
+}
+
+static int collect_block_leaves(LpCodecReader *cr, const lp_id *node_id, int depth, Ids *out){
+    if (depth == 0) { lp_push(out, *node_id); return 1; }
+    lp_realize_child *ch = NULL; size_t nch = 0;
+    if (!lp_codec_node_runs(cr, node_id, &ch, &nch)) return 0;
+    for (size_t v = 0; v < nch; v++) {
+        for (uint32_t k = 0; k < ch[v].run; k++) {
+            if (!collect_block_leaves(cr, &ch[v].id, depth - 1, out)) { free(ch); return 0; }
         }
     }
     free(ch);
@@ -621,35 +857,283 @@ int lp_image_realize_png_reader(const lp_id *root, const lp_tier0_record *t0, Re
 
     LpCodecReader cr;
     lp_codec_reader_init(&cr, t0, rd);
-    lp_codec_reader_prefetch_dag(&cr, root, 10);
 
-    uint64_t w = 0, h = 0;
-    lp_id rows_root = { 0 };
-    if (!find_image_content(&cr, root, 0, &w, &h, &rows_root)
-        || w > 65535u || h > 65535u || (h && w > (SIZE_MAX / 4u - 1u) / h)) {
+    ImageSpec spec = { 0 };
+    if (!find_image_content(&cr, root, 0, &spec)
+        || spec.w > 65535u || spec.h > 65535u || (spec.h && spec.w > (SIZE_MAX / 4u - 1u) / spec.h)) {
         lp_codec_reader_close(&cr);
         return 0;
     }
 
-    lp_codec_reader_prefetch_dag(&cr, &rows_root, 8);
-
-    uint8_t *rgba = malloc((size_t)w * (size_t)h * 4u);
+    uint8_t *rgba = malloc((size_t)spec.w * (size_t)spec.h * 4u);
     if (!rgba) {
         lp_codec_reader_close(&cr);
         return 0;
     }
 
-    uint64_t nr = h; int row_depth = 0;
-    while (nr > 1u) { row_depth++; nr = (nr + 4095u) / 4096u; }
-    uint64_t cur_y = 0;
-    int ok = emit_rows_tree(&cr, &rows_root, row_depth, w, h, &cur_y, rgba) && cur_y == h;
+    int ok = 0;
+    if (spec.version == 1) {
+        uint64_t nr = spec.h; int row_depth = 0;
+        while (nr > 1u) { row_depth++; nr = (nr + 4095u) / 4096u; }
+        lp_codec_reader_prefetch_dag(&cr, &spec.payload_root, row_depth + 2);
+        lp_idmap *px_cache = lp_idmap_new();
+        uint64_t cur_y = 0;
+        ok = emit_rows_tree(&cr, px_cache, &spec.payload_root, row_depth, spec.w, spec.h, &cur_y, rgba) && cur_y == spec.h;
+        lp_idmap_free(px_cache);
+    } else {
+        uint32_t w = (uint32_t)spec.w, h = (uint32_t)spec.h;
+        uint32_t pdim = (uint32_t)spec.patch_dim;
+        uint32_t rpatches = (uint32_t)(spec.region_dim / spec.patch_dim);
+        uint32_t px_cols = (w + pdim - 1u) / pdim;
+        uint32_t py_rows = (h + pdim - 1u) / pdim;
+        uint32_t rx_cols = (px_cols + rpatches - 1u) / rpatches;
+        uint32_t ry_rows = (py_rows + rpatches - 1u) / rpatches;
+        uint64_t nreg = (uint64_t)rx_cols * (uint64_t)ry_rows;
+        uint64_t nr = nreg; int reg_depth = 0;
+        while (nr > 1u) { reg_depth++; nr = (nr + 4095u) / 4096u; }
+        /* Exact-depth prefetch: regions_root -> regions -> patches -> unique pixels (skips u8 scalars). */
+        lp_codec_reader_prefetch_dag(&cr, &spec.payload_root, reg_depth + 3);
+        Ids reg_ids = { 0 };
+        PatchDecodeCache pc = {
+            .px_cache = lp_idmap_new(),
+            .patch_map = lp_idmap_new(),
+            .full_patch_bytes = (size_t)pdim * (size_t)pdim * 4u
+        };
+        if (collect_block_leaves(&cr, &spec.payload_root, reg_depth, &reg_ids) && reg_ids.n == (size_t)nreg) {
+            ok = 1;
+            for (uint32_t ry = 0; ry < ry_rows && ok; ry++) {
+                for (uint32_t rx = 0; rx < rx_cols && ok; rx++) {
+                    ok = emit_v2_region(&cr, &pc, &reg_ids.v[(size_t)ry * (size_t)rx_cols + (size_t)rx],
+                                        rx, ry, px_cols, py_rows, w, h, pdim, rpatches, rgba);
+                }
+            }
+        }
+        lp_vec_free(&reg_ids);
+        lp_idmap_free(pc.px_cache);
+        lp_idmap_free(pc.patch_map);
+        free(pc.patch_arena);
+    }
     lp_codec_reader_close(&cr);
 
     if (!ok) {
         free(rgba);
         return 0;
     }
-    int encoded = lp_rgba_encode_png(rgba, (uint32_t)w, (uint32_t)h, png_out, png_len);
+    int encoded = lp_rgba_encode_png(rgba, (uint32_t)spec.w, (uint32_t)spec.h, png_out, png_len);
+    free(rgba);
+    return encoded;
+}
+
+/* True O(patch) thumbnail realizer for lp-image-v2: samples 1 representative pixel per 8x8 patch
+ * without fetching the other 63 pixels of each patch, delivering 1/8-scale PNG previews in milliseconds. */
+int lp_image_realize_thumb_png_reader(const lp_id *root, const lp_tier0_record *t0, Reader *rd,
+                                      uint8_t **png_out, size_t *png_len){
+    *png_out = NULL;
+    *png_len = 0;
+    if (!root) return 0;
+
+    LpCodecReader cr;
+    lp_codec_reader_init(&cr, t0, rd);
+    ImageSpec spec = { 0 };
+    if (!find_image_content(&cr, root, 0, &spec) || spec.w > 65535u || spec.h > 65535u) {
+        lp_codec_reader_close(&cr);
+        return 0;
+    }
+    if (spec.w < 128u || spec.h < 128u) {
+        lp_codec_reader_close(&cr);
+        return lp_image_realize_png_reader(root, t0, rd, png_out, png_len);
+    }
+
+    if (spec.version == 1) {
+        /* True O(h/8) row-strided thumbnail realizer for lp-image-v1: fetches only 1/8 of rows
+         * and 1/8 of columns per sampled row instead of realizing all scanlines at full resolution. */
+        uint32_t w = (uint32_t)spec.w, h = (uint32_t)spec.h;
+        uint32_t stride = IMAGE_PATCH_DIM;
+        uint32_t tw = (w + stride - 1u) / stride;
+        uint32_t th = (h + stride - 1u) / stride;
+        uint64_t nh = spec.h; int rows_depth = 0;
+        while (nh > 1u) { rows_depth++; nh = (nh + 4095u) / 4096u; }
+
+        lp_codec_reader_prefetch_dag(&cr, &spec.payload_root, rows_depth);
+        Ids row_ids = { 0 };
+        if (!collect_block_leaves(&cr, &spec.payload_root, rows_depth, &row_ids) || row_ids.n != (size_t)h) {
+            lp_vec_free(&row_ids);
+            lp_codec_reader_close(&cr);
+            return 0;
+        }
+
+        lp_id *sampled_rows = malloc((size_t)th * sizeof *sampled_rows);
+        if (!sampled_rows) {
+            lp_vec_free(&row_ids);
+            lp_codec_reader_close(&cr);
+            return 0;
+        }
+        for (uint32_t ty = 0; ty < th; ty++) sampled_rows[ty] = row_ids.v[(size_t)ty * stride];
+        lp_vec_free(&row_ids);
+
+        if (!NODE && cr.rd && th > 0) {
+            reader_prefetch_direct(cr.rd, sampled_rows, (size_t)th);
+        }
+
+        lp_id *px_grid = calloc((size_t)tw * (size_t)th, sizeof *px_grid);
+        lp_idmap *uniq_px = lp_idmap_new();
+        int ok = (px_grid != NULL);
+        for (uint32_t ty = 0; ty < th && ok; ty++) {
+            const lp_id *rid = &sampled_rows[ty];
+            if (w == 1u) {
+                px_grid[(size_t)ty * tw] = *rid;
+                lp_idmap_put(uniq_px, rid, NULL);
+                continue;
+            }
+            const lp_realize_child *cached = NULL;
+            size_t nch = 0;
+            lp_realize_child *owned = NULL;
+            const lp_realize_child *ch = NULL;
+            if (!NODE && cr.rd && reader_cached_children(cr.rd, rid, &cached, &nch) && cached && nch > 0) {
+                ch = cached;
+            } else {
+                if (!lp_codec_node_runs(&cr, rid, &owned, &nch)) { ok = 0; break; }
+                ch = owned;
+            }
+            uint64_t col = 0;
+            uint32_t tx = 0;
+            for (size_t v = 0; v < nch && ok; v++) {
+                uint64_t run_end = col + (uint64_t)ch[v].run;
+                if (run_end > w) { ok = 0; break; }
+                while (tx < tw && (uint64_t)tx * stride < run_end) {
+                    px_grid[(size_t)ty * tw + tx] = ch[v].id;
+                    lp_idmap_put(uniq_px, &ch[v].id, NULL);
+                    tx++;
+                }
+                col = run_end;
+            }
+            free(owned);
+            if (col != w || tx != tw) ok = 0;
+        }
+        free(sampled_rows);
+
+        if (ok && !NODE && cr.rd && lp_idmap_count(uniq_px) > 0) {
+            reader_prefetch_direct(cr.rd, lp_idmap_keys(uniq_px), lp_idmap_count(uniq_px));
+        }
+
+        uint8_t *rgba = ok ? malloc((size_t)tw * (size_t)th * 4u) : NULL;
+        if (!rgba) ok = 0;
+        lp_idmap *px_cache = lp_idmap_new();
+        for (size_t i = 0; i < (size_t)tw * (size_t)th && ok; i++) {
+            if (!decode_pixel_rgba_fast(&cr, px_cache, &px_grid[i], rgba + i * 4u)) ok = 0;
+        }
+        lp_idmap_free(px_cache);
+        lp_idmap_free(uniq_px);
+        free(px_grid);
+        lp_codec_reader_close(&cr);
+        if (!ok) { free(rgba); return 0; }
+        int encoded = lp_rgba_encode_png(rgba, tw, th, png_out, png_len);
+        free(rgba);
+        return encoded;
+    }
+
+    if (spec.version != 2) {
+        lp_codec_reader_close(&cr);
+        return lp_image_realize_png_reader(root, t0, rd, png_out, png_len);
+    }
+
+    uint32_t w = (uint32_t)spec.w, h = (uint32_t)spec.h;
+    uint32_t pdim = (uint32_t)spec.patch_dim;
+    uint32_t rpatches = (uint32_t)(spec.region_dim / spec.patch_dim);
+    uint32_t tw = (w + pdim - 1u) / pdim;
+    uint32_t th = (h + pdim - 1u) / pdim;
+    uint32_t rx_cols = (tw + rpatches - 1u) / rpatches;
+    uint32_t ry_rows = (th + rpatches - 1u) / rpatches;
+    uint64_t nreg = (uint64_t)rx_cols * (uint64_t)ry_rows;
+    uint64_t nr = nreg; int reg_depth = 0;
+    while (nr > 1u) { reg_depth++; nr = (nr + 4095u) / 4096u; }
+
+    /* Prefetch only down to patch nodes (NOT all 64 pixels per patch!). */
+    lp_codec_reader_prefetch_dag(&cr, &spec.payload_root, reg_depth + 2);
+    Ids reg_ids = { 0 };
+    if (!collect_block_leaves(&cr, &spec.payload_root, reg_depth, &reg_ids) || reg_ids.n != (size_t)nreg) {
+        lp_vec_free(&reg_ids);
+        lp_codec_reader_close(&cr);
+        return 0;
+    }
+
+    /* Pass 1: collect the single representative (leading) pixel ID of every unique patch. */
+    lp_id *patch_grid = calloc((size_t)tw * (size_t)th, sizeof *patch_grid);
+    lp_idmap *rep_px_ids = lp_idmap_new();
+    int ok = (patch_grid != NULL);
+    for (uint32_t ry = 0; ry < ry_rows && ok; ry++) {
+        uint32_t py0 = ry * rpatches;
+        uint32_t rph = th - py0 < rpatches ? th - py0 : rpatches;
+        for (uint32_t rx = 0; rx < rx_cols && ok; rx++) {
+            uint32_t px0 = rx * rpatches;
+            uint32_t rpw = tw - px0 < rpatches ? tw - px0 : rpatches;
+            const lp_id *rid = &reg_ids.v[(size_t)ry * (size_t)rx_cols + (size_t)rx];
+            size_t expect = (size_t)rpw * (size_t)rph;
+            if (expect == 1u) {
+                patch_grid[(size_t)py0 * (size_t)tw + (size_t)px0] = *rid;
+            } else {
+                lp_realize_child *ch = NULL; size_t nch = 0;
+                if (!lp_codec_node_runs(&cr, rid, &ch, &nch)) { ok = 0; break; }
+                size_t ri = 0;
+                for (size_t v = 0; v < nch && ok; v++) {
+                    for (uint32_t k = 0; k < ch[v].run; k++) {
+                        if (ri >= expect) { ok = 0; break; }
+                        uint32_t dpy = (uint32_t)(ri / rpw), dpx = (uint32_t)(ri % rpw);
+                        patch_grid[(size_t)(py0 + dpy) * (size_t)tw + (size_t)(px0 + dpx)] = ch[v].id;
+                        ri++;
+                    }
+                }
+                free(ch);
+                if (ri != expect) ok = 0;
+            }
+        }
+    }
+    lp_vec_free(&reg_ids);
+
+    lp_idmap *patch_to_px = lp_idmap_sized(sizeof(lp_id));
+    for (size_t i = 0; i < (size_t)tw * (size_t)th && ok; i++) {
+        const lp_id *pid = &patch_grid[i];
+        if (lp_idmap_find(patch_to_px, pid) >= 0) continue;
+        lp_id px_id = *pid;
+        const lp_realize_child *cached = NULL;
+        size_t nch = 0;
+        lp_realize_child *owned = NULL;
+        if (!NODE && cr.rd && reader_cached_children(cr.rd, pid, &cached, &nch) && cached && nch > 0) {
+            /* If patch collapsed to a single pixel (1x1 edge), ch[0] is a u8 scalar in u8_map; else ch[0] is a pixel. */
+            if (!cr.u8_map || lp_idmap_find(cr.u8_map, &cached[0].id) < 0) px_id = cached[0].id;
+        } else if (lp_codec_node_runs(&cr, pid, &owned, &nch) && nch > 0) {
+            if (!cr.u8_map || lp_idmap_find(cr.u8_map, &owned[0].id) < 0) px_id = owned[0].id;
+            free(owned);
+        } else {
+            free(owned);
+        }
+        *(lp_id *)lp_idmap_get(patch_to_px, pid, NULL) = px_id;
+        lp_idmap_put(rep_px_ids, &px_id, NULL);
+    }
+
+    if (ok && !NODE && cr.rd && lp_idmap_count(rep_px_ids) > 0) {
+        reader_prefetch_direct(cr.rd, lp_idmap_keys(rep_px_ids), lp_idmap_count(rep_px_ids));
+    }
+
+    uint8_t *rgba = ok ? malloc((size_t)tw * (size_t)th * 4u) : NULL;
+    if (!rgba) ok = 0;
+    lp_idmap *px_cache = lp_idmap_new();
+    for (size_t i = 0; i < (size_t)tw * (size_t)th && ok; i++) {
+        const lp_id *px_id = (const lp_id *)lp_idmap_lookup(patch_to_px, &patch_grid[i]);
+        if (!px_id || !decode_pixel_rgba_fast(&cr, px_cache, px_id, rgba + i * 4u)) ok = 0;
+    }
+
+    lp_idmap_free(px_cache);
+    lp_idmap_free(patch_to_px);
+    lp_idmap_free(rep_px_ids);
+    free(patch_grid);
+    lp_codec_reader_close(&cr);
+
+    if (!ok) {
+        free(rgba);
+        return 0;
+    }
+    int encoded = lp_rgba_encode_png(rgba, tw, th, png_out, png_len);
     free(rgba);
     return encoded;
 }

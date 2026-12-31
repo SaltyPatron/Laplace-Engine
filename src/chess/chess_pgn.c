@@ -12,6 +12,7 @@ typedef ReaderSpan Children;
 static int cp_is(const lp_id *id, uint32_t c){ return lp_tier0_codepoint(T0, id) == (int64_t)c; }
 static size_t kids(Db *d,const lp_id *id,Children *out){return reader_span(d,id,out,NULL);}
 static const lp_id *at_id(Children *v,size_t i){return &reader_occurrence(v,i)->id;}
+static uint32_t at_said(Children *v,size_t i){return reader_occurrence(v,i)->said;}
 static int recorded(Db *d,const lp_id *id,uint64_t *mask){
     size_t n;lp_mask256 m;
     const lp_realize_child *v=reader_children(d,id,&n,&m);
@@ -326,7 +327,7 @@ static void record_pgn(Db *d, const lp_id *rec, Str *o, Stat *st, Seen *sn){
 
         if (!cp_is(at_id(&mk,7), '-')) {
             Children tk; unsigned base = 0, inc = 0;
-            if (kids(d, at_id(&mk,7), &tk) == 2 && uint_of(d, at_id(&tk,0), &base) && uint_of(d, at_id(&tk,1), &inc)) {
+            if (at_said(&mk, 7) == LP_SAID_TUPLE && kids(d, at_id(&mk,7), &tk) == 2 && uint_of(d, at_id(&tk,0), &base) && uint_of(d, at_id(&tk,1), &inc)) {
                 char tbuf[32]; snprintf(tbuf, sizeof tbuf, "%u+%u", base, inc);
                 emit_tag_pair(o, "TimeControl", tbuf, strlen(tbuf));
             } else emit_tag_id(d, o, "TimeControl", at_id(&mk,7));
