@@ -1,6 +1,8 @@
 /* Source-level record scheduling and dependency barriers.
  * Semantic evaluation is delegated to the record worker API. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_stream_internal.h"
 #include "record_diagnostics.h"
 #include <omp.h>

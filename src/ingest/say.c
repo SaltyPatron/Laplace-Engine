@@ -1,6 +1,8 @@
 /* Statement VM over one bound record. Compiler instructions are immutable;
  * selection, canonical values and containment output have separate owners. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "engine.h"

@@ -1,7 +1,9 @@
 /* Arena-backed compiled operands collected from packaging grammar events.
  * This module binds fields and owns their lifetime; evaluation is delegated
  * through record_execute after the complete record or declaration is ready. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_select.h"
 #include <stdio.h>
 #include <stdlib.h>

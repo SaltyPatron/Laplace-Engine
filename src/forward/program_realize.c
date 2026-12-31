@@ -107,16 +107,29 @@ int lp_stage_realize(StepState *ss){
         for (size_t t = 0; t < ntup; t++) {
             lp_id pair[2];
             if (reader_parts(st->rd, &tups[t], pair, 2) != 2) continue;
-            if (lang_list && lp_highway_slot(hw, lang_list, &pair[0]) < 0) continue;
+            int lang_idx = -1;
+            if (lang_list) {
+                if (lp_highway_slot(hw, lang_list, &pair[0]) >= 0) lang_idx = 0;
+                else if (lp_highway_slot(hw, lang_list, &pair[1]) >= 0) lang_idx = 1;
+                else continue;
+            }
             has_lang_label = 1;
-            if (lp_idmap_find(st->occurrence_keys, &pair[1]) >= 0) any_label_echo = 1;
+            int surf_idx = (lang_idx >= 0) ? (1 - lang_idx) : 1;
+            if (lang_idx >= 0 && lp_idmap_find(st->occurrence_keys, &pair[surf_idx]) >= 0) any_label_echo = 1;
             int lrank = -1;
-            for (int y = 0; y < st->nlang; y++)
-                if (lp_id_eq(&pair[0], &st->lang[y])) { lrank = y; break; }
+            for (int y = 0; y < st->nlang; y++) {
+                if (lang_idx >= 0) {
+                    if (lp_id_eq(&pair[lang_idx], &st->lang[y])) { lrank = y; break; }
+                } else if (lp_id_eq(&pair[0], &st->lang[y])) {
+                    lrank = y; surf_idx = 1; break;
+                } else if (lp_id_eq(&pair[1], &st->lang[y])) {
+                    lrank = y; surf_idx = 0; break;
+                }
+            }
             if (lrank >= 0 && (lrank < best_lrank || (lrank == best_lrank && tconf[t] > best_lc))) {
                 best_lrank = lrank;
                 best_lc = tconf[t];
-                best_surf = pair[1];
+                best_surf = pair[surf_idx];
             }
         }
         if (best_lrank < INT_MAX && !lp_id_eq(&best_surf, &(lp_id){{0}})) {

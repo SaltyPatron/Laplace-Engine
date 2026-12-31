@@ -1,5 +1,7 @@
 /* Single-pass grammar-bounded record streaming, context snapshots, and event scope streams. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "structure_internal.h"
 #include <omp.h>
 static const SContext *record_context_snapshot(SRecords *records, TSNode node);

@@ -2,7 +2,9 @@
  * into semantic fields. Only active ancestor frames live in scratch; completed
  * fields leave through the visitor. Injected parsers retain original byte ranges
  * while decoding the enclosing container's quoting and escapes. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "structure_internal.h"
 static const GColumn *column_alias(const Layout *layout, TSSymbol parent, TSSymbol child, TSFieldId field, uint32_t *ordinal){
     const GMap *grammar = &layout->g;

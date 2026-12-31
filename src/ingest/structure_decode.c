@@ -1,5 +1,7 @@
 /* Input source maps, container escape/quote decoders, injected sub-parsers, and lexical scope validation. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "structure_internal.h"
 int index_input(GInput *input){
     if (input->physical_indexed) return 1;

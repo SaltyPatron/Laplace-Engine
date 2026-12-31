@@ -1,5 +1,7 @@
 /* Canonical thing identities, key publication, and highway/vocabulary evidence. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_values_internal.h"
 #include <stdio.h>
 #include <stdlib.h>

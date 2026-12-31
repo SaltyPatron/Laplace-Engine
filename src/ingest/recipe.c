@@ -51,7 +51,9 @@
  * reads it, over its metadata tree, and what it attests. A recipe that says only a grammar records the file as its
  * syntax tree: each node the composition of its children with the bytes between them kept as text, so it recomposes
  * byte for byte. Leaves are text, decomposed by UAX #29. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "engine.h"
 #include "structure.h"
 #include "recipe_pair.h"

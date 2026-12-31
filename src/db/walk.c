@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 /* The witnesses of claims, read from the attestation records (laplace_attested, laplace_witness_trust). Standings and
  * the testimony under a trunk are folded inside PostgreSQL by the Native law (lp_dag_multiplicity, lp_tally_edge,
  * lp_series); nothing here walks containment or counts. */

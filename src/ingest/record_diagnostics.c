@@ -1,5 +1,7 @@
 /* Reports unresolved semantics without minting substitute claims. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_diagnostics.h"
 #include <stdio.h>
 #include <stdlib.h>

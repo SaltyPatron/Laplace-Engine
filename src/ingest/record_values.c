@@ -1,6 +1,8 @@
 /* Reduce compiled value rules to Native references, with scoped memoization.
  * Source scheduling, SQL, statement emission and provenance layout are separate. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_values_internal.h"
 #include "laplace/highway.h"
 #include <omp.h>

@@ -2636,15 +2636,17 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
             for (size_t t = 0; t < ntup; t++) {
                 lp_id pair[2];
                 if (reader_parts(st->rd, &tups[t].tuple, pair, 2) != 2) continue;
-                int lrank = -1;
-                for (int y = 0; y < st->nlang; y++)
-                    if (lp_id_eq(&pair[0], &st->lang[y])) { lrank = y; break; }
+                int lrank = -1, surf_idx = -1;
+                for (int y = 0; y < st->nlang; y++) {
+                    if (lp_id_eq(&pair[0], &st->lang[y])) { lrank = y; surf_idx = 1; break; }
+                    if (lp_id_eq(&pair[1], &st->lang[y])) { lrank = y; surf_idx = 0; break; }
+                }
                 if (lrank < 0) continue;
                 int s = tups[t].src;
                 if (lrank < best_lrank[s] || (lrank == best_lrank[s] && tups[t].conf > best_lconf[s])) {
                     best_lrank[s] = lrank;
                     best_lconf[s] = tups[t].conf;
-                    best_surf[s] = pair[1];
+                    best_surf[s] = pair[surf_idx];
                     best_lclaim[s] = tups[t].claim;
                 }
             }

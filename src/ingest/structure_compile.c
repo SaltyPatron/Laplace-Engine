@@ -1,5 +1,7 @@
 /* Compile declarative layout and format rules into integer Tree-sitter symbol/field dispatch tables. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "structure_internal.h"
 static int grammar_path_compile(const TSLanguage *lang, const char *path, GPath *out){
     memset(out, 0, sizeof *out);

@@ -70,7 +70,9 @@
  * and each is counted by its name and said when the ingest ends (say_obligations).
  * A named part the recipe gives no disposition is an obligation left open: it is counted and said, never taken for
  * content and never dropped in silence. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "engine.h"

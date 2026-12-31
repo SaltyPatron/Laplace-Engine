@@ -6,7 +6,9 @@
  * then a field for each enumerated property, as wide as its list needs. The values come from the character database in
  * flat XML and the binary ranges declared by the Unicode supplement recipe. The records have a layout and fingerprint,
  * so an install knows which flags it has. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "engine.h"
 #include "laplace/tier0.h"
 #include "blake3.h"

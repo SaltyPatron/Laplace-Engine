@@ -1,7 +1,9 @@
 /* The Highway contains canonical identifier components, their Tier-0 composition,
  * frozen enum banks, lookup aliases and crosswalk edges in one mapped file.
  * Corpus prose belongs to source-attested claims, never to cache identity. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "engine.h"
 #include "blake3.h"
 #include "laplace_config.h"

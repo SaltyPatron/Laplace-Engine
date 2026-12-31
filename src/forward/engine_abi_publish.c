@@ -1,6 +1,8 @@
 /* Interactive admissions share the recipe reader, source identity, fold and
  * atomic binary publisher. Never enter the command-line ingest coordinator. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "engine_abi_reads.h"
 #include "core/engine.h"
 #include <stdio.h>

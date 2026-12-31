@@ -1,5 +1,7 @@
 /* File packaging identities from OS metadata and the compiled reading contract. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "file_metadata.h"
 #include <blake3.h>
 #include <fcntl.h>

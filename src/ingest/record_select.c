@@ -1,6 +1,8 @@
 /* Integer-slot field bindings, compiled selector execution and predicates.
  * No composition, witness accounting or source scheduling belongs here. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_select.h"
 #include "file_metadata.h"
 #include <stdio.h>

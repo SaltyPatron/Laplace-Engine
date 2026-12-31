@@ -1,7 +1,9 @@
 /* Native output construction: record-local claim deduplication, event runs,
  * aligned layers and provenance vertices. The statement VM decides what is
  * asserted; this module owns how those products are retained and contained. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "record_output.h"
 #include "record_values.h"
 #include "record_surface.h"

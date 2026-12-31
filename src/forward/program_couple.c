@@ -1410,21 +1410,34 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     }
 
     int nlang_use = st->nlang;
-    size_t nlbl = nsurf * (size_t)nlang_use;
-    lp_id *lbl_ids = lp_alloc(nlbl * sizeof *lbl_ids);
-    size_t *lbl_surf = lp_alloc(nlbl * sizeof *lbl_surf);
-    size_t li_at = 0;
+    if (nsurf > (size_t)INT_MAX / (2u * (size_t)nlang_use)) {
+        lp_free(surfs);
+        st->path_error = 1;
+        return 0;
+    }
+    /* Recipes attest language-tagged catalog labels in both tuple orders:
+     * [lang, surface] (wikidata-catalog/world-core) and [surface, lang]
+     * (wikidata/entities.recipe). Probe both and let posting presence drop
+     * nonexistent pairs in one B-tree check before endpoint scans. */
+    size_t nlbl_cap = 2u * nsurf * (size_t)nlang_use;
+    lp_id *lbl_ids = lp_alloc(nlbl_cap * sizeof *lbl_ids);
+    size_t *lbl_surf = lp_alloc(nlbl_cap * sizeof *lbl_surf);
+    size_t nlbl = 0;
     for (size_t si = 0; si < nsurf; si++) {
         for (int y = 0; y < nlang_use; y++) {
-            lp_id pair[2] = { st->lang[y], surfs[si].surf };
-            lp_id_compose(pair, 2, &lbl_ids[li_at]);
-            lbl_surf[li_at] = si;
-            li_at++;
+            lp_id pair_ls[2] = { st->lang[y], surfs[si].surf };
+            lp_id_compose(pair_ls, 2, &lbl_ids[nlbl]);
+            lbl_surf[nlbl++] = si;
+            if (!lp_id_eq(&st->lang[y], &surfs[si].surf)) {
+                lp_id pair_sl[2] = { surfs[si].surf, st->lang[y] };
+                lp_id_compose(pair_sl, 2, &lbl_ids[nlbl]);
+                lbl_surf[nlbl++] = si;
+            }
         }
     }
 
     size_t nlive = nlbl;
-    if (!st->witness_scoped && nlbl > 16u && require_probes(st, 1)) {
+    if (!st->witness_scoped && nlbl > 0u && require_probes(st, 1)) {
         uint8_t *lbl_has = lp_zalloc(nlbl);
         lp_program_posting_stats(st, lbl_ids, (int)nlbl, NULL, lbl_has, NULL);
         nlive = 0;
