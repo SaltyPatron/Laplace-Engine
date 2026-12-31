@@ -3,3 +3,5 @@
 recipes/formats/grammars/**/*.patch text eol=lf
 # Firmware identity binds the exact source bytes into every pull route.
 firmware/*.firmware text eol=lf
+# A paired benchmark verifies the raw case digest on replay.
+tests/fixtures/workplace-*.jsonl text eol=lf

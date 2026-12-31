@@ -1,0 +1,42 @@
+{"category":"handoff","prompt":"Grace sent a letter to David. Who received the letter?","preset":"deep","expected":"exact","answer":"David"}
+{"category":"handoff","prompt":"Grace sent a letter to David. Who sent the letter?","preset":"deep","expected":"exact","answer":"Grace"}
+{"category":"handoff","prompt":"Simon took the book from Claire. Who received the book?","preset":"deep","expected":"exact","answer":"Simon"}
+{"category":"handoff","prompt":"Helen discussed a proposal with George. Who received the proposal?","preset":"deep","expected":"abstain"}
+{"category":"handoff","prompt":"Rosa sent a note to Mark. David sent a book to Anna. Who sent the note?","preset":"deep","expected":"exact","answer":"Rosa"}
+{"category":"handoff","prompt":"Rosa sent a note to Mark. David sent a book to Anna. Who received the book?","preset":"deep","expected":"exact","answer":"Anna"}
+{"category":"software","prompt":"Carlos sent a file to Isabel. Who received the file?","preset":"deep","expected":"exact","answer":"Isabel"}
+{"category":"software","prompt":"Carlos sent a file to Isabel. Who sent the file?","preset":"deep","expected":"exact","answer":"Carlos"}
+{"category":"software","prompt":"The defect is in the module. The module is in the library. Where is the defect?","preset":"deep","expected":"exact","answer":"library"}
+{"category":"software","prompt":"The file is in the archive. The report is in the file. Where is the report?","preset":"deep","expected":"exact","answer":"archive"}
+{"category":"software","prompt":"The function is in the script. The script is in the directory. The directory is in the project. Where is the function?","preset":"deep","expected":"exact","answer":"project"}
+{"category":"software","prompt":"The test is in the library. The error is in the driver. Where is the test?","preset":"deep","expected":"exact","answer":"library"}
+{"category":"state","prompt":"Sarah got the notebook. Sarah went to the library. Where is the notebook?","preset":"deep","expected":"exact","answer":"library"}
+{"category":"state","prompt":"Sarah travelled to the garden. Sarah picked up the map. Sarah moved to the garage. Where is the map?","preset":"deep","expected":"exact","answer":"garage"}
+{"category":"state","prompt":"Simon went to the kitchen. Simon picked up the cup. Simon dropped the cup. Simon went to the bedroom. Where is the cup?","preset":"deep","expected":"exact","answer":"kitchen"}
+{"category":"state","prompt":"Helen picked up the apple. Helen went to the market. Helen went to the garden. Where was the apple before the garden?","preset":"deep","expected":"exact","answer":"market"}
+{"category":"state","prompt":"Helen picked up the apple. Helen went to the market. Helen went to the garden. Where was the apple before the shop?","preset":"deep","expected":"abstain"}
+{"category":"state","prompt":"Sam got a coin. Anna travelled to the kitchen. Where is the coin?","preset":"deep","expected":"abstain"}
+{"category":"nested","prompt":"The passport is in the suitcase. Sarah picked up the suitcase. Sarah moved to the hotel. Where is the passport?","preset":"deep","expected":"exact","answer":"hotel"}
+{"category":"nested","prompt":"The map is in the case. Emily went to the park. Emily picked up the case. Emily went to the school. Where is the map?","preset":"deep","expected":"exact","answer":"school"}
+{"category":"nested","prompt":"The pencil is in the box. Peter picked up the box. Peter went to the library. Peter dropped the box. Peter moved to the garage. Where is the pencil?","preset":"deep","expected":"exact","answer":"library"}
+{"category":"nested","prompt":"The coin is in the envelope. The envelope is in the parcel. Peter picked up the parcel. Peter went to the bank. Where is the coin?","preset":"deep","expected":"exact","answer":"bank"}
+{"category":"nested","prompt":"The ring is in the purse. Sarah picked up the purse. Sarah travelled to the hotel. Sarah moved to the beach. Where was the ring before the beach?","preset":"deep","expected":"exact","answer":"hotel"}
+{"category":"nested","prompt":"The letter is in the folder. David picked up the folder. Anna picked up the basket. Anna went to the market. David went to the library. Where is the letter?","preset":"deep","expected":"exact","answer":"library"}
+{"category":"identity","prompt":"The green folder is in the cabinet. The black folder is in the drawer. Where is the green folder?","preset":"deep","expected":"exact","answer":"cabinet"}
+{"category":"identity","prompt":"The green folder is in the cabinet. The black folder is in the drawer. Where is the folder?","preset":"deep","expected":"abstain"}
+{"category":"identity","prompt":"The card is in the case. The case is in the suitcase. The suitcase is in the case. Where is the card?","preset":"deep","expected":"abstain"}
+{"category":"identity","prompt":"The card is in the case. The case is in the suitcase. The suitcase is in the hotel. Where is the card?","preset":"deep","expected":"exact","answer":"hotel"}
+{"category":"identity","prompt":"The card is in the safe. The card is in the garden. Where is the card?","preset":"deep","expected":"abstain"}
+{"category":"identity","prompt":"The notebook is in the bag. The bag is in the bus. Where is the laptop?","preset":"deep","expected":"abstain"}
+{"category":"quantity","prompt":"Lucy has 22 oranges. She gives eight to George and buys three more. How many oranges does Lucy have?","preset":"deep","expected":"exact","answer":"17"}
+{"category":"quantity","prompt":"Mike has 15 pencils. He gives six to Jack and buys nine more. How many pencils does Mike have?","preset":"deep","expected":"exact","answer":"18"}
+{"category":"quantity","prompt":"Robert has some books and gives three to Sam. How many books does Robert have?","preset":"deep","expected":"abstain"}
+{"category":"quantity","prompt":"A candle melts by 4 centimeters every hour that it burns. How many centimeters shorter will a candle be after burning from 2:00 PM to 7:00 PM?","preset":"deep","expected":"exact","answer":"20"}
+{"category":"quantity","prompt":"Thomas decides to run 5 sprints 4 times a week. He runs 30 meters each sprint. How many total meters does he run a week?","preset":"deep","expected":"exact","answer":"600"}
+{"category":"quantity","prompt":"James has 19 coins. He gives five to John. How many coins does James have?","preset":"deep","expected":"exact","answer":"14"}
+{"category":"deduction","prompt":"Horses are afraid of lions. Daisy is a horse. What is Daisy afraid of?","preset":"deep","expected":"exact","answer":"lion"}
+{"category":"deduction","prompt":"Mice are afraid of cats. Tim is a mouse. What is Tim afraid of?","preset":"deep","expected":"exact","answer":"cat"}
+{"category":"deduction","prompt":"Bears are afraid of bees. Carl is a lion. What is Carl afraid of?","preset":"deep","expected":"abstain"}
+{"category":"deduction","prompt":"Rose is the daughter of Thomas. Luke is the son of Rose. How is Luke related to Thomas?","preset":"deep","expected":"exact","answer":"grandson"}
+{"category":"deduction","prompt":"Clara es la hija de Pedro. Lucas es el hijo de Clara. ¿Cómo está relacionado Lucas con Pedro?","preset":"deep","expected":"exact","answer":"nieto"}
+{"category":"deduction","prompt":"Clara es la hija de Pedro. ¿Cómo está relacionada Clara con Jorge?","preset":"deep","expected":"abstain"}

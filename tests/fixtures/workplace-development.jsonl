@@ -1,0 +1,42 @@
+{"category":"handoff","prompt":"Nora sent a report to Alex. Who received the report?","preset":"deep","expected":"exact","answer":"Alex"}
+{"category":"handoff","prompt":"Nora sent a report to Alex. Who sent the report?","preset":"deep","expected":"exact","answer":"Nora"}
+{"category":"handoff","prompt":"Nora took a folder from Alex. Who received the folder?","preset":"deep","expected":"exact","answer":"Nora"}
+{"category":"handoff","prompt":"Nora discussed a report with Alex. Who received the report?","preset":"deep","expected":"abstain"}
+{"category":"handoff","prompt":"Nora passed a file to Alex. Mark passed a letter to June. Who received the file?","preset":"deep","expected":"exact","answer":"Alex"}
+{"category":"handoff","prompt":"Nora passed a file to Alex. Mark passed a letter to June. Who sent the letter?","preset":"deep","expected":"exact","answer":"Mark"}
+{"category":"software","prompt":"Alice sent a patch to Robert. Who received the patch?","preset":"deep","expected":"exact","answer":"Robert"}
+{"category":"software","prompt":"Alice sent a patch to Robert. Who sent the patch?","preset":"deep","expected":"exact","answer":"Alice"}
+{"category":"software","prompt":"The error is in the parser. The parser is in the compiler. Where is the error?","preset":"deep","expected":"exact","answer":"compiler"}
+{"category":"software","prompt":"The log is in the folder. The folder is in the archive. Where is the log?","preset":"deep","expected":"exact","answer":"archive"}
+{"category":"software","prompt":"The script is in the package. The package is in the folder. The folder is in the archive. Where is the script?","preset":"deep","expected":"exact","answer":"archive"}
+{"category":"software","prompt":"The bug is in the server. The patch is in the client. Where is the patch?","preset":"deep","expected":"exact","answer":"client"}
+{"category":"state","prompt":"John picked up the key. John moved to the office. Where is the key?","preset":"deep","expected":"exact","answer":"office"}
+{"category":"state","prompt":"John went to the office. John picked up the key. John went to the kitchen. Where is the key?","preset":"deep","expected":"exact","answer":"kitchen"}
+{"category":"state","prompt":"John went to the office. John picked up the key. John dropped the key. John went to the kitchen. Where is the key?","preset":"deep","expected":"exact","answer":"office"}
+{"category":"state","prompt":"John picked up the key. John went to the office. John went to the kitchen. Where was the key before the kitchen?","preset":"deep","expected":"exact","answer":"office"}
+{"category":"state","prompt":"John picked up the key. John went to the office. John went to the kitchen. Where was the key before the garden?","preset":"deep","expected":"abstain"}
+{"category":"state","prompt":"John picked up the key. Mary went to the garden. Where is the key?","preset":"deep","expected":"abstain"}
+{"category":"nested","prompt":"The key is in the bag. John picked up the bag. John went to the office. Where is the key?","preset":"deep","expected":"exact","answer":"office"}
+{"category":"nested","prompt":"The key is in the bag. John went to the office. John picked up the bag. John went to the station. Where is the key?","preset":"deep","expected":"exact","answer":"station"}
+{"category":"nested","prompt":"The key is in the bag. John picked up the bag. John went to the station. John dropped the bag. John went to the office. Where is the key?","preset":"deep","expected":"exact","answer":"station"}
+{"category":"nested","prompt":"The key is in the box. The box is in the bag. John picked up the bag. John went to the garden. Where is the key?","preset":"deep","expected":"exact","answer":"garden"}
+{"category":"nested","prompt":"The key is in the bag. John picked up the bag. John went to the station. John went to the garden. Where was the key before the garden?","preset":"deep","expected":"exact","answer":"station"}
+{"category":"nested","prompt":"The key is in the bag. John picked up the bag. Mary picked up the box. Mary went to the station. John went to the shop. Where is the key?","preset":"deep","expected":"exact","answer":"shop"}
+{"category":"identity","prompt":"The red key is in the drawer. The blue key is in the bag. Where is the blue key?","preset":"deep","expected":"exact","answer":"bag"}
+{"category":"identity","prompt":"The red key is in the drawer. The blue key is in the bag. Where is the key?","preset":"deep","expected":"abstain"}
+{"category":"identity","prompt":"The key is in the drawer. The drawer is in the cabinet. The cabinet is in the drawer. Where is the key?","preset":"deep","expected":"abstain"}
+{"category":"identity","prompt":"The key is in the drawer. The drawer is in the cabinet. The cabinet is in the office. Where is the key?","preset":"deep","expected":"exact","answer":"office"}
+{"category":"identity","prompt":"The key is in the drawer. The key is in the garden. Where is the key?","preset":"deep","expected":"abstain"}
+{"category":"identity","prompt":"The key is in the drawer. The drawer is in the office. Where is the badge?","preset":"deep","expected":"abstain"}
+{"category":"quantity","prompt":"Alice has 17 boxes. She gives four to Bob and buys two more. How many boxes does Alice have?","preset":"deep","expected":"exact","answer":"15"}
+{"category":"quantity","prompt":"Alice has 12 apples. She gives five to Bob and buys seven more. How many apples does Alice have?","preset":"deep","expected":"exact","answer":"14"}
+{"category":"quantity","prompt":"Alice has some apples and gives Bob three. How many apples does Alice have?","preset":"deep","expected":"abstain"}
+{"category":"quantity","prompt":"A candle melts by 3 centimeters every hour that it burns. How many centimeters shorter will a candle be after burning from 1:00 PM to 4:00 PM?","preset":"deep","expected":"exact","answer":"9"}
+{"category":"quantity","prompt":"James decides to run 4 sprints 3 times a week. He runs 70 meters each sprint. How many total meters does he run a week?","preset":"deep","expected":"exact","answer":"840"}
+{"category":"quantity","prompt":"Alice has 8 tickets. She gives three to Bob. How many tickets does Alice have?","preset":"deep","expected":"exact","answer":"5"}
+{"category":"deduction","prompt":"Rabbits are afraid of foxes. Paul is a rabbit. What is Paul afraid of?","preset":"deep","expected":"exact","answer":"fox"}
+{"category":"deduction","prompt":"Dogs are afraid of cats. Paul is a dog. What is Paul afraid of?","preset":"deep","expected":"exact","answer":"cat"}
+{"category":"deduction","prompt":"Rabbits are afraid of foxes. Paul is a horse. What is Paul afraid of?","preset":"deep","expected":"abstain"}
+{"category":"deduction","prompt":"Lucy is the daughter of James. Ben is the son of Lucy. How is Ben related to James?","preset":"deep","expected":"exact","answer":"grandson"}
+{"category":"deduction","prompt":"Laura es la hija de David. Marcos es el hijo de Laura. ¿Cómo está relacionado Marcos con David?","preset":"deep","expected":"exact","answer":"nieto"}
+{"category":"deduction","prompt":"Laura es la hija de David. ¿Cómo está relacionada Laura con Miguel?","preset":"deep","expected":"abstain"}
