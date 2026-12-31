@@ -86,7 +86,16 @@ int lp_stage_propose(StepState *ss){
             p.id = nx[i].id; p.kind = P_FOLLOW; p.cont = nx[i].len; p.times = nx[i].times; p.occ = -1; p.shape = INFINITY; p.path_cost = INFINITY;
             p.ordered_path = nx[i].path;
             const Cell *x = cell_find(fd, &nx[i].id);
-            if (x) { p.conf = x->has_r ? lp_confidence(&x->r, fw->k) : 0.0; p.path_cost = x->cost; p.best_pos = x->best_pos; }
+            if (x) {
+                /* Only genuine claim evidence on the continuation target supplies
+                 * claim confidence; a prompt-occurrence navigation cell (e.g.
+                 * "cat" in "the cat in the ") must not outrank a more frequent
+                 * ordered continuation like "hat" (#195). */
+                if (x->evidence_conf > 0.0 && !lp_id_eq(&x->evidence, &(lp_id){{0}}))
+                    p.conf = x->evidence_conf;
+                p.path_cost = x->cost;
+                p.best_pos = x->best_pos;
+            }
             lp_program_weigh_prop(st, fd, hw, &ss->content_mask, multi_anc_prompt, &p); pp[np++] = p;
         }
         lp_free(nx);

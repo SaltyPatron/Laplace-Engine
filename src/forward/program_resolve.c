@@ -579,7 +579,7 @@ static void apply_salience_roles(State *st, const double *best_upos_score){
         st->role[i] = lp_cond_series(st->role[i], sn);
         if (has_upos && st->role_lower[i] > 0.0) {
             double f = occ_info_fraction(st, i);
-            double role_floor = lp_cond_series(st->role_lower[i], pow(f, 0.75));
+            double role_floor = lp_cond_series(st->role_lower[i], sqrt(f));
             if (role_floor > st->role[i]) st->role[i] = role_floor;
         }
         if (st->role[i] > 0.0) bit_set(st->pool, &st->open, i);

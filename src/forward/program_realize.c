@@ -303,8 +303,44 @@ int lp_stage_realize(StepState *ss){
                                        &ss->anchor_mask, &ss->content_mask, scx, &sel,
                                        ss->coord_single_clause, curated_hit, rem, ss->owed0);
     ss->answer_ready = lp_program_should_stop_enough(0, bit_any(&ss->anchor_mask), rem, ss->owed0, fw->enough, ss->open_anchors);
-    if (sel.kind != P_BOUND && sel.kind != P_COMPUTED && lp_has_open_adv_interrogative(st, hw))
-        ss->answer_ready = 0;
+    if (ss->answer_ready && sel.kind != P_BOUND && sel.kind != P_COMPUTED && lp_has_open_adv_interrogative(st, hw)) {
+        /* An open adverbial interrogative (witnessed [w, PronType=Int] + UPOS:ADV)
+         * is satisfied only when an attested predicate claim (scx->evidence_predicate)
+         * grounded the same simple clause with no intervening CCONJ or scope_stop
+         * (so "When was Anatoly Karpov born?" completes on [Q131674, P569, +1951-05-23],
+         * while "What is the capital of France and why?" and "Why does ice float on water?"
+         * keep their adverbial obligation open, #188 / #189). */
+        int adv_satisfied = 0;
+        if (sel.kind == P_CHAIN && scx && scx->evidence_predicate && bit_any(&discharged)) {
+            const lp_bank *upos_bank = hw ? lp_highway_bank(hw, "upos") : NULL;
+            const lp_tier0_record *adv_rec = (upos_bank && upos_bank->list)
+                ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_ADV) : NULL;
+            const lp_tier0_record *cconj_rec = (upos_bank && upos_bank->list)
+                ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_CCONJ) : NULL;
+            adv_satisfied = 1;
+            for (int i = 0; i < st->nocc && adv_satisfied; i++) {
+                if (!st->composed[i] || !bit_test(&st->open, i) || !st->occ_interrogative || !st->occ_interrogative[i])
+                    continue;
+                int is_adv = adv_rec && lp_id_eq(&st->role_read[i], &adv_rec->id);
+                if (!is_adv) continue;
+                int same_clause_grounded = 0;
+                for (int j = 0; j < st->nocc && !same_clause_grounded; j++) {
+                    if (!bit_test(&discharged, j) || st->sentence[j] != st->sentence[i]) continue;
+                    int lo = i < j ? i : j, hi = i < j ? j : i;
+                    int separated = 0;
+                    for (int k = lo + 1; k < hi && !separated; k++) {
+                        if (cconj_rec && st->composed[k] && lp_id_eq(&st->role_read[k], &cconj_rec->id))
+                            separated = 1;
+                        for (int s = 0; s < fw->nscope_stop && !separated; s++)
+                            if (lp_id_eq(&st->occ[k], &fw->id.scope_stop[s])) separated = 1;
+                    }
+                    if (!separated) same_clause_grounded = 1;
+                }
+                if (!same_clause_grounded) adv_satisfied = 0;
+            }
+        }
+        if (!adv_satisfied) ss->answer_ready = 0;
+    }
     if (sel.kind == P_FOLLOW && !ss->emitted_content) ss->answer_ready = 0;
     if (stopped) { ss->disposition = "stopped: stop sequence reached"; return 0; }
     if (sel.kind == P_COMPUTED) {

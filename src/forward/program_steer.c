@@ -157,7 +157,10 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
 static int key_cmp(const Prop *x, const Prop *y, int k){
     switch (k) {
     case FW_E_GROUNDS:    return x->grounds != y->grounds ? (x->grounds > y->grounds ? -1 : 1) : 0;
-    case FW_E_CONTINUITY: return x->cont != y->cont ? (x->cont > y->cont ? -1 : 1) : 0;
+    case FW_E_CONTINUITY:
+        if (x->cont != y->cont) return x->cont > y->cont ? -1 : 1;
+        if (x->times != y->times) return x->times > y->times ? -1 : 1;
+        return 0;
     case FW_E_AGREE:      return x->agree != y->agree ? (x->agree > y->agree ? -1 : 1) : 0;
     case FW_E_COOCCUR:    return x->cooc != y->cooc ? (x->cooc > y->cooc ? -1 : 1) : 0;
     case FW_E_WALKS:      return x->walk != y->walk ? (x->walk > y->walk ? -1 : 1) : 0;
