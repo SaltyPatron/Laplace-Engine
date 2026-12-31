@@ -423,14 +423,12 @@ int resolve_salience(State *st){
         if (exact[i] >= 0) frequencies[exact[i]] = rows[i].df;
     }
 
-    /* Only a permitted occurrence variant may nominate an alternate
-     * window. Exact source bytes and the whole prompt remain unchanged. */
-    int previous=-1;
+    /* Nominate lowercased form alternatives symmetrically across all positions
+     * (never conditioned on sentence-initial position). Exact source bytes, df,
+     * salience and attested exact-form roles remain invariant (#193). */
     for (int i=0;i<st->nocc;i++) if (st->composed[i]) {
         int alt=lower[i];
-        bool initial=previous<0 || st->sentence[previous]!=st->sentence[i];
-        previous=i;
-        if (alt>=0 && frequencies[alt]>0 && (rows[i].df==0 || initial)) {
+        if (alt>=0 && frequencies[alt]>0) {
             st->occ_lower[i]=keys[alt];
             st->has_occ_lower[i]=1;
         }
@@ -450,11 +448,11 @@ int resolve_salience(State *st){
         st->df_exact[i] = st->df[i] = row->df;
         st->salience[i] = row->salience;
         st->info_bits[i] = row->info_bits;
-        /* A case variant can supply a route for the original position (e.g.
-         * sentence-initial "Hello" -> lowercase "hello" in lexical resources,
-         * even when conversational corpora capitalize it more often).
-         * Its frequency never shrinks the exact position's count or score. */
-        if (st->has_occ_lower[i] && frequencies[alt]>st->df[i]) st->df[i]=frequencies[alt];
+        /* Only when the exact spelling is absent from the substrate (df_exact == 0)
+         * may a witnessed form alternative supply an effective posting count. Never
+         * overwrite an existing entity's df based on capitalization (#193). */
+        if (st->df_exact[i] == 0 && st->has_occ_lower[i] && frequencies[alt] > st->df[i])
+            st->df[i] = frequencies[alt];
         if (st->df[i] <= 0) {
             if (!st->witness_scoped || !st->has_occ_mask[i]) {
                 st->oov_occ[i] = 1;
@@ -484,9 +482,7 @@ int resolve_salience(State *st){
  * so capitalized framing words cannot crush content operands or ISO-639
  * homographs, while preserving exact score, span, loss evidence and unknowns. */
 static double occ_case_factor(const State *st, int i){
-    if (st->has_occ_lower[i] && st->df_exact[i] > 0 && st->df[i] > st->df_exact[i]) {
-        return ((double)st->df_exact[i] + 1.0) / ((double)st->df[i] + 1.0);
-    }
+    (void)st; (void)i;
     return 1.0;
 }
 
@@ -922,8 +918,16 @@ void resolve_roles(State *st){
     if (upos_bank) for (int z=0;z<fw->nrole;z++)
         if (lp_highway_slot(hw,upos_bank->list,&fw->id.role[z])>=0)
             eligible[neligible++]=z;
-    typedef struct { int occ, role_idx; } RoleCand;
-    size_t rcap = (size_t)(st->nocc > 0 ? st->nocc : 1) * (size_t)(fw->nrole > 0 ? fw->nrole * 2 : 2);
+    typedef struct { int occ, role_idx; uint8_t is_alt, is_int; } RoleCand;
+    int has_int_feat = (fw && fw->nframe > FB_INTERROGATIVE &&
+                        !lp_id_eq(&fw->id.frame[FB_PRON_TYPE], &(lp_id){{0}}) &&
+                        !lp_id_eq(&fw->id.frame[FB_INTERROGATIVE], &(lp_id){{0}}));
+    lp_id int_feat = {{0}};
+    if (has_int_feat) {
+        lp_id fp[2] = { fw->id.frame[FB_PRON_TYPE], fw->id.frame[FB_INTERROGATIVE] };
+        lp_id_compose(fp, 2, &int_feat);
+    }
+    size_t rcap = (size_t)(st->nocc > 0 ? st->nocc : 1) * (size_t)(fw->nrole > 0 ? (fw->nrole + 1) * 2 : 4);
     RoleCand *rcands = malloc(sizeof(RoleCand) * rcap);
     lp_id *cids = lp_alloc(rcap*sizeof *cids);
     int nrcands = 0;
@@ -934,16 +938,27 @@ void resolve_roles(State *st){
         st->role_lower[i] = 0.0;
         st->role_tied[i] = 0.0;
         st->role_upper[i] = 0.0;
+        if (st->occ_interrogative) st->occ_interrogative[i] = 0;
         if (!st->composed[i]) continue;
         for (int j=0;j<neligible;j++) {
             int z=eligible[j];
             lp_id pair[2] = { st->occ[i], fw->id.role[z] };
             lp_id_compose(pair, 2, cids+nrcands);
-            rcands[nrcands++] = (RoleCand){ i, z };
+            rcands[nrcands++] = (RoleCand){ i, z, 0, 0 };
             if (st->has_occ_lower[i]) {
                 pair[0] = st->occ_lower[i];
                 lp_id_compose(pair, 2, cids+nrcands);
-                rcands[nrcands++] = (RoleCand){ i, z };
+                rcands[nrcands++] = (RoleCand){ i, z, 1, 0 };
+            }
+        }
+        if (has_int_feat) {
+            lp_id pair[2] = { st->occ[i], int_feat };
+            lp_id_compose(pair, 2, cids+nrcands);
+            rcands[nrcands++] = (RoleCand){ i, -1, 0, 1 };
+            if (st->has_occ_lower[i]) {
+                pair[0] = st->occ_lower[i];
+                lp_id_compose(pair, 2, cids+nrcands);
+                rcands[nrcands++] = (RoleCand){ i, -1, 1, 1 };
             }
         }
         /* Even a single mask bit only nominates a reading. Its claim must
@@ -961,15 +976,50 @@ void resolve_roles(State *st){
         st->trips++; st->work.db_probes++;
         uint64_t *lang_upos_mask = (is_rscoped && upos_bank) ? lp_zalloc((size_t)st->nocc * sizeof *lang_upos_mask) : NULL;
         uint8_t *occ_has_lang = is_rscoped ? lp_zalloc((size_t)st->nocc) : NULL;
+        uint8_t *exact_role = lp_zalloc((size_t)(st->nocc > 0 ? st->nocc : 1));
+        uint8_t *exact_int = lp_zalloc((size_t)(st->nocc > 0 ? st->nocc : 1));
+        /* Pass 1: exact-form attested roles and PronType=Int take precedence over
+         * case-folded alternatives at every prompt position (#193). */
         for (int k = 0; k < nrcands; k++) {
-            if (!chas[k]) continue;
+            if (!chas[k] || rcands[k].is_alt) continue;
             st->work.rows_scanned++;
-            consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &crats[k]);
+            int occ = rcands[k].occ;
+            if (rcands[k].is_int) {
+                if (crats[k].rating > LP_GLICKO_RATING && st->occ_interrogative) {
+                    st->occ_interrogative[occ] = 1;
+                    exact_int[occ] = 1;
+                }
+                continue;
+            }
+            consider_role(st, occ, rcands[k].role_idx, cids[k], &crats[k]);
+            if (crats[k].rating > LP_GLICKO_RATING) {
+                exact_role[occ] = 1;
+                if (is_rscoped) {
+                    occ_has_lang[occ] = 1;
+                    if (upos_bank) {
+                        int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[rcands[k].role_idx]);
+                        if (slot >= 0) lp_mask_put(&lang_upos_mask[occ], upos_bank, (uint32_t)slot);
+                    }
+                }
+            }
+        }
+        /* Pass 2: alternate-case readings apply only when exact identity has no attested reading. */
+        for (int k = 0; k < nrcands; k++) {
+            if (!chas[k] || !rcands[k].is_alt) continue;
+            st->work.rows_scanned++;
+            int occ = rcands[k].occ;
+            if (rcands[k].is_int) {
+                if (!exact_int[occ] && !exact_role[occ] && crats[k].rating > LP_GLICKO_RATING && st->occ_interrogative)
+                    st->occ_interrogative[occ] = 1;
+                continue;
+            }
+            if (exact_role[occ]) continue;
+            consider_role(st, occ, rcands[k].role_idx, cids[k], &crats[k]);
             if (is_rscoped && crats[k].rating > LP_GLICKO_RATING) {
-                occ_has_lang[rcands[k].occ] = 1;
+                occ_has_lang[occ] = 1;
                 if (upos_bank) {
                     int64_t slot = lp_highway_slot(hw, upos_bank->list, &fw->id.role[rcands[k].role_idx]);
-                    if (slot >= 0) lp_mask_put(&lang_upos_mask[rcands[k].occ], upos_bank, (uint32_t)slot);
+                    if (slot >= 0) lp_mask_put(&lang_upos_mask[occ], upos_bank, (uint32_t)slot);
                 }
             }
         }
@@ -1006,13 +1056,42 @@ void resolve_roles(State *st){
                 st->trips++; st->work.db_probes++;
                 for (int j = 0; j < nfb; j++) {
                     if (!fbh[j]) continue;
-                    st->work.rows_scanned++;
                     int k = fb_map[j];
-                    consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &fbr[j]);
+                    if (rcands[k].is_alt) continue;
+                    st->work.rows_scanned++;
+                    if (rcands[k].is_int) {
+                        if (fbr[j].rating > LP_GLICKO_RATING && st->occ_interrogative) {
+                            st->occ_interrogative[rcands[k].occ] = 1;
+                            exact_int[rcands[k].occ] = 1;
+                        }
+                    } else {
+                        consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &fbr[j]);
+                        if (fbr[j].rating > LP_GLICKO_RATING) exact_role[rcands[k].occ] = 1;
+                    }
+                }
+                for (int j = 0; j < nfb; j++) {
+                    if (!fbh[j]) continue;
+                    int k = fb_map[j];
+                    if (!rcands[k].is_alt) continue;
+                    st->work.rows_scanned++;
+                    int occ = rcands[k].occ;
+                    if (rcands[k].is_int) {
+                        if (!exact_int[occ] && !exact_role[occ] && fbr[j].rating > LP_GLICKO_RATING && st->occ_interrogative)
+                            st->occ_interrogative[occ] = 1;
+                    } else if (!exact_role[occ]) {
+                        consider_role(st, occ, rcands[k].role_idx, cids[k], &fbr[j]);
+                    }
                 }
                 free(fbr); free(fbh); lp_free(fb_map); lp_free(fb_ids);
             }
         }
+        /* Keep exact identity separate from case-folded alternatives whenever
+         * exact identity has its own substrate postings and attested role (#193). */
+        for (int i = 0; i < st->nocc; i++) {
+            if (st->df_exact[i] > 0 && exact_role[i]) st->has_occ_lower[i] = 0;
+        }
+        lp_free(exact_role);
+        lp_free(exact_int);
         lp_free(lang_upos_mask);
         lp_free(occ_has_lang);
         free(crats); free(chas);

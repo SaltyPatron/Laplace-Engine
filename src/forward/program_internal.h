@@ -31,6 +31,7 @@
 #define LP_UPOS_SLOT_PUNCT 12u
 #define LP_UPOS_SLOT_SCONJ 13u
 #define LP_UPOS_SLOT_VERB  15u
+#define LP_UPOS_SLOT_X     16u
 
 #define LP_NOVELTY_DIM 64
 
@@ -287,6 +288,7 @@ typedef struct {
     uint8_t *occ_tier, prompt_tier;
     int64_t *df_exact;
     lp_id *occ_lower; int *has_occ_lower;
+    uint8_t *occ_interrogative;
     uint64_t *occ_mask; uint8_t *has_occ_mask;
     uint8_t *oov_occ;
     /* Canonical parents retain their own nesting and half-open segment ranges. */
@@ -1059,6 +1061,19 @@ void lp_program_history_free(struct LpHistoryIndex *);
 struct FrameInput;
 FrameProjection lp_program_discover(State *,const LpForwardRequest *);
 FrameProjection lp_program_frames(State *, struct FrameInput *, int stored, FILE *);
+static inline int lp_has_open_adv_interrogative(const State *st, const lp_highway *hw){
+    if (!st || !st->occ_interrogative || !hw) return 0;
+    const lp_bank *upos = lp_highway_bank(hw, "upos");
+    const lp_tier0_record *adv = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_ADV) : NULL;
+    if (!adv) return 0;
+    for (int i = 0; i < st->nocc; i++) {
+        if (st->composed[i] && bit_test(&st->open, i) &&
+            st->occ_interrogative[i] && lp_id_eq(&st->role_read[i], &adv->id))
+            return 1;
+    }
+    return 0;
+}
+FrameProjection lp_program_order(State *, FILE *);
 FrameProjection lp_program_observation(State *,const Hold *,int,FILE *);
 FrameProjection lp_program_self_identity(State *, const LpForwardRequest *);
 FrameProjection lp_program_epistemic(State *, const LpForwardRequest *, const Field *);

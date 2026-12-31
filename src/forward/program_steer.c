@@ -89,10 +89,14 @@ void lp_program_weigh_prop(const State *st, const Field *fd, const lp_highway *h
     int pos_g = 0;
     int use_cmask = content_mask && bit_count_and(content_mask, content_mask) > 0;
     if (lp_verified_follow(p)) {
-        /* The ordered match is its own evidence. A neighbour vote or an
-         * unrelated rating on the successor cannot extend its coverage. */
+        /* The ordered match is its own evidence. When the contiguous matched
+         * trajectory already covers every required content anchor, credit all
+         * open prompt positions it matches in exact order (so an exact inline
+         * phrase continuation like "the cat in the" -> "hat" carries more
+         * grounded obligation mass than a single-word dictionary gloss, #195). */
         Bits coverage=lp_follow_positions(st,st->ntraj,p->cont);
-        if (use_cmask) bit_intersect(st->pool,&coverage,content_mask);
+        if (use_cmask && bit_count_and(&coverage, content_mask) < bit_count_and(content_mask, content_mask))
+            bit_intersect(st->pool,&coverage,content_mask);
         pos_g=lp_owed(st,&coverage,&st->open);
     } else if (x) {
         double gsum = 0.0;
@@ -732,6 +736,17 @@ const char *lp_program_answer_exclusion(const State *st, const lp_highway *hw, c
             }
         }
         if (via_lang_prop) return "unrenderable_identifier";
+    }
+    /* An open adverbial interrogative (witnessed [w, PronType=Int] with UPOS ADV,
+     * e.g. Why/When/Where/How in any attested language) asks for a causal, temporal,
+     * locative, or manner proof — never a bare dictionary gloss or lexical alias
+     * that ignores the interrogative obligation (#188 / #189). */
+    if (lp_has_open_adv_interrogative(st, hw) && !x->evidence_predicate) {
+        int is_bare_gloss = !lp_id_eq(&x->lexical_source, &(lp_id){{0}}) ||
+                            (x->has_r && is_gloss_rel(st, &x->rel));
+        int is_bare_alias = !lp_id_eq(&x->lexical_to, &(lp_id){{0}}) &&
+                            !lp_ordered_evidence(x, x->trajectory[0]);
+        if (is_bare_gloss || is_bare_alias) return "unanswered_interrogative_obligation";
     }
     const WitnessPositions *entry=lp_idmap_lookup(st->witness_positions,&x->id);
     if (entry && entry->first_exact) return "prompt_occurrence";

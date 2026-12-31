@@ -608,9 +608,9 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
             if (!rc && (fw.npolar != 2 || !strcmp(fw.polar[0],fw.polar[1])))
                 rc = fw_fail(err,err_cap,2,"%s:%d: polar_concepts needs distinct affirmative and negative concepts\n",file_path,line);
         } else if (!strcmp(tok,"polar_evidence") && in==FW_PULL) {
-            rc=names_chk(fw.polar_evidence,&fw.npolar_evidence,3,file_path,line,err,err_cap);
-            if (!rc && fw.npolar_evidence!=3)
-                rc=fw_fail(err,err_cap,2,"%s:%d: polar_evidence ATTR COMPARATIVE EXAMPLE_RELATION\n",file_path,line);
+            rc=names_chk(fw.polar_evidence,&fw.npolar_evidence,4,file_path,line,err,err_cap);
+            if (!rc && fw.npolar_evidence!=3 && fw.npolar_evidence!=4)
+                rc=fw_fail(err,err_cap,2,"%s:%d: polar_evidence ATTR COMPARATIVE EXAMPLE_RELATION [SUPERLATIVE]\n",file_path,line);
         } else if (!strcmp(tok,"polar_terminals") && in==FW_PULL) {
             rc=names_chk(fw.polar_terminals,&fw.npolar_terminals,FW_CHAIN,file_path,line,err,err_cap);
             for (int i=0;!rc && i<fw.npolar_terminals;i++){

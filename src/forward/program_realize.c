@@ -303,6 +303,8 @@ int lp_stage_realize(StepState *ss){
                                        &ss->anchor_mask, &ss->content_mask, scx, &sel,
                                        ss->coord_single_clause, curated_hit, rem, ss->owed0);
     ss->answer_ready = lp_program_should_stop_enough(0, bit_any(&ss->anchor_mask), rem, ss->owed0, fw->enough, ss->open_anchors);
+    if (sel.kind != P_BOUND && sel.kind != P_COMPUTED && lp_has_open_adv_interrogative(st, hw))
+        ss->answer_ready = 0;
     if (sel.kind == P_FOLLOW && !ss->emitted_content) ss->answer_ready = 0;
     if (stopped) { ss->disposition = "stopped: stop sequence reached"; return 0; }
     if (sel.kind == P_COMPUTED) {

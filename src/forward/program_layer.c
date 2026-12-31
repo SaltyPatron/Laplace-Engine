@@ -378,7 +378,8 @@ lp_idmap *lp_layer_predicate_ends(State *st,const lp_idmap *keys,const int *hub,
  * independent route to evidence without a pre-indexed predicate hit. */
 enum { ALL_ENDPOINTS, PREDICATE_ENDPOINTS, DESCRIPTION_ENDPOINTS, GEN_ENDPOINTS, CONDITIONED_ENDPOINTS, GLOSS_ENDPOINTS };
 static int operand_read(const State *st, const lp_highway *hw, const Cell *x, int round){
-    if (x->lateral_hop &&
+    int adv_q = lp_has_open_adv_interrogative(st, hw);
+    if (!adv_q && x->lateral_hop &&
         (st->fw->nspecialize_relation || st->fw->ngeneralize_relation) &&
         bit_count_and(&LAYER_ANCHORS,&LAYER_ANCHORS)>=2) {
         if (x->spec_conf > 0.0 && hw && is_highway_concept_id(hw, st, &x->id) &&
@@ -386,7 +387,7 @@ static int operand_read(const State *st, const lp_highway *hw, const Cell *x, in
             return GLOSS_ENDPOINTS;
         if (x->gen_conf > 0.0) return GEN_ENDPOINTS;
     }
-    if (x->label_origin==2 && x->catalog_proof && !x->evidence_predicate &&
+    if (!adv_q && x->label_origin==2 && x->catalog_proof && !x->evidence_predicate &&
         (st->lexical.has_gloss || st->fw->ngloss_predicate)) {
         /* An intersection of independent entity constraints can have
          * additional positions attested by the entity's definition.
@@ -1079,6 +1080,7 @@ int lp_program_layer_round_sliced(State *st, Field *fd, int round, lp_idmap *hea
     }
     int multi_anchor = bit_count_and(&LAYER_ANCHORS, &LAYER_ANCHORS) >= 2;
     int can_spec = multi_anchor && st->ntarget_lang <= 0 &&
+                   !lp_has_open_adv_interrogative(st, hw) &&
                    !lp_program_anchors_coordinated(st, hw) &&
                    (fw->nspecialize_relation || fw->ngeneralize_relation);
     int hw_added = layer_highway_crosswalk(st, fd, hw, round, can_spec);

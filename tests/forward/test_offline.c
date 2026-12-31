@@ -688,7 +688,9 @@ void test_forward_unicode_and_multiclause(void){
         assert(pfw.nlateral_relation >= 10);
         assert(pfw.npolar==2 && pfw.nchess_concepts==7 && pfw.ngenitive==3);
         assert(!firmware_ids_checked(&pfw,perr,sizeof perr));
-        assert(pfw.npolar_evidence==3 && pfw.npolar_terminals>1);
+        assert((pfw.npolar_evidence==3 || pfw.npolar_evidence==4) && pfw.npolar_terminals>1);
+        assert(!lp_id_eq(&pfw.comparative_feature_id, &(lp_id){{0}}));
+        if (pfw.npolar_evidence==4) assert(!lp_id_eq(&pfw.superlative_feature_id, &(lp_id){{0}}));
         for (int i=0;i<pfw.npolar_terminals;i++){
             lp_id mark=text_ref(CTX[0],(const uint8_t *)pfw.polar_terminals[i],strlen(pfw.polar_terminals[i])).id;
             assert(lp_id_eq(&mark,pfw.polar_terminal_id+i));

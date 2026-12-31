@@ -241,6 +241,8 @@ void lp_internal_retrieve(const InternalFirmware *image,State *st,const LpForwar
             if (!v->history->current)
                 v->projection=lp_program_observation(st,rows,n,req->receipt_out);
             if (!v->projection.active)
+                v->projection=lp_program_order(st,req->receipt_out);
+            if (!v->projection.active)
                 v->projection=lp_program_frames(st,v->history,st->stored_count!=0,req->receipt_out);
             if (!v->projection.active)
                 v->projection=lp_program_epistemic(st,req,fd);

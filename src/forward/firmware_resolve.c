@@ -249,10 +249,14 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc=firmware_name_chk(c,fw,fw->chess_kingside[i],&fw->chess_kingside_id[i],err,err_cap);
     for (int i = 0; !rc && i < fw->npolar; i++)
         rc = firmware_name_chk(c,fw,fw->polar[i],&fw->polar_id[i],err,err_cap);
-    if (!rc && fw->npolar_evidence==3){
+    if (!rc && (fw->npolar_evidence==3 || fw->npolar_evidence==4)){
         lp_id feature[2]={NAMED(fw->polar_evidence[0]),NAMED(fw->polar_evidence[1])};
         lp_id_compose(feature,2,&fw->comparative_feature_id);
         rc=firmware_name_chk(c,fw,fw->polar_evidence[2],&fw->example_relation_id,err,err_cap);
+        if (!rc && fw->npolar_evidence==4) {
+            lp_id sup_feat[2]={NAMED(fw->polar_evidence[0]),NAMED(fw->polar_evidence[3])};
+            lp_id_compose(sup_feat,2,&fw->superlative_feature_id);
+        }
     }
     for (int i=0;!rc && i<fw->npolar_terminals;i++)
         rc=firmware_name_chk(c,fw,fw->polar_terminals[i],fw->polar_terminal_id+i,err,err_cap);

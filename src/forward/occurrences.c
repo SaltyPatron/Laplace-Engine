@@ -55,6 +55,7 @@ void lp_program_positions(State *st, int count){
     st->df_exact = lp_zalloc(n * sizeof *st->df_exact);
     st->occ_lower = lp_zalloc(n * sizeof *st->occ_lower);
     st->has_occ_lower = lp_zalloc(n * sizeof *st->has_occ_lower);
+    st->occ_interrogative = lp_zalloc(n * sizeof *st->occ_interrogative);
     st->occ_mask = lp_zalloc(n * sizeof *st->occ_mask);
     st->has_occ_mask = lp_zalloc(n * sizeof *st->has_occ_mask);
     st->oov_occ = lp_zalloc(n * sizeof *st->oov_occ);
@@ -182,6 +183,7 @@ void lp_program_positions_free(State *st){
     lp_free(st->df_exact);
     lp_free(st->occ_lower);
     lp_free(st->has_occ_lower);
+    lp_free(st->occ_interrogative);
     lp_free(st->occ_mask);
     lp_free(st->has_occ_mask);
     lp_free(st->oov_occ);

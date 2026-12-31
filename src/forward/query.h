@@ -139,8 +139,8 @@ typedef struct {
     lp_id chess_queenside_id[FW_CHAIN], chess_kingside_id[FW_CHAIN];
     char polar[2][96]; int npolar;
     lp_id polar_id[2];
-    char polar_evidence[3][96]; int npolar_evidence;
-    lp_id comparative_feature_id, example_relation_id;
+    char polar_evidence[4][96]; int npolar_evidence;
+    lp_id comparative_feature_id, superlative_feature_id, example_relation_id;
     char polar_terminals[FW_CHAIN][96]; int npolar_terminals;
     lp_id polar_terminal_id[FW_CHAIN];
     char kinship_gender[3][96]; int nkinship_gender;
