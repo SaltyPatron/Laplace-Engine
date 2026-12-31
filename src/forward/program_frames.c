@@ -410,33 +410,6 @@ static void split_clause(const Clause *c, int pred, const int **lhs, int *nl, co
     *nr = c->raw_count - i;
 }
 
-typedef struct { int occ, edge; } TrackedLocation;
-typedef struct {
-    int head_occ, loc_occ, loc_edge, carrier_idx;
-    lp_vec(TrackedLocation) history;
-} TrackEnt;
-
-static int track_entity(const Evidence *e, TrackEnt *ents, int *n, int occ){
-    for (int i = 0; i < *n; i++)
-        if (frame_word_ci_eq(e, ents[i].head_occ, occ)) return i;
-    int i = (*n)++;
-    ents[i].head_occ = occ;
-    ents[i].loc_occ = ents[i].loc_edge = ents[i].carrier_idx = -1;
-    return i;
-}
-static void track_location(const Evidence *e, TrackEnt *t, int occ, int edge){
-    t->loc_occ = occ;
-    t->loc_edge = edge;
-    if (!t->history.n || !frame_word_ci_eq(e, t->history.v[t->history.n - 1].occ, occ)) {
-        TrackedLocation next = { occ, edge };
-        lp_push(&t->history, next);
-    }
-}
-static void free_tracks(TrackEnt *ents, int n){
-    for (int i = 0; i < n; i++) lp_free(ents[i].history.v);
-    lp_free(ents);
-}
-
 static int strip_leading_det(const Evidence *e, const int *span, int n, const int **out_span, int *out_n){
     if (n >= 2 && tag(e, span[0], LP_UPOS_SLOT_DET) && !tag(e, span[0], LP_UPOS_SLOT_PRON)) {
         *out_span = span + 1;
@@ -646,6 +619,168 @@ static int clause_untagged_pred(const Evidence *e, const Clause *c, int raw_star
     return -1;
 }
 
+typedef struct {
+    int clause, pred, adp, is_cop, tr_kind;
+    const int *lhs, *rhs;
+    int nl, nr;
+} ChainEdge;
+
+/* A participant is a whole noun phrase. Its latest link selects a version
+ * of its parent, not a copy of the parent's most recently seen label. */
+typedef struct { const int *words; int count, latest, seen; } Place;
+typedef struct { int target, previous, conflict; } PlaceLink;
+typedef struct { int *edges, count, terminal, motion; } PlacePath;
+
+static int place_index(const Evidence *e, Place *places, int *count, const int *words, int n){
+    for (int i = 0; i < *count; i++)
+        if (span_matches_ci(e, words, n, places[i].words, places[i].count)) return i;
+    int i = (*count)++;
+    places[i] = (Place){words, n, -1, -1};
+    return i;
+}
+
+/* Walk only the queried ancestry. A release freezes the carrier path just
+ * before that event, even when a later movement replaces its destination.
+ * Every link consumes one distinct premise. */
+static int place_path(Evidence *e, const ChainEdge *edges, Place *places,
+                      const PlaceLink *links, int start, int at, PlacePath *path){
+    int here = start, until = at, adp = -1, carried = 0;
+    path->count = path->motion = 0;
+    path->terminal = -1;
+    for (;;) {
+        if (places[here].seen == at) return -1;
+        places[here].seen = at;
+        int i = places[here].latest;
+        while (i > until) i = links[i].previous;
+        if (i < 0) break;
+        const ChainEdge *edge = &edges[i];
+        if (links[i].conflict) return -1;
+        if (edge->is_cop) {
+            if (adp >= 0 && !frame_word_ci_eq(e, adp, edge->adp)) return -1;
+            adp = edge->adp;
+        }
+        if (edge->tr_kind < 0) {
+            /* Include the acquisition as well as the release in the proof. */
+            int acquisition = links[i].previous;
+            if (acquisition < 0 || edges[acquisition].tr_kind <= 0 || links[acquisition].target != links[i].target)
+                return -1;
+            path->edges[path->count++] = i;
+            until = i - 1;
+            i = acquisition;
+            edge = &edges[i];
+        }
+        path->edges[path->count++] = i;
+        if (!require_depth(e->st, (uint32_t)path->count)) { e->exhausted = 1; return -1; }
+        if (e->st->work.hops < (uint32_t)path->count) e->st->work.hops = (uint32_t)path->count;
+        carried = edge->tr_kind > 0;
+        if (!edge->is_cop && !carried) path->motion = 1;
+        here = links[i].target;
+    }
+    if (!path->count || carried) return 0;
+    path->terminal = here;
+    return 1;
+}
+
+static void cite_places(Evidence *e, const Clause *cs, const ChainEdge *edges,
+                        const PlacePath *path, Solution *out, FILE *r, int reference){
+    if (r) fprintf(r,"{\"event\":\"location_path\",\"reference\":%s,\"clauses\":[",
+                   reference ? "true" : "false");
+    for (int h = 0; h < path->count; h++) {
+        const ChainEdge *edge = &edges[path->edges[h]];
+        lp_pf_use_analysis_at(e, out, &cs[edge->clause], edge->pred);
+        if (edge->adp >= 0) rely_annotation(e, out, e->words[edge->adp].role_claim);
+        if (r) fprintf(r,"%s%d", h ? "," : "", edge->clause);
+    }
+    if (r) fputs("]}\n",r);
+}
+
+static int bind_location(Evidence *e, const Clause *cs, int nc, const ChainEdge *edges, int ne,
+                         const int *qspan, int nqs, int focus, int qpred, int temporal,
+                         Solution *out, FILE *r){
+    int split = nqs;
+    for (int i = 1; temporal && i < nqs - 1; i++) {
+        if (possible(e, qspan[i], LP_UPOS_SLOT_ADP) && !tag(e, qspan[i], LP_UPOS_SLOT_DET) &&
+            !tag(e, qspan[i], LP_UPOS_SLOT_NOUN) && !tag(e, qspan[i], LP_UPOS_SLOT_PROPN)) {
+            split = i;
+            break;
+        }
+    }
+    /* One version per clause and at most two new participants per version. */
+    Place *places = lp_alloc(((size_t)ne * 2 + 2) * sizeof *places);
+    PlaceLink *links = lp_zalloc((size_t)ne * sizeof *links);
+    int n = 0, ref = -1, result = 0;
+    const int *words; int len;
+    strip_leading_det(e, qspan, split, &words, &len);
+    int start = place_index(e, places, &n, words, len);
+    if (split < nqs) {
+        strip_leading_det(e, qspan + split + 1, nqs - split - 1, &words, &len);
+        ref = place_index(e, places, &n, words, len);
+    }
+    for (int i = 0; i < ne; i++) {
+        const ChainEdge *edge = &edges[i];
+        if (!edge->tr_kind && edge->adp < 0) continue;
+        strip_leading_det(e, edge->lhs, edge->nl, &words, &len);
+        int a = place_index(e, places, &n, words, len);
+        if (edge->tr_kind) strip_np_modifiers(e, edge->rhs, edge->nr, &words, &len);
+        else strip_leading_det(e, edge->rhs, edge->nr, &words, &len);
+        int b = place_index(e, places, &n, words, len);
+        int from = edge->tr_kind ? b : a, to = edge->tr_kind ? a : b;
+        int prev = places[from].latest;
+        int conflict = edge->is_cop && prev >= 0 && edges[prev].is_cop &&
+                       (links[prev].conflict || links[prev].target != to);
+        links[i] = (PlaceLink){to, prev, conflict};
+        places[from].latest = i;
+    }
+
+    PlacePath path = {.edges = lp_alloc((size_t)ne * sizeof(int))};
+    PlacePath anchor = {0};
+    if (ref >= 0) anchor.edges = lp_alloc((size_t)ne * sizeof(int));
+    /* Only temporal questions need older versions. Walk backwards to the
+     * most recent visit and then the preceding distinct destination. */
+    for (int at = ne - 1; at >= 0; ) {
+        int ok = place_path(e, edges, places, links, start, at, &path);
+        if (ok < 0) { out->ambiguous = !e->exhausted; break; }
+        if (!ok) break;
+        if (ref >= 0) {
+            if (!path.motion) break;
+            int newest = path.edges[0];
+            for (int j = 1; j < path.count; j++)
+                if (path.edges[j] > newest) newest = path.edges[j];
+            at = newest - 1;
+            if (path.terminal == ref) {
+                PlacePath tmp = anchor;
+                anchor = path;
+                path = tmp;
+                continue;
+            }
+            if (!anchor.count) continue;
+        }
+        const ChainEdge *last = &edges[path.edges[path.count - 1]];
+        strip_leading_det(e, last->rhs, last->nr, &words, &len);
+        if (len != 1 || words[0] == focus) break;
+        out->answer = words[0];
+        out->focus = focus;
+        out->premise = (Frame){ .verb = last->pred };
+        out->query = (Frame){ .verb = qpred };
+        out->strength = out->weakest = 1.0;
+        rely_annotation(e, out, e->focus_claim);
+        cite_places(e, cs, edges, &path, out, r, 0);
+        if (ref >= 0) cite_places(e, cs, edges, &anchor, out, r, 1);
+        lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
+        if (out->weakest == 1.0) {
+            double a = e->words[last->pred].confidence, b = e->words[qpred].confidence;
+            out->weakest = out->strength = a > 0.0 && b > 0.0 ? fmin(a, b) : fmax(a, b);
+        }
+        result = 1;
+        break;
+    }
+    lp_free(anchor.edges);
+    lp_free(path.edges);
+    lp_free(links);
+    lp_free(places);
+    return result;
+}
+
 /* Language-agnostic copular equative & multi-hop transitive prepositional chain
  * binding: handles 1-hop equatives (LHS cop RHS), arbitrary N-hop transitive
  * containment/location chains (LHS cop ADP RHS -> RHS cop ADP RHS2 -> ...),
@@ -654,7 +789,7 @@ static int clause_untagged_pred(const Evidence *e, const Clause *c, int raw_star
  * clauses. Uses strictly attested UD UPOS tags, UD lemmas, and firmware CILI
  * concepts with zero hardcoded language strings. */
 static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int *offsets,
-                                int total, const uint8_t *is_boundary, int focus, Solution *out){
+                                int total, const uint8_t *is_boundary, int focus, Solution *out, FILE *r){
     int qstart = offsets[nc - 1], qend = total;
     int qpred = clause_copula_pred(e, &cs[nc - 1], qstart, qend, is_boundary);
     if (e->st->trace_out)
@@ -690,11 +825,6 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
     int qpol = e->words[qpred].polarity;
     int focus_is_adv = tag(e, focus, LP_UPOS_SLOT_ADV);
 
-    typedef struct {
-        int clause, pred, adp, is_cop, tr_kind;
-        const int *lhs, *rhs;
-        int nl, nr;
-    } ChainEdge;
     int max_e = nc > 1 ? nc - 1 : 1;
     ChainEdge *edges = lp_zalloc((size_t)max_e * sizeof *edges);
     int ne = 0;
@@ -961,108 +1091,6 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         }
     }
 
-    /* 0c. Chronological CILI-grounded object-carrier & temporal-history tracking
-     *     ("Mary got the milk there. ... Mary travelled to the hallway. Where is the milk?"
-     *      and "Where was the apple before the bathroom?"):
-     *     Runs only for ADV locative focus when non-copular transfer clauses exist. */
-    if (focus_is_adv && ntr > 0) {
-        int any_tr = 1;
-        if (any_tr) {
-            /* Parse question into target entity + optional temporal ADP location
-             * ("the apple before the bathroom" -> target=apple, before=bathroom). */
-            int before_adp = -1;
-            for (int i = 1; i < nqs - 1; i++) {
-                if (possible(e, qspan[i], LP_UPOS_SLOT_ADP) && !tag(e, qspan[i], LP_UPOS_SLOT_DET) &&
-                    !tag(e, qspan[i], LP_UPOS_SLOT_NOUN) && !tag(e, qspan[i], LP_UPOS_SLOT_PROPN)) {
-                    before_adp = i;
-                    break;
-                }
-            }
-            const int *qobj = qspan; int nqobj = before_adp > 0 ? before_adp : nqs;
-            strip_np_modifiers(e, qobj, nqobj, &qobj, &nqobj);
-            const int *qref_loc = NULL; int nqref = 0;
-            if (before_adp > 0) strip_np_modifiers(e, qspan + before_adp + 1, nqs - before_adp - 1, &qref_loc, &nqref);
-
-            /* Each edge introduces at most its two participants. */
-            TrackEnt *ents = lp_zalloc((size_t)ne * 2 * sizeof *ents);
-            int nents = 0;
-            for (int i = 0; i < ne; i++) {
-                const int *ln = edges[i].lhs; int nln = edges[i].nl;
-                strip_np_modifiers(e, edges[i].lhs, edges[i].nl, &ln, &nln);
-                const int *rn = edges[i].rhs; int nrn = edges[i].nr;
-                strip_np_modifiers(e, edges[i].rhs, edges[i].nr, &rn, &nrn);
-                if (nln != 1 || nrn != 1) continue;
-                int aidx = -1, bidx = -1;
-                if (edges[i].adp >= 0 && !edges[i].is_cop) {
-                    /* Motion: AGENT moved ADP LOC -> updates agent and all carried objects. */
-                    aidx = track_entity(e, ents, &nents, ln[0]);
-                    if (aidx < 0) continue;
-                    track_location(e, &ents[aidx], rn[0], i);
-                    for (int o = 0; o < nents; o++) {
-                        if (ents[o].carrier_idx == aidx) track_location(e, &ents[o], rn[0], i);
-                    }
-                } else if (edges[i].tr_kind == 1) {
-                    /* Acquire: AGENT acquires OBJ. */
-                    aidx = track_entity(e, ents, &nents, ln[0]);
-                    bidx = track_entity(e, ents, &nents, rn[0]);
-                    if (aidx < 0 || bidx < 0) continue;
-                    ents[bidx].carrier_idx = aidx;
-                    if (ents[aidx].loc_occ >= 0) track_location(e, &ents[bidx], ents[aidx].loc_occ, i);
-                } else if (edges[i].tr_kind == -1) {
-                    /* Release: AGENT releases OBJ at AGENT's current location. */
-                    aidx = track_entity(e, ents, &nents, ln[0]);
-                    bidx = track_entity(e, ents, &nents, rn[0]);
-                    if (aidx < 0 || bidx < 0) continue;
-                    if (ents[aidx].loc_occ >= 0) track_location(e, &ents[bidx], ents[aidx].loc_occ, i);
-                    if (ents[bidx].carrier_idx == aidx) ents[bidx].carrier_idx = -1;
-                }
-            }
-
-            if (nqobj == 1) {
-                int tidx = -1;
-                for (int i = 0; i < nents; i++) {
-                    if (frame_word_ci_eq(e, ents[i].head_occ, qobj[0])) { tidx = i; break; }
-                }
-                if (tidx >= 0) {
-                    int ans_loc = -1, ans_edge = -1;
-                    if (before_adp > 0 && nqref == 1) {
-                        for (size_t h = ents[tidx].history.n; h-- > 1;) {
-                            if (frame_word_ci_eq(e, ents[tidx].history.v[h].occ, qref_loc[0])) {
-                                ans_loc = ents[tidx].history.v[h - 1].occ;
-                                ans_edge = ents[tidx].history.v[h - 1].edge;
-                                break;
-                            }
-                        }
-                    } else if (before_adp < 0 && ents[tidx].loc_occ >= 0) {
-                        ans_loc = ents[tidx].loc_occ;
-                        ans_edge = ents[tidx].loc_edge;
-                    }
-                    if (ans_loc >= 0 && ans_loc != focus) {
-                        int pverb = edges[ans_edge].pred;
-                        out->answer = ans_loc;
-                        out->focus = focus;
-                        out->premise = (Frame){ .verb = pverb };
-                        out->query = (Frame){ .verb = qpred };
-                        out->strength = 1.0; out->weakest = 1.0;
-                        rely_annotation(e, out, e->focus_claim);
-                        for (size_t h = 0; h < ents[tidx].history.n; h++) {
-                            const ChainEdge *edge = &edges[ents[tidx].history.v[h].edge];
-                            lp_pf_use_analysis_at(e, out, &cs[edge->clause], edge->pred);
-                        }
-                        lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
-                        double c1 = e->words[pverb].confidence, c2 = e->words[qpred].confidence;
-                        double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
-                        out->weakest = cf; out->strength = cf;
-                        free_tracks(ents, nents);
-                        lp_free(edges);
-                        return 1;
-                    }
-                }
-            }
-            free_tracks(ents, nents);
-        }
-    }
-
     /* 1. Direct 1-hop copular equative match (symmetric LHS <-> RHS without ADP). */
     int best_occ = -1, best_clause = -1, best_pred = -1;
     for (int i = ne - 1; i >= 0; i--) {
@@ -1099,71 +1127,13 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         return 1;
     }
 
-    /* 2. Directed multi-hop transitive chain over ADP-linked premises:
-     *    walk LHS --[adp]--> RHS until reaching a unique terminal (cycle-safe).
-     *    Require consistent ADP across chained hops so opposite prepositions
-     *    never chain, and require the question focus to match the chain mode
-     *    (ADV locative or direct chain with no extra unmatched tokens). */
-    const int *cur_span = qspan;
-    int cur_n = nqs;
-    int chain_adp = -1;
-    int hops = 0;
-    uint8_t *used = lp_zalloc((size_t)ne);
-    int *used_edges = lp_alloc((size_t)ne * sizeof *used_edges);
-    int last_pred = -1;
-    while (hops < ne) {
-        int hit = -1;
-        for (int i = ne - 1; i >= 0; i--) {
-            if (used[i] || edges[i].adp < 0) continue;
-            if (chain_adp >= 0 && !frame_word_ci_eq(e, chain_adp, edges[i].adp)) continue;
-            if (!span_matches_norm(e, edges[i].lhs, edges[i].nl, cur_span, cur_n)) continue;
-            if (hit >= 0) {
-                /* Prefer most recent state update when same entity moved, else flag conflict on different targets. */
-                if (!span_matches_norm(e, edges[hit].rhs, edges[hit].nr, edges[i].rhs, edges[i].nr)) {
-                    if (edges[hit].is_cop && edges[i].is_cop) {
-                        out->ambiguous = 1;
-                        lp_free(used_edges); lp_free(used); lp_free(edges);
-                        return 0;
-                    }
-                }
-                continue;
-            }
-            hit = i;
-        }
-        if (hit < 0) break;
-        used[hit] = 1;
-        used_edges[hops++] = hit;
-        last_pred = edges[hit].pred;
-        if (edges[hit].is_cop) chain_adp = edges[hit].adp;
-        cur_span = edges[hit].rhs;
-        cur_n = edges[hit].nr;
-        /* A non-copular motion update (e.g. "John went to the kitchen") terminates
-         * at the destination unless a copular containment chain continues from it. */
+    /* 2. Resolve static containment, carrier changes and movement together. */
+    if (qspan && nqs && (bind_location(e, cs, nc, edges, ne, qspan, nqs, focus, qpred,
+                                       focus_is_adv && ntr, out, r) || out->ambiguous || e->exhausted)) {
+        lp_free(edges);
+        return out->answer >= 0;
     }
-    if (hops > 0) {
-        const int *vnorm = cur_span; int nvn = cur_n;
-        strip_leading_det(e, cur_span, cur_n, &vnorm, &nvn);
-        if (nvn == 1 && vnorm[0] != focus) {
-            out->answer = vnorm[0];
-            out->focus = focus;
-            out->premise = (Frame){ .verb = last_pred };
-            out->query = (Frame){ .verb = qpred };
-            out->strength = 1.0; out->weakest = 1.0;
-            rely_annotation(e, out, e->focus_claim);
-            for (int h = 0; h < hops; h++) {
-                const ChainEdge *edge = &edges[used_edges[h]];
-                lp_pf_use_analysis_at(e, out, &cs[edge->clause], edge->pred);
-            }
-            lp_pf_use_analysis_at(e, out, &cs[nc - 1], qpred);
-            if (out->weakest == 1.0) {
-                double c1 = e->words[last_pred].confidence, c2 = e->words[qpred].confidence;
-                double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
-                out->weakest = cf; out->strength = cf;
-            }
-            lp_free(used_edges); lp_free(used); lp_free(edges);
-            return 1;
-        }
-    }
+
     /* 3. Gloss-grounded 2-hop compositional relation chaining:
      *    Premises of shape "LHS cop [DET] R1 ADP Y" and "Y cop [DET] R2 ADP TARGET"
      *    (e.g. "Alice is the mother of Bob. Bob is the father of Carol.") composed
@@ -1362,7 +1332,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
 
                     if (ambig) {
                         out->ambiguous = 1;
-                        lp_free(used_edges); lp_free(used); lp_free(edges);
+                        lp_free(edges);
                         return 0;
                     }
                     if (verified_idx >= 0) {
@@ -1381,7 +1351,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
                             double cf = c1 > 0.0 && c2 > 0.0 ? fmin(c1, c2) : (c1 > 0.0 ? c1 : (c2 > 0.0 ? c2 : 0.0));
                             out->weakest = cf; out->strength = cf;
                         }
-                        lp_free(used_edges); lp_free(used); lp_free(edges);
+                        lp_free(edges);
                         return 1;
                     }
                 }
@@ -1389,7 +1359,7 @@ static int try_copular_equative(Evidence *e, const Clause *cs, int nc, const int
         }
     }
 
-    lp_free(used_edges); lp_free(used); lp_free(edges);
+    lp_free(edges);
     return 0;
 }
 
@@ -1727,7 +1697,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     lp_pf_bind_passives(&e,cs,n);
     if (cs[n-1].predicate<0) {
         if (focus >= 0) {
-            try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
+            try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans, r);
             if (ans.answer >= 0 || ans.ambiguous) goto resolve_answer;
         }
         if (e.st->fw->nkinship > 0 && focus >= 0) {
@@ -1775,7 +1745,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
          * language-scoped UD tags copula "is" strictly as AUX (so copular
          * premise clauses have no main VERB predicate). */
         if (focus >= 0) {
-            try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
+            try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans, r);
             if (ans.answer >= 0 || ans.ambiguous) goto resolve_answer;
         }
         /* Try CILI kinship graph composition before bailing when commas split a
@@ -1867,7 +1837,7 @@ FrameProjection lp_program_frames(State *st, FrameInput *history, int stored, FI
     if (ans.answer < 0 && !ans.ambiguous)
         lp_pf_try_structural_analogy(&e, cs, n, focus, &patterns, &questions, &ans);
     if (ans.answer < 0 && !ans.ambiguous)
-        try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans);
+        try_copular_equative(&e, cs, n, offsets, total, is_boundary, focus, &ans, r);
     if (ans.answer < 0 && !ans.ambiguous && e.st->fw->nkinship > 0) {
         lp_id kin_word = {{0}}; double kin_conf = 0.0; int kin_ambig = 0;
         if (lp_pf_try_kinship_graph(&e, total, focus, &kin_word, &kin_conf, &kin_ambig)) {

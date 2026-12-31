@@ -354,7 +354,8 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
             if (st->sentence[i] == max_sent) return 0; /* Written number inside question ("in the two days") fails closed */
             /* Adjacent written numerals ("twenty five") fail closed */
             if (n_cand_written > 0 && prev == cand_written[n_cand_written - 1]) return 0;
-            if (n_cand_written < 16) cand_written[n_cand_written++] = i;
+            if (n_cand_written >= 16) return 0;
+            cand_written[n_cand_written++] = i;
         }
     }
 
@@ -468,12 +469,17 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
                     if (lp_id_eq(&cid, &fw->arith_freq_id[j])) is_freq_w[o] = 1;
                 for (int j = 0; j < fw->narith_hour; j++)
                     if (lp_id_eq(&cid, &fw->arith_hour_id[j])) is_hour_w[o] = 1;
-                if (o < q_start) {
+                /* Scope the ratio veto to the occurrence's reading. A written
+                 * NUM may also name a multiplicative adverb. It is usable only
+                 * if the cardinal peer check below proves a unique value. */
+                int cardinal = 0;
+                for (int w = 0; w < n_cand_written; w++)
+                    if (cand_written[w] == o) { cardinal = 1; break; }
+                if (o < q_start && !cardinal) {
                     for (int j = 0; j < fw->narith_ratio; j++)
                         if (lp_id_eq(&cid, &fw->arith_ratio_id[j])) has_ratio_op = 1;
                 }
-                for (int w = 0; w < n_cand_written && n_num_c < 64; w++) {
-                    if (cand_written[w] != o) continue;
+                if (cardinal && n_num_c < 64) {
                     int dup = 0;
                     for (int c = 0; c < n_num_c && !dup; c++)
                         dup = (num_c_occ[c] == o && lp_id_eq(&num_cids[c], &cid) && lp_id_eq(&num_c_lang[c], &lid));
@@ -506,6 +512,7 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
     lp_free(verb_bits);
 
     if (has_ratio_op || has_neg_arith) {
+        if (st->trace_out) fprintf(st->trace_out,"QUANTITY   ratio=%d negated=%d\n",has_ratio_op,has_neg_arith);
         lp_free(verb_cls); lp_free(is_curr_w); lp_free(is_freq_w); lp_free(is_hour_w);
         return 0;
     }
@@ -615,6 +622,8 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
                 if (amb) break;
             }
             if (!val.n || amb || n_qty >= 16) {
+                if (st->trace_out) fprintf(st->trace_out,
+                    "CARDINAL   occurrence=%d digits=%zu ambiguous=%d quantities=%d\n", o, (size_t)val.n, amb, n_qty);
                 lp_free(verb_cls); lp_free(is_curr_w); lp_free(is_freq_w); lp_free(is_hour_w);
                 return 0;
             }
@@ -698,6 +707,9 @@ static int try_narrative_math(State *st, const LpForwardRequest *req, MathProgra
 
     char expr[512] = "";
 
+    if (st->trace_out) for (int j = 0; j < n_qty; j++)
+        fprintf(st->trace_out,"QUANTITY   occurrence=%d unit_count=%d verb=%d kind=%d currency=%d\n",
+                qtys[j].occ, qtys[j].n_unit, qtys[j].verb_occ, qtys[j].verb_kind, qtys[j].is_currency);
     /* Law D: Clock-interval rate (1 hourly premise rate + 2 same-meridiem question clocks). */
     if (!expr[0] && n_qty == 1 && n_clocks == 2 && !qtys[0].is_currency && qtys[0].n_unit > 0 &&
         clocks[0].sent == max_sent && clocks[1].sent == max_sent &&

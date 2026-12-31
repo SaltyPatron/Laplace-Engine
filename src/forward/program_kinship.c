@@ -793,8 +793,10 @@ int lp_pf_try_kinship_graph(Evidence *e, int total, int focus,
                     left_phrase_start = j;
                     break;
                 }
-                /* Stop at verbs, prepositions, or conjunctions; skip adjectives/modifiers. */
-                if (tag(e, j, LP_UPOS_SLOT_VERB) || tag(e, j, LP_UPOS_SLOT_AUX) ||
+                /* Respect the same copula boundary as the target scan below.
+                 * A name can have genitive testimony in another context. That
+                 * does not make the subject beyond this copula an owner. */
+                if (tag(e, j, LP_UPOS_SLOT_VERB) || forms[j].auxiliary || possible(e, j, LP_UPOS_SLOT_AUX) ||
                     tag(e, j, LP_UPOS_SLOT_ADP) || tag(e, j, LP_UPOS_SLOT_CCONJ) ||
                     tag(e, j, LP_UPOS_SLOT_SCONJ)) break;
                 skipped_mods++;

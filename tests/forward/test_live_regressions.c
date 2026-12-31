@@ -417,6 +417,12 @@ int test_live_regressions(const AbiVtable *abi){
             static const struct { const char *prompt; const char *expect; int abstain; } MH_CASES[] = {
                 { "Mary got the milk there. John moved to the bedroom. Mary travelled to the hallway. Where is the milk?", "hallway", 0 },
                 { "Mary travelled to the bathroom. Mary got the football. Mary went back to the kitchen. Mary journeyed to the garden. Where was the football before the garden?", "kitchen", 0 },
+                { "The key is in the box. The box is in the bag. John picked up the bag. John went to the garden. Where is the key?", "garden", 0 },
+                { "The key is in the bag. John picked up the bag. John went to the station. John dropped the bag. John went to the office. Where is the key?", "station", 0 },
+                { "The key is in the bag. John picked up the bag. John went to the station. John went to the garden. Where was the key before the garden?", "station", 0 },
+                { "The key is in the drawer. The drawer is in the cabinet. The cabinet is in the drawer. Where is the key?", NULL, 1 },
+                { "Alice has 17 boxes. She gives four to Bob and buys two more. How many boxes does Alice have?", "15", 0 },
+                { "Laura es la hija de David. Marcos es el hijo de Laura. ¿Cómo está relacionado Marcos con David?", "nieto", 0 },
                 { "Cats are afraid of wolves. Emily is a cat. What is emily afraid of?", "wolf", 0 },
                 { "Clarence's granddaughter, Emily, was busy helping her brother, Michael, move to college. How is Michael related to Clarence?", "grandson", 0 },
                 { "Clarence’s granddaughter, Emily, was busy helping her brother, Michael, move to college. How is Michael related to Clarence?", "grandson", 0 },
