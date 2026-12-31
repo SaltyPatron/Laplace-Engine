@@ -429,9 +429,9 @@ def main():
             '</annotationSet></sentence></subCorpus></lexUnit>', encoding='utf-8')
         lu='[Abandonment, abandon.v]'
         expected_frame=[
-            (lu,'abandon','VERB'),(lu,'VERB'),(lu,'consist of','abandon'),
-            ('['+lu+', valence pattern]','AgentAction','NPDNI','Ext_'),
-            ('['+lu+', valence pattern]','AgentAction','NPDNI','Obj_'),
+            (lu,'[abandon, VERB, _, _]'),(lu,'VERB'),(lu,'consist of','abandon'),
+            ('['+lu+', valence pattern]','[AgentAction, NPDNI, Ext_]'),
+            ('['+lu+', valence pattern]','[AgentAction, NPDNI, Obj_]'),
             (lu,'example','They ran.')]
         expected_frame += [('They ran.', meaning,
             '[[Abandonmentabandon.v, 5, 7], ['+name+', 1, ['+('5, 7, Target' if name=='Target' else '0, 3, Marker')+']]]')
@@ -443,7 +443,27 @@ def main():
             claims=[tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
             assert sorted(claims)==sorted(expected_frame),(workers,claims,text)
             assert 'mismatched 0' in text,text
-        print('PASS FrameNet valence, ordered layers, target offsets, ranks and null instantiation')
+        # Equal values across distinct aligned layer slots (breakBefore="false"
+        # and headword="false") must remain distinct from each other and from
+        # absent slots ('_'), wrapped in a tuple payload rather than a predicate
+        # slot (Laplace-Engine#197 / Laplace-postgres#61).
+        dup_layers=root/'framenet-word-relations.xml'
+        dup_layers.write_text('<frame ID="999" name="Word_relations">'
+            '<lexUnit ID="7493" name="meronym.n" POS="N">'
+            '<lexeme POS="N" breakBefore="false" headword="false" name="meronym"/>'
+            '</lexUnit></frame>', encoding='utf-8')
+        expected_dup=[
+            ('Word_relations','lexical unit','[Word_relations, meronym.n]'),
+            ('[Word_relations, meronym.n]','[meronym, NOUN, false, false]'),
+            ('[Word_relations, meronym.n]','NOUN'),
+            ('[Word_relations, meronym.n]','consist of','meronym'),
+        ]
+        for workers in (1,4):
+            text=run('ingest','--claims-tsv','-j',workers,'-s','framenet',dup_layers)
+            claims=[tuple(line.split('\t')[3:]) for line in text.splitlines() if line.startswith('claim\t')]
+            assert sorted(claims)==sorted(expected_dup),(workers,claims,text)
+            assert 'mismatched 0' in text,text
+        print('PASS FrameNet valence, ordered layers, equal-valued aligned slots, target offsets, ranks and null instantiation')
 
         brown=root/'ca01'
         brown.write_text('\n\nCount/nn //in minute/nn ./.\nUse/vb and/or/cc !/.\n'
