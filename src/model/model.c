@@ -150,7 +150,6 @@ static size_t rowsig_calibrated(const float *A, size_t m, const float *B, size_t
 
 static Tok *V; static size_t NV;
 static double FLOPS_TOTAL, SECS_TOTAL;
-static uint64_t KEPT_TOTAL, ROWS_TOTAL;
 static int sample_rows[16]; static int nsample;
 
 static void report(const char *name, const lp_rowsig_stats *pst, const lp_rowsig_stats *nst,
@@ -158,7 +157,7 @@ static void report(const char *name, const lp_rowsig_stats *pst, const lp_rowsig
                    const lp_rowsig_hit *pos, size_t npos, const lp_rowsig_hit *neg, size_t nneg,
                    int rows_are_tokens, const ModelCal *mc){
     double flops = pst->flops + (nst ? nst->flops : 0.0);
-    FLOPS_TOTAL += flops; SECS_TOTAL += secs; KEPT_TOTAL += npos + nneg; ROWS_TOTAL += pst->rows;
+    FLOPS_TOTAL += flops; SECS_TOTAL += secs;
     printf("  %-12s %7.2f s %7.1f GFLOP/s   z+(%.2f) %'7zu  z-(%.2f) %'7zu  r_eff %5.1f\n",
            name, secs, secs > 0 ? flops / secs / 1e9 : 0.0,
            cal->z_pos, npos, cal->z_neg, nneg, cal->r_eff);
@@ -555,7 +554,7 @@ int cmd_model(int argc, char **argv){
     int do_calibrate = (cal_flag == 1) || (cal_flag == -1 && do_ingest);
     if (!nsamp) { static const char *d[] = { "king", "dog", "Paris", "happy", "run" }; for (int i = 0; i < 5; i++) samples[nsamp++] = d[i]; }
     V = NULL; NV = 0; nsample = 0;
-    FLOPS_TOTAL = 0; SECS_TOTAL = 0; KEPT_TOTAL = 0; ROWS_TOTAL = 0;
+    FLOPS_TOTAL = 0; SECS_TOTAL = 0;
 
     double T = now(), t = now();
     if (!lp_mkl_reproducible()) { fprintf(stderr, "laplace model: MKL refused reproducible mode (CNR AVX2, strict)\n"); return 1; }

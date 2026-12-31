@@ -240,7 +240,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         if (lp_id_eq(&h[i].entity, &st->prompt)) continue;
         if (lp_is_internal_metadata_path(st->c, h[i].path, (size_t)h[i].path_len)) continue;
         path_into(&rn, lp_path_of(h[i].path, (size_t)h[i].path_len));
-        if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+        if (rn.n < 2 || lp_ids_is_prose_sequence(rn.v, rn.n) || !head_read(fw, rn.v, rn.n)) continue;
         int other = lp_tuple_other(rn.v, rn.n, &keys[s]);
         if (other < 0 || lp_id_eq(&rn.v[other], &st->prompt) || lp_id_eq(&rn.v[other], &st->handle)) continue;
         lp_id rel = rn.n >= 3 ? rn.v[1] : keys[s];
@@ -294,7 +294,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
         if (h[i].claim) {
             if (!h[i].stood) continue;
             path_into(&rn, lp_path_of(h[i].path, (size_t)h[i].path_len));
-            if (rn.n < 2) continue;
+            if (rn.n < 2 || lp_ids_is_prose_sequence(rn.v, rn.n)) continue;
             if (!head_read(fw, rn.v, rn.n)) { st->refused++; continue; }
             if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->handle) ||
                               lp_id_eq(&rn.v[0], &st->prompt) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
@@ -532,7 +532,7 @@ void couple_ingest_holds(State *st, Field *fd, const Hold *h, int nh, const int 
                 double var_scale = (is_case_var && occ >= 0 && st->df_exact[occ] > 0) ? hop_keep : 1.0;
                 double pull = lp_cond_series((occ >= 0 && occ < st->nocc) ? st->role[occ] : (eff_kind == R_CLAIM ? 1.0 : hop_keep), var_scale);
                 path_into(&rn, lp_path_of(h2[i].path, (size_t)h2[i].path_len));
-                if (rn.n < 2 || !head_read(fw, rn.v, rn.n)) continue;
+                if (rn.n < 2 || lp_ids_is_prose_sequence(rn.v, rn.n) || !head_read(fw, rn.v, rn.n)) continue;
                 if (rn.n == 2 && (lp_id_eq(&rn.v[0], &st->handle) || lp_id_eq(&rn.v[1], &st->prompt))) continue;
                 int other = lp_tuple_other(rn.v, rn.n, &hk[s]); if (other < 0) continue;
                 if (!lp_first_claim_credit(credited, &hk[s], &h2[i].entity)) continue;
@@ -945,12 +945,13 @@ void lp_program_couple_joint_anchors(State *st, Field *fd,
         int piv_occ=anchors[slice->pivot].ordinal;
         int predicate=slice->predicate;
         double sc=0;
-        if (path->claim) {
+        int struct_claim = path->claim && !lp_ids_is_prose_sequence(prn.v, prn.n);
+        if (struct_claim) {
             sc = lp_cond_series(lp_confidence(&path->r, fw->k), strand_weight(fw, fw->id.weigh, prn.v, (int)prn.n));
         }
         for (size_t j=slice->start;j<slice->end;j++,vote_seq++) {
             int p_occ=anchors[joint.ranks.v[j]].ordinal;
-            if (path->claim) {
+            if (struct_claim) {
                 double pair_pull = lp_cond_parallel(st->role[piv_occ], st->role[p_occ]);
                 for (size_t p = 0; p < prn.n; p++) {
                     if (p == 1 || lp_id_eq(&prn.v[p], &st->occ[piv_occ]) || lp_id_eq(&prn.v[p], &st->occ[p_occ]) || lp_id_eq(&prn.v[p], &st->prompt)) continue;

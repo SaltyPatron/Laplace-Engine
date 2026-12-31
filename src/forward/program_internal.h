@@ -903,6 +903,35 @@ static inline int lp_program_content_id(const lp_id *id){
     int64_t cp=lp_tier0_codepoint(T0,id);
     return cp<0 ? !lp_program_crlf(id) : !lp_is_separator_cp(lp_flags_map(NULL),(uint32_t)cp);
 }
+/* A structured relational claim [subj, rel, obj] carries a content predicate
+ * at logical position 1 and never interleaves bare separator atoms between
+ * words like an attested prose sentence ("Pure Evil is What's..."). */
+static inline int lp_ids_is_prose_sequence(const lp_id *v, size_t n){
+    if (n < 3) return 0;
+    if (!lp_program_content_id(&v[1])) return 1;
+    if (n >= 4) {
+        const lp_layout *fl = lp_flags_map(NULL);
+        for (size_t i = 1; i + 1 < n; i++) {
+            int64_t cp = lp_tier0_codepoint(T0, &v[i]);
+            if (cp >= 0 && lp_is_separator_cp(fl, (uint32_t)cp)) return 1;
+        }
+    }
+    return 0;
+}
+static inline int lp_path_is_prose_sequence(lp_path p){
+    if (p.n < 3) return 0;
+    lp_id v1 = lp_path_id(p, 1);
+    if (!lp_program_content_id(&v1)) return 1;
+    if (p.n >= 4) {
+        const lp_layout *fl = lp_flags_map(NULL);
+        for (size_t i = 1; i + 1 < p.n; i++) {
+            lp_id vi = lp_path_id(p, i);
+            int64_t cp = lp_tier0_codepoint(T0, &vi);
+            if (cp >= 0 && lp_is_separator_cp(fl, (uint32_t)cp)) return 1;
+        }
+    }
+    return 0;
+}
 /* UAX #29 lexical word test over Tier-0 flags across all scripts. */
 static inline int lp_is_uax29_word_atom_id(const lp_id *id){
     int64_t cp = lp_tier0_codepoint(T0, id);

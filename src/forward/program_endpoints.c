@@ -383,6 +383,7 @@ EndpointBatch project_endpoints(State *st, const lp_id *keys, int nk, const Hold
             lp_path path=endpoint_path(h+r);
             lp_claim_parts parts;
             if (!lp_claim_decode(path,&parts)) continue;
+            if (parts.arity >= 3 && (!lp_program_content_id(&parts.rel) || lp_path_is_prose_sequence(path))) continue;
             if (parts.arity>INT_MAX) { invalid=1; continue; }
             /* A run can touch both a terminal and a middle position.
              * The packed membership operator accounts for both roles. */
