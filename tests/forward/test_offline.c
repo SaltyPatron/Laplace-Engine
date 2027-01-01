@@ -989,6 +989,59 @@ void test_standardization_offline(void){
         assert(!db_known_path(rc, NULL, 0, &ent, 1));
         db_cache_free(rc);
     }
+    /* 9. Firmware role_predicate_class parsing & clause-initial interrogative head rules (#188) */
+    {
+        const char *rpc_bad = "lp_test_rpc_bad.firmware";
+        FILE *bf = fopen(rpc_bad, "wb"); assert(bf);
+        fputs("for pull\nrole_predicate_class Time P31 Q18636219\n", bf); fclose(bf);
+        Firmware *fw_tmp = lp_zalloc(sizeof *fw_tmp); char ferr[256] = "";
+        /* Must fail if declared before role_frame */
+        assert(firmware_load_checked(rpc_bad, FW_PULL, fw_tmp, ferr, sizeof ferr) != 0);
+        bf = fopen(rpc_bad, "wb"); assert(bf);
+        fputs("for pull\nframes p l s as aa pi i a ap d v pa oa c ar t po sf\n"
+              "role_frame \"consist of\" Inheritance \"thematic role\" Time Temporal_collocation\n"
+              "role_predicate_class Time P31\n", bf); fclose(bf);
+        memset(fw_tmp, 0, sizeof *fw_tmp);
+        /* Must fail if arity != 3 */
+        assert(firmware_load_checked(rpc_bad, FW_PULL, fw_tmp, ferr, sizeof ferr) != 0);
+        bf = fopen(rpc_bad, "wb"); assert(bf);
+        fputs("for pull\nframes p l s as aa pi i a ap d v pa oa c ar t po sf\n"
+              "role_frame \"consist of\" Inheritance \"thematic role\" Time Temporal_collocation Location Locative_relation\n"
+              "role_predicate_class Time \"Wikidata datatype\" time\n"
+              "role_predicate_class Location P31 Q18635217\n", bf); fclose(bf);
+        memset(fw_tmp, 0, sizeof *fw_tmp);
+        assert(firmware_load_checked(rpc_bad, FW_PULL, fw_tmp, ferr, sizeof ferr) == 0);
+        assert(fw_tmp->nrole_pred_class == 6);
+        assert(strcmp(fw_tmp->role_pred_class[0], "Time") == 0);
+        assert(strcmp(fw_tmp->role_pred_class[1], "Wikidata datatype") == 0);
+        assert(strcmp(fw_tmp->role_pred_class[2], "time") == 0);
+        assert(strcmp(fw_tmp->role_pred_class[3], "Location") == 0);
+        assert(strcmp(fw_tmp->role_pred_class[4], "P31") == 0);
+        assert(strcmp(fw_tmp->role_pred_class[5], "Q18635217") == 0);
+        lp_free(fw_tmp);
+        remove(rpc_bad);
+
+        /* Clause-initial interrogative head vs metalinguistic mention after VERB */
+        const lp_highway *hw = lp_highway_map(NULL);
+        const lp_bank *upos = hw ? lp_highway_bank(hw, "upos") : NULL;
+        assert(upos && upos->list);
+        lp_id verb_id = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_VERB)->id;
+        lp_id adv_id  = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_ADV)->id;
+        lp_id cconj_id = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_CCONJ)->id;
+        int comp[4] = {1, 1, 1, 1};
+        int sent[4] = {0, 0, 0, 0};
+        uint8_t is_int[4] = {1, 0, 0, 1};
+        lp_id rread[4] = { adv_id, verb_id, cconj_id, adv_id };
+        State st_t = {0};
+        st_t.nocc = 4; st_t.composed = comp; st_t.sentence = sent;
+        st_t.occ_interrogative = is_int; st_t.role_read = rread;
+        /* Index 0 (sentence-initial ADV PronType=Int) and index 3 (after CCONJ) are heads */
+        assert(lp_occ_is_interrogative_head(&st_t, 0) == 1);
+        assert(lp_occ_is_interrogative_head(&st_t, 3) == 1);
+        /* Index 3 preceded by VERB ("Define where") is NOT an interrogative head */
+        rread[2] = verb_id;
+        assert(lp_occ_is_interrogative_head(&st_t, 3) == 0);
+    }
     puts("[PASS] Standardization offline suite (LpTrajField, 4D Karcher/Frechet-sub/Hausdorff, S^3 Frechet+UCD form bridge, proof_search fail-closed, lineage attribution, firmware include/cycle, multi-witness groups, presence db_identity isolation)");
 }
 

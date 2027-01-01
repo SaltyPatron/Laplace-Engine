@@ -81,6 +81,8 @@ typedef struct {
     lp_id agreement_ids[FW_NAMES];
     char role_frame[FW_NAMES][96]; int nrole_frame;
     lp_id role_frame_ids[FW_NAMES];
+    char role_pred_class[FW_NAMES][96]; int nrole_pred_class;
+    lp_id role_pred_class_ids[FW_NAMES];
     char internal_bank[FW_NAMES][96]; int ninternal_bank;
     char prevalence[96]; int prevalence_pair;      /* prevalence_pair: the count is of the pair [word, concept] itself */                              /* the relation by which a source counts a word's concepts (a tagged corpus): the prior of a fork */   /* when any is named, only strands whose relation is one of these are read: one head, or a few, alone */
     struct { int what, n; } take[FW_TAKES]; int ntake; /* a pull's steps, in order */

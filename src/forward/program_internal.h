@@ -957,16 +957,40 @@ static inline double lp_mean_composed_role(const State *st){
     }
     return cnt > 0 ? (sum / (double)cnt) : 0.0;
 }
+/* A clause-initial attested interrogative (PronType=Int at sentence start or
+ * immediately following CCONJ/ADP/PUNCT, never a metalinguistic mention after a
+ * lexical verb/AUX such as "Define where") asks which participant or role to
+ * project rather than naming a literal entity that must appear inside a claim. */
+static inline int lp_occ_is_interrogative_head(const State *st, int i){
+    if (!st || i < 0 || i >= st->nocc || !st->composed[i] ||
+        !st->occ_interrogative || !st->occ_interrogative[i]) return 0;
+    const lp_highway *hw = lp_highway_map(NULL);
+    const lp_bank *upos = hw ? lp_highway_bank(hw, "upos") : NULL;
+    const lp_tier0_record *cconj = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_CCONJ) : NULL;
+    const lp_tier0_record *adp = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_ADP) : NULL;
+    const lp_tier0_record *punct = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_PUNCT) : NULL;
+    for (int k = i - 1; k >= 0 && st->sentence[k] == st->sentence[i]; k--) {
+        if (!st->composed[k]) continue;
+        if ((cconj && lp_id_eq(&st->role_read[k], &cconj->id)) ||
+            (punct && lp_id_eq(&st->role_read[k], &punct->id)))
+            break;
+        if (adp && lp_id_eq(&st->role_read[k], &adp->id)) continue;
+        return 0;
+    }
+    return 1;
+}
 /* The occurrence weight already incorporates the firmware's role,
  * information and context evidence. A second threshold derived from its
  * neighbours can erase an operand when an unrelated word changes. */
 static inline int lp_independent_anchor_occ(const State *st,int i){
     if (!st || i < 0 || i >= st->nocc || !st->composed[i] || !(st->role[i] > 0.0)) return 0;
+    if (lp_occ_is_interrogative_head(st, i)) return 0;
     return bit_test(&st->predicate_obligations, i) || !st->fw || st->role[i]>=st->fw->salience_floor;
 }
 static inline int lp_is_anchor_occ(const State *st, int i, double mean_role){
     (void)mean_role;
     if (lp_independent_anchor_occ(st,i)) return 1;
+    if (lp_occ_is_interrogative_head(st, i)) return 0;
     return st && st->fw && i>=0 && i<st->nocc && st->composed[i] && st->role[i]>0.0 &&
            st->possible_weight && st->possible_weight[i]>=st->fw->salience_floor;
 }

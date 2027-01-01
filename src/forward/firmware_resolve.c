@@ -132,6 +132,8 @@ int firmware_ids_checked(Firmware *fw, char *err, size_t err_cap){
         rc = firmware_name_chk(c, fw, fw->agreement[i], &fw->agreement_ids[i], err, err_cap);
     for (int i = 0; !rc && i < fw->nrole_frame; i++)
         rc = firmware_name_chk(c, fw, fw->role_frame[i], &fw->role_frame_ids[i], err, err_cap);
+    for (int i = 0; !rc && i < fw->nrole_pred_class; i++)
+        rc = firmware_name_chk(c, fw, fw->role_pred_class[i], &fw->role_pred_class_ids[i], err, err_cap);
     if (!rc && fw->declaration_relation[0])
         rc = firmware_name_chk(c, fw, fw->declaration_relation, &fw->id.declaration_relation, err, err_cap);
     for (int i = 0; !rc && i < fw->nrefuse_predicate; i++)

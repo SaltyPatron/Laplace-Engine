@@ -236,6 +236,220 @@ static void binding_support(State *st,const Cell *x,Prop *p){
     lp_idmap_free(seen);
 }
 
+static lp_id triple_compose(lp_id a, lp_id b, lp_id c){
+    lp_id parts[3] = { a, b, c }, out = {{0}};
+    lp_id_compose(parts, 3, &out);
+    return out;
+}
+
+/* When an open adverbial interrogative (witnessed [w, PronType=Int] + UPOS:ADV)
+ * resolves via firmware role_frame (e.g. Temporal_collocation -> Time,
+ * Locative_relation -> Location), verify candidate bound predicates against
+ * firmware role_predicate_class metadata so competing aliases on the same
+ * surface (e.g. "born" -> P569 Time vs P19 Location) select the requested role
+ * and abstain rather than answering a conflicting role (#188). */
+static int adv_role_filter_proposals(State *st, const Field *fd, Prop *pp, int kept){
+    const Firmware *fw = st ? st->fw : NULL;
+    const lp_highway *hw = lp_highway_map(NULL);
+    if (!st || !st->pg || !st->rd || !fw || !hw || kept <= 0 ||
+        fw->nrole_frame < 5 || fw->nrole_pred_class < 3 ||
+        envelope_hit(st) || !lp_has_open_adv_interrogative(st, hw))
+        return kept;
+
+    const lp_bank *upos = lp_highway_bank(hw, "upos");
+    const lp_tier0_record *adv = upos && upos->list ? lp_highway_at(hw, upos->list, LP_UPOS_SLOT_ADV) : NULL;
+    if (!adv) return kept;
+
+    lp_idmap *qwords = lp_idmap_new();
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i] || !bit_test(&st->open, i) || !st->occ_interrogative ||
+            !st->occ_interrogative[i] || !lp_id_eq(&st->role_read[i], &adv->id))
+            continue;
+        lp_idmap_put(qwords, &st->occ[i], NULL);
+        lp_id low = {{0}};
+        if (lp_program_case_key(st, i, 0, &low)) lp_idmap_put(qwords, &low, NULL);
+    }
+    if (!lp_idmap_count(qwords) || !require_probes(st, 1)) {
+        lp_idmap_free(qwords);
+        return kept;
+    }
+
+    lp_id lu_rel = fw->role_frame_ids[0];
+    lp_id inh_rel = fw->role_frame_ids[1];
+    EndpointRows er = read_filtered_endpoints(st, lp_idmap_keys(qwords), (int)lp_idmap_count(qwords), &lu_rel, 1);
+    lp_idmap *lus = lp_idmap_new();
+    Ids pts = {0};
+    for (int r = 0; r < er.n; r++) {
+        if (!er.rows[r].claim || !er.rows[r].stood || !(er.rows[r].r.rating > LP_GLICKO_RATING)) continue;
+        path_into(&pts, endpoint_path(&er.rows[r]));
+        if (pts.n == 3 && lp_id_eq(&pts.v[1], &lu_rel) && lp_idmap_find(qwords, &pts.v[2]) >= 0)
+            lp_idmap_put(lus, &pts.v[0], NULL);
+    }
+    lp_vec_free(&pts);
+    release_endpoint_rows(&er);
+    lp_idmap_free(qwords);
+
+    if (!lp_idmap_count(lus) || !require_probes(st, 1)) {
+        lp_idmap_free(lus);
+        return kept;
+    }
+
+    uint64_t r0 = reader_trips(st->rd);
+    reader_prefetch_direct(st->rd, lp_idmap_keys(lus), lp_idmap_count(lus));
+    uint64_t rt = reader_trips(st->rd) - r0;
+    st->trips += rt; st->work.db_probes += rt;
+
+    lp_idmap *frames = lp_idmap_new();
+    for (size_t i = 0; i < lp_idmap_count(lus); i++) {
+        lp_id parts[2];
+        if (reader_parts(st->rd, lp_idmap_key(lus, i), NULL, 0) != 2 ||
+            reader_parts(st->rd, lp_idmap_key(lus, i), parts, 2) != 2) continue;
+        if (reader_parts(st->rd, &parts[1], NULL, 0) > 4) continue;
+        lp_idmap_put(frames, &parts[0], NULL);
+    }
+    lp_idmap_free(lus);
+
+    lp_idmap *req_roles = lp_idmap_new();
+    for (size_t fi = 0; fi < lp_idmap_count(frames); fi++) {
+        const lp_id *f = lp_idmap_key(frames, fi);
+        for (int p = 3; p + 1 < fw->nrole_frame; p += 2) {
+            if (lp_id_eq(f, &fw->role_frame_ids[p + 1]))
+                lp_idmap_put(req_roles, &fw->role_frame_ids[p], NULL);
+        }
+    }
+    /* 1-hop FrameNet Inheritance fallback only if direct frame match found nothing. */
+    if (!lp_idmap_count(req_roles) && lp_idmap_count(frames) && require_probes(st, 1)) {
+        lp_idmap *inh_tests = lp_idmap_new();
+        for (size_t fi = 0; fi < lp_idmap_count(frames); fi++) {
+            lp_id f = *lp_idmap_key(frames, fi);
+            for (int p = 3; p + 1 < fw->nrole_frame; p += 2) {
+                lp_id cl = triple_compose(f, inh_rel, fw->role_frame_ids[p + 1]);
+                lp_idmap_put(inh_tests, &cl, NULL);
+            }
+        }
+        size_t ni = lp_idmap_count(inh_tests);
+        if (ni) {
+            lp_rating *ir = lp_alloc(ni * sizeof *ir);
+            uint8_t *ih = lp_zalloc(ni);
+            standings_of_ids(st->pg, lp_idmap_keys(inh_tests), (int)ni, NULL, 0, 0, ir, NULL, ih);
+            st->trips++; st->work.db_probes++;
+            for (size_t fi = 0; fi < lp_idmap_count(frames); fi++) {
+                lp_id f = *lp_idmap_key(frames, fi);
+                for (int p = 3; p + 1 < fw->nrole_frame; p += 2) {
+                    lp_id cl = triple_compose(f, inh_rel, fw->role_frame_ids[p + 1]);
+                    int64_t idx = lp_idmap_find(inh_tests, &cl);
+                    if (idx >= 0 && ih[idx] && ir[idx].rating > LP_GLICKO_RATING)
+                        lp_idmap_put(req_roles, &fw->role_frame_ids[p], NULL);
+                }
+            }
+            lp_free(ir); lp_free(ih);
+        }
+        lp_idmap_free(inh_tests);
+    }
+    lp_idmap_free(frames);
+
+    if (!lp_idmap_count(req_roles)) {
+        lp_idmap_free(req_roles);
+        return kept;
+    }
+
+    /* Collect unique bound predicates from all kept P_CHAIN proposals. */
+    lp_idmap *preds = lp_idmap_new();
+    for (int z = 0; z < kept; z++) {
+        if (pp[z].kind != P_CHAIN) continue;
+        const Cell *x = fd->m ? cell_find(fd, &pp[z].id) : NULL;
+        if (!x) continue;
+        if (!missing(x->rel)) lp_idmap_put(preds, &x->rel, NULL);
+        for (size_t cur = x->catalog_bindings; cur; cur = st->bindings.v[cur - 1].previous) {
+            const CatalogBinding *b = &st->bindings.v[cur - 1];
+            if (!missing(b->predicate)) lp_idmap_put(preds, &b->predicate, NULL);
+        }
+    }
+    if (!lp_idmap_count(preds) || !require_probes(st, 1)) {
+        lp_idmap_free(preds);
+        lp_idmap_free(req_roles);
+        return kept;
+    }
+
+    lp_idmap *schema_tests = lp_idmap_new();
+    for (size_t pi = 0; pi < lp_idmap_count(preds); pi++) {
+        lp_id pr = *lp_idmap_key(preds, pi);
+        for (int k = 0; k + 2 < fw->nrole_pred_class; k += 3) {
+            lp_id cl = triple_compose(pr, fw->role_pred_class_ids[k + 1], fw->role_pred_class_ids[k + 2]);
+            lp_idmap_put(schema_tests, &cl, NULL);
+        }
+    }
+    lp_idmap_free(preds);
+
+    size_t ns = lp_idmap_count(schema_tests);
+    if (!ns) {
+        lp_idmap_free(schema_tests);
+        lp_idmap_free(req_roles);
+        return kept;
+    }
+
+    lp_rating *sr = lp_alloc(ns * sizeof *sr);
+    uint8_t *sh = lp_zalloc(ns);
+    for (size_t at = 0; at < ns && require_probes(st, 1);) {
+        size_t len = ns - at;
+        if (len > DB_ID_WINDOW) len = DB_ID_WINDOW;
+        standings_of_ids(st->pg, lp_idmap_keys(schema_tests) + at, (int)len, NULL, 0, 0, sr + at, NULL, sh + at);
+        st->trips++; st->work.db_probes++;
+        at += len;
+    }
+
+    uint8_t *matches = lp_zalloc((size_t)kept);
+    uint8_t *conflicts = lp_zalloc((size_t)kept);
+    int any_match = 0, any_conflict = 0;
+    for (int z = 0; z < kept; z++) {
+        if (pp[z].kind != P_CHAIN) continue;
+        const Cell *x = fd->m ? cell_find(fd, &pp[z].id) : NULL;
+        if (!x) continue;
+        int m_hit = 0, c_hit = 0;
+        /* Check both x->rel and every bound catalog predicate on x. */
+        size_t cur = x->catalog_bindings;
+        for (int pass = 0; pass == 0 || cur; pass++) {
+            lp_id pr = {{0}};
+            if (pass == 0) {
+                pr = x->rel;
+            } else {
+                pr = st->bindings.v[cur - 1].predicate;
+                cur = st->bindings.v[cur - 1].previous;
+            }
+            if (missing(pr)) continue;
+            for (int k = 0; k + 2 < fw->nrole_pred_class; k += 3) {
+                lp_id cl = triple_compose(pr, fw->role_pred_class_ids[k + 1], fw->role_pred_class_ids[k + 2]);
+                int64_t idx = lp_idmap_find(schema_tests, &cl);
+                if (idx < 0 || !sh[idx] || !(sr[idx].rating > LP_GLICKO_RATING)) continue;
+                if (lp_idmap_find(req_roles, &fw->role_pred_class_ids[k]) >= 0) m_hit = 1;
+                else c_hit = 1;
+            }
+        }
+        if (m_hit) { matches[z] = 1; any_match = 1; }
+        else if (c_hit) { conflicts[z] = 1; any_conflict = 1; }
+    }
+
+    int out_n = kept;
+    if (any_match || any_conflict) {
+        out_n = 0;
+        for (int z = 0; z < kept; z++) {
+            if (any_match) {
+                if (!matches[z]) { st->refused++; continue; }
+            } else if (conflicts[z]) {
+                st->refused++;
+                continue;
+            }
+            pp[out_n++] = pp[z];
+        }
+    }
+
+    lp_free(matches); lp_free(conflicts);
+    lp_free(sr); lp_free(sh);
+    lp_idmap_free(schema_tests);
+    lp_idmap_free(req_roles);
+    return out_n;
+}
+
 int lp_terminal_proposals(State *st, const Field *fd, Prop *pp, int n){
     if (!st->pg || !n) return n;
     lp_idmap *ids = lp_idmap_new();
@@ -270,5 +484,5 @@ int lp_terminal_proposals(State *st, const Field *fd, Prop *pp, int n){
         }
         pp[kept++] = pp[i];
     }
-    return kept;
+    return adv_role_filter_proposals(st, fd, pp, kept);
 }

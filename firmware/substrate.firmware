@@ -142,6 +142,10 @@ for pull
   frames predicate lemma sense "argument slot" "argument alias" PronType Int aux aux:pass det Voice Pass obl:agent case ARG "*trace*" "predicate occurrence" "surface form"
   agreement Gender Masc Gender Fem Number Sing Number Plur
   role_frame "consist of" Inheritance "thematic role" Location Locative_relation Destination Locative_relation Time Temporal_collocation Means Means Cause Reason
+  # Schema property classifications linking role_frame roles to attested predicate metadata.
+  role_predicate_class Time "Wikidata datatype" time
+  role_predicate_class Time P31 Q18636219
+  role_predicate_class Location P31 Q18635217
   # Lexicalization, gloss, language, and concordance priors.
   lexicalization wn-lmf Sense language synset
   gloss wn-lmf Definition

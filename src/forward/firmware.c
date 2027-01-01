@@ -343,6 +343,15 @@ static int firmware_parse_file(const char *root, int op, Firmware *fw_heap, lp_t
                 if (!rc && (fw.nrole_frame < 5 || ((fw.nrole_frame - 3) % 2)))
                     rc = fw_fail(err, err_cap, 2, "%s:%d: role_frame requires 3 schema relations plus role/frame pairs\n", file_path, line);
             }
+        } else if (!strcmp(tok, "role_predicate_class")) {
+            if (in != FW_PULL || !fw.nrole_frame)
+                rc = fw_fail(err, err_cap, 2, "%s:%d: declare role_predicate_class after role_frame under for pull\n", file_path, line);
+            else {
+                int before = fw.nrole_pred_class;
+                rc = names_chk(fw.role_pred_class, &fw.nrole_pred_class, FW_NAMES, file_path, line, err, err_cap);
+                if (!rc && fw.nrole_pred_class - before != 3)
+                    rc = fw_fail(err, err_cap, 2, "%s:%d: role_predicate_class requires ROLE RELATION VALUE\n", file_path, line);
+            }
         } else if (!strcmp(tok, "property")) {
             if (in!=FW_PULL) rc=fw_fail(err,err_cap,2,"%s:%d: property requires for pull\n",file_path,line);
             else {
