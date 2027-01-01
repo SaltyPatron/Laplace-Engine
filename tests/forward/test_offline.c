@@ -1029,7 +1029,7 @@ void test_standardization_offline(void){
         lp_id adv_id  = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_ADV)->id;
         lp_id cconj_id = lp_highway_at(hw, upos->list, LP_UPOS_SLOT_CCONJ)->id;
         int comp[4] = {1, 1, 1, 1};
-        int sent[4] = {0, 0, 0, 0};
+        uint32_t sent[4] = {0, 0, 0, 0};
         uint8_t is_int[4] = {1, 0, 0, 1};
         lp_id rread[4] = { adv_id, verb_id, cconj_id, adv_id };
         State st_t = {0};
