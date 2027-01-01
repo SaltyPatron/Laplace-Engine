@@ -98,7 +98,8 @@ static PlannerDeficits measure_deficits(const PlanState *ps, int disc_ran, int e
     if (!bit_any(&anc)) {
         for (int i = 0; i < st->nocc; i++) {
             if (st->composed[i] && bit_test(&st->open, i) &&
-                !(st->polarity[i] < 0 && lp_is_negate_op_occ(st, i)) && st->role[i] > 0.0)
+                !(st->polarity[i] < 0 && lp_is_negate_op_occ(st, i)) &&
+                !lp_occ_is_interrogative_head(st, i) && st->role[i] > 0.0)
                 bit_set(st->pool, &anc, i);
         }
     }

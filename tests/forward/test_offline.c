@@ -232,6 +232,7 @@ void test_firmware_suite(void){
         if (!i) test_highway_codes(&fw);
         assert(fw.combine_clauses == 1);
         assert(fw.nrole_frame >= 5 && ((fw.nrole_frame - 3) % 2) == 0);
+        assert(fw.nrole_pred_class >= 15 && (fw.nrole_pred_class % 3) == 0);
         for (int rf = 0; rf < fw.nrole_frame; rf++)
             assert(!lp_id_eq(&fw.role_frame_ids[rf], &(lp_id){{0}}));
         assert(firmware_load_checked(path,FW_SEARCH,&fw,err,sizeof err)==0);

@@ -38,6 +38,14 @@ int lp_stage_propose(StepState *ss){
     }
     if (!bit_count_and(&ss->anchor_mask, &ss->anchor_mask)) {
         for (int i = 0; i < st->nocc; i++) {
+            if (st->composed[i] && bit_test(&st->open, i) && !lp_occ_is_interrogative_head(st, i)) {
+                bit_set(st->pool, &ss->anchor_mask, i);
+                bit_set(st->pool, &ss->content_mask, i);
+            }
+        }
+    }
+    if (!bit_count_and(&ss->anchor_mask, &ss->anchor_mask)) {
+        for (int i = 0; i < st->nocc; i++) {
             if (st->composed[i] && bit_test(&st->open, i)) {
                 bit_set(st->pool, &ss->anchor_mask, i);
                 bit_set(st->pool, &ss->content_mask, i);

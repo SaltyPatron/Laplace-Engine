@@ -398,6 +398,11 @@ static int adv_role_filter_proposals(State *st, const Field *fd, Prop *pp, int k
         at += len;
     }
 
+    int req_has_class = 0;
+    for (int k = 0; k + 2 < fw->nrole_pred_class; k += 3) {
+        if (lp_idmap_find(req_roles, &fw->role_pred_class_ids[k]) >= 0) { req_has_class = 1; break; }
+    }
+
     uint8_t *matches = lp_zalloc((size_t)kept);
     uint8_t *conflicts = lp_zalloc((size_t)kept);
     int any_match = 0, any_conflict = 0;
@@ -426,7 +431,7 @@ static int adv_role_filter_proposals(State *st, const Field *fd, Prop *pp, int k
             }
         }
         if (m_hit) { matches[z] = 1; any_match = 1; }
-        else if (c_hit) { conflicts[z] = 1; any_conflict = 1; }
+        else if (c_hit || (req_has_class && x->catalog_bindings != 0)) { conflicts[z] = 1; any_conflict = 1; }
     }
 
     int out_n = kept;

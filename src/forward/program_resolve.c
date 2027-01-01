@@ -676,6 +676,17 @@ static void consider_role(State *st, int i, int role, lp_id claim, const lp_rati
     lp_program_role_vote(st->fw,role,claim,rating,&st->role_read[i],&st->role_claim[i],
                          &st->role_confidence[i],&st->role_lower[i],&st->role_tied[i],&st->role_upper[i]);
 }
+static void consider_role_weighted(State *st, int i, int role, lp_id claim, const lp_rating *rating,
+                                   double *w_num, double *w_den){
+    consider_role(st, i, role, claim, rating);
+    if (rating->rating > LP_GLICKO_RATING) {
+        double c = lp_confidence(rating, st->fw->k);
+        if (c > 0.0) {
+            w_num[i] += c * st->fw->role[role];
+            w_den[i] += c;
+        }
+    }
+}
 
 static void weight_roles(State *st, double *resolved){
     const Firmware *fw = st->fw;
@@ -747,7 +758,7 @@ static void weight_roles(State *st, double *resolved){
             unsigned sent = st->sentence[s0];
             int s1 = s0;
             while (s1 < st->nocc && st->sentence[s1] == sent) s1++;
-            int aux_at = -1, has_verb = 0;
+            int aux_at = -1, has_verb = 0, has_subj_before_verb = 0;
             for (int i = s0; i < s1; i++) {
                 if (!st->composed[i]) continue;
                 if (aux_at < 0 && (lp_id_eq(&st->role_read[i], &aux_id) ||
@@ -756,7 +767,17 @@ static void weight_roles(State *st, double *resolved){
                      !lp_id_eq(&st->role_read[i], &det_id) && !lp_id_eq(&st->role_read[i], &pron_id)))) {
                     aux_at = i; continue;
                 }
-                if (aux_at >= 0 && lp_id_eq(&st->role_read[i], &verb_id)) { has_verb = 1; break; }
+                if (aux_at >= 0) {
+                    if (lp_id_eq(&st->role_read[i], &verb_id)) { has_verb = 1; break; }
+                    if (lp_id_eq(&st->role_read[i], &noun_id) ||
+                        lp_id_eq(&st->role_read[i], &propn_id) ||
+                        lp_id_eq(&st->role_read[i], &pron_id)) has_subj_before_verb = 1;
+                }
+            }
+            if (aux_at >= 0 && has_verb && has_subj_before_verb && aux_weight > 0.0 && st->role[aux_at] > aux_weight) {
+                st->role[aux_at] = aux_weight;
+                st->role_read[aux_at] = aux_id;
+                if (st->role_lower[aux_at] > aux_weight) st->role_lower[aux_at] = aux_weight;
             }
             if (aux_at >= 0 && !has_verb) {
                 int subj_at = -1;
@@ -909,6 +930,8 @@ void resolve_roles(State *st){
     const lp_bank *upos_bank = lp_role_bank(hw, fw);
     if (!st->df_ready) init_content_positions(st);
     double *mask_score=lp_alloc((size_t)st->nocc * sizeof *mask_score);
+    double *role_w_num=lp_zalloc((size_t)(st->nocc > 0 ? st->nocc : 1) * sizeof *role_w_num);
+    double *role_w_den=lp_zalloc((size_t)(st->nocc > 0 ? st->nocc : 1) * sizeof *role_w_den);
     /* A stored lexical union may be partial and belongs to one exact
      * form. It cannot veto another attested reading of that form or of
      * its separate variant. Resolve the finite firmware vocabulary once
@@ -991,7 +1014,7 @@ void resolve_roles(State *st){
                 }
                 continue;
             }
-            consider_role(st, occ, rcands[k].role_idx, cids[k], &crats[k]);
+            consider_role_weighted(st, occ, rcands[k].role_idx, cids[k], &crats[k], role_w_num, role_w_den);
             if (crats[k].rating > LP_GLICKO_RATING) {
                 exact_role[occ] = 1;
                 if (is_rscoped) {
@@ -1014,7 +1037,7 @@ void resolve_roles(State *st){
                 continue;
             }
             if (exact_role[occ]) continue;
-            consider_role(st, occ, rcands[k].role_idx, cids[k], &crats[k]);
+            consider_role_weighted(st, occ, rcands[k].role_idx, cids[k], &crats[k], role_w_num, role_w_den);
             if (is_rscoped && crats[k].rating > LP_GLICKO_RATING) {
                 occ_has_lang[occ] = 1;
                 if (upos_bank) {
@@ -1065,7 +1088,7 @@ void resolve_roles(State *st){
                             exact_int[rcands[k].occ] = 1;
                         }
                     } else {
-                        consider_role(st, rcands[k].occ, rcands[k].role_idx, cids[k], &fbr[j]);
+                        consider_role_weighted(st, rcands[k].occ, rcands[k].role_idx, cids[k], &fbr[j], role_w_num, role_w_den);
                         if (fbr[j].rating > LP_GLICKO_RATING) exact_role[rcands[k].occ] = 1;
                     }
                 }
@@ -1079,7 +1102,7 @@ void resolve_roles(State *st){
                         if (!exact_int[occ] && !exact_role[occ] && fbr[j].rating > LP_GLICKO_RATING && st->occ_interrogative)
                             st->occ_interrogative[occ] = 1;
                     } else if (!exact_role[occ]) {
-                        consider_role(st, occ, rcands[k].role_idx, cids[k], &fbr[j]);
+                        consider_role_weighted(st, occ, rcands[k].role_idx, cids[k], &fbr[j], role_w_num, role_w_den);
                     }
                 }
                 free(fbr); free(fbh); lp_free(fb_map); lp_free(fb_ids);
@@ -1258,6 +1281,18 @@ void resolve_roles(State *st){
     }
     lp_free(cids);
     weight_roles(st, mask_score);
+    /* Confidence-weighted role expectation prevents a low-confidence secondary
+     * tag (e.g. a weak NOUN tag on VERB "died") from dragging role_lower below
+     * the winning tag's support, while preserving genuine multi-role damping
+     * for strongly attested function words (e.g. AUX/DET). */
+    for (int i = 0; i < st->nocc; i++) {
+        if (!st->composed[i] || !(role_w_den[i] > 0.0) || !(st->role_confidence[i] > 0.0)) continue;
+        double ew = role_w_num[i] / role_w_den[i];
+        double eff_w = st->role[i] < ew ? st->role[i] : ew;
+        st->role_lower[i] = lp_cond_series(st->role_confidence[i], eff_w);
+    }
+    lp_free(role_w_num);
+    lp_free(role_w_den);
     free(rcands);
     memset(&st->open, 0, sizeof st->open);
     for (int i = 0; i < st->nocc; i++) if (st->composed[i] && st->role[i] > 0.0) bit_set(st->pool, &st->open, i);
