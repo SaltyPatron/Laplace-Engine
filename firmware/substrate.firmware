@@ -127,7 +127,7 @@ for pull
   weigh 0.45 similar "similar to" pertainym derivation "derivationally related form" "derived word" also "also see" "related word" "related to" RelatedTo HasContext "has context" DerivedFrom "derived from" etymology
   weigh 0.30 @wn-lmf/Definition definition "definition of the synset" "English definition" "standard definition of the synset" "synset gloss" "skos:definition" example "example usage" "a description of the tag or subtag in the record"
   # Activity, frame, and agreement vocabularies.
-  activity lemma hypernym "verb member" ObjectUse CapableOf UsedFor
+  activity lemma member hypernym "verb member" ObjectUse CapableOf UsedFor
   # A request for a narrower class needs a witnessed reading and a
   # directed subtype proof. The linker is grammatical, never a class.
   subclass_reading i67558 i67559 i67565 i79319

@@ -688,7 +688,7 @@ static void consider_role_weighted(State *st, int i, int role, lp_id claim, cons
     }
 }
 
-static void weight_roles(State *st, double *resolved){
+static void weight_roles(State *st, double *resolved, uint8_t *syntactic_verb){
     const Firmware *fw = st->fw;
     const lp_highway *hw = lp_highway_map(NULL);
     const lp_bank *upos_bank = lp_role_bank(hw, fw);
@@ -758,7 +758,7 @@ static void weight_roles(State *st, double *resolved){
             unsigned sent = st->sentence[s0];
             int s1 = s0;
             while (s1 < st->nocc && st->sentence[s1] == sent) s1++;
-            int aux_at = -1, has_verb = 0, has_subj_before_verb = 0;
+            int aux_at = -1, verb_at = -1, has_subj_before_verb = 0;
             for (int i = s0; i < s1; i++) {
                 if (!st->composed[i]) continue;
                 if (aux_at < 0 && (lp_id_eq(&st->role_read[i], &aux_id) ||
@@ -768,18 +768,21 @@ static void weight_roles(State *st, double *resolved){
                     aux_at = i; continue;
                 }
                 if (aux_at >= 0) {
-                    if (lp_id_eq(&st->role_read[i], &verb_id)) { has_verb = 1; break; }
+                    if (lp_id_eq(&st->role_read[i], &verb_id)) { verb_at = i; break; }
                     if (lp_id_eq(&st->role_read[i], &noun_id) ||
                         lp_id_eq(&st->role_read[i], &propn_id) ||
                         lp_id_eq(&st->role_read[i], &pron_id)) has_subj_before_verb = 1;
                 }
             }
-            if (aux_at >= 0 && has_verb && has_subj_before_verb && aux_weight > 0.0 && st->role[aux_at] > aux_weight) {
-                st->role[aux_at] = aux_weight;
-                st->role_read[aux_at] = aux_id;
-                if (st->role_lower[aux_at] > aux_weight) st->role_lower[aux_at] = aux_weight;
+            if (aux_at >= 0 && verb_at >= 0 && has_subj_before_verb) {
+                if (syntactic_verb) syntactic_verb[verb_at] = 1;
+                if (aux_weight > 0.0 && st->role[aux_at] > aux_weight) {
+                    st->role[aux_at] = aux_weight;
+                    st->role_read[aux_at] = aux_id;
+                    if (st->role_lower[aux_at] > aux_weight) st->role_lower[aux_at] = aux_weight;
+                }
             }
-            if (aux_at >= 0 && !has_verb) {
+            if (aux_at >= 0 && verb_at < 0) {
                 int subj_at = -1;
                 int prev_comp = aux_at;
                 for (int i = aux_at + 1; i < s1; i++) {
@@ -805,6 +808,7 @@ static void weight_roles(State *st, double *resolved){
                         st->has_occ_mask[i] && lp_mask_has(st->occ_mask[i], upos_bank, LP_UPOS_SLOT_VERB)) {
                         st->role[i] = verb_weight;
                         st->role_read[i] = verb_id;
+                        if (syntactic_verb) syntactic_verb[i] = 1;
                         if (st->role_lower[i] > verb_weight) st->role_lower[i] = verb_weight;
                         if (aux_weight > 0.0 && st->role[aux_at] > aux_weight) {
                             st->role[aux_at] = aux_weight;
@@ -901,7 +905,7 @@ void lp_program_roles_fallback(State *st, const Hold *h, int nh, const lp_id *ke
             break;
         }
     }
-    weight_roles(st, best_score);
+    weight_roles(st, best_score, NULL);
     apply_salience_roles(st, best_score);
     /* Posting evidence is determined by RESOLVE. Neither an absent UPOS
      * nor a saturated neighbourhood invalidates a positive posting count. */
@@ -1280,17 +1284,22 @@ void resolve_roles(State *st){
         }
     }
     lp_free(cids);
-    weight_roles(st, mask_score);
+    uint8_t *syntactic_verb = lp_zalloc((size_t)(st->nocc > 0 ? st->nocc : 1));
+    weight_roles(st, mask_score, syntactic_verb);
     /* Confidence-weighted role expectation prevents a low-confidence secondary
      * tag (e.g. a weak NOUN tag on VERB "died") from dragging role_lower below
      * the winning tag's support, while preserving genuine multi-role damping
-     * for strongly attested function words (e.g. AUX/DET). */
+     * for strongly attested function words (e.g. AUX/DET). A verb structurally
+     * disambiguated by AUX + Subject + VERB keeps its winning VERB weight so
+     * foreign homograph function-word tags (e.g. German DET "die") cannot pull
+     * it below salience_floor. */
     for (int i = 0; i < st->nocc; i++) {
         if (!st->composed[i] || !(role_w_den[i] > 0.0) || !(st->role_confidence[i] > 0.0)) continue;
-        double ew = role_w_num[i] / role_w_den[i];
+        double ew = syntactic_verb[i] ? st->role[i] : (role_w_num[i] / role_w_den[i]);
         double eff_w = st->role[i] < ew ? st->role[i] : ew;
         st->role_lower[i] = lp_cond_series(st->role_confidence[i], eff_w);
     }
+    lp_free(syntactic_verb);
     lp_free(role_w_num);
     lp_free(role_w_den);
     free(rcands);

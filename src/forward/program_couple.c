@@ -1291,7 +1291,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     const lp_tier0_record *propn_rec = (upos_bank && upos_bank->list)
         ? lp_highway_at(hw, upos_bank->list, LP_UPOS_SLOT_PROPN) : NULL;
     const lp_list *fnfe_list = hw ? lp_highway_list(hw, "fnfe") : NULL;
-    typedef struct { lp_id id, rel; Bits sup; double conf; } LabelBase;
+    typedef struct { lp_id id, rel; Bits sup; double conf; uint8_t derivation; } LabelBase;
     typedef struct { int cell_idx; lp_id id; Bits sup; double qual; } PropnLatCand;
     LabelBase *bases = NULL; size_t nbase = 0, base_cap = 0;
     PropnLatCand *propn_lat = NULL; size_t npropn_lat = 0, propn_lat_cap = 0;
@@ -1309,9 +1309,19 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
                 if (bit_test(&xs, i) && verb_rec && lp_id_eq(&st->role_read[i], &verb_rec->id)) is_verb_anc = 1;
             int list; uint32_t slot;
             if (is_verb_anc && lp_reading_of(hw, &x->id, &list, &slot)) {
+                const lp_list *fnframe_list = lp_highway_list(hw, "fnframe");
                 const lp_edge *fe = NULL;
                 size_t nfe = lp_highway_edges(hw, hw->list[list].name, slot, "fnframe", &fe);
                 for (size_t k = 0; k < nfe; k++) {
+                    if (fnframe_list) {
+                        const char *const *fparts = NULL;
+                        size_t nfp = lp_highway_identifier_parts(hw, fnframe_list, fe[k].to, &fparts);
+                        if (nfp >= 1 && fparts[nfp - 1] && *fparts[nfp - 1]) {
+                            lp_id fid = lower_text_id(st->c, fparts[nfp - 1], strlen(fparts[nfp - 1]));
+                            if (!lp_id_eq(&fid, &(lp_id){{0}}))
+                                push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &fid, xs, 0.76 * x->lexical_conf, LABEL_LEXICAL);
+                        }
+                    }
                     const lp_edge *roles = NULL;
                     size_t nr = lp_highway_edges(hw, "fnframe", fe[k].to, "fnfe", &roles);
                     for (size_t r = 0; r < nr; r++) {
@@ -1323,6 +1333,14 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
                                 push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &rid, xs, 0.72 * x->lexical_conf, LABEL_ROLE);
                         }
                     }
+                }
+                /* Also seed verb CILI concept into bases so attested inflected
+                 * members ([died, member, i23529]) surface in the same batch. */
+                bool fresh = false;
+                lp_idmap_put(base_seen, &x->id, &fresh);
+                if (fresh) {
+                    lp_reserve((void **)&bases, &base_cap, nbase + 1, sizeof *bases);
+                    bases[nbase++] = (LabelBase){ .id = x->id, .rel = {{0}}, .sup = xs, .conf = x->lexical_conf, .derivation = LABEL_LEXICAL };
                 }
             }
         }
@@ -1355,7 +1373,24 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             lp_idmap_put(base_seen, &x->id, &fresh);
             if (fresh) {
                 lp_reserve((void **)&bases, &base_cap, nbase + 1, sizeof *bases);
-                bases[nbase++] = (LabelBase){ .id = x->id, .rel = x->rel, .sup = xs, .conf = c };
+                bases[nbase++] = (LabelBase){ .id = x->id, .rel = x->rel, .sup = xs, .conf = c, .derivation = LABEL_ROLE };
+            }
+        }
+    }
+    /* Also seed bases with the prompt's own bare verb anchor(s) so base-form
+     * periphrastic questions ("Where did X die?", "Who did X marry?") expand
+     * inbound attested lemma inflections ([died, lemma, die] -> died) in the
+     * same single filtered-endpoint batch. */
+    if (verb_rec && n_anc >= 2) {
+        for (int i = 0; i < st->nocc; i++) {
+            if (!bit_test(&anc, i) || !st->composed[i] || st->polarity[i] < 0) continue;
+            if (!lp_id_eq(&st->role_read[i], &verb_rec->id)) continue;
+            bool fresh = false;
+            lp_idmap_put(base_seen, &st->occ[i], &fresh);
+            if (fresh) {
+                Bits vs = {0}; bit_set(st->pool, &vs, i);
+                lp_reserve((void **)&bases, &base_cap, nbase + 1, sizeof *bases);
+                bases[nbase++] = (LabelBase){ .id = st->occ[i], .rel = {{0}}, .sup = vs, .conf = 1.0, .derivation = LABEL_LEXICAL };
             }
         }
     }
@@ -1379,7 +1414,10 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
     if (nbase > 0 && n_anc >= 2 && require_probes(st, 1)) {
         lp_id *bkeys = lp_alloc(nbase * sizeof *bkeys);
         lp_idmap *rels = lp_idmap_new();
-        for (size_t i = 0; i < nbase; i++) { bkeys[i] = bases[i].id; lp_idmap_put(rels, &bases[i].rel, NULL); }
+        for (size_t i = 0; i < nbase; i++) {
+            bkeys[i] = bases[i].id;
+            if (!lp_id_eq(&bases[i].rel, &(lp_id){{0}})) lp_idmap_put(rels, &bases[i].rel, NULL);
+        }
         for (int a = 0; a < fw->nactivity; a++) lp_idmap_put(rels, &fw->id.activity[a], NULL);
         EndpointRows rel_rows = read_filtered_endpoints(st, bkeys, (int)nbase,
             lp_idmap_keys(rels), (int)lp_idmap_count(rels));
@@ -1394,7 +1432,7 @@ int lp_program_couple_labels(State *st, Field *fd, const lp_highway *hw){
             double ec = lp_confidence(&rel_rows.rows[r].r, fw->k);
             if (ec > 0.0)
                 push_label_surf(&surfs, &nsurf, &surf_cap, surf_seen, &pts.v[0], bases[s].sup,
-                                0.70 * lp_cond_series(bases[s].conf, ec), LABEL_ROLE);
+                                0.70 * lp_cond_series(bases[s].conf, ec), bases[s].derivation);
         }
         lp_vec_free(&pts);
         release_endpoint_rows(&rel_rows);
